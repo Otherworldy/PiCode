@@ -338,6 +338,9 @@ function projectRow(row: ConversationRow, index: number, ids: PublicIdMaps): Con
         text: row.text,
         state: row.state,
         ...(row.model ? { model: row.model } : {}),
+        ...(row.assistantResponseDurationMs === undefined
+          ? {}
+          : { assistantResponseDurationMs: row.assistantResponseDurationMs }),
       };
     case "reasoning":
       return {
@@ -346,8 +349,15 @@ function projectRow(row: ConversationRow, index: number, ids: PublicIdMaps): Con
         text: row.text,
         state: row.state,
         ...(row.durationMs === undefined ? {} : { durationMs: row.durationMs }),
+        ...(row.assistantResponseDurationMs === undefined
+          ? {}
+          : { assistantResponseDurationMs: row.assistantResponseDurationMs }),
       };
-    case "toolCall":
+    case "toolCall": {
+      const hasCompletedExecutionBoundary =
+        row.executionStartedAt !== undefined &&
+        row.endedAt !== undefined &&
+        row.endedAt > row.executionStartedAt;
       return {
         ...base,
         kind: "toolCall",
@@ -360,9 +370,17 @@ function projectRow(row: ConversationRow, index: number, ids: PublicIdMaps): Con
         ...(row.display ? { display: { ...row.display } } : {}),
         ...(row.error ? { error: { ...row.error } } : {}),
         ...(row.backgrounded ? { backgrounded: row.backgrounded } : {}),
-        ...(row.startedAt === undefined ? {} : { startedAt: row.startedAt }),
-        ...(row.endedAt === undefined ? {} : { endedAt: row.endedAt }),
+        ...(hasCompletedExecutionBoundary
+          ? {
+              executionStartedAt: row.executionStartedAt,
+              endedAt: row.endedAt,
+            }
+          : {}),
+        ...(row.assistantResponseDurationMs === undefined
+          ? {}
+          : { assistantResponseDurationMs: row.assistantResponseDurationMs }),
       };
+    }
     case "artifact": {
       const artifactVersionId = requiredMappedId(
         ids.artifactIds,

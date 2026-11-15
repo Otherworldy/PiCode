@@ -58,6 +58,8 @@ export type ReasoningProps = ComponentProps<typeof Collapsible> & {
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   duration?: number;
+  /** 行级时间事实负责耗时展示时，关闭组件本地计时。 */
+  manageDuration?: boolean;
 };
 
 const MS_IN_S = 1000;
@@ -97,6 +99,7 @@ export const Reasoning = memo(
     defaultOpen = false,
     onOpenChange,
     duration: durationProp,
+    manageDuration = true,
     children,
     ...props
   }: ReasoningProps) => {
@@ -128,6 +131,13 @@ export const Reasoning = memo(
     );
 
     useEffect(() => {
+      if (!manageDuration) {
+        // 行级耗时使用 Host 提供的 response 边界，不从组件挂载时刻补算。
+        startTimeRef.current = null;
+        setDuration(undefined);
+        return;
+      }
+
       if (!isStreaming) {
         if (startTimeRef.current !== null) {
           setDuration(Math.ceil((Date.now() - startTimeRef.current) / MS_IN_S));
@@ -140,12 +150,8 @@ export const Reasoning = memo(
         startTimeRef.current = Date.now();
       }
 
-      // 收起态展示流式摘要，不需要为了隐藏的耗时每秒触发整块 reasoning 重渲染；
-      // 展开时再按同一个开始时间补算并持续更新时间。
-      if (!isOpen) {
-        return;
-      }
-
+      // The trigger shows this duration while both collapsed and expanded, so its clock
+      // must follow the streaming phase rather than the disclosure state.
       const updateDuration = () => {
         if (startTimeRef.current === null) {
           return;
@@ -156,7 +162,7 @@ export const Reasoning = memo(
       updateDuration();
       const durationTimer = window.setInterval(updateDuration, MS_IN_S);
       return () => window.clearInterval(durationTimer);
-    }, [isOpen, isStreaming, setDuration]);
+    }, [isStreaming, manageDuration, setDuration]);
 
     useEffect(() => {
       const previousAutoCollapseKey = previousAutoCollapseKeyRef.current;
@@ -216,8 +222,14 @@ export const Reasoning = memo(
     }, []);
 
     const contextValue = useMemo(
-      () => ({ duration, isOpen, isStreaming, setIsOpen, shouldRenderContent }),
-      [duration, isOpen, isStreaming, setIsOpen, shouldRenderContent],
+      () => ({
+        duration: manageDuration ? duration : undefined,
+        isOpen,
+        isStreaming,
+        setIsOpen,
+        shouldRenderContent,
+      }),
+      [duration, isOpen, isStreaming, manageDuration, setIsOpen, shouldRenderContent],
     );
 
     return (
@@ -238,6 +250,7 @@ export const Reasoning = memo(
 export type ReasoningTriggerProps = ComponentProps<typeof CollapsibleTrigger> & {
   getThinkingMessage?: (isStreaming: boolean, duration?: number) => ReactNode;
   streamingText?: string;
+  trailing?: ReactNode;
 };
 
 export function scrollReasoningSummaryToEnd(
@@ -289,14 +302,17 @@ export const ReasoningTrigger = memo(
     children,
     getThinkingMessage,
     streamingText = "",
+    trailing,
     ...props
   }: ReasoningTriggerProps) => {
     const { isStreaming, isOpen, duration } = useReasoning();
     const { intl, locale } = useZCodeIntl();
+    const hasTrailingDuration = Boolean(trailing);
+    const triggerDuration = hasTrailingDuration ? undefined : duration;
     const durationText =
-      duration === undefined
+      triggerDuration === undefined
         ? null
-        : formatConversationWorkDuration(duration * 1000, intl, locale);
+        : formatConversationWorkDuration(triggerDuration * 1000, intl, locale);
     const streamingSummary =
       isStreaming && !isOpen ? resolveReasoningStreamingSummary(streamingText) : null;
     const streamingSummaryRef = useRef<HTMLSpanElement | null>(null);
@@ -332,8 +348,8 @@ export const ReasoningTrigger = memo(
     }, [streamingSummary?.text]);
 
     const thinkingMessage =
-      getThinkingMessage?.(isStreaming, duration) ??
-      (isStreaming && durationText === null ? (
+      getThinkingMessage?.(isStreaming, triggerDuration) ??
+      (isStreaming && durationText === null && !hasTrailingDuration ? (
         <span className="animated-gradient-text font-medium">
           {intl.formatMessage({ id: "chat.reasoning.thinking" })}
         </span>
@@ -345,15 +361,9 @@ export const ReasoningTrigger = memo(
             {intl.formatMessage({ id: "chat.reasoning.thought" })}
           </span>
           {durationText ? (
-            <>
-              <span className="font-normal text-foreground-subtlest">·</span>
-              <span className="font-normal text-foreground-subtlest">
-                {intl.formatMessage(
-                  { id: "chat.reasoning.durationFor" },
-                  { duration: durationText },
-                )}
-              </span>
-            </>
+            <span className="font-normal text-ui-base text-foreground-subtlest">
+              {intl.formatMessage({ id: "chat.stepDuration.elapsed" }, { duration: durationText })}
+            </span>
           ) : null}
         </span>
       ));
@@ -377,6 +387,7 @@ export const ReasoningTrigger = memo(
             <span className="shrink-0 whitespace-nowrap" data-reasoning-label="true">
               {thinkingMessage}
             </span>
+            {trailing}
             {streamingSummary ? <span className="shrink-0 text-foreground-subtlest">·</span> : null}
             {streamingSummary ? (
               <span

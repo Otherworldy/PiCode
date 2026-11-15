@@ -91,6 +91,10 @@ import { Button } from "@/components/ui/button.js";
 import { Spinner } from "@/components/ui/spinner.js";
 import { ControlHintTooltip } from "@/ControlHintTooltip.js";
 import { ToolCallBlock } from "@/ToolCallBlocks.js";
+import {
+  ConversationStepDuration,
+  hasVisibleConversationStepDuration,
+} from "@/v4/ConversationStepDuration.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { logger } from "@/logger.js";
 import { PluginUiModelContextChip, formatPluginDisplayName } from "@/plugin-ui/index.js";
@@ -1969,7 +1973,6 @@ const AssistantTextRowView = memo(function AssistantTextRowView({
   codeCommentCards?: AssistantCodeCommentCard[];
   codeCommentProjectionEnabled?: boolean;
 }) {
-  const { intl } = useZCodeIntl();
   const streaming = row.state === "streaming";
   const codeCommentCardsEnabled = useAssistantCodeCommentFeatureEnabled();
   const projectsCodeComments = codeCommentCardsEnabled && codeCommentProjectionEnabled === true;
@@ -1982,6 +1985,7 @@ const AssistantTextRowView = memo(function AssistantTextRowView({
   );
   const visiblePreviewCards = previewCards && previewCards.length > 0 ? previewCards : null;
   const showsTailActions = row.state === "complete" && !hideActions && !deferActions;
+  const hasStepDuration = hasVisibleConversationStepDuration(row, context.stepDurationNowMs);
   const resumeChoice =
     !showsTailActions &&
     context.onResumeHere &&
@@ -2029,6 +2033,11 @@ const AssistantTextRowView = memo(function AssistantTextRowView({
       {/* MessageResponse 只消费自身声明的 props，不会把 data-* 透传到真实 DOM，
           导致 assistant 正文虽然在 JSX 上标了 selectable，框选逻辑却永远找不到该区域。
           selectable 语义必须放在稳定的 DOM 包装层上，完成态和 streaming 共用同一路径。 */}
+      {hasStepDuration ? (
+        <div className="mb-1">
+          <ConversationStepDuration row={row} nowMs={context.stepDurationNowMs} />
+        </div>
+      ) : null}
       <div data-conversation-selectable="true" className="w-full text-ui-base">
         {resumeChoice ? (
           <ResumeHereAfterText onPick={resumeChoice} onFork={forkHere} rowId={row.rowId}>
@@ -2099,23 +2108,18 @@ const AssistantTextRowView = memo(function AssistantTextRowView({
 
 const ReasoningRowView = memo(function ReasoningRowView({
   row,
+  context,
   contentVariant,
-  durationMs,
 }: {
   row: ReasoningRow;
+  context: ConversationRowRenderContext;
   contentVariant?: "default" | "nested";
-  durationMs?: number;
 }) {
   const streaming = row.state === "streaming";
   // 外观对齐旧 ThoughtBlock（旧版 chatMessageParts）：ai-elements Reasoning
   // 折叠组件。交互调整原因：流式 reasoning 默认展开会持续挤压工具和正文空间；
   // 现在 streaming/complete 都默认收起，只保留运行态文案，用户可手动展开。
   // autoCollapseKey 仍保证状态边界不会覆盖已经发生过的用户交互。
-  const resolvedDurationMs = streaming ? undefined : (row.durationMs ?? durationMs);
-  const durationSeconds =
-    resolvedDurationMs !== undefined
-      ? Math.max(1, Math.ceil(resolvedDurationMs / 1000))
-      : undefined;
   if (streaming && row.text.length === 0) {
     return null;
   }
@@ -2124,11 +2128,20 @@ const ReasoningRowView = memo(function ReasoningRowView({
       <Reasoning
         className="w-full"
         isStreaming={streaming}
+        manageDuration={false}
         autoCollapseKey={streaming ? null : row.state}
-        {...(durationSeconds !== undefined ? { duration: durationSeconds } : {})}
       >
         {/* 附件重构合并时误丢了 streamingText 接线，导致摘要组件仍在但永远收到空文本。 */}
-        <ReasoningTrigger streamingText={row.text} />
+        <ReasoningTrigger
+          streamingText={row.text}
+          trailing={
+            hasVisibleConversationStepDuration(row, context.stepDurationNowMs) ? (
+              <span className="inline-flex shrink-0 items-center">
+                <ConversationStepDuration row={row} nowMs={context.stepDurationNowMs} />
+              </span>
+            ) : undefined
+          }
+        />
         <div data-conversation-selectable="true">
           <ReasoningContent variant={contentVariant}>{row.text}</ReasoningContent>
         </div>
@@ -2483,12 +2496,24 @@ const ToolCallRowView = memo(function ToolCallRowView({
             ...choice,
           })
       : undefined;
+  const hasStepDuration = hasVisibleConversationStepDuration(row, context.stepDurationNowMs);
   // 工具行去掉纵向内边距（对齐 z-code-2 无 per-tool padding）；连续工具间距由
   // ConversationAssistantWorkItems 的 gap-4 组容器统一给。
   return (
     <RowShell rowId={row.rowId} className="py-0">
       <div data-conversation-selectable="true">
         <ToolCallBlock
+          summaryInlineAfterKindLabel={
+            hasStepDuration ? (
+              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+                <ConversationStepDuration
+                  row={row}
+                  nowMs={context.stepDurationNowMs}
+                  compactToolDuration
+                />
+              </span>
+            ) : undefined
+          }
           summaryTrailing={
             onResume ? <ResumeHereButton onPick={onResume} rowId={row.rowId} /> : undefined
           }
@@ -2593,11 +2618,7 @@ function ConversationRowViewImpl({
       // 关闭“显示思考过程”只隐藏每轮后续 reasoning；首条 reasoning
       // 是该轮最小必要思考提示，必须由 turn 全序派生的 rowId 保留下来。
       return isConversationReasoningRowVisible(row.rowId, context) ? (
-        <ReasoningRowView
-          row={row}
-          contentVariant={reasoningContentVariant}
-          durationMs={context.reasoningDurationMsByRowId?.get(row.rowId)}
-        />
+        <ReasoningRowView row={row} context={context} contentVariant={reasoningContentVariant} />
       ) : null;
     case "turnHeader":
       return <TurnHeaderRowView row={row} />;

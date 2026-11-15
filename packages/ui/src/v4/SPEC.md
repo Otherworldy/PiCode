@@ -24,7 +24,7 @@
 - 每个动作备三条同义文案，按「块 key + 净工时」每 8 秒顺次轮换（`workActivityPhraseKey`）。不取随机数：同一块同一个工时永远算出同一条，否则每秒重渲染都在闪字；不同块起头不同，跨对话不重复。
 - 状态分三种：参数还在流（`inputStreaming`）说「准备…」，开始执行说「正在…」，等审批说「等待你的操作」。准备态只有一句，不参与轮换。
 - 判定先看还有没有在跑的工具；explore 的父阶段会跨过子工具 success，所以这块是当前阶段时，落定的子工具仍报它的动作。没有在跑的工具才取最后一条看得见的行，空的思考行（`reasoning_start/end` 的空 block）不参与。
-- 轮尾运行行是「转圈图标 + 工时 + 次数」，例如 `⟳ 用时 2 分 11 秒 · 调用 20 次工具`（`chat.loading.workStats`）。不再把「工作中」写成文字：转圈本身就够表达在跑，前面再顶一个词只是冗余。工时是本轮净工时，次数按整轮 `assistantWorkRows` 的 `toolCall` 行累计，用户中途插话形成多段也合计整轮。
+- 轮尾运行行只显示「转圈图标 + 本轮净工时 + 整轮工具次数」，例如 `⟳ 用时 2 分 11 秒 · 调用 20 次工具`（`chat.loading.workStats`）。逐步耗时归属各 assistant 文本/思考行和工具调用行，不在轮尾重复显示当前步骤。工具数按整轮 `assistantWorkRows` 的 `toolCall` 行累计，用户中途插话形成多段也合计整轮。
 - 图标和数字都用中性色阶：图标 `text-foreground-subtle` 实色转圈，数字走与工作块标题同一套扫光（`zcode-working-shimmer`，底色 `foreground-subtle`、高光 `foreground`）。扫光是 `background-clip: text`，只包数字，不能包住图标。秒数走等宽数字位，宽度不跳。
 - 重试提示沿用轮尾运行行的样式：同一个中性色转圈图标、`text-ui-base`、`gap-1.5` 和 `zcode-working-shimmer`，不再额外增加高度、横向内边距、字重或另一套渐变。第一次重试就展示次数，存在失败记录时仍可点击展开详情。
 - 重试提示只读 Host 的 `control.apiRetry`。Host 恢复输出并清空该字段后，当前行立即恢复工时 / 工具次数；UI 不保留重试状态副本，不用计时器或历史正文猜测恢复。历史轮不展示当前会话重试状态。
@@ -45,9 +45,10 @@
 - 运行中的块自动吸底，新工具一出现就在视野里；读者自己往上滚过之后停止吸底，直到重新滚回底部。已结束的块不吸底，保持读者自己的位置。
 - 块内滚到边界时把滚动交还给页面（`overscroll-behavior-y: auto`），不能把指针锁在块里。
 - 块内只纵向滚：`overflow-x: clip`，不因为内容横向溢出一冒出横条，也不给这一层加宽度上限。横向溢出交给工具卡自己的输出区处理。
-- 思考行显示具体时长（「持续了 12 秒」），不用「持续了几秒」。有 `durationMs` 用它；否则同一批工具共用消息时间时，用这条消息与上一条更早事件的间隔，实时思考则用下一条更晚事件的间隔。
-
-## 所有者
+- 每条 assistant 文本/思考行显示所属 assistant response 的耗时；同一 response 关联多条 assistant 行时，每条都显示该 response 耗时。助手、思考和工具步骤的可见耗时统一为「用时 {duration}」，统一使用 `text-ui-base`，不再显示裸「· {duration}」或不同的响应/执行/持续说明。助手文本行在正文前显示耗时；工具摘要在工具名后、参数摘要前显示耗时，执行开始前显示 response 计时，出现 `executionStartedAt` 后切换为执行计时；阶段信息仅保留在无障碍标签中。工具参数摘要最多占摘要行可用宽度的 80%，超出单行省略，耗时保持单行。耗时不单独占一行。实时行由时间线 live-tail ticker 派生，完成行只读投影到 V4 row 的最终时长；分享只读时间线同样显示已持久化的行级时长。V4 reasoning row 禁用通用 Reasoning 组件的本地计时，每个思考标题最多显示一个、且只来自行级时间事实的耗时；耗时紧跟「思考」标签并显示在流式摘要之前。缺少可靠起止字段的旧行不推测。逐步耗时不参与轮次净工时与会话累计统计；工具执行起点单独存储，不改写累计 `toolMs` 所用的 `startedAt`。
+- reasoning 的持续时间在折叠和展开时都由行级 live-tail ticker 继续更新；折叠只影响正文是否挂载，不暂停或重置计时。
+- reasoning row 的旧 `durationMs`（相邻事件推导的片段跨度）不替代 assistant response 耗时，也不作为缺少 response 测量时的回退。
+- 时长报的是净工作时间：「这个活干了多久」，不是用户等了多久。权限审批、`ask_user_question` 提问和 workspace hook 审核的等待不算工时。等待区间由 CLI 投影按 `permission_requested`/`permission_resolved`、`workspace_hook_review_requested`/`workspace_hook_review_settled` 的事件时间戳累计，客户端不自行判断谁在等。运行中整轮用 `waitedMs` 加当前 `waitingSince` 继续扣，等待期间秒数不走。
 
 每一块的开合状态只活在对应 UI 组件里，不是会话事实。刷新后回到上面的默认开合。
 

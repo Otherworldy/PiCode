@@ -15,6 +15,7 @@ import type {
   AttachmentRef,
   CommandAck,
   ConversationRowTarget,
+  ToolCallRow,
 } from "@picode/shared/picode-protocol-v4";
 import { ChatApiRetryStatus } from "@/chat-input-toolbar/display.js";
 import { cn } from "@/components/lib/utils.js";
@@ -89,7 +90,11 @@ import {
   type WorkActivityState,
 } from "@/v4/workChunkActivity.js";
 import { formatConversationWorkDuration } from "@/v4/conversationWorkDuration.js";
-import { inferReasoningDurations } from "@/v4/reasoningDuration.js";
+import {
+  ConversationGroupedToolDurations,
+  ConversationStepDuration,
+  hasVisibleConversationStepDuration,
+} from "@/v4/ConversationStepDuration.js";
 import { ConversationTurnRow, resolveAssistantCopyText } from "@/v4/ConversationTurnRow.js";
 import { ConversationHookDetailsAction } from "@/v4/ConversationHookDetailsAction.js";
 import { toolCallRowToLegacyNode } from "@/v4/toolCallRowAdapter.js";
@@ -153,9 +158,7 @@ function TurnChatLoadingSlot({
 }: {
   apiRetry: ApiRetryState | null;
   eligible: boolean;
-  /** 本轮净工时；运行中由 projection 的 ticker 每秒刷新。 */
   durationMs?: number;
-  /** 整轮累计的工具调用数，与工时同口径。 */
   toolCount?: number;
 }) {
   const { intl, locale } = useZCodeIntl();
@@ -194,9 +197,6 @@ function TurnChatLoadingSlot({
     );
   }
   const durationLabel = formatConversationWorkDuration(durationMs, intl, locale);
-  // 运行中的工时和次数只在这一行报：时长是本轮净工时（已扣权限审批和提问的等待），
-  // 次数按整轮累计；工作块自己的标题跑着时只报当前动作。
-  // 「工作中」不再写成文字：转圈图标本身就够表达在跑，前面再顶一个词只是冗余。
   const statsLabel =
     toolCount > 0
       ? durationLabel === null
@@ -231,25 +231,36 @@ function TurnChatLoadingSlot({
 }
 
 function toolResumeMenu(
-  rows: readonly { rowId: number; toolCallId: string; toolName: string }[],
+  rows: readonly ToolCallRow[],
   onResumeHere: ConversationRowRenderContext["onResumeHere"],
   toolId: string,
+  nowMs?: number,
 ) {
-  if (!onResumeHere) return null;
   const row = rows.find((candidate) => candidate.toolCallId === toolId);
   if (!row) return null;
+  const hasStepDuration = hasVisibleConversationStepDuration(row, nowMs);
+  if (!onResumeHere && !hasStepDuration) return null;
   return (
-    <ResumeHereButton
-      rowId={row.rowId}
-      onPick={(choice: ResumeHereChoice) =>
-        onResumeHere({
-          entryId: row.toolCallId,
-          role: "tool",
-          text: row.toolName,
-          ...choice,
-        })
-      }
-    />
+    <span className="inline-flex items-center gap-2">
+      {hasStepDuration ? (
+        <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+          <ConversationStepDuration row={row} nowMs={nowMs} compactToolDuration />
+        </span>
+      ) : null}
+      {onResumeHere ? (
+        <ResumeHereButton
+          rowId={row.rowId}
+          onPick={(choice: ResumeHereChoice) =>
+            onResumeHere({
+              entryId: row.toolCallId,
+              role: "tool",
+              text: row.toolName,
+              ...choice,
+            })
+          }
+        />
+      ) : null}
+    </span>
   );
 }
 
@@ -261,8 +272,9 @@ function ConversationExploreGroupRow({
   context: ConversationRowRenderContext;
 }) {
   const resumeMenuForToolId = useCallback(
-    (toolId: string) => toolResumeMenu(item.rows, context.onResumeHere, toolId),
-    [context.onResumeHere, item.rows],
+    (toolId: string) =>
+      toolResumeMenu(item.rows, context.onResumeHere, toolId, context.stepDurationNowMs),
+    [context.onResumeHere, context.stepDurationNowMs, item.rows],
   );
   // explore 分组行已经处在 turn 容器的统一边距内，单独再加 px-4
   // 会让同一串工具调用有的内缩、有的不内缩。
@@ -275,6 +287,9 @@ function ConversationExploreGroupRow({
       <ToolCallBlock
         toolCallNode={item.node}
         resumeMenuForToolId={resumeMenuForToolId}
+        summaryInlineAfterKindLabel={
+          <ConversationGroupedToolDurations rows={item.rows} nowMs={context.stepDurationNowMs} />
+        }
         workspacePath={context.workspacePath}
         theme={context.theme}
         codePreviewSettings={context.codePreviewSettings}
@@ -327,8 +342,8 @@ function ConversationToolGroupRow({
   );
   const resumeMenuForToolId = useCallback(
     (toolId: string) =>
-      item.kind === "cuaGroup" ? null : toolResumeMenu(item.rows, context.onResumeHere, toolId),
-    [context.onResumeHere, item],
+      toolResumeMenu(item.rows, context.onResumeHere, toolId, context.stepDurationNowMs),
+    [context.onResumeHere, context.stepDurationNowMs, item],
   );
   return (
     <div
@@ -339,6 +354,9 @@ function ConversationToolGroupRow({
       <ToolCallBlock
         toolCallNode={item.node}
         resumeMenuForToolId={resumeMenuForToolId}
+        summaryInlineAfterKindLabel={
+          <ConversationGroupedToolDurations rows={item.rows} nowMs={context.stepDurationNowMs} />
+        }
         workspacePath={context.workspacePath}
         theme={context.theme}
         codePreviewSettings={context.codePreviewSettings}
@@ -388,6 +406,11 @@ function ConversationCuaGroupRow({
       ),
     [context, item.events],
   );
+  const resumeMenuForToolId = useCallback(
+    (toolId: string) =>
+      toolResumeMenu(item.rows, context.onResumeHere, toolId, context.stepDurationNowMs),
+    [context.onResumeHere, context.stepDurationNowMs, item.rows],
+  );
   return (
     <div
       data-row-id={item.rowId}
@@ -396,6 +419,10 @@ function ConversationCuaGroupRow({
     >
       <ToolCallBlock
         toolCallNode={item.node}
+        resumeMenuForToolId={resumeMenuForToolId}
+        summaryInlineAfterKindLabel={
+          <ConversationGroupedToolDurations rows={item.rows} nowMs={context.stepDurationNowMs} />
+        }
         workspacePath={context.workspacePath}
         theme={context.theme}
         codePreviewSettings={context.codePreviewSettings}
@@ -1414,14 +1441,12 @@ function ConversationTurnGroupImpl({
     () => unit.assistantWorkRows.find((row) => row.kind === "reasoning")?.rowId,
     [unit.assistantWorkRows],
   );
-  const reasoningDurationMsByRowId = useMemo(
-    () => inferReasoningDurations(unit.renderRows, unit.header?.startedAt),
-    [unit.header?.startedAt, unit.renderRows],
-  );
   const assistantRowContext = useMemo<ConversationRowRenderContext>(
     () => ({
       ...context,
-      reasoningDurationMsByRowId,
+      ...(unit.stepDurationNowMs === undefined
+        ? {}
+        : { stepDurationNowMs: unit.stepDurationNowMs }),
       ...(firstReasoningRowId !== undefined
         ? { messageStreamFirstReasoningRowId: firstReasoningRowId }
         : {}),
@@ -1434,7 +1459,7 @@ function ConversationTurnGroupImpl({
     [
       context,
       firstReasoningRowId,
-      reasoningDurationMsByRowId,
+      unit.stepDurationNowMs,
       unit.header?.usage,
       unit.hookInvocations,
       unit.turnId,

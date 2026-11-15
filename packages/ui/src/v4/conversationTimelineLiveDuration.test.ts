@@ -101,6 +101,94 @@ describe("applyLiveWorkDuration", () => {
     expect(after5s).not.toBe(after6s);
   });
 
+  test("live response rows receive a ticking row-duration clock independent of net work", () => {
+    const responseStartedAt = STARTED_AT + 1_000;
+    const assistantRow: ConversationRow = {
+      rowId: 6,
+      turnId: "t2",
+      createdAt: responseStartedAt,
+      createdAtSeq: 6,
+      kind: "assistantText",
+      text: "working",
+      state: "streaming",
+      assistantResponseStartedAt: responseStartedAt,
+    };
+    const [unit] = buildConversationTurnRenderUnits(
+      [...runningTurnRows({ activeMs: 3_000 }), assistantRow],
+      { sessionPhase: "running" },
+    );
+
+    const first = applyLiveWorkDuration(unit!, STARTED_AT + 5_000);
+    const later = applyLiveWorkDuration(first, STARTED_AT + 6_000);
+
+    expect(first.workStatus?.durationMs).toBe(3_000);
+    expect(first.stepDurationNowMs).toBe(STARTED_AT + 5_000);
+    expect(later.workStatus?.durationMs).toBe(3_000);
+    expect(later.stepDurationNowMs).toBe(STARTED_AT + 6_000);
+  });
+
+  test("each running tool row shares the live clock and keeps its own start timestamp", () => {
+    const toolRows: ConversationRow[] = [
+      {
+        rowId: 4,
+        turnId: "t2",
+        createdAt: STARTED_AT + 1_000,
+        createdAtSeq: 4,
+        kind: "toolCall",
+        toolCallId: "call-1",
+        toolName: "Read",
+        status: "running",
+        inputText: "first",
+        startedAt: STARTED_AT + 1_000,
+        executionStartedAt: STARTED_AT + 2_000,
+      },
+      {
+        rowId: 5,
+        turnId: "t2",
+        createdAt: STARTED_AT + 3_000,
+        createdAtSeq: 5,
+        kind: "toolCall",
+        toolCallId: "call-2",
+        toolName: "Bash",
+        status: "running",
+        inputText: "second",
+        startedAt: STARTED_AT + 3_000,
+        executionStartedAt: STARTED_AT + 4_000,
+      },
+    ];
+    const [unit] = buildConversationTurnRenderUnits([...runningTurnRows(), ...toolRows], {
+      sessionPhase: "running",
+    });
+
+    expect(applyLiveWorkDuration(unit!, STARTED_AT + 5_000).stepDurationNowMs).toBe(
+      STARTED_AT + 5_000,
+    );
+  });
+
+  test("缺少可信执行起点的旧工具快照不启动步骤计时", () => {
+    const running = buildUnits()[1]!;
+    const legacyTool: ConversationRow = {
+      rowId: 99,
+      turnId: "t2",
+      createdAt: STARTED_AT,
+      createdAtSeq: 99,
+      kind: "toolCall",
+      toolCallId: "legacy-call",
+      toolName: "Read",
+      status: "running",
+      inputText: "",
+      startedAt: STARTED_AT,
+    };
+    const [legacyUnit] = buildConversationTurnRenderUnits([...runningTurnRows(), legacyTool], {
+      sessionPhase: "running",
+    });
+
+    expect(applyLiveWorkDuration(running, STARTED_AT + 5_000).stepDurationNowMs).toBeUndefined();
+    expect(
+      applyLiveWorkDuration(legacyUnit!, STARTED_AT + 5_000).stepDurationNowMs,
+    ).toBeUndefined();
+  });
+
   test("同一个 nowMs 重复调用保持引用，不制造无意义重建", () => {
     const running = buildUnits()[1]!;
 
@@ -132,10 +220,9 @@ describe("applyLiveWorkDuration", () => {
   test("已带 activeMs 的轮次不吃时钟：不同 nowMs 返回同一引用", () => {
     // resolveConversationTurnWorkDurationMs 在 activeMs 在场时直接返回它，
     // 这类轮次每秒补时长只会白造对象。
-    const [unit] = buildConversationTurnRenderUnits(
-      runningTurnRows({ activeMs: 3_000 }),
-      { sessionPhase: "running" },
-    );
+    const [unit] = buildConversationTurnRenderUnits(runningTurnRows({ activeMs: 3_000 }), {
+      sessionPhase: "running",
+    });
 
     const first = applyLiveWorkDuration(unit!, STARTED_AT + 5_000);
     expect(applyLiveWorkDuration(first, STARTED_AT + 6_000)).toBe(first);

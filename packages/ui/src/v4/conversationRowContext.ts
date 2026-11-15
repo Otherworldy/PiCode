@@ -57,8 +57,8 @@ export interface ConversationRowRenderContext {
   messageStreamShowReasoning?: boolean;
   /** 当前 assistant 轮次的第一条 reasoning row；关闭完整思考时仍需展示。 */
   messageStreamFirstReasoningRowId?: number;
-  /** 思考行缺少 durationMs 时，按相邻事件补上的时长。 */
-  reasoningDurationMsByRowId?: ReadonlyMap<number, number>;
+  /** 当前 live-tail 行计时使用的秒级时钟；历史行不设置。 */
+  stepDurationNowMs?: number;
   /**
    * 当前轮的用量汇总。操作栏挂在正文行内部，拿不到 turnHeader，
    * 由 TurnGroup 通过 context 注入；客户端只读，不自己累加。

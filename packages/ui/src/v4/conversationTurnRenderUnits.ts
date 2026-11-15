@@ -67,6 +67,8 @@ export interface ConversationTurnRenderUnit {
    * 不要当死字段删掉。
    */
   workStatus?: ConversationTurnWorkStatus;
+  /** live tail 读取的行级计时基准；历史 unit 不注入此字段。 */
+  stepDurationNowMs?: number;
   startedAt?: number;
 }
 

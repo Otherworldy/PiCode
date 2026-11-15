@@ -49,7 +49,12 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible.js";
 import { TooltipProvider } from "@/components/ui/tooltip.js";
+import { ToolSummaryInlineAfterKindLabelContext } from "@/ToolCallBlocks/ToolSummaryRow.js";
 import { ToolLayout } from "@/ToolCallBlocks/ToolLayout.js";
+import {
+  ConversationStepDuration,
+  hasVisibleConversationStepDuration,
+} from "@/v4/ConversationStepDuration.js";
 import { ConversationUserInputBody } from "@/v4/ConversationUserInputBody.js";
 import { ConversationUserInputContent } from "@/v4/ConversationUserInputContent.js";
 import { PluginReferenceIconProvider } from "@/v4/pluginReferenceIconContext.js";
@@ -282,6 +287,11 @@ const AssistantTextPresentation = memo(function AssistantTextPresentation({
   }
   return (
     <div data-conversation-share-row-kind="assistantText" className="group/assistant-row">
+      {hasVisibleConversationStepDuration(row) ? (
+        <div className="mb-1">
+          <ConversationStepDuration row={row} />
+        </div>
+      ) : null}
       <div data-conversation-selectable="true" className="w-full text-ui-base">
         <MessageResponse
           streaming={false}
@@ -298,17 +308,25 @@ const AssistantTextPresentation = memo(function AssistantTextPresentation({
 });
 
 const ReasoningPresentation = memo(function ReasoningPresentation({ row }: { row: ReasoningRow }) {
-  const durationSeconds =
-    row.durationMs === undefined ? undefined : Math.max(1, Math.ceil(row.durationMs / 1000));
+  const hasStepDuration = hasVisibleConversationStepDuration(row);
   return (
     <div data-conversation-share-row-kind="reasoning">
       <Reasoning
         className="w-full"
         isStreaming={false}
+        manageDuration={false}
         autoCollapseKey={row.state}
-        {...(durationSeconds === undefined ? {} : { duration: durationSeconds })}
       >
-        <ReasoningTrigger streamingText={row.text} />
+        <ReasoningTrigger
+          streamingText={row.text}
+          trailing={
+            hasStepDuration ? (
+              <span className="inline-flex shrink-0 items-center">
+                <ConversationStepDuration row={row} compactToolDuration />
+              </span>
+            ) : undefined
+          }
+        />
         <div data-conversation-selectable="true">
           <ReasoningContent>{row.text}</ReasoningContent>
         </div>
@@ -423,20 +441,31 @@ const ToolCallPresentation = memo(function ToolCallPresentation({
   ) : (
     <span className="text-ui-sm text-foreground-subtle">{statusLabel}</span>
   );
+  const hasStepDuration = hasVisibleConversationStepDuration(row);
   const isRunning =
     row.status === "inputStreaming" || row.status === "pendingApproval" || row.status === "running";
   return (
     <div data-conversation-share-row-kind="toolCall" data-conversation-selectable="true">
-      <ToolLayout
-        toolId={row.toolCallId}
-        icon={presentation.icon}
-        kindLabel={presentation.kindLabel}
-        primaryText={presentation.primaryText}
-        isRunning={isRunning}
-        canToggle={Boolean(markdown)}
-        content={content}
-        disableSummaryContentAnimation
-      />
+      <ToolSummaryInlineAfterKindLabelContext.Provider
+        value={
+          hasStepDuration ? (
+            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+              <ConversationStepDuration row={row} compactToolDuration />
+            </span>
+          ) : null
+        }
+      >
+        <ToolLayout
+          toolId={row.toolCallId}
+          icon={presentation.icon}
+          kindLabel={presentation.kindLabel}
+          primaryText={presentation.primaryText}
+          isRunning={isRunning}
+          canToggle={Boolean(markdown)}
+          content={content}
+          disableSummaryContentAnimation
+        />
+      </ToolSummaryInlineAfterKindLabelContext.Provider>
     </div>
   );
 });
@@ -598,7 +627,9 @@ function renderReadonlyRow(
             className="px-4 py-2 text-ui-base"
           >
             <div className="text-foreground-subtle">/{row.marker.command}</div>
-            <pre className="mt-1 whitespace-pre-wrap font-sans text-foreground">{row.marker.text}</pre>
+            <pre className="mt-1 whitespace-pre-wrap font-sans text-foreground">
+              {row.marker.text}
+            </pre>
           </div>
         );
       }

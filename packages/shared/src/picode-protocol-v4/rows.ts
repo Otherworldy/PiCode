@@ -162,6 +162,9 @@ export const assistantTextRowSchema = z.object({
   kind: z.literal("assistantText"),
   // 同一模型 response 的正文与工具共享此 ID；optional 兼容旧 snapshot。
   assistantResponseId: z.string().min(1).optional(),
+  // assistant 请求起止事实；completed rows 用 duration，streaming rows 用 startedAt ticker。
+  assistantResponseStartedAt: timestampSchema.optional(),
+  assistantResponseDurationMs: z.number().nonnegative().optional(),
   text: z.string(),
   state: z.enum(["streaming", "complete", "interrupted", "failed"]),
   model: z.string().optional(),
@@ -176,6 +179,9 @@ export const reasoningRowSchema = z.object({
   kind: z.literal("reasoning"),
   // 同一模型 response 的思考、正文与工具共享此 ID；optional 兼容旧 snapshot。
   assistantResponseId: z.string().min(1).optional(),
+  // 与 reasoning block 自身的 durationMs 区分；这是整个 assistant 请求耗时。
+  assistantResponseStartedAt: timestampSchema.optional(),
+  assistantResponseDurationMs: z.number().nonnegative().optional(),
   text: z.string(),
   state: z.enum(["streaming", "complete", "interrupted"]),
   durationMs: z.number().optional(),
@@ -199,6 +205,9 @@ export const toolCallRowSchema = z.object({
   kind: z.literal("toolCall"),
   // 同一模型 response 的正文与工具共享此 ID；optional 兼容旧 snapshot。
   assistantResponseId: z.string().min(1).optional(),
+  // 工具调用由 assistant response 产生；工具卡可分别展示模型响应和工具执行耗时。
+  assistantResponseStartedAt: timestampSchema.optional(),
+  assistantResponseDurationMs: z.number().nonnegative().optional(),
   toolCallId: z.string(),
   toolName: z.string(),
   status: z.enum(["inputStreaming", "pendingApproval", "running", "success", "error", "cancelled"]),
@@ -220,6 +229,8 @@ export const toolCallRowSchema = z.object({
   approvalInteractionId: z.string().optional(),
   backgrounded: z.literal(true).optional(),
   workId: z.string().optional(),
+  // 保留 startedAt 供既有累计 toolMs 使用，执行边界单独记录，避免改写聚合口径。
+  executionStartedAt: timestampSchema.optional(),
   startedAt: timestampSchema.optional(),
   endedAt: timestampSchema.optional(),
 });
