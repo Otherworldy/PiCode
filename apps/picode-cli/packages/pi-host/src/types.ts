@@ -101,6 +101,8 @@ export type PiHostEvent =
         timestamp?: number;
         /** 请求到响应的单调钟耗时。legacy 消息和 deferred 结果缺。 */
         durationMs?: number;
+        /** JSONL 原始耗时，与 aggregate 兼容回退值分开。 */
+        recordedDurationMs?: number;
         provider?: string;
         model?: string;
       };

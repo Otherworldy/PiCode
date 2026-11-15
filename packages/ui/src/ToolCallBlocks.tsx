@@ -11,7 +11,10 @@ import {
 } from "@/lib/toolCallSummary.js";
 import type { CodeViewerSource } from "@/lib/codeViewer.js";
 import { CuaGroupToolCallBlock } from "@/ToolCallBlocks/renderers/cua-group.js";
-import { ToolSummaryTrailingContext } from "@/ToolCallBlocks/ToolSummaryRow.js";
+import {
+  ToolSummaryInlineAfterKindLabelContext,
+  ToolSummaryTrailingContext,
+} from "@/ToolCallBlocks/ToolSummaryRow.js";
 import { resolveToolCallRenderer } from "@/ToolCallBlocks/resolveRenderer.js";
 import * as PluginUi from "@/plugin-ui/index.js";
 import { resolveToolCallIdentity } from "@/lib/toolIdentity.js";
@@ -97,6 +100,7 @@ function ToolCallBlockComponent({
   renderCuaAssistantMessage,
   renderCuaReasoning,
   resumeMenuForToolId,
+  summaryInlineAfterKindLabel,
   summaryTrailing,
 }: {
   toolCallNode: TaskChatToolCallTreeNode;
@@ -130,6 +134,7 @@ function ToolCallBlockComponent({
     event: Extract<ConversationCuaGroupEvent, { kind: "reasoning" }>,
   ) => ReactNode;
   resumeMenuForToolId?: (toolId: string) => ReactNode;
+  summaryInlineAfterKindLabel?: ReactNode;
   summaryTrailing?: ReactNode;
 }) {
   const inheritedPluginUi = PluginUi.usePluginUiToolBinding(toolCallNode.toolCall.toolId);
@@ -333,25 +338,27 @@ function ToolCallBlockComponent({
   }
   return (
     <ToolSummaryTrailingContext.Provider value={summaryTrailing ?? null}>
-      <div
-        className="w-full"
-        data-testid={testId(TID_CHAT_TOOL_CALL_BLOCK, toolCall.toolId)}
-        data-tool-call-id={toolCall.toolId}
-        data-tool-name={toolCall.toolName ?? toolCall.kind ?? ""}
-        data-status={toolCall.status}
-        data-zcode-tool-stream-animate={shouldPlayEntranceAnimation ? "true" : undefined}
-      >
-        {toolCall.kind === "cuaGroup" ? (
-          <CuaGroupToolCallBlock
-            {...renderContext}
-            events={cuaGroupEvents}
-            renderAssistantMessage={renderCuaAssistantMessage}
-            renderReasoning={renderCuaReasoning}
-          />
-        ) : (
-          <ToolCallRenderer {...renderContext} />
-        )}
-      </div>
+      <ToolSummaryInlineAfterKindLabelContext.Provider value={summaryInlineAfterKindLabel ?? null}>
+        <div
+          className="w-full"
+          data-testid={testId(TID_CHAT_TOOL_CALL_BLOCK, toolCall.toolId)}
+          data-tool-call-id={toolCall.toolId}
+          data-tool-name={toolCall.toolName ?? toolCall.kind ?? ""}
+          data-status={toolCall.status}
+          data-zcode-tool-stream-animate={shouldPlayEntranceAnimation ? "true" : undefined}
+        >
+          {toolCall.kind === "cuaGroup" ? (
+            <CuaGroupToolCallBlock
+              {...renderContext}
+              events={cuaGroupEvents}
+              renderAssistantMessage={renderCuaAssistantMessage}
+              renderReasoning={renderCuaReasoning}
+            />
+          ) : (
+            <ToolCallRenderer {...renderContext} />
+          )}
+        </div>
+      </ToolSummaryInlineAfterKindLabelContext.Provider>
     </ToolSummaryTrailingContext.Provider>
   );
 }

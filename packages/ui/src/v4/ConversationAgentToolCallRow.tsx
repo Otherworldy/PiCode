@@ -1,6 +1,10 @@
 import { useCallback, useMemo } from "react";
 import { TID_V4_ROW, TID_V4_SUBAGENT_OPEN_SIDE_PANE, testId } from "@picode/shared";
 import { ToolCallBlock } from "@/ToolCallBlocks.js";
+import {
+  ConversationStepDuration,
+  hasVisibleConversationStepDuration,
+} from "@/v4/ConversationStepDuration.js";
 import { getAgentPrimaryText } from "@/ToolCallBlocks/renderers/agentHelpers.js";
 import type { ConversationAssistantWorkRenderItem } from "@/v4/conversationAssistantWorkItems.js";
 import type { ConversationRowRenderContext } from "@/v4/conversationRowContext.js";
@@ -83,6 +87,17 @@ export function ConversationAgentToolCallRow({
         onOpenAutomationsMain={context.onOpenAutomationsMain}
         agentSummaryAction={agentSummaryAction}
         authoritativeAgentType={subagentType}
+        summaryInlineAfterKindLabel={
+          hasVisibleConversationStepDuration(item.row, context.stepDurationNowMs) ? (
+            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+              <ConversationStepDuration
+                row={item.row}
+                nowMs={context.stepDurationNowMs}
+                compactToolDuration
+              />
+            </span>
+          ) : undefined
+        }
       />
     </div>
   );

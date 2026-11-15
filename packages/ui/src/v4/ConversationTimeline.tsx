@@ -452,11 +452,22 @@ function ConversationTimelineImpl({
   // 每秒一次空转重渲染。带 activeMs / endedAt 的轮次同样不吃 nowMs。
   const liveUnitTickable = useMemo(() => {
     const tail = liveUnitIndex === null ? undefined : renderUnits[liveUnitIndex];
-    return (
-      tail !== undefined &&
-      tail.header?.activeMs === undefined &&
-      tail.header?.endedAt === undefined
-    );
+    if (!tail) return false;
+    const totalDurationTickable =
+      tail.header?.activeMs === undefined && tail.header?.endedAt === undefined;
+    const stepTimerTickable = tail.assistantWorkRows.some((row) => {
+      if (row.kind === "assistantText" || row.kind === "reasoning") {
+        return row.state === "streaming" && row.assistantResponseStartedAt !== undefined;
+      }
+      if (row.kind === "toolCall") {
+        return (
+          row.assistantResponseStartedAt !== undefined ||
+          (row.status === "running" && row.executionStartedAt !== undefined)
+        );
+      }
+      return false;
+    });
+    return totalDurationTickable || stepTimerTickable;
   }, [liveUnitIndex, renderUnits]);
   const turnNavigatorQueryRowIds = useMemo(
     () =>

@@ -229,9 +229,7 @@ test("a replayed subagent settlement keeps the same card facts as live", () => {
   ].join("\n");
   const projector = new PiToV4Projector("s1", "e1", { profile: "continuous" });
   for (const event of readPiJsonl(content).events) projector.apply(event);
-  const row = projector
-    .getSnapshot()
-    .rows.window.find((item) => item.kind === "assistantText");
+  const row = projector.getSnapshot().rows.window.find((item) => item.kind === "assistantText");
   // 重载后仍要画成同一张卡片；只回放正文会让它在刷新后退化成一大段文本。
   assert.deepEqual(row?.kind === "assistantText" ? row.subagentSettlement : undefined, {
     agent: "scout",
@@ -266,13 +264,14 @@ test("replay keeps later assistant text after tools and plugin messages", () => 
   ]);
   const tools = projector.getSnapshot().rows.window.filter((row) => row.kind === "toolCall");
   assert.equal(tools.length, 2);
-  assert.equal(tools.every((row) => row.kind === "toolCall" && row.status === "success"), true);
+  assert.equal(
+    tools.every((row) => row.kind === "toolCall" && row.status === "success"),
+    true,
+  );
 });
 
 function turnHeaderOf(projector: PiToV4Projector) {
-  const header = projector
-    .getSnapshot()
-    .rows.window.find((row) => row.kind === "turnHeader");
+  const header = projector.getSnapshot().rows.window.find((row) => row.kind === "turnHeader");
   assert.ok(header !== undefined && header.kind === "turnHeader");
   return header;
 }
@@ -405,8 +404,14 @@ test("legacy 消息没有 durationMs 时用落盘时刻与请求开始时刻回�
   const projector = new PiToV4Projector("s3", "e1");
   projector.replay(readPiJsonl(sample).events);
   const header = turnHeaderOf(projector);
-  // 落盘时刻与 fixture 里的 message.timestamp 相差 6 秒，回退值就是它。
+  // 落盘时刻与 fixture 里的 message.timestamp 相差 6 秒，回退值仍用于旧聚合统计，
+  // 但不能伪装成 assistant 行的精确步骤时长。
   assert.equal(header.usage?.llmDurationMs, 6_000);
+  const assistantRow = projector
+    .getSnapshot()
+    .rows.window.find((row) => row.kind === "assistantText");
+  assert.ok(assistantRow && assistantRow.kind === "assistantText");
+  assert.equal(assistantRow.assistantResponseDurationMs, undefined);
 });
 
 test("实时事件累积本轮用量，首 token 等待有打点", () => {

@@ -4,6 +4,9 @@ import { ChevronRightIcon } from "lucide-react";
 /** 工具摘要行末尾的分叉按钮。摘要缩到文字宽度，按钮跟在这里才紧贴正文。 */
 export const ToolSummaryTrailingContext = createContext<ReactNode>(null);
 
+/** 工具名之后、参数摘要之前的内联内容。 */
+export const ToolSummaryInlineAfterKindLabelContext = createContext<ReactNode>(null);
+
 function ToolSummaryTrailingSlot() {
   const trailing = useContext(ToolSummaryTrailingContext);
   if (trailing == null) return null;
@@ -86,6 +89,7 @@ function SummaryLeadingContent({
   | "showIcon"
   | "sourceLabel"
 >) {
+  const inlineAfterKindLabel = useContext(ToolSummaryInlineAfterKindLabelContext);
   return (
     <>
       {showIcon ? (
@@ -102,6 +106,11 @@ function SummaryLeadingContent({
           )}
         >
           {kindLabel}
+        </span>
+      ) : null}
+      {inlineAfterKindLabel != null ? (
+        <span className="inline-flex shrink-0 items-center whitespace-nowrap">
+          {inlineAfterKindLabel}
         </span>
       ) : null}
       {kindDetail ? <span className="min-w-0 shrink-0">{kindDetail}</span> : null}
@@ -158,8 +167,8 @@ function SummaryContent({
   return (
     <div
       className={cn(
-        "tool-summary-content min-w-0 flex max-w-full items-center gap-2 text-foreground-subtlest",
-        prioritizePrimaryText && "flex-1 overflow-hidden",
+        "tool-summary-content min-w-0 max-w-[80cqw] flex items-center gap-2 overflow-hidden text-foreground-subtlest",
+        prioritizePrimaryText && "flex-1",
       )}
     >
       {separator != null ? (

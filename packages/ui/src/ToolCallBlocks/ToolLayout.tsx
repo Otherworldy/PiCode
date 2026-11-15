@@ -333,7 +333,7 @@ function ToolLayoutComponent({
         }
         setIsOpen(open);
       }}
-      className="w-full flex flex-col"
+      className="@container/tool-summary w-full flex flex-col"
     >
       <ToolSummaryRow
         action={summaryAction}

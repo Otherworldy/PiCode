@@ -4575,6 +4575,9 @@ const enUS: Record<string, string> = {
   "chat.loading.working": "Working",
   "chat.loading.workingFor": "Took {duration}",
   "chat.loading.workStats": "Took {duration} · {count} tool calls",
+  "chat.stepDuration.elapsed": "Took {duration}",
+  "chat.stepDuration.response": "Response {duration}",
+  "chat.stepDuration.execution": "Execution {duration}",
   "chat.history.workedFor": "Worked for {duration}",
   "chat.history.worked": "Worked",
   "chat.history.stopped": "Stopped",
@@ -4703,7 +4706,6 @@ const enUS: Record<string, string> = {
   "chat.reasoning.thought": "Thought",
   "chat.reasoning.durationFewSeconds": "a few seconds",
   "chat.reasoning.durationSeconds": "{seconds} seconds",
-  "chat.reasoning.durationFor": "for {duration}",
   "chat.contextUsage": "Context usage {used} of {total}",
   "chat.contextUsage.title": "Context windows",
   "chat.contextUsageDescription":

@@ -87,6 +87,7 @@ function replayedUsageFields(
   usage?: PiMessageUsage;
   timestamp?: number;
   durationMs?: number;
+  recordedDurationMs?: number;
   provider?: string;
   model?: string;
 } {
@@ -94,11 +95,11 @@ function replayedUsageFields(
     typeof value === "number" && Number.isFinite(value) ? value : undefined;
   const usage = asRecord(message.usage);
   const startedAt = numberField(message.timestamp);
-  const recordedDuration = numberField(message.durationMs);
-  // legacy 消息没有 durationMs：用落盘时刻与请求开始时刻的差回退。这会略微高估
-  // （含持久化开销），只用于历史重放，且两个时刻都在时才算。
+  const recordedDurationMs = numberField(message.durationMs);
+  // legacy 消息没有 durationMs：用落盘时刻与请求开始时刻回退。这会略微高估
+  // （含持久化开销），只用于历史聚合统计，不用于逐行步骤耗时展示。
   const durationMs =
-    recordedDuration ??
+    recordedDurationMs ??
     (startedAt !== undefined && entryTimestamp > 0
       ? Math.max(0, entryTimestamp - startedAt)
       : undefined);
@@ -124,6 +125,7 @@ function replayedUsageFields(
         }),
     ...(startedAt === undefined ? {} : { timestamp: startedAt }),
     ...(durationMs === undefined ? {} : { durationMs }),
+    ...(recordedDurationMs === undefined ? {} : { recordedDurationMs }),
     ...(typeof message.provider === "string" ? { provider: message.provider } : {}),
     ...(typeof message.model === "string" ? { model: message.model } : {}),
   };

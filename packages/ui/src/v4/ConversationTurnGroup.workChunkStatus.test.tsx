@@ -10,6 +10,7 @@ import zhCN from "@/i18n/locales/zh-CN.js";
 import { DEFAULT_CODE_PREVIEW_SETTINGS } from "@/lib/codePreviewSettings.js";
 import type { ConversationRowRenderContext } from "@/v4/conversationRowContext.js";
 import { ConversationTurnGroup } from "@/v4/ConversationTurnGroup.js";
+import { applyLiveWorkDuration } from "@/v4/conversationTimelineLiveDuration.js";
 import { buildConversationTurnRenderUnits } from "@/v4/conversationTurnRenderUnits.js";
 
 const STARTED_AT = 1_000;
@@ -106,8 +107,9 @@ function renderTurn(
   nowMs = STARTED_AT + TURN_ACTIVE_MS,
   apiRetry: ApiRetryState | null = null,
 ): string {
-  const unit = buildConversationTurnRenderUnits(rows, { nowMs, sessionPhase: "running" })[0];
-  if (!unit) throw new Error("missing render unit");
+  const baseUnit = buildConversationTurnRenderUnits(rows, { nowMs, sessionPhase: "running" })[0];
+  if (!baseUnit) throw new Error("missing render unit");
+  const unit = applyLiveWorkDuration(baseUnit, nowMs);
   const context: ConversationRowRenderContext = {
     workspacePath: "D:/Study/Code/Github/ZCode",
     theme: "dark",
@@ -212,6 +214,27 @@ describe("重试状态沿用轮尾运行行", () => {
     expect(loadingSlotHtml(resumed)).toContain(statusClass);
     expect(loadingSlotHtml(resumed)).toContain(spinnerClass);
   });
+});
+
+it("助手响应耗时留在消息行，轮尾只保留整轮统计", () => {
+  const assistant: ConversationRow = {
+    rowId: 3,
+    turnId: "t1",
+    createdAt: STARTED_AT + 3_000,
+    createdAtSeq: 3,
+    kind: "assistantText",
+    text: "继续",
+    state: "streaming",
+    assistantResponseStartedAt: STARTED_AT + 1_000,
+  };
+  const html = renderTurn(
+    [runningHeader(), toolRow(2, STARTED_AT + 500, STARTED_AT + 700), assistant],
+    STARTED_AT + 6_000,
+  );
+
+  expect(html).toContain("用时 5 秒");
+  expect(loadingSlotLabel(html)).toBe("用时 6 秒 · 调用 1 次工具");
+  expect(loadingSlotLabel(renderTurn([runningHeader()], STARTED_AT + 6_000))).toBe("用时 6 秒");
 });
 
 describe("工作块折叠标题的工时口径", () => {
