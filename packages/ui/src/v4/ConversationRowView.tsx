@@ -24,6 +24,7 @@ import {
   FileIcon,
   GitBranchIcon,
   GoalIcon,
+  LoaderCircleIcon,
   PencilIcon,
   Undo2Icon,
   ThumbsDownIcon,
@@ -281,6 +282,9 @@ interface ConversationRowViewProps {
   reasoningContentVariant?: "default" | "nested";
   /** renderer-only 提交状态；不写入协议 row，也不冒充已 drain 的历史事实。 */
   userInputStatus?: string;
+  userInputPending?: boolean;
+  onCancelPendingGuide?: (queueItemId: string) => void;
+  cancelPendingGuideLabel?: string;
   /**
    * 一轮对用户是一个回复：非最后一段 text 不显示任何
    * action（复制/fork 都没有），入口只在轮尾段。
@@ -876,14 +880,20 @@ const UserInputRowView = memo(function UserInputRowView({
   row,
   context,
   onEdit,
+  onCancelPendingGuide,
+  cancelPendingGuideLabel,
   editWorkspaceRewindAvailability,
   status,
+  userInputPending,
 }: {
   row: UserInputRow;
   context: ConversationRowRenderContext;
   onEdit?: UserInputEditHandler;
+  onCancelPendingGuide?: (queueItemId: string) => void;
+  cancelPendingGuideLabel?: string;
   editWorkspaceRewindAvailability?: EditWorkspaceRewindAvailability;
   status?: string;
+  userInputPending?: boolean;
 }) {
   const { intl } = useZCodeIntl();
   const parsedPrompt = useMemo(
@@ -968,6 +978,22 @@ const UserInputRowView = memo(function UserInputRowView({
   const hasVisibleText = visibleText.trim().length > 0;
   const pluginUiContexts = parsedPrompt.pluginUiContexts;
   const hasBubble = hasVisibleText;
+  const bubble = hasBubble ? (
+    <div
+      data-v4-user-input-bubble="true"
+      className="flex max-w-full flex-col gap-2 rounded-xl rounded-tr-xs border border-border bg-surface px-4 py-3 text-ui-base text-foreground @min-[624px]/conversation:max-w-xl"
+    >
+      {hasVisibleText ? (
+        <ConversationUserInputBody contentText={visibleText} rowId={row.rowId}>
+          <ConversationUserInputContent
+            text={visibleText}
+            attachments={row.attachments}
+            contextAttachmentCount={countComposerPromptContexts(parsedPrompt)}
+          />
+        </ConversationUserInputBody>
+      ) : null}
+    </div>
+  ) : null;
   const hasContextReferences =
     codeCommentContexts.length > 0 ||
     webElementContexts.length > 0 ||
@@ -1559,25 +1585,24 @@ const UserInputRowView = memo(function UserInputRowView({
           ) : null}
         </div>
       ) : null}
-      {hasBubble ? (
-        // 附件和上下文引用只属于消息行，不属于气泡；否则仅附件消息会留下空气泡。
-        // 同一 row 会渲染在主会话和 Subagent 侧栏，固定宽度会忽略实际宿主宽度。
-        // 气泡保留 flex item 的自动宽度；宿主至少 624px 时再以 36rem 封顶并保留 48px 余量。
-        <div
-          data-v4-user-input-bubble="true"
-          className="flex max-w-full flex-col gap-2 rounded-xl rounded-tr-xs border border-border bg-surface px-4 py-3 text-ui-base text-foreground @min-[624px]/conversation:max-w-xl"
-        >
-          {hasVisibleText ? (
-            <ConversationUserInputBody contentText={visibleText} rowId={row.rowId}>
-              <ConversationUserInputContent
-                text={visibleText}
-                attachments={row.attachments}
-                contextAttachmentCount={countComposerPromptContexts(parsedPrompt)}
-              />
-            </ConversationUserInputBody>
-          ) : null}
+      {userInputPending ? (
+        <div className="inline-flex max-w-full items-center justify-end gap-2">
+          <span
+            data-v4-user-input-loading="true"
+            role="status"
+            aria-label={status}
+            className="inline-flex shrink-0 text-foreground-subtlest"
+          >
+            <LoaderCircleIcon
+              aria-hidden="true"
+              className="size-3.5 animate-spin motion-reduce:animate-none"
+            />
+          </span>
+          {bubble}
         </div>
-      ) : null}
+      ) : (
+        bubble
+      )}
       {row.source?.kind === "genUi" && (
         <div
           className="mt-1 text-right text-ui-sm text-foreground-subtlest"
@@ -1598,7 +1623,7 @@ const UserInputRowView = memo(function UserInputRowView({
           )}
         </div>
       ) : null}
-      {status ? (
+      {status && !userInputPending ? (
         <div
           data-v4-user-input-status="true"
           className="mt-1 text-right text-ui-sm text-foreground-subtlest"
@@ -1611,13 +1636,26 @@ const UserInputRowView = memo(function UserInputRowView({
           导致复制和编辑入口不可发现；远控直接显示，桌面端继续通过 hover/focus 降噪。 */}
       {/* 隐藏时不占高，避免每条用户消息下面留一条看不见的空白。 */}
       <MessageActions
+        data-v4-user-input-actions="true"
         className={cn(
           "pointer-events-none absolute top-full right-0 z-10",
           "opacity-0 transition-opacity group-hover/user-row:pointer-events-auto group-hover/user-row:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100",
+          "[@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100",
           // 菜单打开后鼠标已经离开行体，触发按钮不能跟着 hover 一起藏掉。
           "has-[[data-rewind-menu=open]]:pointer-events-auto has-[[data-rewind-menu=open]]:opacity-100",
         )}
       >
+        {onCancelPendingGuide && row.entityId && cancelPendingGuideLabel ? (
+          <MessageAction
+            label={cancelPendingGuideLabel}
+            tooltip={cancelPendingGuideLabel}
+            aria-label={cancelPendingGuideLabel}
+            data-v4-pending-guide-cancel={row.entityId}
+            onClick={() => onCancelPendingGuide(row.entityId!)}
+          >
+            <XIcon className="size-3.5" />
+          </MessageAction>
+        ) : null}
         <CopyRowAction
           text={row.text}
           rowId={row.rowId}
@@ -2516,6 +2554,9 @@ function ConversationRowViewImpl({
   assistantCodeCommentProjectionEnabled,
   reasoningContentVariant,
   userInputStatus,
+  userInputPending,
+  onCancelPendingGuide,
+  cancelPendingGuideLabel,
 }: ConversationRowViewProps) {
   switch (row.kind) {
     case "userInput":
@@ -2524,8 +2565,11 @@ function ConversationRowViewImpl({
           row={row}
           context={context}
           onEdit={onEdit}
+          onCancelPendingGuide={onCancelPendingGuide}
+          cancelPendingGuideLabel={cancelPendingGuideLabel}
           editWorkspaceRewindAvailability={editWorkspaceRewindAvailability}
           status={userInputStatus}
+          userInputPending={userInputPending}
         />
       );
     case "assistantText":

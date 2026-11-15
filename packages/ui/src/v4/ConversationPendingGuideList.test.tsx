@@ -47,7 +47,7 @@ function render(node: ReactElement, locale: Locale = "zh-CN") {
 }
 
 describe("ConversationPendingGuideList 取消引导", () => {
-  it("每条待生效 GUIDE 都常驻一个可访问的取消按钮", () => {
+  it("每条待生效 GUIDE 都在用户行操作组内提供无文字图标取消入口", () => {
     const html = render(
       <ConversationPendingGuideList
         context={context()}
@@ -64,7 +64,21 @@ describe("ConversationPendingGuideList 取消引导", () => {
       'data-v4-pending-guide-cancel="queue_cmd_b"',
     ]);
     expect(html.match(/aria-label="取消引导"/g)).toHaveLength(2);
-    expect(html).toContain(">取消引导</button>");
+    const cancelButton = html.match(
+      /<button\b[^>]*data-v4-pending-guide-cancel="queue_cmd_a"[^>]*>/u,
+    )?.[0];
+    expect(cancelButton).toBeDefined();
+    expect(cancelButton).toContain('data-slot="tooltip-trigger"');
+    expect(html).toContain('data-v4-user-input-actions="true"');
+    expect(html).toContain('data-v4-user-input-loading="true"');
+    expect(html).not.toContain('data-v4-user-input-status="true"');
+    expect(html).not.toContain(">取消引导</button>");
+    expect(html.indexOf('data-v4-user-input-loading="true"')).toBeLessThan(
+      html.indexOf('data-v4-user-input-bubble="true"'),
+    );
+    expect(html.indexOf('data-v4-user-input-actions="true"')).toBeLessThan(
+      html.indexOf('data-v4-pending-guide-cancel="queue_cmd_a"'),
+    );
   });
 
   it("只读视图（无 onCancel）只渲染待生效条目，不提供入口", () => {
@@ -77,6 +91,7 @@ describe("ConversationPendingGuideList 取消引导", () => {
     );
 
     expect(html).toContain("先看后端");
+    expect(html).toContain('data-v4-user-input-loading="true"');
     expect(html).not.toContain("data-v4-pending-guide-cancel");
     expect(html).not.toContain("取消引导");
   });
@@ -110,8 +125,14 @@ describe("ConversationPendingGuideList 取消引导", () => {
     );
 
     expect(html).toContain("取消未确认，请重试收口");
+    expect(html).not.toContain('data-v4-user-input-loading="true"');
     expect(html).toContain('aria-label="重试取消"');
-    expect(html).toContain(">重试取消</button>");
+    const retryButton = html.match(
+      /<button\b[^>]*data-v4-pending-guide-cancel="queue_cmd_a"[^>]*>/u,
+    )?.[0];
+    expect(retryButton).toBeDefined();
+    expect(retryButton).toContain('data-slot="tooltip-trigger"');
+    expect(html).not.toContain(">重试取消</button>");
   });
 
   it("英文界面使用 Cancel guide", () => {
@@ -126,7 +147,7 @@ describe("ConversationPendingGuideList 取消引导", () => {
     );
 
     expect(html).toContain('aria-label="Cancel guide"');
-    expect(html).toContain(">Cancel guide</button>");
+    expect(html).not.toContain(">Cancel guide</button>");
   });
 
   it("没有待生效条目时不渲染列表", () => {

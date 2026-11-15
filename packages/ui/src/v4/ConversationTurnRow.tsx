@@ -37,7 +37,11 @@ interface ConversationTurnRowProps {
   assistantCodeCommentCards?: AssistantCodeCommentCard[];
   assistantCodeCommentProjectionEnabled?: boolean;
   reasoningContentVariant?: "default" | "nested";
+  /** renderer-only 提交状态；不写入协议 row，也不冒充已 drain 的历史事实。 */
   userInputStatus?: string;
+  userInputPending?: boolean;
+  onCancelPendingGuide?: (queueItemId: string) => void;
+  cancelPendingGuideLabel?: string;
 }
 
 export function ConversationTurnRow({
@@ -57,6 +61,9 @@ export function ConversationTurnRow({
   assistantCodeCommentProjectionEnabled,
   reasoningContentVariant,
   userInputStatus,
+  userInputPending,
+  onCancelPendingGuide,
+  cancelPendingGuideLabel,
 }: ConversationTurnRowProps) {
   return (
     <ConversationRowView
@@ -76,6 +83,9 @@ export function ConversationTurnRow({
       assistantCodeCommentProjectionEnabled={assistantCodeCommentProjectionEnabled}
       reasoningContentVariant={reasoningContentVariant}
       userInputStatus={userInputStatus}
+      userInputPending={userInputPending}
+      onCancelPendingGuide={onCancelPendingGuide}
+      cancelPendingGuideLabel={cancelPendingGuideLabel}
     />
   );
 }

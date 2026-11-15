@@ -56,7 +56,8 @@ Desktop `desktop-continuous` 与手机 `web-remote-replayable` 从同一个 Host
 
 ## 待生效引导的取消
 
-- 每条待生效 GUIDE 提供“取消引导”入口，桌面和手机均可直接发现；只读视图不提供入口。复用 `deleteQueueItem` 命令和当前会话的 workspace / owner / lease 路由，不增加 Renderer accepted queue。
+- 可取消入口只对 reserved + steering 的 GUIDE 展示；submitting 阶段尚无 SDK 队列对象，不显示取消按钮。入口放在对应用户消息的悬浮操作组中，使用图标按钮并保留无障碍名称；鼠标悬停或键盘聚焦时显示对应的取消/重试提示，不在气泡下单独显示文字按钮；触屏设备直接显示操作组。仍复用 `deleteQueueItem` 命令和当前会话的 workspace / owner / lease 路由，不增加 Renderer accepted queue；只读视图不提供入口。
+- 待生效期间不在气泡下方重复展示“等待引导当前任务”文案，而是在用户气泡左侧显示带无障碍名称的加载图标。取消收口失败时保留可重试的文字状态和图标重试入口。
 - 取消仅影响指定 sourceCommandId + clientId 的 SDK 原始消息。两个相同正文、图片、扩展改写、扩展自行排入的 steering / follow-up 输入保持独立；不中止当前运行，不清空整个 SDK 队列，也不重新运行 input handler。
 - 尚在 submitting 的 GUIDE 沿用 reserved 拒绝反馈，不能误报成已消费；仅 steering 状态可进入撤回流程。普通 FIFO consumer 不会取走 reserved GUIDE，其占用不阻止撤回这条已交付 SDK 的消息。
 - SDK 原始 steering queue 中的消息对象是取消与消费竞争的裁决点。同步取回该对象后才允许删除 HostQueue 事实。SDK 已 drain 但 `message_start` 尚未发布时也算消费获胜，取消返回 noop，不隐藏或伪造成功撤回；在 `turn_end` 后 SDK 重新轮询队列之前，若取消先撤回最后一条 GUIDE，不应触发无输入的额外模型轮次。
