@@ -1,8 +1,5 @@
 import { memo, useMemo } from "react";
 import type { QueueItem, UserInputRow } from "@picode/shared/picode-protocol-v4";
-import { XIcon } from "lucide-react";
-import { ControlHintTooltip } from "@/ControlHintTooltip.js";
-import { Button } from "@/components/ui/button.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { ConversationTurnRow } from "@/v4/ConversationTurnRow.js";
 import type { ConversationRowRenderContext } from "@/v4/conversationRowContext.js";
@@ -71,27 +68,10 @@ function ConversationPendingGuideListImpl({
               row={row}
               context={context}
               userInputStatus={cancelSettlementPending ? cancelSettlementStatus : status}
+              userInputPending={!cancelSettlementPending}
+              onCancelPendingGuide={onCancel && canCancel ? onCancel : undefined}
+              cancelPendingGuideLabel={cancelSettlementPending ? retryCancelLabel : cancelLabel}
             />
-            {onCancel && canCancel ? (
-              <div className="flex justify-end">
-                <ControlHintTooltip
-                  title={cancelSettlementPending ? retryCancelLabel : cancelLabel}
-                >
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    data-v4-pending-guide-cancel={row.entityId}
-                    aria-label={cancelSettlementPending ? retryCancelLabel : cancelLabel}
-                    className="text-foreground-subtle hover:text-foreground"
-                    onClick={() => onCancel(row.entityId)}
-                  >
-                    <XIcon data-icon="inline-start" />
-                    {cancelSettlementPending ? retryCancelLabel : cancelLabel}
-                  </Button>
-                </ControlHintTooltip>
-              </div>
-            ) : null}
           </div>
         );
       })}
