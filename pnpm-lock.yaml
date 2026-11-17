@@ -15,7 +15,6 @@ patchedDependencies:
   '@ai-sdk/openai-compatible@2.0.60':
     hash: 9632fe9d821b3dc20939ae509cc35b968d90d018bbd1d812390718898182a38b
     path: patches/@ai-sdk__openai-compatible@2.0.60.patch
-
   '@earendil-works/pi-coding-agent@1.5.0':
     hash: 49dece5f4d5f5e6c9f7d4856c4625b6088b7aba9bf6fab4fc6a88a675f65456d
     path: patches/@earendil-works__pi-coding-agent@1.5.0.patch
@@ -155,15 +154,15 @@ importers:
       '@picode/model-option-map':
         specifier: workspace:*
         version: link:../../../../packages/model-option-map
+      '@picode/picode-cua':
+        specifier: workspace:*
+        version: link:../../../../packages/picode-cua
       '@picode/provider':
         specifier: workspace:*
         version: link:../../../../packages/provider
       '@picode/shared':
         specifier: workspace:*
         version: link:../../../../packages/shared
-      '@picode/picode-cua':
-        specifier: workspace:*
-        version: link:../../../../packages/picode-cua
       ai:
         specifier: 6.0.193
         version: 6.0.193(zod@4.6.5)
@@ -241,15 +240,15 @@ importers:
         specifier: 4.6.5
         version: 4.6.5
     devDependencies:
+      '@picode/formal-proof':
+        specifier: workspace:*
+        version: link:../../../../packages/formal-proof
       '@types/node':
         specifier: ^24.0.0
         version: 24.12.2
       '@types/yazl':
         specifier: ^3.3.1
         version: 3.3.1
-      '@picode/formal-proof':
-        specifier: workspace:*
-        version: link:../../../../packages/formal-proof
       yazl:
         specifier: ^3.3.1
         version: 3.3.1
@@ -278,15 +277,15 @@ importers:
       '@modelcontextprotocol/client':
         specifier: 2.0.0
         version: 2.0.0
-      '@types/node':
-        specifier: ^24.0.0
-        version: 24.12.2
       '@picode/adapters':
         specifier: workspace:*
         version: link:../adapters
       '@picode/bootstrap':
         specifier: workspace:*
         version: link:../bootstrap
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.12.2
       esbuild:
         specifier: ^0.25.0
         version: 0.25.12
@@ -351,15 +350,15 @@ importers:
       '@picode/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@picode/picode-cua':
+        specifier: workspace:*
+        version: link:../../../../packages/picode-cua
       '@picode/shared':
         specifier: workspace:*
         version: link:../../../../packages/shared
       '@picode/shared-types':
         specifier: workspace:*
         version: link:../shared-types
-      '@picode/picode-cua':
-        specifier: workspace:*
-        version: link:../../../../packages/picode-cua
       cheerio:
         specifier: ^1.0.0
         version: 1.2.0
@@ -449,12 +448,12 @@ importers:
       '@picode/core':
         specifier: workspace:*
         version: link:../core
-      '@picode/shared':
-        specifier: workspace:*
-        version: link:../../../../packages/shared
       '@picode/picode-cua':
         specifier: workspace:*
         version: link:../../../../packages/picode-cua
+      '@picode/shared':
+        specifier: workspace:*
+        version: link:../../../../packages/shared
       zod:
         specifier: ^4.4.3
         version: 4.6.5
@@ -570,6 +569,9 @@ importers:
       '@picode/client':
         specifier: workspace:*
         version: link:../client
+      '@picode/picode-cua':
+        specifier: workspace:*
+        version: link:../picode-cua
       '@picode/provider':
         specifier: workspace:*
         version: link:../provider
@@ -591,9 +593,6 @@ importers:
       '@picode/ui':
         specifier: workspace:*
         version: link:../ui
-      '@picode/picode-cua':
-        specifier: workspace:*
-        version: link:../picode-cua
       module-details-from-path:
         specifier: ^1.0.4
         version: 1.0.4
@@ -711,6 +710,57 @@ importers:
         specifier: ^6.0.2
         version: 6.0.2
 
+  packages/picode-cua: {}
+
+  packages/picode-server-cli:
+    dependencies:
+      '@hono/node-server':
+        specifier: ^1.19.11
+        version: 1.19.14(hono@4.12.12)
+      '@hono/node-ws':
+        specifier: ^1.3.0
+        version: 1.3.0(@hono/node-server@1.19.14(hono@4.12.12))(hono@4.12.12)
+      '@picode/rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@picode/services':
+        specifier: workspace:*
+        version: link:../services
+      '@picode/shared':
+        specifier: workspace:*
+        version: link:../shared
+      hono:
+        specifier: ^4.12.9
+        version: 4.12.12
+      ws:
+        specifier: ^8.20.0
+        version: 8.20.0
+      yauzl:
+        specifier: ^3.3.0
+        version: 3.3.0
+      zod:
+        specifier: 4.6.5
+        version: 4.6.5
+    devDependencies:
+      '@types/node':
+        specifier: ^25.5.0
+        version: 25.6.0
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.1
+      '@types/yauzl':
+        specifier: ^2.10.3
+        version: 2.10.3
+      tsup:
+        specifier: ^8.4.0
+        version: 8.5.1(jiti@2.7.0)(postcss@8.5.28)(tsx@4.21.0)(typescript@6.0.2)(yaml@2.9.0)
+      tsx:
+        specifier: ^4.19.4
+        version: 4.21.0
+      typescript:
+        specifier: ^6.0.2
+        version: 6.0.2
+
   packages/provider:
     dependencies:
       '@picode/model-option-map':
@@ -739,12 +789,12 @@ importers:
         specifier: 4.6.5
         version: 4.6.5
     devDependencies:
-      '@types/node':
-        specifier: ^25.5.0
-        version: 25.6.0
       '@picode/model-option-map':
         specifier: workspace:*
         version: link:../model-option-map
+      '@types/node':
+        specifier: ^25.5.0
+        version: 25.6.0
       typescript:
         specifier: ^6.0.2
         version: 6.0.2
@@ -860,6 +910,9 @@ importers:
       '@larksuiteoapi/node-sdk':
         specifier: 1.64.0
         version: 1.64.0
+      '@picode/picode-cua':
+        specifier: workspace:*
+        version: link:../picode-cua
       '@picode/provider':
         specifier: workspace:*
         version: link:../provider
@@ -872,9 +925,6 @@ importers:
       '@picode/shared':
         specifier: workspace:*
         version: link:../shared
-      '@picode/picode-cua':
-        specifier: workspace:*
-        version: link:../picode-cua
       croner:
         specifier: ^10.0.1
         version: 10.0.1
@@ -979,6 +1029,18 @@ importers:
       '@modelcontextprotocol/ext-apps':
         specifier: 2.0.0
         version: 2.0.0(@modelcontextprotocol/client@2.0.0)(@modelcontextprotocol/core@2.0.0)(@modelcontextprotocol/server@2.0.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.5)
+      '@picode/provider':
+        specifier: workspace:*
+        version: link:../provider
+      '@picode/rpc':
+        specifier: workspace:*
+        version: link:../rpc
+      '@picode/services':
+        specifier: workspace:*
+        version: link:../services
+      '@picode/shared':
+        specifier: workspace:*
+        version: link:../shared
       '@pierre/diffs':
         specifier: ^1.1.22
         version: 1.1.22(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
@@ -1024,18 +1086,6 @@ importers:
       '@xyflow/react':
         specifier: ^12.10.1
         version: 12.10.2(@types/react@19.2.14)(immer@11.1.8)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
-      '@picode/provider':
-        specifier: workspace:*
-        version: link:../provider
-      '@picode/rpc':
-        specifier: workspace:*
-        version: link:../rpc
-      '@picode/services':
-        specifier: workspace:*
-        version: link:../services
-      '@picode/shared':
-        specifier: workspace:*
-        version: link:../shared
       ai:
         specifier: ^6.0.138
         version: 6.0.159(zod@4.6.5)
@@ -1215,57 +1265,6 @@ importers:
       ws:
         specifier: ^8.20.0
         version: 8.20.0
-
-  packages/picode-cua: {}
-
-  packages/picode-server-cli:
-    dependencies:
-      '@hono/node-server':
-        specifier: ^1.19.11
-        version: 1.19.14(hono@4.12.12)
-      '@hono/node-ws':
-        specifier: ^1.3.0
-        version: 1.3.0(@hono/node-server@1.19.14(hono@4.12.12))(hono@4.12.12)
-      '@picode/rpc':
-        specifier: workspace:*
-        version: link:../rpc
-      '@picode/services':
-        specifier: workspace:*
-        version: link:../services
-      '@picode/shared':
-        specifier: workspace:*
-        version: link:../shared
-      hono:
-        specifier: ^4.12.9
-        version: 4.12.12
-      ws:
-        specifier: ^8.20.0
-        version: 8.20.0
-      yauzl:
-        specifier: ^3.3.0
-        version: 3.3.0
-      zod:
-        specifier: 4.6.5
-        version: 4.6.5
-    devDependencies:
-      '@types/node':
-        specifier: ^25.5.0
-        version: 25.6.0
-      '@types/ws':
-        specifier: ^8.18.1
-        version: 8.18.1
-      '@types/yauzl':
-        specifier: ^2.10.3
-        version: 2.10.3
-      tsup:
-        specifier: ^8.4.0
-        version: 8.5.1(jiti@2.7.0)(postcss@8.5.28)(tsx@4.21.0)(typescript@6.0.2)(yaml@2.9.0)
-      tsx:
-        specifier: ^4.19.4
-        version: 4.21.0
-      typescript:
-        specifier: ^6.0.2
-        version: 6.0.2
 
 packages:
 

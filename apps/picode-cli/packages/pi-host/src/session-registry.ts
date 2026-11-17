@@ -176,9 +176,11 @@ export interface HostedSession {
    * 当前模型选型（Pi session 事实 + 投影 thought）。
    * 投影 config 只是派生展示，不能当作“当前模型”的判据。
    */
-  getCurrentModelSelection(): { providerId: string; modelId: string } & {
-    options?: { reasoningLevel: string };
-  } | undefined;
+  getCurrentModelSelection():
+    | ({ providerId: string; modelId: string } & {
+        options?: { reasoningLevel: string };
+      })
+    | undefined;
   setThinkingLevel(level: string): void;
   setSessionName(name: string): void;
   /** 把手改标题写进投影并通知侧栏。只改 session 文件的话，当前列表仍显示旧标题。 */
@@ -1555,11 +1557,13 @@ export class HostSessionRegistry {
           const identity = event.message.picodeInput;
           // Pi 已消费的 GUIDE 才能退出 HostQueue；投影在 apply 内与 userInput 同批发布。
           if (identity) {
-            const pending = queue.snapshot().items.find(
-              (item) =>
-                item.sourceCommandId === identity.sourceCommandId &&
-                item.clientId === identity.clientId,
-            );
+            const pending = queue
+              .snapshot()
+              .items.find(
+                (item) =>
+                  item.sourceCommandId === identity.sourceCommandId &&
+                  item.clientId === identity.clientId,
+              );
             if (pending?.delivery.admitted === "guide") queue.consume(identity.sourceCommandId);
           }
           const text = textOfMessageContent(event.message.content);
@@ -1961,10 +1965,9 @@ export class HostSessionRegistry {
         const applied = await applyModel({ providerId: provider, modelId, thought });
         publishContext();
         if (!applied) {
-          throw Object.assign(
-            new Error(`model not available in runtime: ${provider}/${modelId}`),
-            { reasonCode: "model.notInRuntime" },
-          );
+          throw Object.assign(new Error(`model not available in runtime: ${provider}/${modelId}`), {
+            reasonCode: "model.notInRuntime",
+          });
         }
       },
       // switchModelConfig 的 noop 判定与结果校验都必须看 Pi 事实，不能看投影。

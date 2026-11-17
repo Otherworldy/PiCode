@@ -242,7 +242,10 @@ test("keeps the aggregate tool start while recording a separate execution start"
     resumedTool?.kind === "toolCall" ? resumedTool.executionStartedAt : undefined,
     executionStartedAt,
   );
-  assert.equal(resumedTool?.kind === "toolCall" ? resumedTool.startedAt : undefined, streamedStartedAt);
+  assert.equal(
+    resumedTool?.kind === "toolCall" ? resumedTool.startedAt : undefined,
+    streamedStartedAt,
+  );
 
   const endedAt = executionStartedAt + 2_000;
   projector.apply({
