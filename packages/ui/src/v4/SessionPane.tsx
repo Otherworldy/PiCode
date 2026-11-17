@@ -4187,6 +4187,8 @@ export function SessionPane({
     }
   }, [runningTerminalCount]);
   useEffect(() => {
+    // 切回常驻会话时计数可能相同；必须按匹配的会话快照重新展开，避免切换时的收起状态留住。
+    if (snapshot?.sessionId !== sessionId) return;
     // 只有已结束的子代理时 running 计数是 0。以前这里会把分区强制收起，
     // 目录入口只剩一个没有数字的「智能体」标题。
     if (runningAgentCount === 0 && (subagents.endedTotal ?? 0) === 0) {
@@ -4194,7 +4196,7 @@ export function SessionPane({
       return;
     }
     setAgentSectionOpen(true);
-  }, [runningAgentCount, subagents.endedTotal]);
+  }, [sessionId, snapshot?.sessionId, runningAgentCount, subagents.endedTotal]);
   const handleOpenRunningBackgroundWorks = useCallback(() => {
     if (runningBackgroundWorkCount === 0) return;
     // 产品规则：Composer 是全部实时活动的入口；分区拆开后一次点击仍要展开所有非空类型，

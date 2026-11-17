@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const require = createRequire(join(root, "packages/desktop/package.json"));
@@ -59,6 +59,10 @@ for (const match of paneSource.matchAll(/import\s*\{([^}]+)\}\s*from\s*["'](@\/[
 replacements.set(
   "@/plugin-ui/index.js",
   `export { Wrapper as PluginUiSessionProvider, isPluginUiPinnedToolRow } from ${JSON.stringify(fixture)};`,
+);
+replacements.set(
+  "@/v4/ConversationStatusPanel.js",
+  `export { ConversationStatusPanel } from ${JSON.stringify(fixture)};`,
 );
 replacements.set(
   "@/v4/ConversationTimeline.js",
@@ -125,7 +129,9 @@ if (!process.argv.includes("--build-only")) {
     page.setDefaultTimeout(10_000);
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    for (const kind of ["sessionId", "workspaceIdentity", "paneId", "remoteSessionId"]) {
+    for (const kind of process.argv.includes("--activities-only")
+      ? []
+      : ["sessionId", "workspaceIdentity", "paneId", "remoteSessionId"]) {
       for (const status of ["accepted", "rejected"]) {
         for (const operation of ["close", "enter"]) {
           await page.goto(`file:///${join(output, "index.html").replaceAll("\\", "/")}`);
@@ -181,6 +187,47 @@ if (!process.argv.includes("--build-only")) {
           console.log(`PASS actual SessionPane: ${kind}, late ${status}, B ${operation}`);
         }
       }
+    }
+    for (const [running, ended, expected] of [
+      [1, 0, "child-A"],
+      [0, 1, "ended:1"],
+    ]) {
+      await page.goto(pathToFileURL(join(output, "index.html")).href);
+      await page.getByTestId("scope").waitFor();
+      await page.evaluate(
+        ([running, ended]) => {
+          window.paneGoalScenario.projectAgents("B", running, ended);
+          window.paneGoalScenario.switchSession("B");
+        },
+        [running, ended],
+      );
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="agent-section-open"]').textContent === "true",
+      );
+      // A receives its activity while B is displayed; both counts stay the same when switching back.
+      await page.evaluate(
+        ([running, ended]) => window.paneGoalScenario.projectAgents("A", running, ended),
+        [running, ended],
+      );
+      await page.evaluate(() => window.paneGoalScenario.switchSession("A"));
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="scope"]').textContent === "A",
+      );
+      assert.equal(
+        await page.getByTestId("visible-agents").textContent({ timeout: 1500 }),
+        expected,
+      );
+      await page.getByTestId("toggle-agents").click();
+      assert.equal(await page.getByTestId("agent-section-open").textContent(), "false");
+      await page.evaluate(() => window.paneGoalScenario.projectGoal());
+      assert.equal(
+        await page.getByTestId("agent-section-open").textContent(),
+        "false",
+        "ordinary updates preserve manual collapse",
+      );
+      console.log(
+        `PASS actual SessionPane: background activity, running=${running}, ended=${ended}`,
+      );
     }
     assert.deepEqual(errors, []);
   } finally {
