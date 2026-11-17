@@ -30,6 +30,7 @@ import {
   type ZcodeSubagentProfile,
 } from "./host-capabilities.js";
 import { createBackgroundSubagents } from "./subagent-background.js";
+import { createSubagentResultDelivery } from "./subagent-result-delivery.js";
 import { readPiContextUsage } from "./context-breakdown.js";
 import { createPermissionExtension } from "./permission-gate.js";
 import { createImageIngestionExtension, type SessionImageDiagnostic } from "./image-ingestion.js";
@@ -561,6 +562,7 @@ export function createSdkSessionFactory(
     // SSH 必须换成远端读写，否则这些工具打到本机盘。
     const sshTools = ssh ? piCoding().createCodingTools(input.cwd, sshCodingToolOptions(ssh)) : [];
     let live: CreateAgentSessionResult["session"] | undefined;
+    let subagentResults: ReturnType<typeof createSubagentResultDelivery> | undefined;
     // 子会话要写在真实父文件旁边，目录页才扫得到。
     const launchSubagent = (
       profile: ZcodeSubagentProfile,
@@ -601,19 +603,9 @@ export function createSdkSessionFactory(
         // 投递失败不改子代理的结算，但不能静默：这是结果的唯一副本。
         // `details` 带着拆开的结构化事实，宿主投影把它写到 assistantText 行的
         // `subagentSettlement`，UI 才能把这条通知画成工具卡而不是一大段正文。
-        void live
-          ?.sendCustomMessage(
-            {
-              customType: "picode_subagent_result",
-              display: true,
-              content: notification.text,
-              details: notification.settlement,
-            },
-            { triggerTurn: true, deliverAs: "followUp" },
-          )
-          .catch((error: unknown) => {
-            console.error("background subagent result delivery failed", error);
-          });
+        void subagentResults?.notify(notification).catch((error: unknown) => {
+          console.error("background subagent result delivery failed", error);
+        });
       },
     });
     const capabilityTools = options.capabilities
@@ -659,6 +651,7 @@ export function createSdkSessionFactory(
       if (reloadFailure) throw reloadFailure;
     };
     const inputIdentity = bindPiInputIdentity(session);
+    subagentResults = createSubagentResultDelivery(session);
     // 编辑历史消息会先 abort 再 prompt。abort 的 agent_settled 和插件仍可能在
     // isStreaming 落下之前再进一次 prompt。Pi 抛 already processing，调用方经常不 await，
     // 进程错误边界会把 agent 打退出：模型第一句刚写出会话就没了。这里改成 followUp。
@@ -819,7 +812,10 @@ export function createSdkSessionFactory(
                 source: "rpc",
                 preflightResult: (result) => {
                   settled = true;
-                  if (result === "started") lastTurn = pending;
+                  if (result === "started") {
+                    subagentResults?.resume();
+                    lastTurn = pending;
+                  }
                   resolve(result === "handled" ? "handled" : result === "queued" ? "queued" : true);
                 },
               },
@@ -851,6 +847,8 @@ export function createSdkSessionFactory(
       },
       cancelSteering: (input) => inputIdentity.cancelSteering(input),
       abort: () => {
+        // Stop 必须先阻止后台唤醒；等 SDK abort 完成再置位会漏掉同时完成的子代理。
+        subagentResults?.hold();
         inputIdentity.cancelPending();
         return session.abort();
       },
@@ -868,6 +866,7 @@ export function createSdkSessionFactory(
           let settled = false;
           const stop = session.subscribe((event) => {
             if (event.type !== "agent_start" || settled) return;
+            subagentResults?.resume();
             settled = true;
             stop();
             resolve();
@@ -898,6 +897,7 @@ export function createSdkSessionFactory(
         processes?.output(workId) ?? Promise.resolve({ kind: "unavailable" as const, workId }),
       compact: async () => {
         assertResourcesReady();
+        subagentResults?.hold();
         await session.compact();
       },
       compactionModel: () => compactionModel.current(),
@@ -1039,6 +1039,7 @@ export function createSdkSessionFactory(
         };
       },
       dispose: () => {
+        subagentResults?.dispose();
         compactionModel.dispose();
         inputIdentity.cancelPending();
         backgroundSubagents.abortAll();

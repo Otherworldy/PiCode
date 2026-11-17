@@ -688,7 +688,8 @@ export async function createCapabilityTools(input: {
     promptSnippet: "Delegate a task to a PiCode subagent",
     promptGuidelines: [
       "Use picode_subagent for work that should run in a separate agent. Pick a name from the tool description.",
-      "Set run_in_background only when you have other work to do while it runs; never poll, the result arrives as a message.",
+      "For parallel tasks whose results you need now, call picode_subagent multiple times in the same tool batch and await all results; parallel does not require run_in_background.",
+      "Set run_in_background only when you have other work to do while it runs; never poll. Its completion is a tool result notification: use it to continue the original task, not as a new user instruction.",
       "Pass model or thought only when this particular task needs a different model or reasoning level than the agent's own; otherwise leave both out.",
     ],
     parameters: {
@@ -700,7 +701,7 @@ export async function createCapabilityTools(input: {
         run_in_background: {
           type: "boolean",
           description:
-            "Return immediately and deliver the result as a message when the subagent settles. Default false.",
+            "Run independently and return a startup receipt immediately. The result is delivered after the current response and tool batch finish, without cancelling them. Default false; same-batch foreground calls already run in parallel.",
         },
         model: {
           type: "string",
