@@ -2641,6 +2641,12 @@ const enUS: Record<string, string> = {
   "settings.modelProvider.pi.titleSummaryModel": "Summary model",
   "settings.modelProvider.pi.titleSummaryModelDesc":
     "When unset, use the model of that conversation.",
+  "settings.modelProvider.pi.compactionModel": "Context compaction model (Compact)",
+  "settings.modelProvider.pi.compactionModelDesc": "Model for Pi’s default summarizer during manual and automatic compaction. Plugins retain priority.",
+  "settings.modelProvider.pi.compactionFollow": "Follow session model",
+  "settings.modelProvider.pi.compactionUnavailable": "{model} (saved, unavailable; currently following session)",
+  "chat.contextUsage.compactionModel": "Default compact model",
+  "chat.contextUsage.compactionConfigured": "Configured separately",
   "settings.modelProvider.pi.titleSummaryFollow": "Follow conversation model",
   "settings.modelProvider.pi.manageProviders": "Manage Providers",
   "settings.modelProvider.pi.noModelsConfigured":

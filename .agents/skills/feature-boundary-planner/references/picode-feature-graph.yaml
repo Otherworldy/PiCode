@@ -25,6 +25,32 @@ rules:
     - invariant-only
     - evidence-only
 nodes:
+  - id: capability.compaction-model
+    kind: capability
+    label: Optional Host compaction model
+    aliases: [compact model, compaction model, 上下文总结模型, 压缩模型]
+    codeSeeds:
+      - file: apps/picode-cli/packages/pi-host/src/compaction-model.ts
+        symbol: bindCompactionModel
+      - file: apps/picode-cli/packages/pi-host/src/compaction-model-settings.ts
+        symbol: writeCompactionModelSettings
+    invariants:
+      - "The target Host owns the saved model; omission follows the actual session model."
+      - "Only the native summary request model changes; session selection and SDK compaction policy stay intact."
+  - id: surface.compaction-model-settings
+    kind: ui-surface
+    label: Compaction model in default model settings
+    codeSeeds:
+      - file: packages/ui/src/settings/PiModelCatalogSection.tsx
+        symbol: PiModelCatalogSection
+      - file: packages/ui/src/settings/DefaultModelCatalogTab.tsx
+        symbol: DefaultModelCatalogTab
+  - id: surface.context-usage-popup
+    kind: ui-surface
+    label: Session context usage and compact model popup
+    codeSeeds:
+      - file: packages/ui/src/chat-input-toolbar/contextUsage.tsx
+        symbol: ChatContextUsage
   - id: capability.model-selection
     kind: capability
     label: Model selection
@@ -356,6 +382,14 @@ nodes:
       - file: apps/picode-cli/packages/core/src/runtime/methods/turn-model.ts
         symbol: applySubmissionExecutionState
 edges:
+  - from: capability.compaction-model
+    to: surface.compaction-model-settings
+    type: renders-in
+    rank: must-inspect
+  - from: capability.compaction-model
+    to: surface.context-usage-popup
+    type: renders-in
+    rank: must-inspect
   - from: capability.model-selection
     to: surface.conversation-model-control
     type: renders-in

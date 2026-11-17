@@ -97,6 +97,12 @@ import {
   type PiModelConfigView,
   type PiProviderDraft,
 } from "./model-config-file.js";
+import { bindCompactionModel } from "./compaction-model.js";
+import {
+  readCompactionModelSettings,
+  writeCompactionModelSettings,
+  notifyCompactionModelCatalogChanged,
+} from "./compaction-model-settings.js";
 import {
   applyTitleSummaryPatch,
   readTitleSummarySettings,
@@ -225,22 +231,41 @@ export async function mutatePiCatalog(input: {
   titleSummaryEnabled?: boolean;
   titleSummaryProvider?: string;
   titleSummaryModel?: string;
+  compactionProvider?: string;
+  compactionModel?: string;
 }): Promise<
   PiModelConfigView & {
     discovered?: PiDiscoveredModel[];
     titleSummaryEnabled: boolean;
     titleSummaryProvider?: string;
     titleSummaryModel?: string;
+    compactionProvider?: string;
+    compactionModel?: string;
   }
 > {
   await ensurePiSdk();
+  if (
+    input.action === "setDefault" &&
+    input.compactionProvider?.trim() &&
+    input.compactionModel?.trim() &&
+    typeof Reflect.get(piCoding().AgentSession.prototype, "_runDefaultCompaction") !== "function"
+  ) {
+    throw new Error("This Pi SDK does not support an independent compaction model");
+  }
   const agentDir = piCoding().getAgentDir();
   const settings = piCoding().SettingsManager.create(process.cwd(), agentDir);
   let file = await loadModelsJson(agentDir);
   const finish = async <T extends PiModelConfigView>(view: T) => {
     const summary = await readTitleSummarySettings(agentDir);
+    const compaction = await readCompactionModelSettings(agentDir);
+    if (input.action === "upsert" || input.action === "delete") {
+      await notifyCompactionModelCatalogChanged(agentDir);
+    }
     return {
       ...view,
+      ...(compaction.provider
+        ? { compactionProvider: compaction.provider, compactionModel: compaction.model }
+        : {}),
       titleSummaryEnabled: summary.enabled,
       ...(summary.provider ? { titleSummaryProvider: summary.provider } : {}),
       ...(summary.model ? { titleSummaryModel: summary.model } : {}),
@@ -259,6 +284,17 @@ export async function mutatePiCatalog(input: {
     const runtime = await getProductionModelRuntime();
     runtime.unregisterProvider(input.providerId);
   } else if (input.action === "setDefault") {
+    if (input.compactionProvider !== undefined || input.compactionModel !== undefined) {
+      if (input.compactionProvider === undefined || input.compactionModel === undefined) {
+        throw new Error("Compaction provider and model must be set or cleared together");
+      }
+      const runtime = await getProductionModelRuntime();
+      await writeCompactionModelSettings(
+        agentDir,
+        { provider: input.compactionProvider, model: input.compactionModel },
+        (provider, model) => Boolean(runtime.getModel(provider, model)),
+      );
+    }
     let defaultsChanged = false;
     if (input.defaultProvider && input.defaultModel) {
       settings.setDefaultModelAndProvider(input.defaultProvider, input.defaultModel);
@@ -612,6 +648,12 @@ export function createSdkSessionFactory(
     });
     live = created.session;
     const session = created.session;
+    const compactionModel = await bindCompactionModel(session, modelRuntime, agentDir).catch(
+      async (error: unknown) => {
+        await shutdownPiSession(session);
+        throw error;
+      },
+    );
     let reloadFailure: Error | undefined;
     const assertResourcesReady = () => {
       if (reloadFailure) throw reloadFailure;
@@ -858,6 +900,7 @@ export function createSdkSessionFactory(
         assertResourcesReady();
         await session.compact();
       },
+      compactionModel: () => compactionModel.current(),
       contextUsage: () => readPiContextUsage(session, piCoding().formatSkillsForPrompt),
       captureAbandonedBranch: (request) => {
         assertResourcesReady();
@@ -974,13 +1017,21 @@ export function createSdkSessionFactory(
           // 无 UI / 无 extension 时不挡会话创建
         }
       },
-      subscribe: (listener) =>
-        session.subscribe((event) => {
+      subscribe: (listener) => {
+        const stopCompaction = compactionModel.subscribe(() =>
+          listener({ type: "context_usage_changed" }),
+        );
+        const stopSession = session.subscribe((event) => {
           if ("message" in event && event.message && typeof event.message === "object")
             inputIdentity.restore(event.message);
           const mapped = asPiEvent(event);
           if (mapped) listener(mapped);
-        }),
+        });
+        return () => {
+          stopCompaction();
+          stopSession();
+        };
+      },
       notePersistedMessage: (listener) => {
         persistedListeners.add(listener);
         return () => {
@@ -988,6 +1039,7 @@ export function createSdkSessionFactory(
         };
       },
       dispose: () => {
+        compactionModel.dispose();
         inputIdentity.cancelPending();
         backgroundSubagents.abortAll();
         return (shuttingDown ??= shutdownPiSession(session));

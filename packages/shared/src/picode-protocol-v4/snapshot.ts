@@ -194,6 +194,13 @@ export type { SharedContextImportState } from "./shared-context-import.js";
 
 // ── usage。conflation：值未变不下发──
 export const sessionUsageStateSchema = z.object({
+  compactionModel: z
+    .object({
+      providerId: z.string().min(1),
+      modelId: z.string().min(1),
+      source: z.enum(["session", "configured"]),
+    })
+    .optional(),
   contextWindow: z
     .object({
       usedTokens: z.number(),

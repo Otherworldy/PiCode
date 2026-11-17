@@ -1272,6 +1272,7 @@ export class HostSessionRegistry {
       wake: () => goal.wake(),
     };
     const publishContext = () => {
+      emit(projector.setCompactionModel(pi.compactionModel?.()));
       const usage = pi.contextUsage?.();
       if (!usage) return;
       emit(projector.setContextUsage(usage.used, usage.max, usage.breakdown));

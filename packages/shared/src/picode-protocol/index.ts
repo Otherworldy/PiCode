@@ -2030,6 +2030,8 @@ export const zcodePiModelsMutateParamsSchema = z
     titleSummaryEnabled: z.boolean().optional(),
     titleSummaryProvider: z.string().optional(),
     titleSummaryModel: z.string().optional(),
+    compactionProvider: z.string().optional(),
+    compactionModel: z.string().optional(),
   })
   .strict();
 export type ZCodePiModelsMutateParams = z.infer<typeof zcodePiModelsMutateParamsSchema>;
@@ -2052,6 +2054,8 @@ export const zcodePiModelsMutateResultSchema = z
     titleSummaryEnabled: z.boolean().optional(),
     titleSummaryProvider: z.string().optional(),
     titleSummaryModel: z.string().optional(),
+    compactionProvider: z.string().optional(),
+    compactionModel: z.string().optional(),
     discovered: z.array(zcodePiDiscoveredModelSchema).optional(),
   })
   .strict();
