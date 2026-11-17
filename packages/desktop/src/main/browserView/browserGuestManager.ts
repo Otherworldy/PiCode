@@ -204,6 +204,11 @@ interface ManagedTab {
   restoredFromStore?: boolean;
 }
 
+interface PendingBrowserDialog {
+  dialog: BrowserDialog;
+  reply?: (accept: boolean) => void;
+}
+
 interface PendingWaiter {
   resolve: (guest: GuestWebContents | null) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -474,7 +479,7 @@ export class BrowserGuestManager {
   private readonly activeTabByScope = new Map<string, string>();
   private readonly defaultTabByScope = new Map<string, string>();
   private readonly waiters = new Map<string, PendingWaiter[]>();
-  private readonly pendingDialogs = new Map<string, BrowserDialog>();
+  private readonly pendingDialogs = new Map<string, PendingBrowserDialog>();
   private readonly runningRequests = new Map<string, RunningRequest>();
   /**
    * CDP Page.captureScreenshot 没有单请求取消 API。外层 timeout/cancel 后 promise 可能仍在
@@ -553,6 +558,54 @@ export class BrowserGuestManager {
       now: residencyOptions.now,
       onEvict: (record) => this.closeTabForLimit(record),
     });
+  }
+
+  handleJavaScriptDialogRequest(
+    webContentsId: number,
+    payload: unknown,
+    reply: (result: { handled: true; value?: boolean }) => void,
+  ): boolean {
+    if (typeof payload !== "object" || payload === null) return false;
+    const request = payload as { type?: unknown; message?: unknown };
+    if (
+      (request.type !== "alert" && request.type !== "confirm") ||
+      typeof request.message !== "string"
+    ) {
+      return false;
+    }
+    const tab = [...this.tabs.values()].find(
+      (candidate) =>
+        candidate.guest?.id === webContentsId &&
+        candidate.lifecycle !== "closed" &&
+        !candidate.claimable,
+    );
+    if (!tab) return false;
+
+    const type = request.type;
+    // 页面错误曾回退到原生 alert，把工具页的堆栈弹成 PiCode 系统框。
+    // 在唯一 tab owner 中保留同步 IPC，直到工具处理；不依赖会被空闲释放的 CDP。
+    const respond = (accept: boolean): void =>
+      reply({ handled: true, ...(type === "confirm" ? { value: accept } : {}) });
+    if (tab.guestLifecycle !== "attached" || this.pendingDialogs.has(tab.tabId)) {
+      respond(false);
+      return true;
+    }
+    this.pendingDialogs.set(tab.tabId, {
+      dialog: { type, message: request.message },
+      reply: respond,
+    });
+    return true;
+  }
+
+  private settlePendingDialog(tabId: string, accept = false): void {
+    const pending = this.pendingDialogs.get(tabId);
+    this.pendingDialogs.delete(tabId);
+    try {
+      pending?.reply?.(accept);
+    } catch (error) {
+      // frame 已销毁时回复可能失败，不能让工具页清理异常打断主进程生命周期。
+      this.warn(`browser dialog reply failed tabId=${tabId}`, error);
+    }
   }
 
   attachGuest(
@@ -1358,7 +1411,7 @@ export class BrowserGuestManager {
       return this.withMeta(
         {
           ok: true,
-          dialog: this.pendingDialogs.get(tab.tabId) ?? null,
+          dialog: this.pendingDialogs.get(tab.tabId)?.dialog ?? null,
           elapsedMs: Date.now() - startedAt,
         },
         context,
@@ -1471,7 +1524,12 @@ export class BrowserGuestManager {
       );
     }
 
-    const guest = await this.ensureGuest(tab, running.controller.signal);
+    // 恢复导航可能正在等首屏弹窗回复；已有桥接弹窗须先使用当前 guest，
+    // 再沿用下方身份/销毁校验，不能等待恢复完成而形成循环等待。
+    const guest =
+      command.method === "handleDialog" && this.pendingDialogs.get(tab.tabId)?.reply
+        ? tab.guest
+        : await this.ensureGuest(tab, running.controller.signal);
     if (!guest) return this.cancelledOrUnavailable(context, running, startedAt, tab);
     if (safeBool(() => guest.isDestroyed(), false)) {
       this.detachGuest(tab);
@@ -1558,6 +1616,10 @@ export class BrowserGuestManager {
           context,
           tab,
         );
+      }
+      if (this.pendingDialogs.get(tab.tabId)?.reply) {
+        this.settlePendingDialog(tab.tabId, command.accept);
+        return this.withMeta({ ok: true, elapsedMs: Date.now() - startedAt }, context, tab);
       }
       running.dispatched = true;
       const execution = sendCdpCommand("Page.handleJavaScriptDialog", {
@@ -2751,6 +2813,7 @@ export class BrowserGuestManager {
 
   private releaseToUser(tab: ManagedTab): void {
     if (tab.claimable) return;
+    this.settlePendingDialog(tab.tabId);
     if (!tab.userOwner) {
       tab.userOwner = {
         ...tab.owner,
@@ -3006,6 +3069,7 @@ export class BrowserGuestManager {
     // deliverable 和 claimed user tab 仍按显式生命周期约定释放控制权，但 view 不关闭。
     for (const tab of this.tabs.values()) {
       if (!sameScope(tab.owner, context)) continue;
+      this.settlePendingDialog(tab.tabId);
       if (tab.lifecycle === "handoff") continue;
       if (tab.lifecycle === "deliverable" || tab.origin === "user") this.releaseToUser(tab);
     }
@@ -3222,6 +3286,8 @@ export class BrowserGuestManager {
     const onMessage = (_event: unknown, method: string, params: unknown): void => {
       const current = this.tabs.get(tabId);
       if (!current || current.guest !== guest || current.lifecycle === "closed") return;
+      // 原生 CDP 的迟到 closed/opening 不能覆盖仍等待工具回复的 preload 弹窗。
+      if (this.pendingDialogs.get(tabId)?.reply) return;
       if (method === "Page.javascriptDialogOpening") {
         // 打点：dialog 事件到达 main 的时刻，用于区分「事件黑洞」与「dialog 已被 detach
         // 清理」两种 getDialog=null 成因。
@@ -3236,7 +3302,7 @@ export class BrowserGuestManager {
           message: typeof data.message === "string" ? data.message : "",
           ...(typeof data.defaultPrompt === "string" ? { defaultPrompt: data.defaultPrompt } : {}),
         };
-        this.pendingDialogs.set(tabId, dialog);
+        this.pendingDialogs.set(tabId, { dialog });
       } else if (method === "Page.javascriptDialogClosed") {
         this.pendingDialogs.delete(tabId);
       }
@@ -4313,7 +4379,7 @@ export class BrowserGuestManager {
       tab.cachedUrl = safeStr(() => guest.getURL(), tab.cachedUrl);
       tab.cachedTitle = safeStr(() => guest.getTitle(), tab.cachedTitle);
     }
-    this.pendingDialogs.delete(tab.tabId);
+    this.settlePendingDialog(tab.tabId);
     try {
       // listener 挂在按 partition 共享的 Session 上，不随 guest 销毁，必须无条件移除。
       // 原先按 guestDestroyed 跳过，跳过之后 downloadCleanup 立即被置空 —— 监听器永久残留

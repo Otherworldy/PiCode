@@ -258,6 +258,17 @@ const embeddedBrowserDialogController = new EmbeddedBrowserJavaScriptDialogContr
   logger,
 });
 ipcMain.on(PlatformChannels.EmbeddedBrowserJavaScriptDialog, (event, payload: unknown) => {
+  if (!browserGuestManager.getTabOwnerByWebContentsId(event.sender.id)) {
+    event.returnValue = { handled: true, value: false };
+    return;
+  }
+  if (
+    browserGuestManager.handleJavaScriptDialogRequest(event.sender.id, payload, (result) => {
+      event.returnValue = result;
+    })
+  ) {
+    return;
+  }
   event.returnValue = embeddedBrowserDialogController.handleDialogRequest(
     event.sender.id,
     event.senderFrame?.url ?? "",
@@ -403,7 +414,6 @@ async function runBrowserCommandOnView(params: {
   sessionContext?: "live" | "cached";
   command: unknown;
 }): Promise<{ ok: boolean; [k: string]: unknown }> {
-  const endDialogAutomation = embeddedBrowserDialogController.beginAutomation(params.win.id);
   const command = params.command as { method?: string; tabId?: unknown } | null;
   const method = command?.method ?? "?";
   const workspaceKey =
@@ -460,8 +470,6 @@ async function runBrowserCommandOnView(params: {
       error,
     );
     throw error;
-  } finally {
-    endDialogAutomation();
   }
 }
 let currentDesktopZoomLevel = 0;
