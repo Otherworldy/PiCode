@@ -2254,9 +2254,15 @@ async function runCompactTurnInBackground(
 export async function goalSession(context: ZCodeProtocolAgentServerContext, rawParams: unknown) {
   const params = parseParams(zcodeSessionGoalParamsSchema, rawParams);
   const record = requireSession(context, params.sessionId);
+  if (record.hosted) {
+    if (params.action !== "clear")
+      throw new ProtocolRequestError(-32031, "Goal management is not supported by Pi sessions");
+    if (!params.clearScope)
+      throw new ProtocolRequestError(-32602, "Hosted Goal clear requires clearScope");
+    await record.hosted.goal.clear(params.clearScope);
+    return { response: "", snapshot: await snapshot(context, record), startedTurn: false };
+  }
   assertExpectedRevision(record, params.expectedRevision);
-  if (record.hosted)
-    throw new ProtocolRequestError(-32031, "Goal management is not supported by Pi sessions");
   // /goal 是目标状态写入，不是普通 prompt；除 pause 外运行中允许执行会绕过前端队列并污染当前 turn。
   // pause 是用户显式停止 active goal 的控制面命令，必须能打断当前 assistant turn 或 verifier。
   const goalPauseMayInterruptActiveTurn = params.action === "pause";

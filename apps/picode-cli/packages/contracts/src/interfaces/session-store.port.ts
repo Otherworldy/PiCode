@@ -1168,7 +1168,7 @@ export interface SessionStorePort {
     sessionID: SessionId;
     message: MessageInfo;
     parts: MessagePart[];
-  }): Promise<void>;
+  }): Promise<MessageId>;
   /**
    * 非原子 promotion 标记：message 持久化已在别处完成的路径（background wake 的
    * synthetic notice）只补账本状态。新路径应优先用 promoteSessionInput（原子）。

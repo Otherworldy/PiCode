@@ -372,7 +372,11 @@ function inputIntentOfMessage(message: MessageWithParts): TurnInputIntentMetadat
       // 可见 text 是展示事实；goal 的 canonical objective 只能读取持久 intent.text，
       // 禁止从 `/goal replace ...` 文案再做大小写/关键字解析。
       text: value.text,
+      ...(value.initialInputText !== undefined
+        ? { initialInputText: value.initialInputText }
+        : {}),
       ...(value.modelSelection ? { modelSelection: value.modelSelection } : {}),
+
       ...(value.mode ? { mode: value.mode } : {}),
       ...(value.planEnabled !== undefined ? { planEnabled: value.planEnabled } : {}),
       admissionSeq: value.order.admissionSeq,
@@ -386,6 +390,9 @@ function inputIntentOfMessage(message: MessageWithParts): TurnInputIntentMetadat
         ? { fallbackReasonCode: value.delivery.fallbackReasonCode }
         : {}),
       ...(value.attachments.length > 0 ? { attachmentRefs: value.attachments } : {}),
+      ...(value.sharedContextRefs
+        ? { sharedContextRefs: value.sharedContextRefs }
+        : {}),
       ...(value.provenance ? { provenance: value.provenance } : {}),
       ...(value.source ? { source: value.source } : {}),
     };

@@ -290,6 +290,8 @@ export interface TurnInputIntentMetadata {
   kind: TurnSteerCommandKind;
   /** transcript hydration 贯穿完整 ConversationInputIntent 的 canonical command text。 */
   text?: string;
+  /** Goal 首发实际送入历史的完整输入，可带隐藏 Composer context 尾块。 */
+  initialInputText?: string;
   /** Admission 时固定；Queue/Guide 后续不得重新读取 Composer 或 Session 最新选择。 */
   modelSelection?: ModelSelection;
   /** 与本次用户 Submission 一起固定的协作模式。 */

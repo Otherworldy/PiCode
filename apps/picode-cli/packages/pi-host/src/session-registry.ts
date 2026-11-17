@@ -62,6 +62,9 @@ import {
 } from "./pi-subagent-index.js";
 import { mapThought } from "./model-delegate.js";
 import { PiToV4Projector } from "./projector.js";
+import { HostedGoalController } from "./goal-controller.js";
+import { goalQueueInput } from "./goal-input-ledger.js";
+import type { HostedGoalCapability } from "./goal-capability.js";
 import type { ToolPermissionCheck } from "./permission-gate.js";
 import { scheduleLiveSessionTitleSummary } from "./session-title-live.js";
 import { completePiPrompt } from "./session-factory.js";
@@ -104,6 +107,7 @@ import {
 } from "./types.js";
 
 export interface HostedSession {
+  readonly goal: HostedGoalCapability;
   readonly sessionId: string;
   readonly identity: string;
   readonly workspacePath: string;
@@ -1106,6 +1110,10 @@ export class HostSessionRegistry {
     const pendingDeltas: ConversationDelta[] = [];
     const sessionAllowed = new Set<string>();
     const setCollaborationMode = (mode: string) => {
+      if (mode === "plan" && goal.blocksModes)
+        throw Object.assign(new Error("Unfinished Goal blocks Plan"), {
+          reasonCode: "guard.goalModeActive",
+        });
       ui.autoConfirm = mode === "yolo";
       const released = mode === "yolo" && ui.allowPendingApprovals();
       if (mode && mode !== projector.getSnapshot().config.mode) {
@@ -1183,6 +1191,14 @@ export class HostSessionRegistry {
       }
       return respondToExtensionUi(response);
     };
+    const cancelPendingInteractions = () => {
+      // 取消只属于当前扩展命令，不能污染以后发起的提问。
+      if (extensionRuntime.depth > 0) extensionRuntime.dismissed = true;
+      for (const item of ui.snapshot().pending) {
+        ui.respond({ id: item.interactionId, cancelled: true });
+      }
+      emit(projector.replaceInteractions(ui.snapshot().pending));
+    };
     const bridge = new CommandBridge(
       pi,
       queue,
@@ -1216,6 +1232,45 @@ export class HostSessionRegistry {
         },
       },
     );
+    const goal = new HostedGoalController({
+      sessionId: meta.sessionId,
+      pi,
+      queue,
+      bridge,
+      beforeAbort: () => {
+        // Goal 关闭/暂停也要解除授权等待；仅由 Goal owner 在中止所属执行时调用。
+        cancelPendingInteractions();
+        projector.markAborted();
+        abortInflightNetwork();
+      },
+      publish: (state, verifying) => {
+        emit(projector.replaceGoal(state, verifying));
+        projector.replaceQueue(queue.snapshot());
+      },
+      hasBackgroundWork: () =>
+        projector
+          .getSnapshot()
+          .backgroundWorks.some(
+            (work) => work.status === "running" || work.status === "resultPending",
+          ) || (projector.getSnapshot().subagents?.running.length ?? 0) > 0,
+      error: (error) => console.error("pi-host Goal failed", error),
+      modeBlocked: () =>
+        projector.getSnapshot().config.mode === "plan" ||
+        Boolean(pi.isUiDesignMode?.()) ||
+        (projector.getSnapshot().extensionStatuses ?? []).some(
+          (status) => status.key === "plannotator",
+        ),
+    });
+    bridge.goal = {
+      get busy() {
+        return goal.busy;
+      },
+      get blocksModes() {
+        return goal.blocksModes;
+      },
+      submitQueued: (item, consumer) => goal.submit(goalQueueInput(item, consumer)),
+      wake: () => goal.wake(),
+    };
     const publishContext = () => {
       const usage = pi.contextUsage?.();
       if (!usage) return;
@@ -1240,6 +1295,10 @@ export class HostSessionRegistry {
     // UI 设计模式的唯一写入口：同时翻会话内存状态和 `ui-design` 状态键。
     // 勾选、约束提示词和关掉模式后的写入限制都读这一个键。
     const applyUiDesignMode = (enabled: boolean) => {
+      if (enabled && goal.blocksModes)
+        throw Object.assign(new Error("Unfinished Goal blocks UI mode"), {
+          reasonCode: "guard.goalModeActive",
+        });
       if (!pi.setUiDesignMode) return;
       pi.setUiDesignMode(enabled);
       handleUi({
@@ -1363,6 +1422,7 @@ export class HostSessionRegistry {
       }
       // 目录没变也要刷新停止句柄：子会话已经 abort，文件看起来还在跑。
       emit(projector.replaceSubagentWorks(subagentControlWorks(visibleRunning, hasLiveSubagent)));
+      goal.wake();
     };
     const scheduleSubagents = () => {
       if (subagentTimer) clearTimeout(subagentTimer);
@@ -1439,11 +1499,13 @@ export class HostSessionRegistry {
     const unsubscribeProcesses =
       pi.subscribeManagedProcesses?.((works) => {
         emit(projector.replaceManagedProcesses(works));
+        goal.wake();
       }) ?? (() => undefined);
     const unsubscribePersisted =
       pi.notePersistedMessage?.((notice) => {
         if (notice.role === "user" && notice.picodeInput) {
           emit(projector.bindPersistedUserEntry(notice.picodeInput, notice.entryId));
+          goal.notePersisted(notice.picodeInput, notice.entryId);
         } else if (notice.role === "assistant") {
           emit(projector.bindPersistedEntry(notice.entryId));
         }
@@ -1475,6 +1537,7 @@ export class HostSessionRegistry {
       pi.setSessionName?.(title);
     };
     const unsubscribe = pi.subscribe((event: PiHostEvent) => {
+      goal.onEvent(event);
       if (this.options.redirectPlannotatorToEmbeddedBrowser) {
         notePlannotatorBrowserSession(meta.sessionId);
         if (event.type === "agent_start") setPlannotatorBrowserStreaming(meta.sessionId, true);
@@ -1805,6 +1868,7 @@ export class HostSessionRegistry {
       // reload 没有模型回合；consumer 本身也要阻止常驻池把正在重建的 runtime 回收。
       return (
         queue.consumerReleased !== undefined ||
+        goal.busy ||
         piHostBlocksResidency({
           pi,
           phase: snapshot.control.phase,
@@ -1833,12 +1897,13 @@ export class HostSessionRegistry {
       queue,
       ui,
       bridge,
+      goal,
       viaRegistry: meta.viaRegistry,
       listModels: () => pi.listModels?.() ?? (pi.currentModel ? [pi.currentModel] : []),
       listSkills: () => pi.listSkills?.() ?? [],
       listSlashCommands: () => pi.listSlashCommands?.() ?? [],
       get isIdle() {
-        return pi.isIdle ?? !pi.isStreaming;
+        return !goal.busy && (pi.isIdle ?? !pi.isStreaming);
       },
       get hasResidencyBlockingWork() {
         return hasResidencyBlockingWork();
@@ -1857,20 +1922,12 @@ export class HostSessionRegistry {
         (await readWorkspaceMemoryEnabled(meta.workspacePath).catch(() => false)),
       waitTurn: () => pi.waitTurn?.() ?? Promise.resolve(),
       abort: async () => {
-        // 只有扩展命令跑着时，停止才作废这次命令剩下的提问。普通轮次里置位会一直
-        // 留到下一次扩展命令，之后 ask/select/input/confirm 都被 handleUi 静默取消。
-        if (extensionRuntime.depth > 0) extensionRuntime.dismissed = true;
-        for (const item of ui.snapshot().pending) {
-          ui.respond({ id: item.interactionId, cancelled: true });
-        }
-        emit(projector.replaceInteractions(ui.snapshot().pending));
+        cancelPendingInteractions();
         if (summarizingBranch) {
           pi.abortBranchSummary?.();
           return;
         }
-        projector.markAborted();
-        abortInflightNetwork();
-        await pi.abort();
+        await goal.pause();
         // 审查等待时模型已经停了，abort 不会再来一轮 agent_end。停止键要自己收口。
         if (pi.isIdle ?? !pi.isStreaming) emit(projector.finishOpenPlanReview());
       },
@@ -2137,6 +2194,7 @@ export class HostSessionRegistry {
       },
       dispose: () => {
         if (disposing) return disposing;
+        goal.dispose();
         memoryExtractionController?.abort();
         flushPendingTitleName();
         titleGate.close();

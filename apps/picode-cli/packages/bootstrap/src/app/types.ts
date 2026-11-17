@@ -369,6 +369,7 @@ export interface ZCodeApp {
     status?: GoalStatus;
     tokenBudget?: number | null;
     intent?: TurnInputIntentMetadata;
+    attachments?: TurnAttachment[];
   }): Promise<SessionGoal>;
   updateTargetStatus(status: GoalStatus): Promise<SessionGoal | null>;
   clearTarget(): Promise<boolean>;

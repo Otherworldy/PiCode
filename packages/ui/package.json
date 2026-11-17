@@ -15,7 +15,8 @@
   },
   "scripts": {
     "lint": "oxlint",
-    "lint:fix": "oxlint --fix"
+    "lint:fix": "oxlint --fix",
+    "test:e2e:goal-mode": "node test/goal-mode-browser.mjs"
   },
   "dependencies": {
     "@aiden0z/pptx-renderer": "1.2.4",

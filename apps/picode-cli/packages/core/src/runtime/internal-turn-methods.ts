@@ -384,7 +384,7 @@ export interface AgentRuntimeTurnMethods {
       intent?: TurnInputIntentMetadata;
       executionKind?: TurnExecutionKind;
     },
-  ): Promise<void>;
+  ): Promise<MessageId | void>;
   recordPendingModelChange(input: {
     fromModel?: ModelSelection;
     fromModelLabel?: string;

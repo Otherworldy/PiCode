@@ -4589,6 +4589,11 @@ const zhCN: Record<string, string> = {
   "chat.toolbar.modelSwitch.lockedByRunningTask.short": "任务运行中",
   "chat.goal.runningBlocked": "请结束任务后设定目标。",
   "chat.goal.planModeBlocked": "Goal 无法在 Plan 模式下使用，请切换模式。",
+  "chat.goal.modeSwitchBlocked": "请先关闭 Goal 或验证完成，再切换到计划或 UI 设计模式。",
+  "chat.goal.modeSwitchFailed": "未能关闭当前模式，Goal 尚未启用。",
+  "chat.goal.objectiveRequired": "请先输入目标内容。",
+  "chat.goal.exitFailed": "未能确认 Goal 已退出，草稿和附件已保留。",
+  "chat.goal.removeModeMarker": "退出 Goal 模式",
   "chat.plan.attachmentsBlocked": "首版 /plan 仅支持纯文本，请移除附件或上下文后重试。",
   "chat.plan.pluginRequired": "计划模式需要已启用的 Plannotator 插件。",
   "chat.compact.runningBlocked": "运行中不能压缩上下文，请等待当前任务结束。",
@@ -5045,6 +5050,8 @@ const zhCN: Record<string, string> = {
 
   // 模式
   "mode.plan": "计划",
+  "mode.goal": "Goal",
+  "mode.description.goal": "设定长期目标并持续推进，直到完成验证。",
   "mode.uiDesign": "UI 设计",
   "mode.description.uiDesign": "先看 HTML 稿，再改产品。",
   "mode.label.glm.build": "变更前确认",

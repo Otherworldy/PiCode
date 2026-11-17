@@ -75,7 +75,10 @@ function shouldHydrateWorkspaceCatalog(params: {
   return params.slashCommands.length === 0 || !hasModePresentation;
 }
 
-type ComposerDraftConfig = Partial<SessionConfigState> & { uiDesignEnabled?: boolean };
+type ComposerDraftConfig = Partial<SessionConfigState> & {
+  goalModeEnabled?: boolean;
+  uiDesignEnabled?: boolean;
+};
 
 interface DraftConfigControl {
   modelSelectionRead: ModelSelectionRead;
@@ -87,7 +90,7 @@ interface DraftConfigControl {
   resolveInitialDraftConfig: () => Partial<SessionConfigState> | undefined;
   composerDraft: V4ComposerDraft;
   updateComposerContent: (
-    content: Pick<V4ComposerDraft, "text" | "editorStateJson" | "mention">,
+    content: Pick<V4ComposerDraft, "text" | "editorStateJson" | "mention" | "restoredGoalInput">,
   ) => void;
   replaceComposerDraft: (draft: Omit<V4ComposerDraft, "updatedAt">) => void;
   /** 新任务被接纳后，把当前完整 Root Draft 原子式转移到真实 Session scope。 */
@@ -214,17 +217,24 @@ export function useDraftConfigControl(params: {
   const effectiveSelection = modelSelectionView
     ? (modelSelectionView.effectiveSelection ?? derivedFallback ?? undefined)
     : draft.modelSelection;
-  const draftConfig = useMemo<Partial<SessionConfigState> & { uiDesignEnabled?: boolean }>(
+  const draftConfig = useMemo<ComposerDraftConfig>(
     () => ({
       mode: draft.mode,
       planEnabled: draft.planEnabled ?? false,
       uiDesignEnabled: draft.uiDesignEnabled ?? false,
+      goalModeEnabled: draft.goalModeEnabled ?? false,
       modelSelection: effectiveSelection,
       provider: effectiveSelection?.providerId ?? "",
       model: effectiveSelection?.modelId ?? "",
       thought: effectiveSelection?.options?.reasoningLevel ?? "",
     }),
-    [draft.mode, draft.planEnabled, draft.uiDesignEnabled, effectiveSelection],
+    [
+      draft.mode,
+      draft.planEnabled,
+      draft.uiDesignEnabled,
+      draft.goalModeEnabled,
+      effectiveSelection,
+    ],
   );
   const draftConfigRef = useRef(draftConfig);
   draftConfigRef.current = draftConfig;
@@ -256,6 +266,7 @@ export function useDraftConfigControl(params: {
         mode: next.mode,
         planEnabled: next.planEnabled ?? false,
         uiDesignEnabled: next.uiDesignEnabled ?? false,
+        goalModeEnabled: next.goalModeEnabled ?? false,
         modelSelection: selection,
         provider: selection?.providerId ?? "",
         model: selection?.modelId ?? "",
@@ -316,11 +327,14 @@ export function useDraftConfigControl(params: {
   }, [appFollowupMode]);
 
   const updateComposerContent = useCallback(
-    (content: Pick<V4ComposerDraft, "text" | "editorStateJson" | "mention">) => {
+    (
+      content: Pick<V4ComposerDraft, "text" | "editorStateJson" | "mention" | "restoredGoalInput">,
+    ) => {
       updateComposerDraft((current) => ({
         ...current,
         editorStateJson: undefined,
         mention: undefined,
+        restoredGoalInput: undefined,
         ...content,
       }));
     },
@@ -502,6 +516,7 @@ export function useDraftConfigControl(params: {
           mode: current.mode === "plan" ? "build" : (current.mode ?? "build"),
           planEnabled: mode === "plan",
           uiDesignEnabled: mode === "plan" ? false : current.uiDesignEnabled,
+          goalModeEnabled: false,
           initializeFromNewTask: undefined,
         }));
         return;
@@ -512,6 +527,18 @@ export function useDraftConfigControl(params: {
           mode: current.mode === "plan" ? "build" : (current.mode ?? "build"),
           uiDesignEnabled: mode === "ui-design",
           planEnabled: mode === "ui-design" ? false : current.planEnabled,
+          goalModeEnabled: false,
+          initializeFromNewTask: undefined,
+        }));
+        return;
+      }
+      if (mode === "goal" || mode === "goal-off") {
+        updateComposerDraft((current) => ({
+          ...current,
+          mode: current.mode === "plan" ? "build" : (current.mode ?? "build"),
+          goalModeEnabled: mode === "goal",
+          planEnabled: mode === "goal" ? false : current.planEnabled,
+          uiDesignEnabled: mode === "goal" ? false : current.uiDesignEnabled,
           initializeFromNewTask: undefined,
         }));
         return;

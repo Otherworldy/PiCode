@@ -356,6 +356,10 @@ export interface V4ComposerToolbarProps {
   planAvailable?: boolean;
   /** 插件正在计划或执行计划。 */
   planActive?: boolean;
+  /** Host 存在未完成 Goal 或 Goal queue input。 */
+  goalActive?: boolean;
+  /** 当前 scope 选中 Goal，包括未提交 draft 选择。 */
+  goalSelected?: boolean;
   /** prepare/configOptions 失败时，custom provider 选择走 workspace recovery 链。 */
   onRecoverCustomModelSelection?: (
     value: string,

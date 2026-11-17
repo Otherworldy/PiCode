@@ -1,21 +1,33 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSession, PromptOptions } from "@earendil-works/pi-coding-agent";
-import { attachmentRefSchema } from "@picode/shared/picode-protocol-v4";
+import {
+  attachmentRefSchema,
+  conversationInputIntentSchema,
+} from "@picode/shared/picode-protocol-v4";
 import type { PiInputIdentity } from "./types.js";
 
 /** 原文可被扩展改写；身份绑定实际消息对象，并在最终持久化前恢复。 */
 export function bindPiInputIdentity(
-  session: Pick<AgentSession, "agent" | "prompt" | "steer" | "followUp">,
+  session: Pick<AgentSession, "agent" | "prompt" | "steer" | "followUp" | "sendCustomMessage">,
 ) {
-  type Submission = {
-    input?: PiInputIdentity;
-    attached: boolean;
+  type Execution = { input?: PiInputIdentity; current: () => boolean; attached: boolean };
+  type Submission = Execution & {
     completion: ReturnType<typeof Promise.withResolvers<void>>;
   };
-  const scope = new AsyncLocalStorage<{ submission: Submission; preflight: boolean } | undefined>();
+  const scope = new AsyncLocalStorage<
+    { submission: Execution; preflight: boolean; executed: boolean } | undefined
+  >();
+  const customExecutions = new WeakMap<object, Submission>();
   const submissions = new WeakMap<PromptOptions, Submission>();
   const identities = new WeakMap<object, PiInputIdentity>();
+  let abortGeneration = 0;
+  const assertCurrent = () => {
+    const invocation = scope.getStore();
+    if (invocation) invocation.executed = true;
+    if (invocation?.submission.current() === false)
+      throw new Error("Pi input preparation cancelled");
+  };
   const tag = (message: { role: string }) => {
     const active = scope.getStore()?.submission;
     if (!active?.input || active.attached || message.role !== "user") return;
@@ -25,26 +37,31 @@ export function bindPiInputIdentity(
   };
   const agentPrompt = session.agent.prompt.bind(session.agent);
   session.agent.prompt = ((message, images) => {
+    // SDK input/before_agent_start 可等待；在真正执行前拒绝，异常由 SDK run finally 收口。
+    assertCurrent();
     if (Array.isArray(message)) message.forEach(tag);
     else if (typeof message !== "string") tag(message);
     return typeof message === "string" ? agentPrompt(message, images) : agentPrompt(message);
   }) as typeof session.agent.prompt;
   const agentSteer = session.agent.steer.bind(session.agent);
   session.agent.steer = (message) => {
+    assertCurrent();
     tag(message);
     agentSteer(message);
   };
   const agentFollowUp = session.agent.followUp.bind(session.agent);
   session.agent.followUp = (message) => {
+    assertCurrent();
     tag(message);
     agentFollowUp(message);
   };
   const prompt = session.prompt.bind(session);
   const steer = session.steer.bind(session);
   const followUp = session.followUp.bind(session);
+  const sendCustomMessage = session.sendCustomMessage.bind(session);
   const invoke = (text: string, options?: PromptOptions) => {
     const submission = options && submissions.get(options);
-    const invocation = submission ? { submission, preflight: false } : undefined;
+    const invocation = submission ? { submission, preflight: false, executed: false } : undefined;
     const pending = scope.run(invocation, () => prompt(text, options));
     if (submission) {
       void pending.then(() => {
@@ -58,7 +75,39 @@ export function bindPiInputIdentity(
   session.prompt = invoke;
   session.steer = (...args) => scope.run(undefined, () => steer(...args));
   session.followUp = (...args) => scope.run(undefined, () => followUp(...args));
+  session.sendCustomMessage = (message, options) => {
+    const execution = customExecutions.get(message);
+    const invocation = execution
+      ? { submission: execution, preflight: false, executed: false }
+      : undefined;
+    const pending = scope.run(invocation, () => sendCustomMessage(message, options));
+    if (execution) {
+      void pending.then(() => {
+        // settled 中提前返回尚未执行；同一 message 的实际重入必须结算原隐藏续轮。
+        if (invocation?.executed) execution.completion.resolve();
+      }, execution.completion.reject);
+    }
+    return pending;
+  };
   return {
+    cancelPending(): void {
+      abortGeneration += 1;
+    },
+    sendCustomMessage(
+      message: Parameters<AgentSession["sendCustomMessage"]>[0],
+      options: Parameters<AgentSession["sendCustomMessage"]>[1] & { triggerTurn: true },
+      current?: () => boolean,
+    ) {
+      const generation = abortGeneration;
+      const execution: Submission = {
+        attached: false,
+        current: () => generation === abortGeneration && current?.() !== false,
+        completion: Promise.withResolvers<void>(),
+      };
+      customExecutions.set(message, execution);
+      void session.sendCustomMessage(message, options);
+      return execution.completion.promise;
+    },
     cancelSteering(input: Pick<PiInputIdentity, "sourceCommandId" | "clientId">): boolean {
       // Pi 1.5.0 只有清空整个队列的公开 API；只在此兼容边界同步撤回仍未被 drain 的实际对象。
       const sdk = session as unknown as {
@@ -105,9 +154,11 @@ export function bindPiInputIdentity(
       }
       return true;
     },
-    prompt(text: string, options: PromptOptions, input?: PiInputIdentity) {
+    prompt(text: string, options: PromptOptions, input?: PiInputIdentity, current?: () => boolean) {
+      const generation = abortGeneration;
       const submission: Submission = {
         input,
+        current: () => generation === abortGeneration && current?.() !== false,
         attached: false,
         completion: Promise.withResolvers<void>(),
       };
@@ -116,7 +167,10 @@ export function bindPiInputIdentity(
         preflightResult(result) {
           const invocation = scope.getStore();
           if (invocation?.submission === submission) invocation.preflight = true;
-          options.preflightResult?.(result);
+          // started 位于 SDK 清理 try 之前；失效时不确认准入，等待 agent.prompt 的受保护拒绝。
+          if (submission.current()) options.preflightResult?.(result);
+          else if (result !== "started")
+            submission.completion.reject(new Error("Pi input preparation cancelled"));
         },
       };
       submissions.set(sdkOptions, submission);
@@ -137,7 +191,16 @@ export function readPiInputIdentity(value: unknown): PiInputIdentity | undefined
   if (typeof input.sourceCommandId !== "string" || !input.sourceCommandId) return undefined;
   if (typeof input.clientId !== "string" || !input.clientId) return undefined;
   const attachments = attachmentRefSchema.array().safeParse(input.attachments);
+  const intent = conversationInputIntentSchema.safeParse(input.conversationInputIntent);
+  if (
+    input.conversationInputIntent !== undefined &&
+    (!intent.success ||
+      intent.data.sourceCommandId !== input.sourceCommandId ||
+      intent.data.clientId !== input.clientId)
+  )
+    return undefined;
   return {
+    ...(intent.success ? { conversationInputIntent: intent.data } : {}),
     sourceCommandId: input.sourceCommandId,
     clientId: input.clientId,
     ...(attachments.success ? { attachments: attachments.data } : {}),

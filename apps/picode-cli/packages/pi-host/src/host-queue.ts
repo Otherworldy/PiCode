@@ -82,7 +82,9 @@ export class HostQueue {
   edit(queueItemId: string, newText: string): QueueState | null {
     const index = this.items.findIndex((item) => item.queueItemId === queueItemId);
     const current = this.items[index];
-    if (!current || current.dispatch.state !== "queued") return null;
+    // Goal 的 objective/full input 已作为不可变 admission 落库；不能只改展示文本。
+    if (!current || current.kind === "sendGoalCommand" || current.dispatch.state !== "queued")
+      return null;
     const next = [...this.items];
     next[index] = { ...current, text: newText };
     this.items = next;
@@ -148,13 +150,23 @@ export class HostQueue {
     );
     const first = this.items[index];
     if (first?.dispatch.state !== "queued") return undefined;
-    this.items = this.items.filter((_, position) => position !== index);
+    // Goal 准备模型/附件时仍保留 typed reservation，模式 guard 和快照不能短暂丢失它。
+    this.items =
+      first.kind === "sendGoalCommand"
+        ? this.items.map((item, position) =>
+            position === index ? { ...item, dispatch: { state: "promoting" as const } } : item,
+          )
+        : this.items.filter((_, position) => position !== index);
     return first;
   }
 
   /** drain 的 prompt 被拒时把刚取走的项放回队首，避免消息丢掉。 */
   unshift(item: QueueItem): void {
-    this.items = [item, ...this.items];
+    const index = this.items.findIndex((current) => current.queueItemId === item.queueItemId);
+    this.items =
+      index < 0
+        ? [item, ...this.items]
+        : this.items.map((current, position) => (position === index ? item : current));
   }
 
   clear(): QueueState {

@@ -3634,6 +3634,11 @@ export class ProductProjection {
             ? ("sendGoalCommand" as const)
             : (existing?.kind ?? ("sendText" as const)),
       text: payload.input,
+      ...(payload.intent?.initialInputText !== undefined
+        ? { initialInputText: payload.intent.initialInputText }
+        : existing?.initialInputText !== undefined
+          ? { initialInputText: existing.initialInputText }
+          : {}),
       sourceCommandId:
         payload.intent?.sourceCommandId ??
         existing?.sourceCommandId ??

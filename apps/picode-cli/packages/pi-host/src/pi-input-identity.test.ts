@@ -20,6 +20,7 @@ test("missing SDK display mirror does not block steering withdrawal", async () =
       options?.preflightResult?.("started" as never);
       agent.steer({ role: "user", content: [{ type: "text", text: "guide text" }] });
     },
+    async sendCustomMessage() {},
     async steer() {},
     async followUp() {},
     _steeringMessages: texts,

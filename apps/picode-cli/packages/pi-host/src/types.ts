@@ -42,6 +42,7 @@ export type PiMessageUsage = {
 export interface PiInputIdentity {
   sourceCommandId: string;
   clientId: string;
+  conversationInputIntent?: import("@picode/shared/picode-protocol-v4").ConversationInputIntent;
   attachments?: import("@picode/shared/picode-protocol-v4").AttachmentRef[];
 }
 
@@ -51,6 +52,8 @@ export interface PiPromptOptions {
   images?: Array<{ type: "image"; data: string; mimeType: string }>;
   streamingBehavior?: "steer";
   picodeInput?: PiInputIdentity;
+  /** Goal admission 在 SDK 异步准备完成后仍必须属于原代次。 */
+  isCurrent?: () => boolean;
 }
 
 export type PiPromptResult = boolean | "handled" | "queued";
@@ -263,6 +266,9 @@ export interface PiSessionPort {
   prompt(text: string, options?: PiPromptOptions): Promise<PiPromptResult>;
   /** 扩展命令的 notify 原文。只进会话文件，不进模型上下文。 */
   recordExtensionOutput?(command: string, text: string): void;
+  goalContext?(text: string): Promise<void>;
+  goalContinue?(text: string, isCurrent?: () => boolean): Promise<void>;
+  goalVerify?(input: { prompt: string; system: string; signal: AbortSignal }): Promise<string>;
   waitTurn?(): Promise<void>;
   steer(
     text: string,

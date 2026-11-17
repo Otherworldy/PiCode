@@ -59,6 +59,62 @@ Registry drain 与 V4 提升共用 `HostQueue` 的真实 consumer claim，在模
 
 分类和 pi-cc `/context` 同一口径，不新做扩展：System prompt、Memory（系统提示里的 `project_instructions`）、Skills、Tools definition、Tool results、Context。字符数除以 4 估算；System / Memory / Skills / Tools 保持原值，后两项缩放到总量。对不上的差额是 Other。`breakdown[].chars` 与 `tokens` 都写缩放后的 token，弹层用这个数。供应商用量比内容估算小一个数量级时，总量改用估算。
 
+## Goal 生命周期
+
+### 显式退出目标
+
+Stop / pauseGoal 仍仅暂停，目标可显式恢复；关闭 Goal 是独立的 `clearGoal` 控制操作，由 HostedGoalController 唯一裁决。V4 payload 必须携带 `expectedTargetId: string | null` 与 `expectedQueuedGoalItemIds: string[]`（关闭时看到的全部 typed Goal queue identity），并复用 CommandInbox commandId 幂等。关闭以稳定的目标/队列身份作为前置条件，不依赖流式输出持续推进的 conversation revision；可携带旧客户端 revision 但不因普通输出而 stale。目标或 Goal 队列集合已变化时拒绝，不能清掉较新的目标或输入。旧 `session/goal action:clear` 对 HostedSession 通过同一 capability 执行，必须显式提供同一 scope；其他旧 Goal action 维持现有兼容边界。
+
+关闭先失效 verifier / continuation / 在途 admission 的 generation，再在既有 mutation 与 queue consumer 边界重新核对 durable target 和 Goal queue。运行中的目标执行被中止并结算；暂停目标或仅排队 Goal 的关闭不误停无关的普通执行。仅将本次 scope 中未执行的 Goal 输入按既有 ledger 收口为 cancelled（user_removed），确认后移除 typed queue；普通输入与 compact queue、队列 hold 设置、用户历史和附件均保留。复用 clearTarget 清除目标，向 Pi 写入无 Goal 的隐藏上下文并发布空 Goal / 更新后的 queue；未成功不得假装退出，失败可明确重试，旧异步结果不得复活已关闭目标。关闭后 Plan/UI 互斥解除，冷恢复不得恢复被清除的目标，不伪造 verified 完成。
+
+关闭 Goal 所属执行时复用 Host 的交互取消和网络中止收口，工具授权未回答也不能阻塞退出；暂停或 queue-only 关闭不取消旁边普通执行的交互。SDK input handler / prompt 准备期间失效的 Goal 不得在 handler 返回后获得模型执行资格或持久化新用户输入。无 Goal 隐藏上下文必须在成功 ACK 前确认写入 JSONL；普通执行仍在运行时不能将 SDK 的内存 pending custom-message 队列当作持久化确认，写入失败保持关闭可重试。验收覆盖授权等待关闭、延迟 input handler 后关闭、普通执行期间隐藏上下文写入失败及其冷恢复。
+
+SDK 1.5.0 适配边界：输入身份适配器在公开 `Agent.prompt` / steer / followUp 调用前再次检查原 admission 与 abort 代次；此处位于 SDK run 清理的 try/finally 内，不在 `preflightResult` 中抛异常。Goal 状态使用 `SessionManager.appendCustomEntry("goal-state", { content })` 存入同一 JSONL，不在工具调用与结果之间插入模型消息；公开 context projection 将当前 branch 的最后一个 Goal 控制条目投影为隐藏上下文，并兼容旧 `custom_message`。通过仓库 pnpm 补丁为 SDK 增加 `SessionManager.flush()`，只负责让没有 user/assistant 的已有内存条目写入原会话文件；先 flush 再 append，写入失败由原 SDK 回滚且不得确认退出。首次 flush 只有本次独占创建成功后才拥有文件：写入或关闭失败先删除该不完整新文件，完整成功后才标记 flushed；打开时遇到已有文件不得删除或覆盖。清理完成后允许原会话显式重试，不因残留文件陷入 EEXIST。Goal owner 与存储接口不变。显式恢复与自动隐藏续轮都先重申 active target 上下文，避免隐藏关闭状态写入后 clearTarget 失败导致恢复仍使用无目标上下文；隐藏续轮复用同一执行前代次校验。SDK 在 `agent_settled` 中延后隐藏续轮时，原调用的开始/完成/失败仍跟随同一对象的实际重入，不能把提前返回当作完成，也不能在取消后留下未结算等待。
+
+```text
+Goal 关闭 → clearGoal(scope, commandId) → Pi Host closing / invalidate generation
+  → consumer 与串行 mutation 核对原目标和 Goal queue → 中止并结算所属执行
+  → ledger 确认 Goal queue 取消 → flush/append canonical no-goal context → clearTarget
+  → 同一 owner 发布 goal:null 与 queue → accepted → Composer 清除本地 Goal 选择
+Desktop continuous 与 Web replayable 共享 owner；后者通过 snapshot / replay 恢复同一关闭事实。
+```
+
+验收覆盖 active、verifying（含忽略 abort 的迟到结果）、paused、仅 queued、普通消息中途补发后的关闭、无关输入保留、重复 command、过期 scope、持久化失败与重试及冷恢复。Stop / pause / resume 原有语义保持。
+
+Goal admission 跨过账本持久化等待后，必须在释放自己持有的 consumer 时重新裁决普通队列，不能依赖已经错过的 idle 通知。`sendGoalCommand` 的 objective、首发输入和附件属于已接纳的不可变事实；直接 `editQueueItem` 不得只改 Goal 文本，须明确拒绝并保持账本和队列不变。撤回到 Composer 后由用户重新提交仍沿用现有显式新输入流程。
+
+HostedSession 的 Goal 状态、验证与续跑归 Pi Host 单一所有者管理。bootstrap 通过注入的窄存储端口提供已有 SQLite target、run、input ledger 与验证事实；不创建 Core runtime 适配器或 bootstrap 续跑器，也不增加数据库 schema。目标正文使用 canonical objective，首条实际输入独立保留 initialInputText、附件和 shared-context refs，身份始终沿用 sourceCommandId / clientId / queueItemId。
+
+Goal 的 pause/resume availability 由 Projector 从当前 Goal 状态派生；Pi `agent_start`、`agent_end` / `agent_settled` 更新普通轮次动作时必须保留 Goal 控制可用性，包括只收到 `agent_settled` 的收尾，以及 `reload/replay` 重放历史轮次。active/verifying Goal 可暂停，paused Goal 可显式恢复，verified 或无 Goal 时均不可用。两种 delivery profile 的快照与同批状态增量必须一致，不能在开轮时回退到 capabilityUnsupported。
+
+```mermaid
+sequenceDiagram
+  participant Command as V4 CommandInbox
+  participant Host as Pi Host Goal owner
+  participant Store as SessionStorePort
+  participant Pi as Pi AgentSession / JSONL
+  participant View as Desktop continuous / Web replayable
+  Command->>Store: durable admission，保留完整 Goal intent
+  Command->>Host: submit 原 command identity
+  Host->>Host: HostQueue consumer claim，busy 时 typed FIFO
+  Host->>Store: 设置或替换目标，开始 run
+  Host->>Pi: 首条输入一次，随后 model-only continuation
+  Pi-->>Host: persisted input / settled
+  Host->>Store: 幂等 promotion / 用量 / verifier 事实
+  Host->>Host: 校验 run generation，完成或继续
+  Host-->>View: 同一 Goal / verification / availability 投影
+```
+
+idle、新建及预热会话共用同一 submit 路径；busy、压缩和 verifier 期间的目标保留 typed queue，自动 drain 与显式 sendQueuedNow 共用原 consumer claim。续跑不重复注入附件、不制造第二条真实用户输入。精确 replay 返回原事实；不同 intent 不得覆写已准入事实。JSONL 已持久化但 ledger 尚未 promotion 的崩溃窗口按原身份对账，真正未执行的 volatile queue 在冷恢复时明确 discarded，不自动重放。`commands/query` 即使早于会话绑定，也必须先读取已有 JSONL 核对 Goal command/client 与原 message identity，再清扫未提升输入；对账失败不得把状态未知当作未执行；持久事实读取期间若 live owner 已绑定，清扫不得再收口该会话的 admitted 输入。旧 `/goal` displayText 与模式首发的初始文本回退规则由准入和执行共用。
+
+每轮执行使用独立 run identity；assistant usage 按实际消息身份在会话内只结算一次，重复 settled 和旧轮消息晚到不得进入新 run；pause 等待当前 SDK 结算后再记录 usage，冷恢复仅按 last-seen 计时。SDK 自动重试的暂态 error 不决定整轮失败，最终有效尝试成功后正常验证；最终失败或用户取消仍停止续跑。
+
+GoalInputLedger 独占输入 promotion 的串行链和单次结果：一次持久化失败不得阻断后续输入的 promotion。对应 run 必须按原 run identity 结算并暂停，不验证、不隐藏续跑；JSONL 的原用户输入与 admitted ledger 保留，显式 resume 先以原 command/message identity 重试 promotion，成功后才允许继续。admission 与 resume 在第一个 await 前捕获 generation，Stop/pause/dispose 后旧请求不得获得新执行资格。
+
+pause、Stop、替换与 dispose 必须先失效在途 verifier 的 generation 并取消请求；验证前后在同一 owner mutation 边界重读持久化 target identity/status，外部更新导致当前 target 已变化或不再 active 时丢弃旧结果、刷新投影，不写旧验证完成事实，也不自动运行替换目标；旧结果不能完成目标或启动新一轮，同一 target pause→resume 也一样。未通过且没有 nextAction 或 verifier 异常时停止续跑；通过才 complete。冷恢复仅恢复目标与投影，active run 结算并暂停，等待显式 resume。未完成和 queued Goal 阻止 Plan / UI 模式入口，complete 解除互斥。
+
+验收：真实 HostedSession 的首发与预热首发、busy FIFO 提升、身份 replay / 冲突、首条上下文一次性、验证通过 / 失败、pause / Stop / replace race、恢复对账与显式 resume；桌面和 Web 读取同一源事实。
+
 ## 失败语义
 
 - Pi 拒 prompt（preflight false）：ACK 失败，不造假 turn。rewind 之后、重发完成之前的任何失败，都用 jsonl 把原对话行画回去。
@@ -120,7 +176,7 @@ sequenceDiagram
 
 `deleteSessionBranch` 删掉侧枝上当前路径用不到的条目并重写 jsonl；当前分支、生成中、压缩中都拒绝。当前路径不变，不重建模型上下文，也不重放对话。
 
-删除（协议 + UI）：`sendGoalCommand`、`pauseGoal`、`resumeGoal`、`resumeWorkflowRun`、`startSavedWorkflow`、`amendWorkflowRunSettings`、workspace hook 审核三件套、`switchCollaborationMode`、`discardSharedContext`。
+删除（协议 + UI）：`resumeWorkflowRun`、`startSavedWorkflow`、`amendWorkflowRunSettings`、workspace hook 审核三件套、`switchCollaborationMode`、`discardSharedContext`。
 
 `editUserQuery` 重发用这次输入框里的模型。命令带了 `modelSelection` 就用它，不再套该轮最初的模型；没带时仍用原轮选择。
 
@@ -136,7 +192,7 @@ sequenceDiagram
 
 ## 死面
 
-壳上拆掉：PluginStore、SavedWorkflows、Automations/OffPeak、CUA、Goal、PiCode 子代理 profile、官方 plugin 商店。设置改为已加载 Pi extensions 列表。插件页用 Pi `PackageManager.checkForAvailableUpdates` / `update` 检查并更新 npm、git 包。更新子进程不继承 app-server 的 stdout。本地 extension 文件和钉死版本不更新。插件变更在下一次新建或显式重载当前会话后生效。
+壳上拆掉：PluginStore、SavedWorkflows、Automations/OffPeak、CUA、PiCode 子代理 profile、官方 plugin 商店。设置改为已加载 Pi extensions 列表。插件页用 Pi `PackageManager.checkForAvailableUpdates` / `update` 检查并更新 npm、git 包。更新子进程不继承 app-server 的 stdout。本地 extension 文件和钉死版本不更新。插件变更在下一次新建或显式重载当前会话后生效。
 
 壳上新增：输入框 Extension Widget 槽。非计划插件的 status 收成上下文用量圆环左侧的一个 popup，不再平铺 chips，也不再占输入框上方。点开后列表向上展开。
 
@@ -213,7 +269,7 @@ UI 设计模式是输入框模式菜单里的勾选，不是斜杠命令。点�
 
 主路径：`ModelRuntime.create()` 读 Pi 标准 `auth.json` / `models.json`，`createAgentSession` 不传 `model` 时走 settings 默认或第一个可用模型。壳上不再打开 PiCode WelcomeScreen/登录门禁。
 
-SDK 来源是 `AppSettings.piSdkSource`。缺省 `builtin`，用打进 `zcode.cjs` 的 `@earendil-works/pi-coding-agent`、`pi-ai` 和 `pi-mcp`，当前依赖基线均为 `^1.5.0`。`global` 时 Host 注入 `ZCODE_PI_SDK=global`，进程里只解析一次本机 `npm root -g` 的同名包。主次版本必须和内置包一致，并且要有 `createAgentSession`。找不到、版本不一致或加载失败都继续用内置，原因记在 `runtime/capabilities` 的 `piSdk.reason`（`missing` / `incompatible` / `load-failed`）。改设置后重启应用再生效。委托测试用的 `createDelegateProvider` 仍走内置 `pi-ai`。设置页「通用」展示当前生效的 Pi SDK 版本号（徽章与说明），并在来源选项中提供对应版本标识。
+SDK 来源是 `AppSettings.piSdkSource`。缺省 `builtin`，用打进 `zcode.cjs` 的 `@earendil-works/pi-coding-agent`、`pi-ai` 和 `pi-mcp`，当前依赖基线均为 `^1.5.0`。`global` 时 Host 注入 `ZCODE_PI_SDK=global`，进程里只解析一次本机 `npm root -g` 的同名包。主次版本必须和内置包一致，并且要有 `createAgentSession`、`ModelRuntime.create` 与持久化 Goal 控制状态所需的公开 `SessionManager.prototype.flush`。同版本但缺少该能力的原版全局 SDK 也按加载失败处理，继续使用带仓库补丁的内置 SDK；不得在用户提交 Goal 后才暴露缺失方法。找不到、版本不一致或加载失败都继续用内置，原因记在 `runtime/capabilities` 的 `piSdk.reason`（`missing` / `incompatible` / `load-failed`）。改设置后重启应用再生效。委托测试用的 `createDelegateProvider` 仍走内置 `pi-ai`。设置页「通用」展示当前生效的 Pi SDK 版本号（徽章与说明），并在来源选项中提供对应版本标识。
 
 设置页的 HTTP 代理和「不使用代理的地址」仍写 `AppSettings`，由 Host 在拉起 agent 时注入 `ZCODE_HTTP_PROXY` / `ZCODE_NO_PROXY`。CLI 仍会清掉进程里的标准 `HTTP_PROXY` / `NO_PROXY`，避免用户 shell 代理泄漏。清完之后只把这两个 ZCODE 值写回标准变量，并用已有的 `createNetworkProxyFetch` 换掉 `globalThis.fetch`。Pi 模型请求走这层 fetch；Pi bash 继承进程环境，curl/git 因此读到同一套规则。绕过规则与旧模型出口相同（主机、前缀点、端口、`*`）。没配代理则不换 fetch。改设置后下次启动 agent 生效。普通 MCP 的 HTTP 走这层 fetch；官方 HTTP 仍用原来的鉴权 fetch。
 

@@ -483,6 +483,84 @@ test("initial Pi configuration applies actual model, mode and design capabilitie
   }
 });
 
+test("Goal mode guards reject entry while allowing UI design exit", async () => {
+  const f = await fixture();
+  const host = { getRecord: () => f.record };
+  const envelope = {
+    commandId: "goal-guard",
+    clientId: "test",
+    sessionId: f.hosted.sessionId,
+    type: "sendGoalCommand" as const,
+    payload: { text: "finish the task" },
+    issuedAt: 1,
+  };
+  try {
+    await modelConfigHandlers.setUiDesignMode(host, {
+      ...envelope,
+      commandId: "design-on",
+      type: "setUiDesignMode",
+      payload: { enabled: true },
+    });
+    await assert.rejects(goalCompactHandlers.sendGoalCommand(host, envelope), (error: unknown) =>
+      error instanceof Error && Reflect.get(error, "reasonCode") === "guard.goalModeActive",
+    );
+    await modelConfigHandlers.setUiDesignMode(host, {
+      ...envelope,
+      commandId: "design-off",
+      type: "setUiDesignMode",
+      payload: { enabled: false },
+    });
+    assert.equal(f.pi.isUiDesignMode?.(), false);
+  } finally {
+    await f.close();
+  }
+});
+
+test("queued Goal mode blocks Plan, UI design, and Plannotator mode admission", async () => {
+  const f = await fixture();
+  const host = {
+    getRecord: () => f.record,
+    hasQueueItemKind: () => true,
+  };
+  const baseEnvelope = {
+    commandId: "queued-goal-mode-guard",
+    clientId: "test",
+    sessionId: f.hosted.sessionId,
+    issuedAt: 1,
+  };
+  try {
+    await assert.rejects(
+      modelConfigHandlers.switchCollaborationMode(host, {
+        ...baseEnvelope,
+        type: "switchCollaborationMode",
+        payload: { mode: "plan" },
+      }),
+      (error: unknown) =>
+        error instanceof Error && Reflect.get(error, "reasonCode") === "guard.goalModeActive",
+    );
+    await assert.rejects(
+      modelConfigHandlers.setUiDesignMode(host, {
+        ...baseEnvelope,
+        type: "setUiDesignMode",
+        payload: { enabled: true },
+      }),
+      (error: unknown) =>
+        error instanceof Error && Reflect.get(error, "reasonCode") === "guard.goalModeActive",
+    );
+    await assert.rejects(
+      sessionFlowHandlers.sendText(host, {
+        ...baseEnvelope,
+        type: "sendText",
+        payload: { text: "/plannotator-plan-mode" },
+      }),
+      (error: unknown) =>
+        error instanceof Error && Reflect.get(error, "reasonCode") === "guard.goalModeActive",
+    );
+  } finally {
+    await f.close();
+  }
+});
+
 test("changing Pi collaboration mode preserves permission rules in persistent storage", async () => {
   const f = await fixture();
   try {

@@ -3,6 +3,7 @@ import {
   setSessionFollowupMode,
 } from "../../../picode-protocol/session-config.js";
 import { legacyApp, sessionIdOf } from "../../../picode-protocol/session-owner.js";
+import { submitHostedGoal } from "../../../picode-protocol/session-goal.js";
 // queue 命令组：deleteQueueItem / editQueueItem / reorderQueueItem / setAutoDrain /
 // setFollowupMode / sendQueuedNow（原生重做，组文件样板见 session-flow.ts）。
 // 决策逻辑直驱 core（app 层 queue API，批1 已搬运）；queueItemId ≡ core 的
@@ -149,7 +150,7 @@ async function editQueueItem(
   if (record.hosted?.queue.consumerReleased)
     throw new V4QueueItemReservedError(payload.queueItemId);
   const queueItem = host.getQueueItem?.(sessionIdOf(record), payload.queueItemId) ?? null;
-  if (queueItem?.kind === "compact") {
+  if (queueItem?.kind === "compact" || (record.hosted && queueItem?.kind === "sendGoalCommand")) {
     // compact 是 typed maintenance intent；允许改文本会把它伪装成普通输入，
     // 但 commandKind 仍是 compact，消费时产生与 UI 文案不一致的压缩副作用。
     throw new V4QueueItemNotEditableError(payload.queueItemId);
@@ -260,7 +261,15 @@ async function sendQueuedNow(
           undefined,
           item.modelSelection,
         );
-      else {
+      else if (item.kind === "sendGoalCommand") {
+        await submitHostedGoal(record, {
+          objective: item.text,
+          inputId: item.sourceCommandId,
+          intent: inputIntentMetadataFromQueueItem(item, item.text),
+          consumer,
+          requireIdle: true,
+        });
+      } else {
         if (item.kind !== "sendText") throw new Error("guard.capabilityUnsupported");
         const attachments = await mapAttachmentRefsToTurnAttachments(record.app, item.attachments);
         const started = await startPromptTurn(host, record, {
@@ -367,6 +376,7 @@ async function sendQueuedNow(
         inputId: queueItem.sourceCommandId,
         intent,
         objective: objective!,
+        ...(attachments ? { attachments } : {}),
       });
       leaseReleaseOwnedByBackground = goalContinuationWillStart;
     } else {

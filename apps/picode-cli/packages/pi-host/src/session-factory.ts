@@ -6,6 +6,7 @@ import type {
   CreateAgentSessionResult,
   ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
+import { createGoalSessionAdapter } from "./goal-session-adapter.js";
 import { ensurePiSdk, piCoding } from "./pi-sdk.js";
 import { createPiProcessBridge } from "./pi-process-bridge.js";
 import { zcodePluginLoaderExtras } from "./pi-plugins.js";
@@ -677,7 +678,21 @@ export function createSdkSessionFactory(
         agentDir,
         loadedNames: new Set(session.promptTemplates.map((template) => template.name)),
       });
+    const goalAdapter = createGoalSessionAdapter(
+      session,
+      modelRuntime,
+      (completion) => {
+        lastTurn = completion;
+      },
+      (text, current) =>
+        inputIdentity.sendCustomMessage(
+          { customType: "goal-continuation", content: text, display: false },
+          { triggerTurn: true },
+          current,
+        ),
+    );
     return {
+      ...goalAdapter,
       sessionId: input.sessionId,
       sessionFile: session.sessionFile ?? input.sessionFile,
       get currentModel() {
@@ -767,6 +782,7 @@ export function createSdkSessionFactory(
                 },
               },
               options?.picodeInput,
+              options?.isCurrent,
             )
             .catch((error: unknown) => {
               if (!settled) reject(error);
@@ -792,7 +808,10 @@ export function createSdkSessionFactory(
         await session.followUp(preparePromptText(text), images);
       },
       cancelSteering: (input) => inputIdentity.cancelSteering(input),
-      abort: () => session.abort(),
+      abort: () => {
+        inputIdentity.cancelPending();
+        return session.abort();
+      },
       continueAfterError: () => {
         if (reloadFailure) return Promise.reject(reloadFailure);
         if (session.isStreaming) return Promise.reject(new Error("still running"));
@@ -969,6 +988,7 @@ export function createSdkSessionFactory(
         };
       },
       dispose: () => {
+        inputIdentity.cancelPending();
         backgroundSubagents.abortAll();
         return (shuttingDown ??= shutdownPiSession(session));
       },
