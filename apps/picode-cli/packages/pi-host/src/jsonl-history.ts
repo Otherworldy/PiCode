@@ -280,6 +280,17 @@ export function readPiJsonl(
       });
       continue;
     }
+    if (type === "custom_message" && entry.customType === "goal-continuation") {
+      endTurn();
+      beginTurn(timestamp);
+      noteAt(timestamp);
+      events.push({
+        type: "message_start",
+        at: timestamp,
+        message: { role: "custom", customType: "goal-continuation", display: false },
+      });
+      continue;
+    }
     if (type === "custom_message" && entry.display !== false) {
       const text = messageText(entry.content);
       if (!text.trim()) continue;

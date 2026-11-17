@@ -1,3 +1,4 @@
+import { reconcileHostedGoalInputs } from "./pi-goal-input-recovery.js";
 import { withSessionCreation } from "./runtime-resources.js";
 import { abortInflightNetworkFetches } from "@picode/adapters/network";
 import { setInflightNetworkAbort } from "@picode/pi-host";
@@ -83,7 +84,12 @@ async function bindHostedSessionRecord(
 ): Promise<ZCodeProtocolSessionRecord> {
   setInflightNetworkAbort(abortInflightNetworkFetches);
   const sessionId = hosted.sessionId as SessionId;
-  const summary = summarizePiJsonl(await readFile(hosted.sessionFile, "utf8").catch(() => ""));
+  const storedContent = await readFile(hosted.sessionFile, "utf8").catch((error: unknown) => {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return "";
+    // 读取失败不能伪装成空转录，否则恢复清扫会误丢已经执行的输入。
+    throw error;
+  });
+  const summary = summarizePiJsonl(storedContent);
   // jsonl 已有内容会标成 immediate，admission 就不再补 session 行。
   // session_input 外键要求这行先在，否则打开旧会话后的第一条发送直接 FOREIGN KEY constraint failed。
   if (summary && context.deps.sessionStore) {
@@ -127,6 +133,21 @@ async function bindHostedSessionRecord(
     workspace,
     persistence: summary ? "immediate" : "deferred",
   };
+  const store = context.deps.sessionStore;
+  if (store?.readTarget) {
+    await reconcileHostedGoalInputs({ store, sessionId, readJsonl: async () => storedContent });
+    hosted.goal.configure({
+      store,
+      ensureSession: async () => {
+        if (record.persistence === "deferred") {
+          await record.persistSession?.("");
+          record.persistence = "immediate";
+        }
+      },
+    });
+    // 必须先对账 JSONL input 与账本再开放命令；否则已执行 Goal 会被冷加载清扫成 discarded。
+    await hosted.goal.restore();
+  }
   // 必须先恢复模式再入注册表。命令进来时若还是 build，完全访问下的工具会先弹窗。
   await restoreHostedCollaborationMode(context, hosted);
   // 创建与恢复跨 await，EOF 后迟到的结果只能释放，不能重新入表。

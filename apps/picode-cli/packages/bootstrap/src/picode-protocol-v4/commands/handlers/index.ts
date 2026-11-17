@@ -4,6 +4,7 @@
 import { forkEditRetryHandlers } from "./fork-edit-retry.js";
 import { fileRewindHandlers } from "./file-rewind.js";
 import { goalCompactHandlers } from "./goal-compact.js";
+import { goalClearHandlers } from "./goal-clear.js";
 import { interactionBackgroundHandlers } from "./interaction-background.js";
 import { modelConfigHandlers } from "./model-config.js";
 import { queueHandlers } from "./queue.js";
@@ -21,6 +22,7 @@ export const NATIVE_HANDLERS = {
   ...sessionMgmtHandlers,
   ...selectionSideSessionHandlers,
   ...goalCompactHandlers,
+  ...goalClearHandlers,
   ...modelConfigHandlers,
   ...interactionBackgroundHandlers,
   ...forkEditRetryHandlers,

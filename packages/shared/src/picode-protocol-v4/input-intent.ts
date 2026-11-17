@@ -67,6 +67,8 @@ export const conversationInputIntentSchema = z
     // compact 是可排队的维护意图；消费时走 compact lifecycle，不投影为 user row。
     kind: z.enum(["sendText", "sendGoalCommand", "compact"]),
     text: z.string(),
+    // Goal 首发的完整用户输入（可含隐藏 composer context 尾块）；text 仍是 canonical objective。
+    initialInputText: z.string().min(1).optional(),
     attachments: z.array(attachmentRefSchema).default([]),
     // optional 只服务旧 snapshot hydration；新 admission 必须填入完整 Submission。
     modelSelection: modelSelectionSchema.optional(),
@@ -88,6 +90,15 @@ export const conversationInputIntentSchema = z
       .optional(),
     source: conversationInputSourceSchema.optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((intent, context) => {
+    if (intent.initialInputText !== undefined && intent.kind !== "sendGoalCommand") {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "initialInputText is only valid for sendGoalCommand",
+        path: ["initialInputText"],
+      });
+    }
+  });
 
 export type ConversationInputIntent = z.infer<typeof conversationInputIntentSchema>;

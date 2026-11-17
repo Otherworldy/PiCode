@@ -22,6 +22,7 @@ import type {
   TraceContext,
   TurnSteerInput,
   TurnInputIntentMetadata,
+  TurnAttachment,
   TurnSteerRejectReason,
   TurnSteerResult,
   TurnId,
@@ -105,6 +106,7 @@ export interface AgentRuntimeCoreMethods {
       goalSummaryTargetID?: string;
       traceContext?: TraceContext;
       intent?: TurnInputIntentMetadata;
+      attachments?: TurnAttachment[];
     },
   ): Promise<MessageId>;
   getActiveTurnInfo(): ActiveTurnInfo | undefined;

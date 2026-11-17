@@ -12,6 +12,7 @@ import {
   setSessionThought,
 } from "../../../picode-protocol/session-config.js";
 import { legacyApp, sessionIdOf } from "../../../picode-protocol/session-owner.js";
+import { hasUnfinishedOrQueuedGoal } from "../../../picode-protocol/session-goal.js";
 // 模型配置命令组：switchModelConfig（自旧 server-operations.switchModelConfig 语义搬运）
 // + switchCollaborationMode（additive，UI 模式选择器）
 // + applyRequestedSessionConfig（createSession.config 消费共用件）。
@@ -28,8 +29,16 @@ import { runSessionModelConfigMutation } from "../../model-config-mutation.js";
 import { requireRecord } from "../record-access.js";
 import type { V4CommandCoreHost, V4SessionRecordView } from "../types.js";
 
-/** 同值切换的 noop reasonCode。 */
 const CONFIG_UNCHANGED = "config.unchanged";
+const GOAL_MODE_GUARD = "guard.goalModeActive";
+
+class V4GoalModeGuardError extends Error {
+  readonly reasonCode = GOAL_MODE_GUARD;
+  constructor() {
+    super("Goal mode is active or queued");
+    this.name = "V4GoalModeGuardError";
+  }
+}
 
 /**
  * 目标 Provider 不在当前 Environment Registry。Gateway 将其映射为 failed ACK；
@@ -191,6 +200,9 @@ async function switchCollaborationMode(
   const payload = envelope.payload as CommandPayloadMap["switchCollaborationMode"];
   const record = requireRecord(host, envelope.sessionId);
   const mode = payload.mode as CollaborationMode;
+  if (mode === "plan" && (await hasUnfinishedOrQueuedGoal(host, record))) {
+    throw new V4GoalModeGuardError();
+  }
   const previousMode = sessionMode(record);
   if (previousMode === mode && !sessionPlanEnabled(record)) {
     throw new V4CommandNoopError(CONFIG_UNCHANGED);
@@ -200,7 +212,7 @@ async function switchCollaborationMode(
 }
 
 /** 勾选只翻宿主里的 UI 设计模式，不开新回合。 */
-function setUiDesignMode(
+async function setUiDesignMode(
   host: V4CommandCoreHost,
   envelope: CommandEnvelope,
 ): Promise<CommandResult | undefined> {
@@ -209,6 +221,9 @@ function setUiDesignMode(
   const hosted = record.hosted;
   if (!hosted?.setUiDesignMode) {
     throw new Error("UI design mode is unavailable");
+  }
+  if (payload.enabled && (await hasUnfinishedOrQueuedGoal(host, record))) {
+    throw new V4GoalModeGuardError();
   }
   if ((hosted.isUiDesignMode?.() ?? false) === payload.enabled) {
     throw new V4CommandNoopError(CONFIG_UNCHANGED);

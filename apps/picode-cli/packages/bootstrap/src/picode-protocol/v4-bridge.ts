@@ -66,6 +66,9 @@ import type {
   SessionUsageSeed,
 } from "../picode-protocol-v4/product-projection.js";
 import { PersistentCommandIndex } from "../picode-protocol-v4/persistent-command-index.js";
+import { readFile } from "node:fs/promises";
+import { reconcileHostedGoalInputs } from "./pi-goal-input-recovery.js";
+import { goalInitialInputText } from "./session-goal.js";
 import { queueItemIdForCommand } from "../picode-protocol-v4/command-inbox.js";
 import { shouldAutoDrainV4QueueHead } from "../picode-protocol-v4/queue-auto-drain.js";
 import { isTaskListSessionType } from "../picode-protocol-v4/task-list-session-membership.js";
@@ -240,7 +243,12 @@ async function previewConversationFileRewind(
 interface InputCommandForAdmission {
   kind: ConversationInputIntent["kind"];
   text: string;
+  initialInputText?: string;
   attachments: readonly AttachmentRef[];
+  modelSelection?: ConversationInputIntent["modelSelection"];
+  mode?: ConversationInputIntent["mode"];
+  planEnabled?: boolean;
+  source?: ConversationInputIntent["source"];
   sharedContextRefs?: ConversationInputIntent["sharedContextRefs"];
   requestedDelivery?: ConversationInputIntent["delivery"]["requested"];
   admittedDelivery?: ConversationInputIntent["delivery"]["admitted"];
@@ -288,7 +296,13 @@ function resolveInputCommandForAdmission(
   if (envelope.type === "createSession") {
     const firstInput = (
       envelope.payload as {
-        firstInput?: { text: string; attachments?: AttachmentRef[] };
+        firstInput?: {
+          text: string;
+          attachments?: AttachmentRef[];
+          modelSelection?: ConversationInputIntent["modelSelection"];
+          mode?: ConversationInputIntent["mode"];
+          planEnabled?: boolean;
+        };
       }
     ).firstInput;
     return firstInput
@@ -296,6 +310,9 @@ function resolveInputCommandForAdmission(
           kind: "sendText",
           text: firstInput.text,
           attachments: firstInput.attachments ?? [],
+          ...(firstInput.modelSelection ? { modelSelection: firstInput.modelSelection } : {}),
+          ...(firstInput.mode ? { mode: firstInput.mode } : {}),
+          ...(firstInput.planEnabled !== undefined ? { planEnabled: firstInput.planEnabled } : {}),
         }
       : null;
   }
@@ -316,13 +333,26 @@ function resolveInputCommandForAdmission(
   if (envelope.type === "sendText" || envelope.type === "sendGoalCommand") {
     const payload = envelope.payload as {
       text: string;
+      initialInputText?: string;
+      displayText?: string;
       attachments?: AttachmentRef[];
       context_refs?: ConversationInputIntent["sharedContextRefs"];
+      modelSelection?: ConversationInputIntent["modelSelection"];
+      mode?: ConversationInputIntent["mode"];
+      planEnabled?: boolean;
+      source?: ConversationInputIntent["source"];
     };
+    const initialInputText =
+      envelope.type === "sendGoalCommand" ? goalInitialInputText(payload) : undefined;
     return {
       kind: envelope.type,
-      text: payload.text,
+      text: envelope.type === "sendGoalCommand" ? payload.text.trim() : payload.text,
+      ...(initialInputText ? { initialInputText } : {}),
       attachments: payload.attachments ?? [],
+      ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
+      ...(payload.mode ? { mode: payload.mode } : {}),
+      ...(payload.planEnabled !== undefined ? { planEnabled: payload.planEnabled } : {}),
+      ...(payload.source ? { source: payload.source } : {}),
       ...(payload.context_refs ? { sharedContextRefs: payload.context_refs } : {}),
     };
   }
@@ -361,6 +391,11 @@ function resolveInputCommandForAdmission(
       : {}),
     ...(canonical.intent.fallbackReasonCode
       ? { fallbackReasonCode: canonical.intent.fallbackReasonCode }
+      : {}),
+    ...(canonical.intent.modelSelection ? { modelSelection: canonical.intent.modelSelection } : {}),
+    ...(canonical.intent.mode ? { mode: canonical.intent.mode } : {}),
+    ...(canonical.intent.planEnabled !== undefined
+      ? { planEnabled: canonical.intent.planEnabled }
       : {}),
     ...(originalSourceCommandId
       ? {
@@ -406,6 +441,12 @@ function buildForkInitialInput(
     clientId: envelope.clientId || "cli",
     kind: input.kind,
     text: input.text,
+    ...(input.initialInputText !== undefined ? { initialInputText: input.initialInputText } : {}),
+    ...(input.sharedContextRefs ? { sharedContextRefs: input.sharedContextRefs } : {}),
+    ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
+    ...(input.mode ? { mode: input.mode } : {}),
+    ...(input.planEnabled !== undefined ? { planEnabled: input.planEnabled } : {}),
+    ...(input.source ? { source: input.source } : {}),
     attachments: input.attachments,
     delivery: {
       requested,
@@ -603,9 +644,21 @@ export function createConversationV4Gateway(
       const workspacePath = live?.workspace.workspacePath ?? stored?.directory;
       if (!workspacePath) return null;
       const workspaceIdentity = live?.workspace.workspaceIdentity ?? stored?.workspaceID;
+      if (!live && context.piHost && context.deps.sessionStore) {
+        await reconcileHostedGoalInputs({
+          store: context.deps.sessionStore,
+          sessionId: sessionId as SessionId,
+          readJsonl: async () => {
+            const persisted = await context.piHost!.find(sessionId);
+            return persisted ? readFile(persisted.sessionFile, "utf8") : null;
+          },
+        });
+      }
       const facts = context.deps.sessionStore
         ? await loadPersistentCommandFacts(context.deps.sessionStore, sessionId as SessionId, {
             discardAdmittedOnLoad: !live,
+            // 读取持久事实的 await 期间可能完成会话绑定；不能清扫新 owner 已接受的队列。
+            canDiscardAdmitted: () => !context.sessions.has(sessionId),
           })
         : undefined;
       return {
@@ -851,6 +904,13 @@ export function createConversationV4Gateway(
         clientId: envelope.clientId || "cli",
         kind,
         text: input.text ?? "",
+        ...(input.initialInputText !== undefined
+          ? { initialInputText: input.initialInputText }
+          : {}),
+        ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
+        ...(input.mode ? { mode: input.mode } : {}),
+        ...(input.planEnabled !== undefined ? { planEnabled: input.planEnabled } : {}),
+        ...(input.source ? { source: input.source } : {}),
         attachments: attachmentRefs,
         ...(input.sharedContextRefs ? { sharedContextRefs: input.sharedContextRefs } : {}),
         delivery: {
@@ -880,6 +940,17 @@ export function createConversationV4Gateway(
             queueItemId: conversationInputIntent.queueItemId,
             clientId: conversationInputIntent.clientId,
             kind: conversationInputIntent.kind,
+            ...(conversationInputIntent.initialInputText
+              ? { initialInputText: conversationInputIntent.initialInputText }
+              : {}),
+            ...(conversationInputIntent.modelSelection
+              ? { modelSelection: conversationInputIntent.modelSelection }
+              : {}),
+            ...(conversationInputIntent.mode ? { mode: conversationInputIntent.mode } : {}),
+            ...(conversationInputIntent.planEnabled !== undefined
+              ? { planEnabled: conversationInputIntent.planEnabled }
+              : {}),
+            ...(conversationInputIntent.source ? { source: conversationInputIntent.source } : {}),
             admissionSeq: admission.admissionSeq,
             admittedAt: admission.admittedAt,
             requestedDelivery: conversationInputIntent.delivery.requested,
@@ -1637,7 +1708,11 @@ export function createConversationV4Gateway(
       const admitted = await piAdmittedInput(sessionId, input.sourceCommandId);
       if (!admitted || admitted.intent.clientId !== input.clientId)
         throw new Error("fault.command.inputIdentityMismatch");
-      if (admitted.input.status === "promoted") return;
+      if (admitted.input.status === "promoted") {
+        if (admitted.input.promotedMessageID !== input.messageId)
+          throw new Error("fault.command.inputIdentityMismatch");
+        return;
+      }
       if (!store.markSessionInputPromoted)
         throw new Error("fault.command.inputPromotionUnavailable");
       await store.markSessionInputPromoted({
@@ -1645,7 +1720,11 @@ export function createConversationV4Gateway(
         sessionID: sessionId as SessionId,
         promotedMessageID: input.messageId as MessageId,
       });
-      if ((await piAdmittedInput(sessionId, input.sourceCommandId))?.input.status !== "promoted")
+      const promoted = await piAdmittedInput(sessionId, input.sourceCommandId);
+      if (
+        promoted?.input.status !== "promoted" ||
+        promoted.input.promotedMessageID !== input.messageId
+      )
         throw new Error("fault.command.inputPromotionNotCommitted");
     },
     completeHandledPiInput: async (sessionId, input, ack) => {

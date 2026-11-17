@@ -1,0 +1,70 @@
+diff --git a/dist/core/session-manager.d.ts b/dist/core/session-manager.d.ts
+index c042aaf3f7aff9aa8dca36a83a6d96cdbbfc949e..5884e9b6b83e0dec14e976701ae1abc75ecea8eb 100644
+--- a/dist/core/session-manager.d.ts
++++ b/dist/core/session-manager.d.ts
+@@ -259,6 +259,8 @@ export declare class SessionManager {
+      * first assistant reply) keeps the prompt on disk if the first turn never completes (#10000).
+      */
+     private _hasConversation;
++    /** Persist setup and custom entries even before the first conversation message. */
++    flush(): void;
+     _persist(entry: SessionEntry): void;
+     private _appendEntry;
+     /** Append a message as child of current leaf, then advance leaf. Returns entry id.
+diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
+index 7ee05014e13c6434040bfdd7b39b455a6731a7d6..9cce275763f878c5641429e281f53fa233ee74db 100644
+--- a/dist/core/session-manager.js
++++ b/dist/core/session-manager.js
+@@ -1,6 +1,6 @@
+ import { getCurrentSystemMessage, uuidv7, } from "@earendil-works/pi-ai";
+ import { randomUUID } from "crypto";
+-import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readSync, statSync, writeFileSync, } from "fs";
++import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readSync, statSync, unlinkSync, writeFileSync, } from "fs";
+ import { readdir, stat } from "fs/promises";
+ import { basename, join, resolve } from "path";
+ import { createInterface } from "readline";
+@@ -792,22 +792,35 @@ export class SessionManager {
+     _hasConversation() {
+         return this.fileEntries.some((e) => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant"));
+     }
+-    _persist(entry) {
+-        if (!this.persist || !this.sessionFile)
++    /** Persist setup and custom entries even before the first conversation message. */
++    flush() {
++        if (!this.persist || !this.sessionFile || this.flushed)
+             return;
+-        if (!this.flushed) {
+-            if (!this._hasConversation())
+-                return;
+-            const fd = openSync(this.sessionFile, "wx");
++        const fd = openSync(this.sessionFile, "wx");
++        try {
+             try {
+-                for (const e of this.fileEntries) {
+-                    writeFileSync(fd, `${JSON.stringify(e)}\n`);
++                for (const entry of this.fileEntries) {
++                    writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+                 }
+             }
+             finally {
+                 closeSync(fd);
+             }
+-            this.flushed = true;
++        }
++        catch (error) {
++            // 半份新文件会使显式重试一直 EEXIST；这里只删除本次独占创建成功的文件。
++            unlinkSync(this.sessionFile);
++            throw error;
++        }
++        this.flushed = true;
++    }
++    _persist(entry) {
++        if (!this.persist || !this.sessionFile)
++            return;
++        if (!this.flushed) {
++            if (!this._hasConversation())
++                return;
++            this.flush();
+         }
+         else {
+             appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\n`);

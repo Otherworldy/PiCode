@@ -47,6 +47,7 @@ import type {
   TraceContext,
   TurnSteerInput,
   TurnInputIntentMetadata,
+  TurnAttachment,
   TurnSteerResult,
   ToolCall,
   TurnState,
@@ -347,6 +348,7 @@ export interface AgentRuntime {
       goalSummaryTargetID?: string;
       traceContext?: TraceContext;
       intent?: TurnInputIntentMetadata;
+      attachments?: TurnAttachment[];
     },
   ): Promise<MessageId>;
   recordPendingModelChange(input: {

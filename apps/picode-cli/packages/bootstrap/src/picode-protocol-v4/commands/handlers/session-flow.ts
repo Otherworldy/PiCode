@@ -8,6 +8,10 @@ import {
   setSessionMode,
 } from "../../../picode-protocol/session-config.js";
 import { legacyApp, sessionIdOf } from "../../../picode-protocol/session-owner.js";
+import {
+  hasUnfinishedOrQueuedGoal,
+  submitHostedGoal,
+} from "../../../picode-protocol/session-goal.js";
 // 会话流命令组：sendText / stop（模式样板）。
 // 每个命令组一个文件：handler 纯函数 (host, envelope) → CommandResult|undefined，
 // 决策逻辑直驱 core，环境能力走 host 钩子（见 ../types.ts 的过渡标注）。
@@ -79,6 +83,15 @@ export async function enqueueDeferredInputForBusyWork(
   },
 ): Promise<boolean> {
   if (record.hosted) {
+    if (options.commandKind === "sendGoalCommand") {
+      await submitHostedGoal(record, {
+        objective: options.intent?.text ?? text,
+        inputId: options.inputId,
+        displayText: text,
+        intent: options.intent,
+      });
+      return true;
+    }
     const result = await sendHostedInput(record.hosted, {
       text,
       inputId: options.inputId,
@@ -252,6 +265,17 @@ async function sendTextWithAdmission(
   }
   const attachments = await mapAttachmentRefsToTurnAttachments(record.app, payload.attachments);
   const submittedExecutionState = resolveSubmittedExecutionState(record, payload);
+  if (
+    submittedExecutionState.planEnabled ||
+    /^\/(?:plan|plannotator-plan-mode)(?:\s|$)/i.test(payload.text.trim())
+  ) {
+    if (await hasUnfinishedOrQueuedGoal(host, record)) {
+      throw new V4InputAdmissionRejectedError(
+        "guard.goalModeActive",
+        "Plan mode cannot be enabled while Goal is unfinished or queued.",
+      );
+    }
+  }
   await applySubmittedMode(record, submittedExecutionState.mode);
   const submissionIntent = (options: Parameters<typeof inputIntentMetadata>[1]) =>
     inputIntentMetadata(envelope, { ...options, ...submittedExecutionState });

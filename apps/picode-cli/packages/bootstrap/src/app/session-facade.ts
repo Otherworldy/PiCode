@@ -27,6 +27,7 @@ import {
   createMcpToolEntry,
   toMcpToolName,
   type AgentRuntime,
+  type TurnAttachment,
 } from "@picode/core";
 import { resolveLocale } from "@picode/i18n";
 import { normalizeModelSelection, type ModelSelection } from "@picode/provider";
@@ -186,6 +187,7 @@ export function createSessionFacade(deps: CreateSessionFacadeDeps): SessionFacad
       status?: GoalStatus;
       tokenBudget?: number | null;
       intent?: TurnInputIntentMetadata;
+      attachments?: TurnAttachment[];
     },
   ) => {
     const visibleObjective = action === "set" ? (input.objective ?? "").trim() : undefined;
@@ -250,6 +252,7 @@ export function createSessionFacade(deps: CreateSessionFacadeDeps): SessionFacad
         await deps.runtime.recordExternalUserPrompt(visibleGoalQuery ?? visibleObjective, {
           goalSummaryTargetID: target.targetID,
           intent: input.intent,
+          attachments: input.attachments,
           traceContext: deps.traceContext,
         });
       }

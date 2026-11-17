@@ -6,6 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type {
   MessageInfo,
   MessagePart,
+  MessageId,
   SessionId,
   SessionInputDelivery,
   SessionInputRecord,
@@ -42,6 +43,23 @@ export async function saveSessionInput(
   },
 ): Promise<void> {
   const now = Date.now();
+  const existing = db
+    .prepare("select status, payload from session_input where id = ? and session_id = ?")
+    .get(input.id, input.sessionID) as { status: string; payload: string } | undefined;
+  if (existing) {
+    const existingPayload = decodePayload(existing.payload);
+    const existingFacts = promotionInputFacts(promotionIntentOf(existingPayload));
+    const incomingFacts = promotionInputFacts(
+      promotionIntentOf(input.payload.conversationInputIntent),
+    );
+    if (!existingFacts || existingFacts !== incomingFacts) {
+      throw new Error("session input identity conflicts with admitted intent");
+    }
+    if (existing.status !== "admitted") {
+      if (existing.status === "promoted") return;
+      throw new Error(`session input cannot be updated from ${existing.status}`);
+    }
+  }
   // admitted_sequence 按 session 内账本单调分配；同 id 重入会用 runtime 的实际
   // kind/delivery/payload 修正执行前预 admission，同时保留原序与状态（幂等）。
   db.prepare(
@@ -64,6 +82,7 @@ export async function saveSessionInput(
         delivery = excluded.delivery,
         payload = excluded.payload,
         time_updated = excluded.time_updated
+      where session_input.status = 'admitted'
       `,
   ).run(
     input.id,
@@ -75,6 +94,12 @@ export async function saveSessionInput(
     now,
     now,
   );
+  const stored = db
+    .prepare("select status from session_input where id = ? and session_id = ?")
+    .get(input.id, input.sessionID) as { status: string } | undefined;
+  if (!stored || stored.status !== "admitted") {
+    throw new Error("session input admission was not writable");
+  }
 }
 
 function decodePayload(raw: string): { text: string; [key: string]: unknown } {
@@ -131,6 +156,52 @@ function patchObject(value: unknown, patch: SessionInputPatch): unknown {
         }
       : {}),
   };
+}
+
+function promotionIntentOf(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const metadata = value as Record<string, unknown>;
+  const intent = metadata.conversationInputIntent;
+  return intent && typeof intent === "object" && !Array.isArray(intent)
+    ? (intent as Record<string, unknown>)
+    : null;
+}
+
+function promotionInputFacts(intent: Record<string, unknown> | null): string | null {
+  if (!intent) return null;
+  const facts = {
+    sourceCommandId: intent.sourceCommandId,
+    queueItemId: intent.queueItemId,
+    clientId: intent.clientId,
+    kind: intent.kind,
+    text: intent.text,
+    initialInputText: intent.initialInputText,
+    attachments: intent.attachments,
+    modelSelection: intent.modelSelection,
+    mode: intent.mode,
+    planEnabled: intent.planEnabled,
+    sharedContextRefs: intent.sharedContextRefs,
+    source: intent.source,
+  };
+  return JSON.stringify(facts);
+}
+
+function promotionMessageMatchesIntent(
+  message: MessageInfo,
+  parts: MessagePart[],
+  intent: Record<string, unknown>,
+): boolean {
+  const expectedText =
+    typeof intent.initialInputText === "string" ? intent.initialInputText : intent.text;
+  const textPart = parts.find((part) => part.type === "text");
+  const attachmentCount = Array.isArray(intent.attachments) ? intent.attachments.length : 0;
+  return (
+    typeof expectedText === "string" &&
+    textPart?.type === "text" &&
+    textPart.text === expectedText &&
+    parts.filter((part) => part.type === "file").length === attachmentCount &&
+    String(message.id) === String(textPart.messageID)
+  );
 }
 
 /** queue edit/reorder 必须同步更新 durable intent，避免 CLI restart 后恢复旧 payload。 */
@@ -196,10 +267,52 @@ export async function promoteSessionInput(
     message: MessageInfo;
     parts: MessagePart[];
   },
-): Promise<void> {
+): Promise<MessageId> {
   const now = Date.now();
   db.exec("begin immediate");
   try {
+    const ledgerRow = db
+      .prepare(
+        `select status, payload, promoted_message_id
+         from session_input where id = ? and session_id = ?`,
+      )
+      .get(input.id, input.sessionID) as
+      | { status: string; payload: string; promoted_message_id: string | null }
+      | undefined;
+    if (!ledgerRow) throw new Error("session input promotion ledger is missing");
+    const admittedIntent = promotionIntentOf(decodePayload(ledgerRow.payload));
+    const messageIntent = promotionIntentOf(input.message.metadata);
+    const admittedFacts = promotionInputFacts(admittedIntent);
+    if (
+      !admittedFacts ||
+      admittedFacts !== promotionInputFacts(messageIntent) ||
+      !promotionMessageMatchesIntent(input.message, input.parts, messageIntent!)
+    ) {
+      throw new Error("session input promotion payload conflicts with admitted intent");
+    }
+    if (ledgerRow.status === "promoted") {
+      const promotedMessageId = ledgerRow.promoted_message_id;
+      if (!promotedMessageId) throw new Error("promoted session input has no message id");
+      const existingMessage = (await readMessages(db, { sessionID: input.sessionID })).find(
+        (message) => String(message.info.id) === promotedMessageId,
+      );
+      if (
+        !existingMessage ||
+        promotionInputFacts(promotionIntentOf(existingMessage.info.metadata)) !== admittedFacts ||
+        !promotionMessageMatchesIntent(
+          existingMessage.info,
+          existingMessage.parts,
+          promotionIntentOf(existingMessage.info.metadata)!,
+        )
+      ) {
+        throw new Error("promoted session input transcript conflicts with admitted intent");
+      }
+      db.exec("commit");
+      return promotedMessageId as MessageId;
+    }
+    if (ledgerRow.status !== "admitted") {
+      throw new Error(`session input cannot be promoted from ${ledgerRow.status}`);
+    }
     await saveMessage(db, input.message);
     for (const part of input.parts) {
       await savePart(db, part);
@@ -270,8 +383,9 @@ export async function promoteSessionInput(
         }
       }
     }
-    db.prepare(
-      `
+    const result = db
+      .prepare(
+        `
         update session_input
         set status = 'promoted',
             promoted_message_id = ?,
@@ -281,10 +395,13 @@ export async function promoteSessionInput(
               where session_id = ?
             ),
             time_updated = ?
-        where id = ? and session_id = ?
+        where id = ? and session_id = ? and status = 'admitted'
         `,
-    ).run(String(input.message.id), input.sessionID, now, input.id, input.sessionID);
+      )
+      .run(String(input.message.id), input.sessionID, now, input.id, input.sessionID);
+    if (result.changes !== 1) throw new Error("session input promotion was not admitted");
     db.exec("commit");
+    return input.message.id;
   } catch (error) {
     db.exec("rollback");
     throw error;

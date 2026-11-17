@@ -110,6 +110,15 @@ export function suppressesExtensionNotice(command: string, notifyType: string): 
 }
 
 export class CommandBridge {
+  goal?: {
+    readonly busy: boolean;
+    readonly blocksModes?: boolean;
+    submitQueued(
+      item: import("@picode/shared/picode-protocol-v4").QueueItem,
+      consumer: QueueConsumerClaim,
+    ): Promise<unknown>;
+    wake(): void;
+  };
   constructor(
     private readonly session: PiSessionPort,
     private readonly queue: HostQueue,
@@ -131,6 +140,13 @@ export class CommandBridge {
   }
 
   async admitSend(input: AdmitSendInput): Promise<AdmitSendResult> {
+    if (
+      this.goal?.blocksModes &&
+      /^\/(?:plan|plannotator-plan-mode)(?:\\s|$)/i.test(input.text.trim())
+    )
+      throw Object.assign(new Error("Unfinished Goal blocks Plan"), {
+        reasonCode: "guard.goalModeActive",
+      });
     if (this.session.toolLoadout) ensurePlannotatorToolActive(this.session.toolLoadout);
     if (input.consumer && !this.queue.ownsConsumer(input.consumer)) throw this.consumerBusy();
     const extensionText = registeredExtensionCommandText(
@@ -146,7 +162,7 @@ export class CommandBridge {
       return this.enqueue(input);
     }
     try {
-      const busy = input.streaming || piSessionBusy(this.session);
+      const busy = input.streaming || piSessionBusy(this.session) || this.goal?.busy === true;
       if (input.requireIdle && busy) throw this.consumerBusy();
       if (extensionText) return await this.runExtension(input, extensionText, false);
       if (!input.requireIdle && busy && input.delivery === "guide" && this.session.isStreaming) {
@@ -239,14 +255,24 @@ export class CommandBridge {
   }
 
   async drainNext(): Promise<boolean> {
-    if (!this.queue.canAutoDrain || piSessionBusy(this.session)) return false;
+    if (!this.queue.canAutoDrain || piSessionBusy(this.session) || this.goal?.busy) return false;
     const consumer = this.queue.tryAcquireConsumer();
     if (!consumer) return false;
     try {
       const item = this.queue.shift();
-      if (!item) return false;
+      if (!item) {
+        this.goal?.wake();
+        return false;
+      }
       const selected = item.modelSelection;
       try {
+        if (item.kind === "sendGoalCommand") {
+          if (!this.goal) throw new Error("Hosted Goal owner unavailable");
+          await this.goal.submitQueued(item, consumer);
+          this.queue.consume(item.sourceCommandId);
+          return true;
+        }
+        if (item.kind !== "sendText") throw new Error(`Unsupported queued input: ${item.kind}`);
         await this.useModel(
           selected
             ? {
@@ -269,7 +295,28 @@ export class CommandBridge {
       }
     } finally {
       consumer.release();
+      this.goal?.wake();
     }
+  }
+
+  async startGoal(
+    input: import("./goal-capability.js").GoalSubmitInput,
+    ready: () => Promise<void>,
+    current: () => boolean,
+    identity: PiInputIdentity,
+  ): Promise<void> {
+    if (!input.consumer || !this.queue.ownsConsumer(input.consumer)) throw this.consumerBusy();
+    await this.useModel(input.modelSelection);
+    await this.promptNow(
+      "prompt",
+      input.initialInputText,
+      input.attachments,
+      false,
+      undefined,
+      identity,
+      ready,
+      current,
+    );
   }
 
   private async promptNow(
@@ -279,6 +326,8 @@ export class CommandBridge {
     allowBusy = false,
     onPromptInvoked?: () => void,
     identity?: PiInputIdentity,
+    beforePrompt?: () => Promise<void>,
+    current?: () => boolean,
   ): Promise<"prompt" | "steer" | "handled"> {
     const body = await appendFileAttachments(text, attachments);
     const images = await loadPromptImages(attachments);
@@ -286,6 +335,7 @@ export class CommandBridge {
     const options = {
       ...(images.length > 0 ? { images } : {}),
       ...(identity ? { picodeInput: { ...identity, attachments: refs } } : {}),
+      ...(current ? { isCurrent: current } : {}),
       ...(kind === "steer" ? { streamingBehavior: "steer" as const } : {}),
     };
     // 附件和 SDK input handler 都可能跨过原轮次结束，最终忙闲交给 SDK prompt 判断。
@@ -295,6 +345,8 @@ export class CommandBridge {
         reasonCode: "guard.queuePromotionBusy",
       });
     }
+    await beforePrompt?.();
+    if (current && !current()) throw new Error("Goal admission cancelled");
     if (refs.length > 0 && !identity) this.noteAttachments?.(refs);
     const pending = this.session.prompt(body, Object.keys(options).length ? options : undefined);
     onPromptInvoked?.();

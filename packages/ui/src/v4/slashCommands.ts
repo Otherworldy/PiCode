@@ -63,6 +63,10 @@ export function plannotatorPlanAvailable(
   );
 }
 
+export function isPlannotatorPlanModeCommand(content: string): boolean {
+  return /^\/plannotator-plan-mode(?:\s|$)/i.test(content.trim());
+}
+
 /** 插件 setStatus("plannotator") 表示正在计划或执行。 */
 export function plannotatorPlanActive(
   statuses: readonly { key: string }[] | null | undefined,

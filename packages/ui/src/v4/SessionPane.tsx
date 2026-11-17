@@ -1,3 +1,14 @@
+import {
+  resolveQueuedComposerRestore,
+  shouldRestoreQueuedComposerFromAck,
+} from "@/v4/composer/queuedComposerRestore.js";
+import {
+  dispatchGoalSubmission as sendComposerGoal,
+  hasUnfinishedGoalMode,
+  exitGoalMode,
+  goalModeSwitchBlocked,
+  selectGoalAfterModeExit,
+} from "@/v4/composer/goalModeSubmission.js";
 import { resolveSelectionSideInheritedModel } from "@/lib/selectionSideInheritedModel.js";
 import { useStartPlanRecommendation } from "@/hooks/useStartPlanRecommendation.js";
 /* oxlint-disable eslint(max-lines) -- SessionPane 是单 pane 竖切的命令编排收口（订阅/发送/停止/fork/edit/retry/queue/slash 全集），与旧 ChatView 同粒度；HEAD 已超限（693 行计数），拆散命令组会打散 dispatchCommand/snapshotRef 的闭包纪律。 */
@@ -200,13 +211,13 @@ import { ExtensionCommandChrome } from "@/v4/ExtensionCommandChrome.js";
 import { V4InteractionDialogs } from "@/v4/V4InteractionDialogs.js";
 import {
   isExtensionSlashCommand,
+  isPlannotatorPlanModeCommand,
   isTerminalOnlySlashCommand,
   parseV4VisibleSlashCommand,
   parseSelectionSideSlashCommand,
   plannotatorPlanActive,
   plannotatorPlanAvailable,
   uiDesignModeActive,
-  v4QueuedCommandText,
   type V4VisibleSlashCommand,
 } from "@/v4/slashCommands.js";
 import { useSlashCommands } from "@/hooks/useSlashCommands.js";
@@ -394,42 +405,6 @@ function isConversationFileDrag(dataTransfer: DataTransfer): boolean {
     types.includes(WORKSPACE_FILE_DRAG_MIME) ||
     Array.from(dataTransfer.items ?? []).some((item) => item.kind === "file")
   );
-}
-
-interface QueuedComposerRestoreTarget {
-  baseRevision: number;
-  queueItemId: string;
-  sourceCommandId: string;
-  inputKind: "sendText" | "sendGoalCommand";
-  text: string;
-  attachments: readonly AttachmentRef[];
-  config?: ComposerRestoreRequest["config"];
-}
-
-function resolveQueuedComposerRestore(
-  snapshot: ConversationSnapshot,
-  queueItemId: string,
-): QueuedComposerRestoreTarget | null {
-  const item = snapshot.queue.items.find((candidate) => candidate.queueItemId === queueItemId);
-  if (!item || item.kind === "compact") return null;
-  const config = {
-    ...(item.mode ? { mode: item.mode } : {}),
-    ...(typeof item.planEnabled === "boolean" ? { planEnabled: item.planEnabled } : {}),
-    ...(item.modelSelection ? { modelSelection: item.modelSelection } : {}),
-  };
-  return {
-    baseRevision: snapshot.revision,
-    queueItemId,
-    sourceCommandId: item.sourceCommandId,
-    inputKind: item.kind,
-    text: v4QueuedCommandText(item.kind, item.text),
-    attachments: item.attachments.map((attachment) => ({ ...attachment })),
-    ...(Object.keys(config).length > 0 ? { config } : {}),
-  };
-}
-
-function shouldRestoreQueuedComposerFromAck(status: CommandAck["status"]): boolean {
-  return status === "accepted" || status === "duplicate";
 }
 
 /** 冷快照把长 turn 从中间截断时，只自动再补几窗，避免一打开就把整段历史拉进页面。 */
@@ -964,6 +939,8 @@ export function SessionPane({
 
   // 稳定回调读取的最新值经 ref 透传，避免回调依赖高频变化的 snapshot/文本。
   const snapshotRef = useRef<ConversationSnapshot | null>(snapshot);
+  const goalModeTransitionPendingRef = useRef(false);
+  const [goalModeTransitionPending, setGoalModeTransitionPending] = useState(false);
   const autoOpenedAssistantPptxKeysRef = useRef<Set<string>>(new Set());
   const assistantPreviewPptxGateRef = useRef(createAssistantPreviewPptxAutoOpenGateState());
   const [assistantPreviewPptxAutoOpenTarget, setAssistantPreviewPptxAutoOpenTarget] =
@@ -1104,9 +1081,23 @@ export function SessionPane({
     },
     [workspaceIdentity, workspacePath],
   );
-  const composerBindingRef = useRef({ sessionId, workspaceKey });
-  composerBindingRef.current = { sessionId, workspaceKey };
-  const configCommandBarrier = useMemo(() => createConfigCommandBarrier(), []);
+  // Bug 原因：迟到 ACK 会读草稿 owner 的最新 ref；绑定按代次隔离，切走再切回也不能误清。
+  const composerBinding = useMemo(
+    () => ({ sessionId, workspaceKey, paneId, remoteSessionId, active: true }),
+    [sessionId, workspaceKey, paneId, remoteSessionId],
+  );
+  const composerBindingRef = useRef(composerBinding);
+  composerBindingRef.current = composerBinding;
+  useLayoutEffect(() => {
+    composerBinding.active = true;
+    // Bug 原因：pending 曾跨绑定共用；新代次立即解除门禁，旧 finally 只能操作原代次。
+    goalModeTransitionPendingRef.current = false;
+    setGoalModeTransitionPending(false);
+    return () => {
+      composerBinding.active = false;
+    };
+  }, [composerBinding]);
+  const configCommandBarrier = useMemo(() => createConfigCommandBarrier(), [composerBinding]);
   // 软审核不是阻塞交互，不能隐藏 Composer 或禁用选区引用。
   const blockingInteractionId =
     snapshot?.pendingInteractions.find(
@@ -2376,6 +2367,36 @@ export function SessionPane({
       let slashCommand = parseV4VisibleSlashCommand(text, readyAttachments, {
         contextAttachmentCount,
       });
+      if (
+        hasUnfinishedGoalMode(snapshotRef.current) &&
+        (slashCommand?.kind === "planShortcut" ||
+          slashCommand?.kind === "unsupportedPlanShortcut" ||
+          isPlannotatorPlanModeCommand(text))
+      ) {
+        toast(intl.formatMessage({ id: "chat.goal.modeSwitchBlocked" }));
+        return "blocked" as const;
+      }
+
+      const startGoalMode =
+        (options?.goalCommand ??
+          (draftConfigRef.current.goalModeEnabled === true &&
+            !hasUnfinishedGoalMode(snapshotRef.current))) &&
+        slashCommand === null;
+      // 切换失败后 Host 仍可能保留 Plan/UI，不能凭本地 Goal 选择绕过互斥边界。
+      if (
+        startGoalMode &&
+        (plannotatorPlanActive(snapshotRef.current?.extensionStatuses) ||
+          uiDesignModeActive(snapshotRef.current?.extensionStatuses))
+      ) {
+        toast(intl.formatMessage({ id: "chat.goal.modeSwitchBlocked" }));
+        return "blocked" as const;
+      }
+      // Goal 目标只能来自可见正文；text 已包含序列化上下文，不能作为空目标的回退值。
+      const goalObjective = options?.goalObjective?.trim() ?? "";
+      if (startGoalMode && goalObjective.length === 0) {
+        toast(intl.formatMessage({ id: "chat.goal.objectiveRequired" }));
+        return "blocked" as const;
+      }
 
       // `/plan` 首版只消费纯文本。必须在 provider readiness 和任何 command admission 之前
       // 拒绝附件/context，否则原始 `/plan ...` 会退化成普通 prompt，既绕过产品边界又清空草稿。
@@ -2452,7 +2473,17 @@ export function SessionPane({
         logger.warn("[v4-pane] Submission 缺少完整模型或模式配置");
         return "blocked" as const;
       }
-      const submitted = submission;
+      let submitted = submission;
+      const dispatchGoalSubmission = (targetSessionId: string) =>
+        sendComposerGoal(dispatchSubmissionCommand, targetSessionId, goalObjective, effectiveText, {
+          ...submitted,
+          ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
+          ...(sharedContextRefs?.length ? { context_refs: sharedContextRefs } : {}),
+          ...(heldQueueDisposition ? { heldQueueDisposition } : {}),
+          ...(expectedHeldQueueItemIds
+            ? { expectedHeldQueueItemIds: [...expectedHeldQueueItemIds] }
+            : {}),
+        });
       const ensurePlannotatorPlan = async (targetSessionId: string) => {
         if (
           !enterPlannotatorPlan ||
@@ -2497,6 +2528,8 @@ export function SessionPane({
         if (chosen !== original) {
           onAcceptedSelection = captureAcceptedModelSelection(chosen, original);
           submission = { ...submission, modelSelection: chosen };
+          // 推荐选择经用户确认后才成为本次 Submission；Goal 的延迟派发也必须带同一选择。
+          submitted = submission;
         }
       }
       const prewarmTargetBeforeSend =
@@ -2560,6 +2593,7 @@ export function SessionPane({
             if (consumed === "confirmationRequired") return consumed;
             if (consumed) {
               onAcceptedSelection?.();
+              if (draftSlashCommand.kind === "sendGoalCommand") handleDraftSwitchMode("goal-off");
               prewarm.promote();
               handleDraftSessionCreated(prewarm.sessionId, groupedDraftTaskAtSend);
               return;
@@ -2635,6 +2669,13 @@ export function SessionPane({
           try {
             await ensureUiDesignMode(prewarm.sessionId);
             await ensurePlannotatorPlan(prewarm.sessionId);
+            if (startGoalMode) {
+              await dispatchGoalSubmission(prewarm.sessionId);
+              handleDraftSwitchMode("goal-off");
+              prewarm.promote();
+              handleDraftSessionCreated(prewarm.sessionId, groupedDraftTaskAtSend);
+              return;
+            }
             const ack = await dispatchSubmissionCommand(
               "sendText",
               {
@@ -2678,7 +2719,12 @@ export function SessionPane({
           { ...draftConfigRef.current, modelSelection: submission.modelSelection },
           appFollowupMode,
         );
-        if (readyAttachments.length === 0 && !sharedContextRefs?.length && !enterPlannotatorPlan) {
+        if (
+          !startGoalMode &&
+          readyAttachments.length === 0 &&
+          !sharedContextRefs?.length &&
+          !enterPlannotatorPlan
+        ) {
           const ack = await dispatchSubmissionCommand(
             "createSession",
             {
@@ -2725,24 +2771,33 @@ export function SessionPane({
         const newSessionId = createResult.sessionId;
         await ensureUiDesignMode(newSessionId);
         await ensurePlannotatorPlan(newSessionId);
-        const sendAck = await dispatchSubmissionCommand(
-          "sendText",
-          {
-            text: effectiveText,
-            attachments: readyAttachments,
-            ...submission,
-            ...(sharedContextRefs?.length ? { context_refs: sharedContextRefs } : {}),
-            ...(options?.source ? { source: options.source } : {}),
-          },
-          newSessionId,
-        );
-        if (sendAck.status !== "accepted") {
-          throw new Error(sendAck.reasonCode ?? "sendText 被拒绝");
+        const sendAck = startGoalMode
+          ? await dispatchGoalSubmission(newSessionId)
+          : await dispatchSubmissionCommand(
+              "sendText",
+              {
+                text: effectiveText,
+                ...submission,
+                attachments: readyAttachments,
+                ...(sharedContextRefs?.length ? { context_refs: sharedContextRefs } : {}),
+                ...(options?.source ? { source: options.source } : {}),
+              },
+              newSessionId,
+            );
+        if (sendAck && sendAck.status !== "accepted") {
+          const rejectedCommand = startGoalMode ? "sendGoalCommand" : "sendText";
+          throw new Error(sendAck.reasonCode ?? `${rejectedCommand} 被拒绝`);
         }
+        if (startGoalMode) handleDraftSwitchMode("goal-off");
         handleDraftSessionCreated(newSessionId, groupedDraftTaskAtSend);
         return;
       }
       // 附件 ref 已在 composer 预传状态机中收口。
+      if (startGoalMode) {
+        await dispatchGoalSubmission(sessionId);
+        handleDraftSwitchMode("goal-off");
+        return;
+      }
       await ensurePlannotatorPlan(sessionId);
       const ack = await dispatchSubmissionCommand(
         "sendText",
@@ -2804,6 +2859,8 @@ export function SessionPane({
 
   const dispatchSendText = useCallback(
     (text: string, options?: ConversationComposerSendOptions) => {
+      // React disabled 尚未重绘的同一事件周期也必须拒绝提交。
+      if (goalModeTransitionPendingRef.current) return Promise.resolve("blocked" as const);
       const submissionOptions = {
         ...options,
         submission:
@@ -3113,7 +3170,7 @@ export function SessionPane({
           sessionId,
           restoreTarget.baseRevision,
         );
-        if (!shouldRestoreQueuedComposerFromAck(ack.status)) {
+        if (!shouldRestoreQueuedComposerFromAck(ack)) {
           logger.warn(`[v4-pane] queue 撤回编辑被拒绝: ${ack.status} ${ack.reasonCode ?? ""}`);
           toast(intl.formatMessage({ id: "chat.queue.editRestoreFailed" }));
           clearQueueEditOperation();
@@ -3141,6 +3198,7 @@ export function SessionPane({
           workspaceKey,
           inputKind: restoreTarget.inputKind,
           text: restoreTarget.text,
+          restoredGoalInput: restoreTarget.restoredGoalInput,
           attachments: restoreTarget.attachments,
           config: restoreTarget.config,
         });
@@ -3526,6 +3584,117 @@ export function SessionPane({
   // 新建任务只改草稿。已有会话才发插件命令，避免每点一次就多出一个任务。
   const handleSwitchMode = useCallback(
     (mode: string) => {
+      if (goalModeTransitionPendingRef.current) return;
+      const binding = composerBindingRef.current;
+      const targetSessionId = sessionId ?? prewarmBindingRef.current?.sessionId ?? null;
+      const isCurrentScope = () =>
+        binding.active &&
+        composerBindingRef.current === binding &&
+        (binding.sessionId ?? prewarmBindingRef.current?.sessionId ?? null) === targetSessionId;
+      const goalActive = hasUnfinishedGoalMode(snapshotRef.current);
+      if (goalModeSwitchBlocked(snapshotRef.current, mode)) {
+        toast(intl.formatMessage({ id: "chat.goal.modeSwitchBlocked" }));
+        return;
+      }
+      if (mode === "goal-off") {
+        if (!goalActive) {
+          handleDraftSwitchMode(mode);
+          return;
+        }
+        const current = snapshotRef.current;
+        goalModeTransitionPendingRef.current = true;
+        setGoalModeTransitionPending(true);
+        void exitGoalMode({
+          snapshot: current,
+          clearHostGoal: (payload, baseRevision) =>
+            configCommandBarrier.enqueue(() => {
+              if (!isCurrentScope() || !targetSessionId || current?.sessionId !== targetSessionId) {
+                throw new Error("Goal exit scope changed");
+              }
+              return dispatchCommand("clearGoal", payload, targetSessionId, baseRevision);
+            }),
+          isCurrentScope,
+          clearDraftSelection: () => handleDraftSwitchMode("goal-off"),
+        })
+          .catch((error: unknown) => {
+            logger.warn("[v4-pane] 退出 Goal 模式未完成", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+            if (isCurrentScope()) toast(intl.formatMessage({ id: "chat.goal.exitFailed" }));
+          })
+          .finally(() => {
+            // 关闭只清原 scope 的选择；Host 投影和附件继续由各自 owner 管理。
+            if (!isCurrentScope()) return;
+            goalModeTransitionPendingRef.current = false;
+            setGoalModeTransitionPending(false);
+          });
+        return;
+      }
+      if (mode === "goal") {
+        if (goalActive) return;
+        const planWasActive = plannotatorPlanActive(snapshotRef.current?.extensionStatuses);
+        const uiDesignWasActive = uiDesignModeActive(snapshotRef.current?.extensionStatuses);
+        goalModeTransitionPendingRef.current = true;
+        setGoalModeTransitionPending(true);
+        void (async () => {
+          try {
+            await selectGoalAfterModeExit({
+              exitUiDesign:
+                uiDesignWasActive && sessionId != null
+                  ? async () => {
+                      const ack = await configCommandBarrier.enqueue(() => {
+                        if (!isCurrentScope()) throw new Error("Goal entry scope changed");
+                        return dispatchConfigCas(
+                          "setUiDesignMode",
+                          { enabled: false },
+                          { targetSessionId: sessionId },
+                        );
+                      });
+                      if (!isCurrentScope()) throw new Error("Goal entry scope changed");
+                      if (!ack || (ack.status !== "accepted" && ack.status !== "noop")) {
+                        throw new Error(ack?.reasonCode ?? "setUiDesignMode 被拒绝");
+                      }
+                      handleDraftSwitchMode("ui-design-off");
+                    }
+                  : undefined,
+              exitPlan:
+                planWasActive && sessionId != null
+                  ? async () => {
+                      if (!plannotatorPlanAvailable(slashCommands))
+                        throw new Error("Plannotator is unavailable");
+                      // 退出命令使用原派发路径；外部 Composer 提交仍由同步 ref 门禁阻止。
+                      const result = await configCommandBarrier.enqueue(() => {
+                        if (!isCurrentScope()) throw new Error("Goal entry scope changed");
+                        return dispatchSendTextAfterConfig("/plannotator-plan-mode", {
+                          submission: createSubmissionFromComposer(),
+                        });
+                      });
+                      if (!isCurrentScope()) throw new Error("Goal entry scope changed");
+                      if (result === "blocked" || result === "confirmationRequired") {
+                        throw new Error("Plannotator mode exit was not accepted");
+                      }
+                      handleDraftSwitchMode("plan-off");
+                    }
+                  : undefined,
+              selectGoal: () => {
+                if (!isCurrentScope()) throw new Error("Goal entry scope changed");
+                handleDraftSwitchMode("goal");
+              },
+            });
+          } catch (error) {
+            logger.warn("[v4-pane] 切换到 Goal 模式未完成", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+            if (isCurrentScope()) toast(intl.formatMessage({ id: "chat.goal.modeSwitchFailed" }));
+          } finally {
+            if (isCurrentScope()) {
+              goalModeTransitionPendingRef.current = false;
+              setGoalModeTransitionPending(false);
+            }
+          }
+        })();
+        return;
+      }
       if (mode === "ui-design" || mode === "ui-design-off") {
         const enabled = mode === "ui-design";
         handleDraftSwitchMode(mode);
@@ -3571,9 +3740,13 @@ export function SessionPane({
     },
     [
       configCommandBarrier,
+      dispatchCommand,
       dispatchConfigCas,
+      dispatchSendTextAfterConfig,
+      createSubmissionFromComposer,
       handleDraftSwitchMode,
       handleSendText,
+      intl,
       sessionId,
       slashCommands,
     ],
@@ -4512,6 +4685,7 @@ export function SessionPane({
       autoFocusEnabled={focused}
       disabled={
         connecting ||
+        goalModeTransitionPending ||
         (sessionId === null && draftRuntimeRebuilding) ||
         queueEditActiveForCurrentComposer ||
         quotaBanner.state.blocksSubmit

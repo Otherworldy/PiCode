@@ -52,7 +52,7 @@ export async function persistUserPrompt(
     /** 冷恢复所需的执行语义；不能只存在于 live TurnStarted。 */
     executionKind?: TurnExecutionKind;
   },
-): Promise<void> {
+): Promise<MessageId | void> {
   this.latestConversationMessageId = messageID;
   if (!this.sessionStore) return;
 
@@ -134,7 +134,7 @@ export async function persistUserPrompt(
   ];
 
   if (options?.sessionInputId && this.sessionStore.promoteSessionInput) {
-    await this.sessionStore.promoteSessionInput({
+    const promotedMessageId = await this.sessionStore.promoteSessionInput({
       id: options.sessionInputId,
       sessionID: this.sessionId,
       message,
@@ -143,7 +143,7 @@ export async function persistUserPrompt(
     this.logger?.debug("Session input promoted", {
       ...traceContextToLogContext(traceContext),
       event: "session_input.promoted",
-      messageId: messageID,
+      messageId: promotedMessageId,
       module: "core.runtime",
       sessionInputId: options.sessionInputId,
       status: "completed",
@@ -159,13 +159,13 @@ export async function persistUserPrompt(
         {
           pendingInputId: options.sessionInputId,
           sourceCommandId,
-          messageId: messageID,
+          messageId: promotedMessageId,
         },
         traceContext,
       ),
       traceContext,
     );
-    return;
+    return promotedMessageId;
   }
 
   await this.persistMessage(message, traceContext);

@@ -1769,6 +1769,12 @@ export const zcodeSessionCompactResultSchema = z
   .strict();
 export type ZCodeSessionCompactResult = z.infer<typeof zcodeSessionCompactResultSchema>;
 
+// 关闭范围由客户端看到的目标与 Goal 队列身份确定，避免迟到关闭误删新目标。
+export const zcodeSessionGoalClearScopeSchema = z.object({
+  expectedTargetId: nonEmptyString.nullable(),
+  expectedQueuedGoalItemIds: z.array(nonEmptyString),
+});
+
 export const zcodeSessionGoalActionSchema = z.enum([
   "show",
   "set",
@@ -1785,6 +1791,8 @@ export const zcodeSessionGoalParamsSchema = z
     inputId: nonEmptyString.optional(),
     action: zcodeSessionGoalActionSchema,
     objective: z.string().optional(),
+    // HostedSession 的 clear 与 V4 clearGoal 共用同一 scope 和唯一 Host owner。
+    clearScope: zcodeSessionGoalClearScopeSchema.optional(),
     expectedRevision: z.number().int().nonnegative().optional(),
   })
   .strict();

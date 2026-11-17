@@ -15,6 +15,12 @@ import type { ComposerMentionPrefill } from "@/store/picodeSessionStoreTypes.js"
 
 export interface V4ComposerDraft {
   text: string;
+  /** 撤回 Goal 的未提交首发输入；保留原始尾块，不从展示引用伪造来源身份。 */
+  restoredGoalInput?: {
+    objective: string;
+    initialInputText: string;
+    sharedContextRefs: Array<{ kind: "shared_context_import"; context_id: string }>;
+  };
   editorStateJson?: string;
   mention?: ComposerMentionPrefill;
   /** 有合法 mode 表示已经初始化；没有模型仍是明确空态，不能按旧文本草稿补默认。 */
@@ -22,6 +28,8 @@ export interface V4ComposerDraft {
   planEnabled?: boolean;
   /** 新建任务还没会话时，UI 设计勾选先记在这里。 */
   uiDesignEnabled?: boolean;
+  /** 尚未提交的 Goal 模式选择；运行事实只读 Host Goal/queue 投影。 */
+  goalModeEnabled?: boolean;
   /** 已处理的工具变更，防止重连快照再次覆盖用户选择。 */
   lastPlanTransitionId?: string;
   lastPermissionGrantId?: string;
@@ -118,6 +126,16 @@ function readDraft(value: unknown): V4ComposerDraft | null {
     );
   return {
     text: value.text,
+    ...(isRecord(value.restoredGoalInput) &&
+    typeof value.restoredGoalInput.objective === "string" &&
+    typeof value.restoredGoalInput.initialInputText === "string" &&
+    Array.isArray(value.restoredGoalInput.sharedContextRefs) &&
+    value.restoredGoalInput.sharedContextRefs.every(
+      (ref: unknown) =>
+        isRecord(ref) && ref.kind === "shared_context_import" && typeof ref.context_id === "string",
+    )
+      ? { restoredGoalInput: value.restoredGoalInput as V4ComposerDraft["restoredGoalInput"] }
+      : {}),
     ...(typeof value.editorStateJson === "string"
       ? { editorStateJson: value.editorStateJson }
       : {}),
@@ -130,6 +148,9 @@ function readDraft(value: unknown): V4ComposerDraft | null {
         : {}),
     ...(typeof value.uiDesignEnabled === "boolean"
       ? { uiDesignEnabled: value.uiDesignEnabled }
+      : {}),
+    ...(typeof value.goalModeEnabled === "boolean"
+      ? { goalModeEnabled: value.goalModeEnabled }
       : {}),
     ...(typeof value.lastPermissionGrantId === "string"
       ? { lastPermissionGrantId: value.lastPermissionGrantId }
@@ -193,6 +214,7 @@ export function persistV4ComposerDraft(
     !draft.mention &&
     !draft.mode &&
     !draft.modelSelection &&
+    !draft.goalModeEnabled &&
     !draft.initializeFromNewTask
   ) {
     delete file.scopes[scopeId];

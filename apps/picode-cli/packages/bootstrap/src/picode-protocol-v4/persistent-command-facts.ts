@@ -34,7 +34,7 @@ function discardedSourceCommandId(record: SessionInputRecord): string | undefine
 export async function loadPersistentCommandFacts(
   store: SessionStorePort,
   sessionId: SessionId,
-  options: { discardAdmittedOnLoad?: boolean } = {},
+  options: { discardAdmittedOnLoad?: boolean; canDiscardAdmitted?: () => boolean } = {},
 ): Promise<Partial<Record<PersistentCommandFactSource, CommandAck[]>>> {
   const [messages, entries, discardedInputs] = await Promise.all([
     store.messages({ sessionID: sessionId }),
@@ -88,7 +88,11 @@ export async function loadPersistentCommandFacts(
   for (const record of discardedInputs) {
     let terminalStatus = record.status;
     let terminalReason = record.statusReason;
-    if (record.status === "admitted" && options.discardAdmittedOnLoad) {
+    if (
+      record.status === "admitted" &&
+      options.discardAdmittedOnLoad &&
+      (options.canDiscardAdmitted?.() ?? true)
+    ) {
       await store.settleSessionInput?.({
         id: record.id,
         sessionID: sessionId,
