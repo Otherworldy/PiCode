@@ -31,7 +31,8 @@ contextBridge.exposeInMainWorld(BRIDGE_KEY, {
         ...(typeof candidate.value === "boolean" ? { value: candidate.value } : {}),
       };
     } catch {
-      // Main 不可用时退回 Chromium 原生 API，不能吞掉网页 Dialog。
+      // Main 不可用时返回未处理；普通 browser guest 的 disableDialogs 边界
+      // 保证原生 API 回退也不会把工具网页错误弹成 PiCode 系统框。
       return { handled: false };
     }
   },

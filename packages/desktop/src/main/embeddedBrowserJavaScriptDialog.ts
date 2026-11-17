@@ -2,9 +2,6 @@ import { BrowserWindow, dialog, nativeImage, webContents } from "electron";
 import type { WebContents } from "electron";
 import type { Locale } from "@picode/shared";
 
-const DEFAULT_AUTOMATION_GRACE_MS = 3_000;
-const USER_BROWSER_TAB_PREFIX = "browser:";
-
 interface EmbeddedBrowserDialogRequest {
   type: "alert" | "confirm";
   message: string;
@@ -19,12 +16,6 @@ interface RegisteredGuest {
   guest: WebContents;
   tabId: string;
   windowId: number;
-}
-
-interface AutomationWindowState {
-  activeCount: number;
-  passthroughUntil: number;
-  cleanupTimer?: ReturnType<typeof setTimeout>;
 }
 
 function parseEmbeddedBrowserDialogRequest(value: unknown): EmbeddedBrowserDialogRequest | null {
@@ -70,37 +61,28 @@ function resolveEmbeddedBrowserDialogButtons(
 }
 
 /**
- * 用户 Browser 的 preload 在网页调用原生 alert/confirm 之前同步进入这里，因此用户路径
- * 不会先创建 Chromium Dialog。自动化期间返回 handled=false，由 preload 调回原生 API，
- * 继续让 BrowserGuestManager 的 getDialog/handleDialog 处理。
+ * BrowserGuestManager 先接管受控页签的 alert/confirm；其余用户页签继续在这里
+ * 展示可信来源。归属取决于页签控制权，不用窗口级自动化时间窗回退到 Chromium Dialog。
  */
 export class EmbeddedBrowserJavaScriptDialogController {
   private readonly guests = new Map<number, RegisteredGuest>();
   private readonly openDialogGuestIds = new Set<number>();
-  private readonly automationByWindow = new Map<number, AutomationWindowState>();
 
   constructor(
     private readonly options: {
       iconPath: string;
       getLocale: () => Locale;
       logger: { warn: (...args: unknown[]) => void };
-      automationGraceMs?: number;
     },
   ) {}
 
   dispose(): void {
     for (const webContentsId of this.guests.keys()) this.unbindGuest(webContentsId);
-    for (const state of this.automationByWindow.values()) {
-      if (state.cleanupTimer) clearTimeout(state.cleanupTimer);
-    }
-    this.automationByWindow.clear();
     this.openDialogGuestIds.clear();
   }
 
   bindGuest(tabId: string, webContentsId: number, windowId: number): void {
     this.unbindGuest(webContentsId);
-    if (!tabId.startsWith(USER_BROWSER_TAB_PREFIX)) return;
-
     const guest = webContents.fromId(webContentsId);
     if (!guest || guest.isDestroyed() || guest.getType() !== "webview") return;
 
@@ -118,12 +100,7 @@ export class EmbeddedBrowserJavaScriptDialogController {
   ): EmbeddedBrowserDialogResponse {
     const request = parseEmbeddedBrowserDialogRequest(payload);
     const registration = this.guests.get(webContentsId);
-    if (
-      !request ||
-      !registration ||
-      this.openDialogGuestIds.has(webContentsId) ||
-      this.shouldUseNativeDialog(registration.windowId)
-    ) {
+    if (!request || !registration || this.openDialogGuestIds.has(webContentsId)) {
       return { handled: false };
     }
 
@@ -151,7 +128,7 @@ export class EmbeddedBrowserJavaScriptDialogController {
         ...(request.type === "confirm" ? { value: selected === 1 } : {}),
       };
     } catch (error) {
-      // 系统框创建失败时不能伪造用户选择；通知 preload 调回网页原生 API。
+      // 系统框创建失败时返回未处理；guest 的 disableDialogs 防止原生回退再次弹框。
       this.options.logger.warn("[browser-pane] failed to handle JavaScript dialog with source", {
         error: error instanceof Error ? error.message : String(error),
         tabId: registration.tabId,
@@ -160,43 +137,6 @@ export class EmbeddedBrowserJavaScriptDialogController {
     } finally {
       this.openDialogGuestIds.delete(webContentsId);
     }
-  }
-
-  beginAutomation(windowId: number): () => void {
-    const state = this.automationByWindow.get(windowId) ?? {
-      activeCount: 0,
-      passthroughUntil: 0,
-    };
-    if (state.cleanupTimer) {
-      clearTimeout(state.cleanupTimer);
-      state.cleanupTimer = undefined;
-    }
-    state.activeCount += 1;
-    state.passthroughUntil = Number.POSITIVE_INFINITY;
-    this.automationByWindow.set(windowId, state);
-
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      state.activeCount = Math.max(0, state.activeCount - 1);
-      if (state.activeCount > 0) return;
-
-      const graceMs = this.options.automationGraceMs ?? DEFAULT_AUTOMATION_GRACE_MS;
-      state.passthroughUntil = Date.now() + graceMs;
-      state.cleanupTimer = setTimeout(() => {
-        const current = this.automationByWindow.get(windowId);
-        if (current === state && current.activeCount === 0) {
-          this.automationByWindow.delete(windowId);
-        }
-      }, graceMs);
-      state.cleanupTimer.unref?.();
-    };
-  }
-
-  private shouldUseNativeDialog(windowId: number): boolean {
-    const state = this.automationByWindow.get(windowId);
-    return Boolean(state && (state.activeCount > 0 || Date.now() < state.passthroughUntil));
   }
 
   private unbindGuest(webContentsId: number): void {

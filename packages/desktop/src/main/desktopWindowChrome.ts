@@ -675,6 +675,9 @@ export function createBrowserWindow(options: {
     webPreferences.nodeIntegration = false;
     webPreferences.nodeIntegrationInSubFrames = true;
     webPreferences.sandbox = true;
+    // 默认原生 alert 会把工具网页的错误堆栈弹成 PiCode 系统框；普通浏览器只允许
+    // preload 的受控页签回复或带来源的用户弹窗，未覆盖的 frame/IPC 失败也不能漏出。
+    if (!isCodingPlanWebview) webPreferences.disableDialogs = true;
 
     delete params.preload;
     delete params.nodeintegration;
