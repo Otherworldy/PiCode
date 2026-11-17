@@ -287,11 +287,6 @@ const AssistantTextPresentation = memo(function AssistantTextPresentation({
   }
   return (
     <div data-conversation-share-row-kind="assistantText" className="group/assistant-row">
-      {hasVisibleConversationStepDuration(row) ? (
-        <div className="mb-1">
-          <ConversationStepDuration row={row} />
-        </div>
-      ) : null}
       <div data-conversation-selectable="true" className="w-full text-ui-base">
         <MessageResponse
           streaming={false}
@@ -322,7 +317,7 @@ const ReasoningPresentation = memo(function ReasoningPresentation({ row }: { row
           trailing={
             hasStepDuration ? (
               <span className="inline-flex shrink-0 items-center">
-                <ConversationStepDuration row={row} compactToolDuration />
+                <ConversationStepDuration row={row} />
               </span>
             ) : undefined
           }
@@ -450,7 +445,7 @@ const ToolCallPresentation = memo(function ToolCallPresentation({
         value={
           hasStepDuration ? (
             <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
-              <ConversationStepDuration row={row} compactToolDuration />
+              <ConversationStepDuration row={row} />
             </span>
           ) : null
         }

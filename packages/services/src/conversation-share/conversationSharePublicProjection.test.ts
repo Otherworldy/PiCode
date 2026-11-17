@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ConversationRow } from "@picode/shared/picode-protocol-v4";
+import { conversationRowSchema, type ConversationRow } from "@picode/shared/picode-protocol-v4";
 import { buildConversationSharePublicProjection } from "./conversationSharePublicProjection.js";
 
 function rowBase(rowId: number) {
@@ -30,6 +30,7 @@ describe("buildConversationSharePublicProjection", () => {
         state: "complete",
         assistantResponseId: "private-response-id",
         assistantResponseStartedAt: 1_100,
+        assistantResponseTtftMs: 350,
         assistantResponseDurationMs: 1_250,
       },
       {
@@ -39,6 +40,7 @@ describe("buildConversationSharePublicProjection", () => {
         state: "complete",
         assistantResponseId: "private-response-id",
         assistantResponseStartedAt: 1_100,
+        assistantResponseTtftMs: 350,
         assistantResponseDurationMs: 1_250,
       },
       {
@@ -50,6 +52,7 @@ describe("buildConversationSharePublicProjection", () => {
         inputText: "{}",
         assistantResponseId: "private-response-id",
         assistantResponseStartedAt: 1_100,
+        assistantResponseTtftMs: 350,
         assistantResponseDurationMs: 1_250,
         startedAt: 1_500,
         executionStartedAt: 2_000,
@@ -78,6 +81,11 @@ describe("buildConversationSharePublicProjection", () => {
         continue;
       }
       expect(row.assistantResponseDurationMs).toBe(1_250);
+      expect(row.assistantResponseTtftMs).toBe(row.rowId === 5 ? undefined : 350);
+      const parsed = conversationRowSchema.parse(row);
+      expect("assistantResponseTtftMs" in parsed ? parsed.assistantResponseTtftMs : undefined).toBe(
+        row.rowId === 5 ? undefined : 350,
+      );
       expect(row).not.toHaveProperty("assistantResponseId");
       expect(row).not.toHaveProperty("assistantResponseStartedAt");
     }

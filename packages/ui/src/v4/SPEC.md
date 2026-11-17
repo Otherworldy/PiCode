@@ -45,9 +45,10 @@
 - 运行中的块自动吸底，新工具一出现就在视野里；读者自己往上滚过之后停止吸底，直到重新滚回底部。已结束的块不吸底，保持读者自己的位置。
 - 块内滚到边界时把滚动交还给页面（`overscroll-behavior-y: auto`），不能把指针锁在块里。
 - 块内只纵向滚：`overflow-x: clip`，不因为内容横向溢出一冒出横条，也不给这一层加宽度上限。横向溢出交给工具卡自己的输出区处理。
-- 每条 assistant 文本/思考行显示所属 assistant response 的耗时；同一 response 关联多条 assistant 行时，每条都显示该 response 耗时。助手、思考和工具步骤的可见耗时统一为「用时 {duration}」，统一使用 `text-ui-base`，不再显示裸「· {duration}」或不同的响应/执行/持续说明。助手文本行在正文前显示耗时；工具摘要在工具名后、参数摘要前显示耗时，执行开始前显示 response 计时，出现 `executionStartedAt` 后切换为执行计时；阶段信息仅保留在无障碍标签中。工具参数摘要最多占摘要行可用宽度的 80%，超出单行省略，耗时保持单行。耗时不单独占一行。实时行由时间线 live-tail ticker 派生，完成行只读投影到 V4 row 的最终时长；分享只读时间线同样显示已持久化的行级时长。V4 reasoning row 禁用通用 Reasoning 组件的本地计时，每个思考标题最多显示一个、且只来自行级时间事实的耗时；耗时紧跟「思考」标签并显示在流式摘要之前。缺少可靠起止字段的旧行不推测。逐步耗时不参与轮次净工时与会话累计统计；工具执行起点单独存储，不改写累计 `toolMs` 所用的 `startedAt`。
+- assistant response 耗时在对话时间线中按 `assistantResponseId` 去重：优先由同 response 最后一条可见且有可信时长的 reasoning 行显示；没有可见 reasoning 时才由最后一条有可信时长的工具行承载，不回退到正文。reasoning 结束以及后续工具出现、开始执行或完成都不移走思考标题的 response 耗时，工具执行耗时仍独立展示。耗时随唯一 owner 行受折叠状态控制，不在折叠外的正文行重复显示；工具一旦开始执行，执行耗时继续独立显示。缺少 `assistantResponseId` 的旧数据不推测分组，仍按可信行字段展示。思考和工具步骤的可见耗时统一为「首 {ttft} · 总 {duration}」，统一使用 `text-ui-base`。「首」只读所属 response 的 `assistantResponseTtftMs`，首个有效内容到达后固定，同一 response 共享；缺值时整项省略，不自行估算。「总」沿用现有响应/执行计时，缺值也整项省略；仅有首字数据显示「首 {ttft}」，仅有总耗时显示「总 {duration}」，两项都有才使用中点分隔，两者都不可得时不显示标签。中英文及无障碍标签采用同样规则，不显示横线占位。assistant 正文不显示步骤耗时，包括独立响应、纯正文、流式正文和只读分享；正文与操作栏照常显示；工具摘要在工具名后、参数摘要前显示耗时，执行开始前显示 response 计时，出现 `executionStartedAt` 后切换为执行计时；阶段信息仅保留在无障碍标签中。工具参数摘要最多占摘要行可用宽度的 80%，超出单行省略，耗时保持单行。耗时不单独占一行。实时行由时间线 live-tail ticker 派生，完成行只读投影到 V4 row 的最终时长；分享只读时间线同样显示已持久化的行级时长。V4 reasoning row 禁用通用 Reasoning 组件的本地计时，每个思考标题最多显示一个、且只来自行级时间事实的耗时；耗时紧跟「思考」标签并显示在流式摘要之前。缺少可靠起止字段的旧行不推测。逐步耗时不参与轮次净工时与会话累计统计；工具执行起点单独存储，不改写累计 `toolMs` 所用的 `startedAt`。
 - reasoning 的持续时间在折叠和展开时都由行级 live-tail ticker 继续更新；折叠只影响正文是否挂载，不暂停或重置计时。
 - reasoning row 的旧 `durationMs`（相邻事件推导的片段跨度）不替代 assistant response 耗时，也不作为缺少 response 测量时的回退。
+- assistant text/reasoning 内容段可以先于所属 response 结束；只要行上仍有 `assistantResponseStartedAt`（Host 尚未结算该 response），即使 row 已是 `complete` 也继续用 live-tail 时钟展示 response 耗时。Host 结算 response 时清除此起点并写入最终 duration；缺少可信起点的历史行仍不推测。
 - 时长报的是净工作时间：「这个活干了多久」，不是用户等了多久。权限审批、`ask_user_question` 提问和 workspace hook 审核的等待不算工时。等待区间由 CLI 投影按 `permission_requested`/`permission_resolved`、`workspace_hook_review_requested`/`workspace_hook_review_settled` 的事件时间戳累计，客户端不自行判断谁在等。运行中整轮用 `waitedMs` 加当前 `waitingSince` 继续扣，等待期间秒数不走。
 
 每一块的开合状态只活在对应 UI 组件里，不是会话事实。刷新后回到上面的默认开合。
@@ -70,9 +71,11 @@
 
 ## 所有者
 
+步骤耗时仅由思考与工具展示；正文始终不显示，独立响应、纯正文、流式、旧数据和只读分享一致。工作块开合只控制内部工作项，正文仍是独立的 flow item，内容与操作栏保持原样，不增加正文与工作块的状态关联。
+
 本轮用量的所有者是 CLI 投影（`apps/picode-cli/packages/pi-host/src/projector.ts`）。它从 Pi 的 `message_end` 读 `usage`、`timestamp`、`durationMs`，累加进 `turnHeader` 行的 `usage` 字段，客户端只读不算。
 
-TTFT 由投影在收到首个文本或思考增量时用本机时钟打点，Pi 不提供这个数。历史重放没有首 token 时刻，`ttftMs` 缺省，命中率与总量不受影响。
+步骤 TTFT 由 Host 在收到首个有效文本、思考或工具内容时冻结；live 没有增量时，最终内容到达也构成首输出。该 response 的步骤行共享 optional `assistantResponseTtftMs`，之后创建的工具继续继承，首字耗时不受工具执行阶段或折叠影响。SDK 没有消息 ID 时，Host 生成只用于分组的本地请求键，不把它当作持久化消息节点。轮次及会话聚合 TTFT 沿用原有 `firstTokenAt` 事件判定，与步骤的有效内容口径分别管理，命中率、总量和解码统计保持不变。历史重放没有首 token 时刻时缺省，UI 省略「首」，仅有首字数据则省略「总」，两者均缺失时不显示标签，中英文及无障碍标签一致；snapshot 重连及分享保留测得的值。
 
 `cost` 不参与这张卡：订阅制下目录价和实际账单不是一回事，模型配置里的 `ZERO_COST` 也会把它按 0 写出。
 

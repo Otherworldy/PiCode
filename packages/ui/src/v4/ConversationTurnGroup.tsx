@@ -93,7 +93,8 @@ import { formatConversationWorkDuration } from "@/v4/conversationWorkDuration.js
 import {
   ConversationGroupedToolDurations,
   ConversationStepDuration,
-  hasVisibleConversationStepDuration,
+  hasVisibleOwnedConversationStepDuration,
+  resolveAssistantResponseDurationOwnerRowIds,
 } from "@/v4/ConversationStepDuration.js";
 import { ConversationTurnRow, resolveAssistantCopyText } from "@/v4/ConversationTurnRow.js";
 import { ConversationHookDetailsAction } from "@/v4/ConversationHookDetailsAction.js";
@@ -235,16 +236,17 @@ function toolResumeMenu(
   onResumeHere: ConversationRowRenderContext["onResumeHere"],
   toolId: string,
   nowMs?: number,
+  ownerRowIds?: ReadonlySet<number>,
 ) {
   const row = rows.find((candidate) => candidate.toolCallId === toolId);
   if (!row) return null;
-  const hasStepDuration = hasVisibleConversationStepDuration(row, nowMs);
+  const hasStepDuration = hasVisibleOwnedConversationStepDuration(row, ownerRowIds, nowMs);
   if (!onResumeHere && !hasStepDuration) return null;
   return (
     <span className="inline-flex items-center gap-2">
       {hasStepDuration ? (
         <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
-          <ConversationStepDuration row={row} nowMs={nowMs} compactToolDuration />
+          <ConversationStepDuration row={row} nowMs={nowMs} />
         </span>
       ) : null}
       {onResumeHere ? (
@@ -273,8 +275,19 @@ function ConversationExploreGroupRow({
 }) {
   const resumeMenuForToolId = useCallback(
     (toolId: string) =>
-      toolResumeMenu(item.rows, context.onResumeHere, toolId, context.stepDurationNowMs),
-    [context.onResumeHere, context.stepDurationNowMs, item.rows],
+      toolResumeMenu(
+        item.rows,
+        context.onResumeHere,
+        toolId,
+        context.stepDurationNowMs,
+        context.assistantResponseDurationOwnerRowIds,
+      ),
+    [
+      context.onResumeHere,
+      context.stepDurationNowMs,
+      context.assistantResponseDurationOwnerRowIds,
+      item.rows,
+    ],
   );
   // explore 分组行已经处在 turn 容器的统一边距内，单独再加 px-4
   // 会让同一串工具调用有的内缩、有的不内缩。
@@ -288,7 +301,11 @@ function ConversationExploreGroupRow({
         toolCallNode={item.node}
         resumeMenuForToolId={resumeMenuForToolId}
         summaryInlineAfterKindLabel={
-          <ConversationGroupedToolDurations rows={item.rows} nowMs={context.stepDurationNowMs} />
+          <ConversationGroupedToolDurations
+            rows={item.rows}
+            nowMs={context.stepDurationNowMs}
+            durationOwnerRowIds={context.assistantResponseDurationOwnerRowIds}
+          />
         }
         workspacePath={context.workspacePath}
         theme={context.theme}
@@ -342,8 +359,19 @@ function ConversationToolGroupRow({
   );
   const resumeMenuForToolId = useCallback(
     (toolId: string) =>
-      toolResumeMenu(item.rows, context.onResumeHere, toolId, context.stepDurationNowMs),
-    [context.onResumeHere, context.stepDurationNowMs, item],
+      toolResumeMenu(
+        item.rows,
+        context.onResumeHere,
+        toolId,
+        context.stepDurationNowMs,
+        context.assistantResponseDurationOwnerRowIds,
+      ),
+    [
+      context.onResumeHere,
+      context.stepDurationNowMs,
+      context.assistantResponseDurationOwnerRowIds,
+      item,
+    ],
   );
   return (
     <div
@@ -355,7 +383,11 @@ function ConversationToolGroupRow({
         toolCallNode={item.node}
         resumeMenuForToolId={resumeMenuForToolId}
         summaryInlineAfterKindLabel={
-          <ConversationGroupedToolDurations rows={item.rows} nowMs={context.stepDurationNowMs} />
+          <ConversationGroupedToolDurations
+            rows={item.rows}
+            nowMs={context.stepDurationNowMs}
+            durationOwnerRowIds={context.assistantResponseDurationOwnerRowIds}
+          />
         }
         workspacePath={context.workspacePath}
         theme={context.theme}
@@ -408,8 +440,19 @@ function ConversationCuaGroupRow({
   );
   const resumeMenuForToolId = useCallback(
     (toolId: string) =>
-      toolResumeMenu(item.rows, context.onResumeHere, toolId, context.stepDurationNowMs),
-    [context.onResumeHere, context.stepDurationNowMs, item.rows],
+      toolResumeMenu(
+        item.rows,
+        context.onResumeHere,
+        toolId,
+        context.stepDurationNowMs,
+        context.assistantResponseDurationOwnerRowIds,
+      ),
+    [
+      context.onResumeHere,
+      context.stepDurationNowMs,
+      context.assistantResponseDurationOwnerRowIds,
+      item.rows,
+    ],
   );
   return (
     <div
@@ -421,7 +464,11 @@ function ConversationCuaGroupRow({
         toolCallNode={item.node}
         resumeMenuForToolId={resumeMenuForToolId}
         summaryInlineAfterKindLabel={
-          <ConversationGroupedToolDurations rows={item.rows} nowMs={context.stepDurationNowMs} />
+          <ConversationGroupedToolDurations
+            rows={item.rows}
+            nowMs={context.stepDurationNowMs}
+            durationOwnerRowIds={context.assistantResponseDurationOwnerRowIds}
+          />
         }
         workspacePath={context.workspacePath}
         theme={context.theme}
@@ -1441,8 +1488,8 @@ function ConversationTurnGroupImpl({
     () => unit.assistantWorkRows.find((row) => row.kind === "reasoning")?.rowId,
     [unit.assistantWorkRows],
   );
-  const assistantRowContext = useMemo<ConversationRowRenderContext>(
-    () => ({
+  const assistantRowContext = useMemo<ConversationRowRenderContext>(() => {
+    const rowContext = {
       ...context,
       ...(unit.stepDurationNowMs === undefined
         ? {}
@@ -1455,17 +1502,25 @@ function ConversationTurnGroupImpl({
       ...(unit.hookInvocations.length === 0 ? {} : { turnHookInvocations: unit.hookInvocations }),
       turnId: unit.turnId,
       ...(onFeedbackChange === undefined ? {} : { onFeedbackChange }),
-    }),
-    [
-      context,
-      firstReasoningRowId,
-      unit.stepDurationNowMs,
-      unit.header?.usage,
-      unit.hookInvocations,
-      unit.turnId,
-      onFeedbackChange,
-    ],
-  );
+    } satisfies ConversationRowRenderContext;
+    return {
+      ...rowContext,
+      assistantResponseDurationOwnerRowIds: resolveAssistantResponseDurationOwnerRowIds(
+        unit.assistantWorkRows,
+        (rowId) => isConversationReasoningRowVisible(rowId, rowContext),
+        rowContext.stepDurationNowMs,
+      ),
+    };
+  }, [
+    context,
+    firstReasoningRowId,
+    unit.assistantWorkRows,
+    unit.stepDurationNowMs,
+    unit.header?.usage,
+    unit.hookInvocations,
+    unit.turnId,
+    onFeedbackChange,
+  ]);
   const latestAssistantTextRow = unit.latestAssistantTextRow;
   const assistantPreviewPptxAutoOpenTarget = context.assistantPreviewPptxAutoOpenTarget;
   const codeCommentCardsEnabled = useAssistantCodeCommentFeatureEnabled();

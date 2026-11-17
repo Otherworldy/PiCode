@@ -1,10 +1,10 @@
 import type { ConversationTurnRenderUnit } from "@/v4/conversationTurnRenderUnits.js";
 import { resolveConversationTurnWorkDurationMs } from "@/v4/conversationTurnWorkSegments.js";
 
-function hasLiveRowStepDuration(unit: ConversationTurnRenderUnit): boolean {
+export function hasLiveRowStepDuration(unit: ConversationTurnRenderUnit): boolean {
   return unit.assistantWorkRows.some((row) => {
     if (row.kind === "assistantText" || row.kind === "reasoning") {
-      return row.state === "streaming" && row.assistantResponseStartedAt !== undefined;
+      return row.assistantResponseStartedAt !== undefined;
     }
     if (row.kind === "toolCall") {
       return (

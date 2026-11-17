@@ -35,6 +35,8 @@ PiCode 只做 Pi 的 GUI Host。循环、工具、压缩、extensions、子代�
 
 Registry drain 与 V4 提升共用 `HostQueue` 的真实 consumer claim，在模型、附件、抢占的第一个 await 前取得，准入结束后释放；两条消费入口保持原职责。claim 不改写 `autoDrain` 授权，释放不能覆盖 compact 失败或用户暂停。在途 consumer 存在时普通输入排队，不能超车或 steer；idle-only 提升在所有异步窗口后 busy 时拒绝，原项不重复入队。claim 释放按真实 Promise 边界唤醒已有 V4 ready 检查，不新增调度器。
 
+步骤耗时的 TTFT 由 `PiToV4Projector` 复用请求起点，在首个有效文本/思考/工具内容时独立冻结为 `assistantResponseTtftMs` 并传给同 response 的所有步骤行；聚合 `firstTokenAt` 沿用旧判定，不随展示口径改变。live 只有最终内容时以 `message_end` 首次观察内容的时刻冻结。SDK 无 `message.id` 时使用请求边界生成本地 response 关联键，完成缓存不再依赖 SDK ID；关联键不冒充 `entityId`，已有工具不改绑到新 response。空增量不计首字，后创建的工具继承已完成 response 的 TTFT。重试、新 response、无有效输出的中断不借用前一次值。无关联键的历史工具迟到执行也不能截断新 live 请求。无 `message_end` 的终态把行状态收口与计时清理组合成同一批增量，最终行保留 TTFT / duration 且没有活动 response 起点；重复终态不能覆盖这些事实。UI 显示「首 {ttft} · 总 {duration}」，总耗时边界与轮次/会话统计不变。JSONL 缺少首字测量时不回填猜测；桌面 continuous 与手机 replayable 使用同一 Host 行事实，snapshot 与公开分享可保留已测得的数值。
+
 同一所有者，两套 flush。jsonl 为对话树真相；V4 snapshot 为 UI/远控派生缓存，可从 jsonl 重建。打开时若 publisher 还没有行，订阅前用 jsonl 再画一次；否则会交出空快照，加载结束后只剩输入框。runtime `dispose` 后从注册表摘掉，不删 jsonl；留着已关掉的实例会让下次打开直接复用它，冷恢复不再读文件，画面仍是空的。
 
 冷恢复的模型身份、当前思考档位和支持档位均读取 Pi 会话的实时接口，不能以固定 `medium` 或固定档位表覆盖 Pi 从 jsonl 恢复的值。支持档位直接取 `getAvailableThinkingLevels()`：非推理模型只提供 `off`；推理模型遵循 Pi 对缺省档位和 `thinkingLevelMap` 的处理，不能用宿主通用默认表代替。初始化完成后才允许交出首份配置；已有 Composer 草稿仍保留自己的意图，不因恢复过程被回写。

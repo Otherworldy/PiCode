@@ -44,6 +44,24 @@ function messageText(content: unknown): string {
     .join("");
 }
 
+function hasAssistantOutput(content: unknown): boolean {
+  if (typeof content === "string") return content.length > 0;
+  return (
+    Array.isArray(content) &&
+    content.some((part: unknown) => {
+      if (!part || typeof part !== "object") return false;
+      const block = part as Record<string, unknown>;
+      return (
+        (typeof block.text === "string" && block.text.length > 0) ||
+        (typeof block.thinking === "string" && block.thinking.length > 0) ||
+        (block.type === "toolCall" &&
+          ((typeof block.id === "string" && block.id.trim().length > 0) ||
+            (typeof block.name === "string" && block.name.trim().length > 0)))
+      );
+    })
+  );
+}
+
 /** 工具自报的后台派发：`details.backgrounded === true`。 */
 function isBackgroundToolResult(details: unknown): boolean {
   return (
@@ -138,6 +156,10 @@ export class PiToV4Projector {
   /** 逐行展示用的请求起点，与 usage/TTFT 打点分开管理。 */
   private assistantResponseStartedAt: number | undefined;
   private completedAssistantResponse: { id: string; durationMs: number } | undefined;
+  /** SDK 可不提供消息 ID；这个请求键仅供行级关联，不是持久化树节点。 */
+  private assistantResponseId: string | undefined;
+  /** 步骤按有效内容冻结；旧聚合 firstTokenAt 的判定保持独立。 */
+  private responseTtftMs: number | undefined;
   /** 本次请求首个文字/思考增量的到达时刻，用来算首 token 等待。Pi 不提供这个数。 */
   private firstTokenAt: number | undefined;
   private assistantResponseOpen = false;
@@ -249,6 +271,8 @@ export class PiToV4Projector {
     this.streamingReasoningRowId = null;
     this.streamingToolId = null;
     this.assistantMessageId = undefined;
+    this.assistantResponseId = undefined;
+    this.responseTtftMs = undefined;
     this.turnUsage = undefined;
     this.requestStartedAt = undefined;
     this.assistantResponseStartedAt = undefined;
@@ -683,7 +707,11 @@ export class PiToV4Projector {
       case "agent_start":
         return this.startTurn(event.at);
       case "agent_end": {
-        const stopped = this.stopActiveAssistantResponse(this.stamp ?? Date.now());
+        // 在结算后的同一行版本上收口计时，避免旧 snapshot 把活动起点覆盖回来。
+        const stopped = this.stopActiveAssistantResponse(
+          this.stamp ?? Date.now(),
+          event.willRetry ? [] : this.settleTurn(),
+        );
         if (event.willRetry) {
           this.pendingError = undefined;
           this.completedAssistantResponse = undefined;
@@ -693,7 +721,7 @@ export class PiToV4Projector {
         }
         this.assistantResponseOpen = false;
         this.assistantResponseRowIds.clear();
-        return [...stopped, ...this.settleTurn()];
+        return stopped;
       }
 
       case "auto_retry_start": {
@@ -708,10 +736,13 @@ export class PiToV4Projector {
         this.retryFailures = [];
         return this.clearRetryStatus();
       case "agent_settled": {
-        const stopped = this.stopActiveAssistantResponse(this.stamp ?? Date.now());
+        const stopped = this.stopActiveAssistantResponse(
+          this.stamp ?? Date.now(),
+          this.settleTurn(event.at),
+        );
         this.assistantResponseOpen = false;
         this.assistantResponseRowIds.clear();
-        return [...stopped, ...this.settleTurn(event.at)];
+        return stopped;
       }
       case "message_end": {
         if (event.message.role !== "assistant") return [];
@@ -719,6 +750,11 @@ export class PiToV4Projector {
           event.message.stopReason === "error" ? event.message.errorMessage : undefined,
         );
         const responseStartedAt = this.assistantResponseStartedAt ?? this.requestStartedAt;
+        // 无流式增量时，结束事件是 live 内容的首次可观察边界；重放仍不打点。
+        if (hasAssistantOutput(event.message.content)) {
+          this.freezeAssistantResponseTtft(this.stamp ?? Date.now());
+        }
+        const ttftMs = this.responseTtftMs;
         const usage = this.recordTurnUsage(event.message);
         const flushed = this.flushAssistant(event.message.content, responseStartedAt);
         const recordedDurationMs = this.replaying
@@ -732,7 +768,7 @@ export class PiToV4Projector {
               : undefined;
         const responseRows = this.finishAssistantResponse(
           [...flushed],
-          event.message.id ?? this.assistantMessageId,
+          this.assistantResponseId ?? event.message.id,
           new Set(
             [
               ...this.assistantResponseRowIds,
@@ -741,11 +777,12 @@ export class PiToV4Projector {
             ].filter((id): id is number => id !== null),
           ),
           responseDurationMs,
+          ttftMs,
         );
         this.assistantResponseStartedAt = undefined;
         this.assistantResponseOpen = false;
         this.assistantResponseRowIds.clear();
-        const responseId = event.message.id ?? this.assistantMessageId;
+        const responseId = this.assistantResponseId ?? event.message.id;
         this.completedAssistantResponse =
           responseId !== undefined && responseDurationMs !== undefined
             ? { id: responseId, durationMs: responseDurationMs }
@@ -773,6 +810,10 @@ export class PiToV4Projector {
             this.assistantResponseRowIds.clear();
           }
           this.assistantMessageId = event.message.id;
+          this.assistantResponseId =
+            event.message.id ??
+            (this.replaying ? undefined : `response:${this.turnId}:${this.nextRowId}`);
+          this.responseTtftMs = undefined;
           this.completedAssistantResponse = undefined;
           // 一次模型调用的开始：首 token 等待从这里起算。Pi 的 timestamp 是请求
           // 发出时刻；legacy 消息没有它，退回收到事件的本机时钟。重放不打点：
@@ -802,29 +843,39 @@ export class PiToV4Projector {
             delta.type === "toolcall_delta") &&
             delta.delta.length > 0) ||
           ((delta.type === "toolcall_start" || delta.type === "toolcall_delta") &&
-            Boolean(delta.id || delta.toolName)) ||
-          (delta.type === "toolcall_end" && Boolean(delta.toolCall?.id || delta.toolCall?.name));
-        // 首 token 时刻只能在这里打点：Pi 给 usage 和 durationMs，但不给首输出
-        // 时刻，而吐字速度要用它把等待时间从分母里扣掉。toolCall 也是一种输出，
-        // 先调工具再补正文的消息不能等到 text_delta 才算首 token。
+            Boolean(delta.id?.trim() || delta.toolName?.trim())) ||
+          (delta.type === "toolcall_end" &&
+            Boolean(delta.toolCall?.id.trim() || delta.toolCall?.name.trim()));
+        // 保留既有聚合的事件打点，步骤展示单独等待首个有效内容。
         if (
           !this.replaying &&
           this.firstTokenAt === undefined &&
-          (event.assistantMessageEvent.type === "text_delta" ||
-            event.assistantMessageEvent.type === "thinking_delta" ||
-            event.assistantMessageEvent.type === "toolcall_start" ||
-            event.assistantMessageEvent.type === "toolcall_delta")
+          (delta.type === "text_delta" ||
+            delta.type === "thinking_delta" ||
+            delta.type === "toolcall_start" ||
+            delta.type === "toolcall_delta")
         ) {
           this.firstTokenAt = Date.now();
         }
+        const firstOutput = hasOutput && this.freezeAssistantResponseTtft(this.stamp ?? Date.now());
+        const streamed = this.stream(delta);
+        // 已创建的空行也须立即收到同一测量，且 upsert 不能覆盖本次内容增量。
+        const output = firstOutput ? this.projectAssistantResponseTtft(streamed) : streamed;
         // Pi 到 message_end 才通知重试成功；首个真实输出就应恢复运行提示，失败记录仍留到请求成功。
-        return [...this.stream(delta), ...(hasOutput ? this.clearRetryStatus() : [])];
+        return [...output, ...(hasOutput ? this.clearRetryStatus() : [])];
       }
-      case "tool_execution_start":
+      case "tool_execution_start": {
+        const rowId = this.toolRowId.get(this.canonicalToolId(event.toolCallId));
+        const rowIndex = rowId === undefined ? undefined : this.rowIndexById.get(rowId);
+        const row = rowIndex === undefined ? undefined : this.snapshot.rows.window[rowIndex];
+        const previousResponse =
+          row?.kind === "toolCall" && row.assistantResponseId !== this.assistantResponseId;
+        // 缺少键的历史工具也不属当前 live response，迟到执行不能结算当前请求。
         return [
-          ...this.stopActiveAssistantResponse(this.stamp ?? Date.now()),
+          ...(previousResponse ? [] : this.stopActiveAssistantResponse(this.stamp ?? Date.now())),
           ...this.toolStart(event),
         ];
+      }
       case "tool_execution_update":
         return this.toolUpdate(event);
       case "tool_execution_end":
@@ -930,6 +981,8 @@ export class PiToV4Projector {
       this.streamingTextRowId = null;
       this.streamingReasoningRowId = null;
       this.assistantMessageId = undefined;
+      this.assistantResponseId = undefined;
+      this.responseTtftMs = undefined;
       return [];
     }
     this.pendingError = undefined;
@@ -941,6 +994,8 @@ export class PiToV4Projector {
     this.streamingTextRowId = null;
     this.streamingReasoningRowId = null;
     this.assistantMessageId = undefined;
+    this.assistantResponseId = undefined;
+    this.responseTtftMs = undefined;
     this.turnUsage = undefined;
     this.requestStartedAt = undefined;
     this.assistantResponseStartedAt = undefined;
@@ -1143,8 +1198,10 @@ export class PiToV4Projector {
     const currentId =
       kind === "assistantText" ? this.streamingTextRowId : this.streamingReasoningRowId;
     if (currentId == null) {
+      const ttftMs = this.responseTtftMs;
       const responseFields = {
-        ...(this.assistantMessageId ? { assistantResponseId: this.assistantMessageId } : {}),
+        ...(ttftMs !== undefined ? { assistantResponseTtftMs: ttftMs } : {}),
+        ...(this.assistantResponseId ? { assistantResponseId: this.assistantResponseId } : {}),
         ...(this.assistantResponseStartedAt !== undefined
           ? { assistantResponseStartedAt: this.assistantResponseStartedAt }
           : {}),
@@ -1184,10 +1241,62 @@ export class PiToV4Projector {
   private trackAssistantResponseRow(row: ConversationRow): void {
     if (
       this.assistantResponseOpen &&
-      (row.kind === "assistantText" || row.kind === "reasoning" || row.kind === "toolCall")
+      (row.kind === "assistantText" || row.kind === "reasoning" || row.kind === "toolCall") &&
+      row.assistantResponseId === this.assistantResponseId
     ) {
       this.assistantResponseRowIds.add(row.rowId);
     }
+  }
+
+  private freezeAssistantResponseTtft(at: number): boolean {
+    if (
+      this.replaying ||
+      !this.assistantResponseOpen ||
+      this.assistantResponseStartedAt === undefined ||
+      this.responseTtftMs !== undefined
+    ) {
+      return false;
+    }
+    this.responseTtftMs = Math.max(0, at - this.assistantResponseStartedAt);
+    return true;
+  }
+
+  private projectAssistantResponseTtft(deltas: ConversationDelta[]): ConversationDelta[] {
+    const ttftMs = this.responseTtftMs;
+    if (ttftMs === undefined) return deltas;
+    const updated = new Set<number>();
+    const result: ConversationDelta[] = [];
+    // 先 upsert 旧行，再应用 row.delta，避免将刚到的内容覆盖回旧值。
+    for (const delta of deltas) {
+      if (delta.op === "row.appended" || delta.op === "row.upserted") {
+        updated.add(delta.row.rowId);
+      }
+    }
+    for (const rowId of this.assistantResponseRowIds) {
+      if (updated.has(rowId)) continue;
+      const index = this.rowIndexById.get(rowId);
+      const row = index === undefined ? undefined : this.snapshot.rows.window[index];
+      if (
+        row &&
+        (row.kind === "assistantText" || row.kind === "reasoning" || row.kind === "toolCall")
+      ) {
+        result.push({ op: "row.upserted", row: { ...row, assistantResponseTtftMs: ttftMs } });
+      }
+    }
+    return [
+      ...result,
+      ...deltas.map((delta): ConversationDelta => {
+        if (
+          (delta.op === "row.appended" || delta.op === "row.upserted") &&
+          (delta.row.kind === "assistantText" ||
+            delta.row.kind === "reasoning" ||
+            delta.row.kind === "toolCall")
+        ) {
+          return { ...delta, row: { ...delta.row, assistantResponseTtftMs: ttftMs } };
+        }
+        return delta;
+      }),
+    ];
   }
 
   private finishAssistantResponse(
@@ -1195,6 +1304,7 @@ export class PiToV4Projector {
     responseId: string | undefined,
     activeRowIds: ReadonlySet<number>,
     durationMs: number | undefined,
+    ttftMs = this.responseTtftMs,
   ): ConversationDelta[] {
     const candidateIds = new Set(activeRowIds);
     const isTarget = (
@@ -1210,13 +1320,15 @@ export class PiToV4Projector {
     ) => {
       if (
         row.assistantResponseStartedAt === undefined &&
-        (durationMs === undefined || row.assistantResponseDurationMs === durationMs)
+        (durationMs === undefined || row.assistantResponseDurationMs === durationMs) &&
+        (ttftMs === undefined || row.assistantResponseTtftMs === ttftMs)
       ) {
         return row;
       }
       const next = { ...row };
       delete next.assistantResponseStartedAt;
       if (durationMs !== undefined) next.assistantResponseDurationMs = durationMs;
+      if (ttftMs !== undefined) next.assistantResponseTtftMs = ttftMs;
       return next;
     };
     for (const delta of deltas) {
@@ -1244,7 +1356,10 @@ export class PiToV4Projector {
     return result;
   }
 
-  private stopActiveAssistantResponse(endedAt?: number): ConversationDelta[] {
+  private stopActiveAssistantResponse(
+    endedAt?: number,
+    pendingDeltas: ConversationDelta[] = [],
+  ): ConversationDelta[] {
     const activeRowIds = new Set(this.assistantResponseRowIds);
     if (this.streamingTextRowId !== null) activeRowIds.add(this.streamingTextRowId);
     if (this.streamingReasoningRowId !== null) activeRowIds.add(this.streamingReasoningRowId);
@@ -1253,14 +1368,14 @@ export class PiToV4Projector {
         ? Math.max(0, endedAt - this.assistantResponseStartedAt)
         : undefined;
     const deltas = this.finishAssistantResponse(
-      [],
-      this.assistantMessageId,
+      pendingDeltas,
+      this.assistantResponseId,
       activeRowIds,
       responseDurationMs,
     );
-    if (this.assistantMessageId && responseDurationMs !== undefined) {
+    if (this.assistantResponseId && responseDurationMs !== undefined) {
       this.completedAssistantResponse = {
-        id: this.assistantMessageId,
+        id: this.assistantResponseId,
         durationMs: responseDurationMs,
       };
     }
@@ -1313,6 +1428,7 @@ export class PiToV4Projector {
     executionStartedAt?: number,
   ): ConversationDelta[] {
     const mapped = mapPiToolName(toolName, this.viaRegistry);
+    const ttftMs = this.responseTtftMs;
     const existing = this.toolRowId.get(toolCallId);
     const row: ToolCallRow = {
       ...(existing != null
@@ -1320,13 +1436,19 @@ export class PiToV4Projector {
         : // startedAt 保持工具行初次创建时刻，供既有累计 toolMs 统计；执行起点另存。
           { ...this.base(), startedAt: this.stamp ?? Date.now() }),
       ...(executionStartedAt === undefined ? {} : { executionStartedAt }),
-      ...(this.assistantMessageId ? { assistantResponseId: this.assistantMessageId } : {}),
-      ...(this.assistantResponseStartedAt !== undefined
-        ? { assistantResponseStartedAt: this.assistantResponseStartedAt }
-        : {}),
-      ...(this.completedAssistantResponse &&
-      this.completedAssistantResponse.id === this.assistantMessageId
-        ? { assistantResponseDurationMs: this.completedAssistantResponse.durationMs }
+      // 已有工具可能晚于下一次模型请求执行，不能重绑当前 response。
+      ...(existing == null
+        ? {
+            ...(ttftMs !== undefined ? { assistantResponseTtftMs: ttftMs } : {}),
+            ...(this.assistantResponseId ? { assistantResponseId: this.assistantResponseId } : {}),
+            ...(this.assistantResponseStartedAt !== undefined
+              ? { assistantResponseStartedAt: this.assistantResponseStartedAt }
+              : {}),
+            ...(this.completedAssistantResponse &&
+            this.completedAssistantResponse.id === this.assistantResponseId
+              ? { assistantResponseDurationMs: this.completedAssistantResponse.durationMs }
+              : {}),
+          }
         : {}),
       kind: "toolCall",
       toolCallId,
@@ -1338,6 +1460,8 @@ export class PiToV4Projector {
     this.trackAssistantResponseRow(row);
     if (existing == null) {
       this.toolRowId.set(toolCallId, row.rowId);
+      // 流式建行即登记叶子 ID，否则首次带前缀的执行事件会错建成新工具。
+      this.rememberToolLeaf(toolCallId);
       return [{ op: "row.appended", row }];
     }
     return replace || existing != null
@@ -1816,7 +1940,7 @@ export class PiToV4Projector {
         text: thinking,
         state: "complete",
         ...(durationMs !== undefined && durationMs > 0 ? { durationMs } : {}),
-        ...(this.assistantMessageId ? { assistantResponseId: this.assistantMessageId } : {}),
+        ...(this.assistantResponseId ? { assistantResponseId: this.assistantResponseId } : {}),
         ...(responseStartedAt !== undefined
           ? { assistantResponseStartedAt: responseStartedAt }
           : {}),
@@ -1831,7 +1955,7 @@ export class PiToV4Projector {
         kind: "assistantText",
         text,
         state: "complete",
-        ...(this.assistantMessageId ? { assistantResponseId: this.assistantMessageId } : {}),
+        ...(this.assistantResponseId ? { assistantResponseId: this.assistantResponseId } : {}),
         ...(responseStartedAt !== undefined
           ? { assistantResponseStartedAt: responseStartedAt }
           : {}),
