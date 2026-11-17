@@ -153,7 +153,8 @@ test("keeps a response-local legacy row when only message_end supplies its id", 
   const legacy = responseRows.find((row) => row.text === "legacy");
   const current = responseRows.find((row) => row.entityId === "a2");
   assert.ok(legacy && current);
-  assert.equal(legacy.assistantResponseId, undefined);
+  assert.match(legacy.assistantResponseId ?? "", /^response:/u);
+  assert.notEqual(legacy.entityId, legacy.assistantResponseId);
   assert.equal(legacy.assistantResponseDurationMs, 900);
   assert.equal(current.assistantResponseDurationMs, 700);
 });

@@ -165,6 +165,8 @@ export const assistantTextRowSchema = z.object({
   // assistant 请求起止事实；completed rows 用 duration，streaming rows 用 startedAt ticker。
   assistantResponseStartedAt: timestampSchema.optional(),
   assistantResponseDurationMs: z.number().nonnegative().optional(),
+  // 本次模型请求到首个有效内容的耗时；同 response 共享，历史缺测不回填。
+  assistantResponseTtftMs: z.number().nonnegative().optional(),
   text: z.string(),
   state: z.enum(["streaming", "complete", "interrupted", "failed"]),
   model: z.string().optional(),
@@ -182,6 +184,8 @@ export const reasoningRowSchema = z.object({
   // 与 reasoning block 自身的 durationMs 区分；这是整个 assistant 请求耗时。
   assistantResponseStartedAt: timestampSchema.optional(),
   assistantResponseDurationMs: z.number().nonnegative().optional(),
+  // 本次模型请求到首个有效内容的耗时；同 response 共享，历史缺测不回填。
+  assistantResponseTtftMs: z.number().nonnegative().optional(),
   text: z.string(),
   state: z.enum(["streaming", "complete", "interrupted"]),
   durationMs: z.number().optional(),
@@ -205,9 +209,11 @@ export const toolCallRowSchema = z.object({
   kind: z.literal("toolCall"),
   // 同一模型 response 的正文与工具共享此 ID；optional 兼容旧 snapshot。
   assistantResponseId: z.string().min(1).optional(),
-  // 工具调用由 assistant response 产生；工具卡可分别展示模型响应和工具执行耗时。
+  // 工具共享模型响应的 TTFT；总耗时在响应与工具执行阶段之间切换。
   assistantResponseStartedAt: timestampSchema.optional(),
   assistantResponseDurationMs: z.number().nonnegative().optional(),
+  // 本次模型请求到首个有效内容的耗时；同 response 共享，历史缺测不回填。
+  assistantResponseTtftMs: z.number().nonnegative().optional(),
   toolCallId: z.string(),
   toolName: z.string(),
   status: z.enum(["inputStreaming", "pendingApproval", "running", "success", "error", "cancelled"]),

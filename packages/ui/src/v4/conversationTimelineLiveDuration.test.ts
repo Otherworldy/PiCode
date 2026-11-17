@@ -1,6 +1,9 @@
 import type { ConversationRow, TurnHeaderRow } from "@picode/shared/picode-protocol-v4";
 import { describe, expect, test } from "vitest";
-import { applyLiveWorkDuration } from "@/v4/conversationTimelineLiveDuration.js";
+import {
+  applyLiveWorkDuration,
+  hasLiveRowStepDuration,
+} from "@/v4/conversationTimelineLiveDuration.js";
 import { buildConversationTurnRenderUnits } from "@/v4/conversationTurnRenderUnits.js";
 
 /**
@@ -125,6 +128,29 @@ describe("applyLiveWorkDuration", () => {
     expect(first.stepDurationNowMs).toBe(STARTED_AT + 5_000);
     expect(later.workStatus?.durationMs).toBe(3_000);
     expect(later.stepDurationNowMs).toBe(STARTED_AT + 6_000);
+  });
+
+  test("a completed reasoning segment keeps the response clock ticking until response settlement", () => {
+    const responseStartedAt = STARTED_AT + 1_000;
+    const reasoningRow: ConversationRow = {
+      rowId: 7,
+      turnId: "t2",
+      createdAt: responseStartedAt,
+      createdAtSeq: 7,
+      kind: "reasoning",
+      text: "thinking done, response still open",
+      state: "complete",
+      assistantResponseStartedAt: responseStartedAt,
+    };
+    const [unit] = buildConversationTurnRenderUnits(
+      [...runningTurnRows({ activeMs: 3_000 }), reasoningRow],
+      { sessionPhase: "running" },
+    );
+
+    expect(hasLiveRowStepDuration(unit!)).toBe(true);
+    expect(applyLiveWorkDuration(unit!, STARTED_AT + 5_000).stepDurationNowMs).toBe(
+      STARTED_AT + 5_000,
+    );
   });
 
   test("each running tool row shares the live clock and keeps its own start timestamp", () => {

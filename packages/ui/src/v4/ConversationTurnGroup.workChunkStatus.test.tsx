@@ -2,14 +2,19 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type {
   ApiRetryState,
+  AssistantTextRow,
   ConversationRow,
+  ReasoningRow,
+  ToolCallRow,
   TurnHeaderRow,
 } from "@picode/shared/picode-protocol-v4";
 import { ZCodeIntlProvider } from "@/i18n/IntlProvider.js";
+import { TooltipProvider } from "@/components/ui/tooltip.js";
 import zhCN from "@/i18n/locales/zh-CN.js";
 import { DEFAULT_CODE_PREVIEW_SETTINGS } from "@/lib/codePreviewSettings.js";
 import type { ConversationRowRenderContext } from "@/v4/conversationRowContext.js";
 import { ConversationTurnGroup } from "@/v4/ConversationTurnGroup.js";
+import { ConversationShareReadonlyTimeline } from "@/v4/ConversationShareReadonlyTimeline.js";
 import { applyLiveWorkDuration } from "@/v4/conversationTimelineLiveDuration.js";
 import { buildConversationTurnRenderUnits } from "@/v4/conversationTurnRenderUnits.js";
 
@@ -40,7 +45,7 @@ function toolRow(
   startedAt: number,
   endedAt: number,
   options: { toolName?: string; status?: "inputStreaming" | "running" | "success" | "error" } = {},
-): ConversationRow {
+): ToolCallRow {
   return {
     rowId,
     turnId: "t1",
@@ -56,7 +61,7 @@ function toolRow(
   };
 }
 
-function reasoningRow(rowId: number, startedAt: number): ConversationRow {
+function reasoningRow(rowId: number, startedAt: number): ReasoningRow {
   return {
     rowId,
     turnId: "t1",
@@ -80,7 +85,7 @@ function emptyReasoningRow(rowId: number): ConversationRow {
   };
 }
 
-function textRow(rowId: number): ConversationRow {
+function textRow(rowId: number): AssistantTextRow {
   return {
     rowId,
     turnId: "t1",
@@ -117,7 +122,9 @@ function renderTurn(
   };
   return renderToStaticMarkup(
     <ZCodeIntlProvider initialLocale="zh-CN">
-      <ConversationTurnGroup unit={unit} context={context} apiRetry={apiRetry} />
+      <TooltipProvider>
+        <ConversationTurnGroup unit={unit} context={context} apiRetry={apiRetry} />
+      </TooltipProvider>
     </ZCodeIntlProvider>,
   );
 }
@@ -216,7 +223,178 @@ describe("重试状态沿用轮尾运行行", () => {
   });
 });
 
-it("助手响应耗时留在消息行，轮尾只保留整轮统计", () => {
+it("折叠时不把 reasoning response 时长重复留在正文行", () => {
+  const responseId = "assistant-response-1";
+  const header = runningHeader({
+    state: "completedSuccess",
+    endedAt: STARTED_AT + TURN_ACTIVE_MS,
+    activeMs: TURN_ACTIVE_MS,
+  });
+  const reasoning: ConversationRow = {
+    rowId: 2,
+    turnId: "t1",
+    createdAt: STARTED_AT + 1_000,
+    createdAtSeq: 2,
+    kind: "reasoning",
+    text: "thinking",
+    state: "complete",
+    assistantResponseId: responseId,
+    assistantResponseDurationMs: 54_000,
+  };
+  const assistant: ConversationRow = {
+    rowId: 3,
+    turnId: "t1",
+    createdAt: STARTED_AT + 55_000,
+    createdAtSeq: 3,
+    kind: "assistantText",
+    text: "answer",
+    state: "complete",
+    assistantResponseId: responseId,
+    assistantResponseDurationMs: 54_000,
+  };
+  const html = renderTurn([header, reasoning, assistant]);
+
+  expect(triggerHtml(html, "t1")).toContain('aria-expanded="false"');
+  expect(html).not.toContain('data-testid="conversation-row-duration-3"');
+  expect(html).not.toContain("总 54 秒");
+});
+
+it("展开时 reasoning 行承载该 response 的耗时", () => {
+  const reasoning: ConversationRow = {
+    rowId: 2,
+    turnId: "t1",
+    createdAt: STARTED_AT + 1_000,
+    createdAtSeq: 2,
+    kind: "reasoning",
+    text: "thinking",
+    state: "complete",
+    assistantResponseId: "assistant-response-1",
+    assistantResponseDurationMs: 54_000,
+  };
+  const html = renderTurn([runningHeader(), reasoning]);
+
+  expect(html).toContain('data-testid="conversation-row-duration-2"');
+  expect(html).toContain("总 54 秒");
+});
+
+it.each(["running", "success"] as const)(
+  "思考完成后工具为 %s 时，思考响应耗时和工具执行耗时都保留",
+  (status) => {
+    const rows: ConversationRow[] = [
+      runningHeader(),
+      {
+        ...reasoningRow(2, STARTED_AT),
+        kind: "reasoning",
+        state: "complete",
+        assistantResponseId: "response-1",
+        assistantResponseTtftMs: 2_000,
+        assistantResponseDurationMs: 54_000,
+      },
+      {
+        ...toolRow(3, STARTED_AT + 54_000, STARTED_AT + 55_000, { toolName: "Read", status }),
+        kind: "toolCall",
+        assistantResponseId: "response-1",
+        assistantResponseTtftMs: 2_000,
+        assistantResponseDurationMs: 54_000,
+        executionStartedAt: STARTED_AT + 54_000,
+      },
+    ];
+    const html = renderTurn(rows, STARTED_AT + 55_000);
+    expect(html).toContain('data-testid="conversation-row-duration-2"');
+    expect(html).toContain("首 2 秒 · 总 54 秒");
+    expect(html).toContain('data-testid="conversation-row-duration-3"');
+    expect(html).toContain("首 2 秒 · 总 1 秒");
+  },
+);
+
+it.each([undefined, "tool-response", "answer-response"])(
+  "正文不展示步骤耗时，不依赖 response 身份：%s",
+  (assistantResponseId) => {
+    const rows: ConversationRow[] = [
+      runningHeader({ state: "completedSuccess", endedAt: STARTED_AT + TURN_ACTIVE_MS }),
+      {
+        ...toolRow(2, STARTED_AT + 1_000, STARTED_AT + 5_000, { toolName: "Read" }),
+        kind: "toolCall",
+        toolCallId: "read-1",
+        toolName: "Read",
+        status: "success",
+        inputText: "{}",
+        executionStartedAt: STARTED_AT + 1_000,
+        endedAt: STARTED_AT + 5_000,
+        assistantResponseId: "tool-response",
+        assistantResponseDurationMs: 10_000,
+      },
+      {
+        ...textRow(3),
+        kind: "assistantText",
+        text: "answer",
+        state: "complete",
+        assistantResponseId,
+        assistantResponseDurationMs: 7_000,
+      },
+    ];
+    const html = renderTurn(rows);
+    expect(triggerHtml(html, "t1")).toContain('aria-expanded="false"');
+    expect(html).not.toContain('data-testid="conversation-row-duration-2"');
+    expect(html).not.toContain('data-testid="conversation-row-duration-3"');
+    expect(html).toContain("answer");
+    expect(html).toContain('aria-label="复制"');
+  },
+);
+
+it("纯正文回复也不显示步骤耗时，正文和操作栏保留", () => {
+  const html = renderTurn([
+    runningHeader({ state: "completedSuccess", endedAt: STARTED_AT + 3_000 }),
+    { ...textRow(2), assistantResponseTtftMs: 2_000, assistantResponseDurationMs: 2_000 },
+  ]);
+  expect(html).not.toContain('data-testid="conversation-row-duration-2"');
+  expect(html).not.toContain("首 2 秒 · 总 2 秒");
+  expect(html).toContain("继续");
+  expect(html).toContain('aria-label="复制"');
+  expect(triggerHasChevron(html, "t1")).toBe(false);
+});
+
+it("连续正文均不显示步骤耗时，正文和操作栏仍可见", () => {
+  const rows: ConversationRow[] = [
+    runningHeader({ state: "completedSuccess", endedAt: STARTED_AT + 9_000 }),
+    toolRow(2, STARTED_AT + 1_000, STARTED_AT + 4_000),
+    { ...textRow(3), text: "first-answer", assistantResponseDurationMs: 2_000 },
+    { ...textRow(4), text: "second-answer", assistantResponseDurationMs: 3_000 },
+  ];
+  const html = renderTurn(rows);
+  expect(html).not.toContain('data-testid="conversation-row-duration-3"');
+  expect(html).not.toContain('data-testid="conversation-row-duration-4"');
+  expect(html).toContain("first-answer");
+  expect(html).toContain("second-answer");
+  expect(html).toContain('aria-label="复制"');
+});
+
+it("多个工作块收起后，各自正文的耗时均隐藏", () => {
+  const html = renderTurn([
+    runningHeader({ state: "completedSuccess", endedAt: STARTED_AT + 12_000 }),
+    toolRow(2, STARTED_AT + 1_000, STARTED_AT + 4_000),
+    { ...textRow(3), assistantResponseDurationMs: 2_000 },
+    toolRow(4, STARTED_AT + 6_000, STARTED_AT + 9_000),
+    { ...textRow(5), assistantResponseDurationMs: 3_000 },
+  ]);
+  expect(triggerHtml(html, "t1")).toContain('aria-expanded="false"');
+  expect(triggerHtml(html, "t1:chunk-1")).toContain('aria-expanded="false"');
+  expect(html).not.toContain('data-testid="conversation-row-duration-3"');
+  expect(html).not.toContain('data-testid="conversation-row-duration-5"');
+});
+
+it.each([false, true])("只读分享正文始终不显示步骤耗时：hasWork=%s", (hasWork) => {
+  const rows: ConversationRow[] = [
+    runningHeader({ state: "completedSuccess", endedAt: STARTED_AT + 9_000 }),
+    ...(hasWork ? [toolRow(2, STARTED_AT + 1_000, STARTED_AT + 4_000)] : []),
+    { ...textRow(3), text: "shared-answer", assistantResponseDurationMs: 2_000 },
+  ];
+  const html = renderToStaticMarkup(<ConversationShareReadonlyTimeline rows={rows} />);
+  expect(html).not.toContain('data-testid="conversation-row-duration-3"');
+  expect(html).toContain("shared-answer");
+});
+
+it("流式正文不显示步骤耗时，轮尾统计保留", () => {
   const assistant: ConversationRow = {
     rowId: 3,
     turnId: "t1",
@@ -232,7 +410,7 @@ it("助手响应耗时留在消息行，轮尾只保留整轮统计", () => {
     STARTED_AT + 6_000,
   );
 
-  expect(html).toContain("用时 5 秒");
+  expect(html).not.toContain('data-testid="conversation-row-duration-3"');
   expect(loadingSlotLabel(html)).toBe("用时 6 秒 · 调用 1 次工具");
   expect(loadingSlotLabel(renderTurn([runningHeader()], STARTED_AT + 6_000))).toBe("用时 6 秒");
 });

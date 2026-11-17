@@ -55,7 +55,10 @@ import {
   buildConversationTurnRenderUnits,
   type ConversationTurnRenderUnit,
 } from "@/v4/conversationTurnRenderUnits.js";
-import { applyLiveWorkDuration } from "@/v4/conversationTimelineLiveDuration.js";
+import {
+  applyLiveWorkDuration,
+  hasLiveRowStepDuration,
+} from "@/v4/conversationTimelineLiveDuration.js";
 import {
   resolveConversationTurnNavigatorActiveQueryRowId,
   type ConversationTurnNavigatorQueryPosition,
@@ -455,18 +458,7 @@ function ConversationTimelineImpl({
     if (!tail) return false;
     const totalDurationTickable =
       tail.header?.activeMs === undefined && tail.header?.endedAt === undefined;
-    const stepTimerTickable = tail.assistantWorkRows.some((row) => {
-      if (row.kind === "assistantText" || row.kind === "reasoning") {
-        return row.state === "streaming" && row.assistantResponseStartedAt !== undefined;
-      }
-      if (row.kind === "toolCall") {
-        return (
-          row.assistantResponseStartedAt !== undefined ||
-          (row.status === "running" && row.executionStartedAt !== undefined)
-        );
-      }
-      return false;
-    });
+    const stepTimerTickable = hasLiveRowStepDuration(tail);
     return totalDurationTickable || stepTimerTickable;
   }, [liveUnitIndex, renderUnits]);
   const turnNavigatorQueryRowIds = useMemo(

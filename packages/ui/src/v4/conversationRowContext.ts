@@ -59,6 +59,8 @@ export interface ConversationRowRenderContext {
   messageStreamFirstReasoningRowId?: number;
   /** 当前 live-tail 行计时使用的秒级时钟；历史行不设置。 */
   stepDurationNowMs?: number;
+  /** 当前 turn 中每个 assistant response 唯一展示时长的行。 */
+  assistantResponseDurationOwnerRowIds?: ReadonlySet<number>;
   /**
    * 当前轮的用量汇总。操作栏挂在正文行内部，拿不到 turnHeader，
    * 由 TurnGroup 通过 context 注入；客户端只读，不自己累加。

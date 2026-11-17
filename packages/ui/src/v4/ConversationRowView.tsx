@@ -93,7 +93,7 @@ import { ControlHintTooltip } from "@/ControlHintTooltip.js";
 import { ToolCallBlock } from "@/ToolCallBlocks.js";
 import {
   ConversationStepDuration,
-  hasVisibleConversationStepDuration,
+  hasVisibleOwnedConversationStepDuration,
 } from "@/v4/ConversationStepDuration.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { logger } from "@/logger.js";
@@ -1985,7 +1985,6 @@ const AssistantTextRowView = memo(function AssistantTextRowView({
   );
   const visiblePreviewCards = previewCards && previewCards.length > 0 ? previewCards : null;
   const showsTailActions = row.state === "complete" && !hideActions && !deferActions;
-  const hasStepDuration = hasVisibleConversationStepDuration(row, context.stepDurationNowMs);
   const resumeChoice =
     !showsTailActions &&
     context.onResumeHere &&
@@ -2033,11 +2032,6 @@ const AssistantTextRowView = memo(function AssistantTextRowView({
       {/* MessageResponse 只消费自身声明的 props，不会把 data-* 透传到真实 DOM，
           导致 assistant 正文虽然在 JSX 上标了 selectable，框选逻辑却永远找不到该区域。
           selectable 语义必须放在稳定的 DOM 包装层上，完成态和 streaming 共用同一路径。 */}
-      {hasStepDuration ? (
-        <div className="mb-1">
-          <ConversationStepDuration row={row} nowMs={context.stepDurationNowMs} />
-        </div>
-      ) : null}
       <div data-conversation-selectable="true" className="w-full text-ui-base">
         {resumeChoice ? (
           <ResumeHereAfterText onPick={resumeChoice} onFork={forkHere} rowId={row.rowId}>
@@ -2135,7 +2129,11 @@ const ReasoningRowView = memo(function ReasoningRowView({
         <ReasoningTrigger
           streamingText={row.text}
           trailing={
-            hasVisibleConversationStepDuration(row, context.stepDurationNowMs) ? (
+            hasVisibleOwnedConversationStepDuration(
+              row,
+              context.assistantResponseDurationOwnerRowIds,
+              context.stepDurationNowMs,
+            ) ? (
               <span className="inline-flex shrink-0 items-center">
                 <ConversationStepDuration row={row} nowMs={context.stepDurationNowMs} />
               </span>
@@ -2496,7 +2494,11 @@ const ToolCallRowView = memo(function ToolCallRowView({
             ...choice,
           })
       : undefined;
-  const hasStepDuration = hasVisibleConversationStepDuration(row, context.stepDurationNowMs);
+  const hasStepDuration = hasVisibleOwnedConversationStepDuration(
+    row,
+    context.assistantResponseDurationOwnerRowIds,
+    context.stepDurationNowMs,
+  );
   // 工具行去掉纵向内边距（对齐 z-code-2 无 per-tool padding）；连续工具间距由
   // ConversationAssistantWorkItems 的 gap-4 组容器统一给。
   return (
@@ -2506,11 +2508,7 @@ const ToolCallRowView = memo(function ToolCallRowView({
           summaryInlineAfterKindLabel={
             hasStepDuration ? (
               <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
-                <ConversationStepDuration
-                  row={row}
-                  nowMs={context.stepDurationNowMs}
-                  compactToolDuration
-                />
+                <ConversationStepDuration row={row} nowMs={context.stepDurationNowMs} />
               </span>
             ) : undefined
           }
