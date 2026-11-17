@@ -29,6 +29,8 @@ export function useTaskSidePaneMemoryBridge({
     [activeTaskId, workspaceAbsPath, workspaceIdentity],
   );
   const activeGitSourceMemoryKeyRef = useRef<string | null>(memoryKey);
+  const currentMemoryKeyRef = useRef(memoryKey);
+  currentMemoryKeyRef.current = memoryKey;
   const [browserRestoreUrls, setBrowserRestoreUrls] = useState(() => {
     const restored = readTaskSidePaneMemoryState(memoryKey);
     return restored.browserUrl
@@ -69,19 +71,23 @@ export function useTaskSidePaneMemoryBridge({
   }, []);
 
   const handleBrowserUrlChange = useCallback(
-    (tabId: string, url: string) => {
-      setBrowserRestoreUrls((current) => ({
-        ...current,
-        [tabId]: url,
-      }));
-      saveTaskSidePaneMemoryState(memoryKey, {
+    (tabId: string, url: string, workspaceKey?: string | null) => {
+      const targetKey = workspaceKey ?? currentMemoryKeyRef.current;
+      // 保活的后台 guest 仍会导航；URL 只写来源缓存，不能污染当前工作区的恢复状态。
+      if (targetKey === currentMemoryKeyRef.current) {
+        setBrowserRestoreUrls((current) => ({
+          ...current,
+          [tabId]: url,
+        }));
+      }
+      saveTaskSidePaneMemoryState(targetKey, {
         browserUrls: {
-          ...readTaskSidePaneMemoryState(memoryKey).browserUrls,
+          ...readTaskSidePaneMemoryState(targetKey).browserUrls,
           [tabId]: url,
         },
       });
     },
-    [memoryKey],
+    [],
   );
 
   return {

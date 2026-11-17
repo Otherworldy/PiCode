@@ -115,7 +115,17 @@ export function saveTaskSidePaneMemoryState(
       ...patch.sidePaneCollapsedByOwner,
     },
   };
-  nextState.sidePaneState = normalizeWorkspaceSidePaneState(nextState.sidePaneState);
+  nextState.sidePaneState = normalizeWorkspaceSidePaneState(
+    nextState.sidePaneState
+      ? {
+          ...nextState.sidePaneState,
+          // 后台浏览器仍挂在窗口中；工作区缓存只保存自己的 tab，避免关闭后从别处的旧副本复活。
+          tabs: nextState.sidePaneState.tabs.filter(
+            (tab) => !tab.workspaceKey || tab.workspaceKey === key,
+          ),
+        }
+      : null,
+  );
   touchTaskSidePaneMemoryEntry(key, nextState);
   pruneTaskSidePaneMemory();
 }

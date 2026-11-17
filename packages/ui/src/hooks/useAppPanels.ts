@@ -21,8 +21,6 @@ import {
 import {
   closeSidePaneTab,
   closeSidePaneTabForParent,
-  closeVisibleOtherSidePaneTabs,
-  closeVisibleSidePaneTabs,
   closeGitSidePane,
   closeCodeViewerSidePane,
   openWhiteboardSidePane,
@@ -65,7 +63,6 @@ import {
   type WorkspaceSidePaneState,
   type WorkspaceSidePaneTab,
 } from "@/lib/workspaceSidePane.js";
-import { isSidePaneTabVisibleForParent } from "@/lib/workspaceSidePane.js";
 import { openPluginUiSidePane } from "@/plugin-ui/index.js";
 import type { OpenPluginUiSideTabRequest } from "@/plugin-ui/contract.js";
 import { logger } from "@/logger.js";
@@ -262,7 +259,16 @@ export function useAppPanels(options: {
     saveTaskSidePaneMemoryState(previousKey, latestSidePaneMemoryRef.current);
     const restored = readTaskSidePaneMemoryState(sidePaneMemoryKey);
     activeSidePaneMemoryKeyRef.current = sidePaneMemoryKey;
-    commitSidePaneState(() => restored.sidePaneState);
+    commitSidePaneState((current) => {
+      // ready 已按来源身份挂载后台 guest；切工作区不能用旧缓存卸载它或覆盖其最新代次。
+      const tabs = new Map(restored.sidePaneState?.tabs.map((tab) => [tab.id, tab]));
+      for (const tab of current?.tabs ?? []) {
+        if (tab.type === "browser-use") tabs.set(tab.id, tab);
+      }
+      return tabs.size > 0
+        ? { tabs: [...tabs.values()], activeTabId: restored.sidePaneState?.activeTabId ?? "" }
+        : null;
+    });
     setIsSidePaneCollapsed(
       getSidePaneCollapsedPreference(restored, sidePaneOwnerIdRef.current) ??
         restored.isSidePaneCollapsed,
@@ -640,13 +646,14 @@ export function useAppPanels(options: {
       if (targetWorkspaceKey && targetWorkspaceKey !== activeSidePaneMemoryKeyRef.current) {
         const stored = readTaskSidePaneMemoryState(targetWorkspaceKey);
         const targetId = findTargetId(stored.sidePaneState);
-        if (!targetId) return;
-        const nextState = closeSidePaneTab(stored.sidePaneState, targetId);
-        saveTaskSidePaneMemoryState(targetWorkspaceKey, {
-          sidePaneState: nextState,
-          isSidePaneCollapsed: nextState ? stored.isSidePaneCollapsed : true,
-        });
-        return;
+        if (targetId) {
+          const nextState = closeSidePaneTab(stored.sidePaneState, targetId);
+          saveTaskSidePaneMemoryState(targetWorkspaceKey, {
+            sidePaneState: nextState,
+            isSidePaneCollapsed: nextState ? stored.isSidePaneCollapsed : true,
+          });
+        }
+        // 后台 guest 仍在当前窗口挂载，缓存与当前壳都要响应 main 的关闭事实。
       }
 
       let didClose = false;
@@ -1187,10 +1194,35 @@ export function useAppPanels(options: {
     ],
   );
 
+  const commitClosedSidePaneTabs = useCallback(
+    (tabs: readonly WorkspaceSidePaneTab[]) => {
+      // Main 授权期间可能切换 workspace；只删除发起时冻结的 IDs，同时清理来源缓存。
+      const closeTargets = (state: WorkspaceSidePaneState | null) =>
+        tabs.reduce((current, tab) => {
+          const target = current?.tabs.find(
+            (candidate) =>
+              candidate.id === tab.id &&
+              candidate.workspaceKey === tab.workspaceKey &&
+              candidate.ownerTaskId === tab.ownerTaskId,
+          );
+          return target ? closeSidePaneTab(current, target.id) : current;
+        }, state);
+      if (sidePaneMemoryKey !== activeSidePaneMemoryKeyRef.current) {
+        saveTaskSidePaneMemoryState(sidePaneMemoryKey, {
+          sidePaneState: closeTargets(readTaskSidePaneMemoryState(sidePaneMemoryKey).sidePaneState),
+        });
+      }
+      return commitSidePaneState(closeTargets);
+    },
+    [commitSidePaneState, sidePaneMemoryKey],
+  );
+
   const handleCloseOtherSidePaneTabs = useCallback(
     (tabId: string) => {
-      const visibleTabs =
-        sidePaneState?.tabs.filter((tab) => isSidePaneTabVisibleForParent(tab, activeTaskId)) ?? [];
+      const visibleTabs = getVisibleSidePaneTabs(sidePaneState?.tabs ?? [], {
+        workspaceKey: activeWorkspaceKey,
+        ownerTaskId: sidePaneOwnerId,
+      });
       const targetExists = visibleTabs.some((tab) => tab.id === tabId);
       const closingTabs = targetExists ? visibleTabs.filter((tab) => tab.id !== tabId) : [];
       void closeBrowserTabsWithAuthority(closingTabs).then((authorized) => {
@@ -1205,20 +1237,18 @@ export function useAppPanels(options: {
           }
         }
         rememberClosedSidePaneTabs(closingTabs);
-        commitSidePaneState((current) => {
-          const next = closeVisibleOtherSidePaneTabs(current, tabId, activeTaskId);
-          logger.info(
-            `[App] 关闭其他右侧面板 tab=${tabId} workspace=${workspaceAbsPath} tabs=${next?.tabs.length ?? 0}`,
-          );
-          return next;
-        });
+        const next = commitClosedSidePaneTabs(closingTabs);
+        logger.info(
+          `[App] 关闭其他右侧面板 tab=${tabId} workspace=${workspaceAbsPath} tabs=${next?.tabs.length ?? 0}`,
+        );
       });
     },
     [
-      activeTaskId,
+      activeWorkspaceKey,
+      sidePaneOwnerId,
       closeSelectionSideChatRuntime,
       closeBrowserTabsWithAuthority,
-      commitSidePaneState,
+      commitClosedSidePaneTabs,
       rememberClosedSidePaneTabs,
       sidePaneState?.tabs,
       workspaceAbsPath,
@@ -1226,8 +1256,10 @@ export function useAppPanels(options: {
   );
 
   const handleCloseAllSidePaneTabs = useCallback(() => {
-    const visibleTabs =
-      sidePaneState?.tabs.filter((tab) => isSidePaneTabVisibleForParent(tab, activeTaskId)) ?? [];
+    const visibleTabs = getVisibleSidePaneTabs(sidePaneState?.tabs ?? [], {
+      workspaceKey: activeWorkspaceKey,
+      ownerTaskId: sidePaneOwnerId,
+    });
     void closeBrowserTabsWithAuthority(visibleTabs).then((authorized) => {
       if (!authorized) return;
       for (const tab of visibleTabs) {
@@ -1240,18 +1272,21 @@ export function useAppPanels(options: {
         }
       }
       rememberClosedSidePaneTabs(visibleTabs);
-      commitSidePaneState((current) => {
-        logger.info(`[App] 关闭全部右侧面板 tabs workspace=${workspaceAbsPath}`);
-        const next = closeVisibleSidePaneTabs(current, activeTaskId);
+      const next = commitClosedSidePaneTabs(visibleTabs);
+      logger.info(`[App] 关闭全部右侧面板 tabs workspace=${workspaceAbsPath}`);
+      if (
+        activeWorkspaceKey === activeWorkspaceKeyRef.current &&
+        sidePaneOwnerId === sidePaneOwnerIdRef.current
+      ) {
         syncSidePaneCollapsedWithTabs(next);
-        return next;
-      });
+      }
     });
   }, [
-    activeTaskId,
+    activeWorkspaceKey,
+    sidePaneOwnerId,
     closeSelectionSideChatRuntime,
     closeBrowserTabsWithAuthority,
-    commitSidePaneState,
+    commitClosedSidePaneTabs,
     rememberClosedSidePaneTabs,
     sidePaneState?.tabs,
     syncSidePaneCollapsedWithTabs,
@@ -1310,10 +1345,14 @@ export function useAppPanels(options: {
 
   const recentClosedSidePaneTabs = useMemo(
     () =>
-      allRecentClosedSidePaneTabs.filter((item) =>
-        isSidePaneTabVisibleForParent(item.tab, activeTaskId),
+      allRecentClosedSidePaneTabs.filter(
+        (item) =>
+          getVisibleSidePaneTabs([item.tab], {
+            workspaceKey: activeWorkspaceKey,
+            ownerTaskId: sidePaneOwnerId,
+          }).length > 0,
       ),
-    [activeTaskId, allRecentClosedSidePaneTabs],
+    [activeWorkspaceKey, sidePaneOwnerId, allRecentClosedSidePaneTabs],
   );
 
   return {

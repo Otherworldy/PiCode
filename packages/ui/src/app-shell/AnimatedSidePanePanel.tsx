@@ -380,7 +380,7 @@ export function AnimatedSidePanePanel({
   onOpenSubagentSession: (request: OpenScopedSubagentSideTabRequest) => void;
   onRefreshGit: () => void;
   onBrowserNavigationRequestHandled: (requestId: string) => void;
-  onBrowserUrlChange: (tabId: string, url: string) => void;
+  onBrowserUrlChange: (tabId: string, url: string, workspaceKey?: string | null) => void;
   onBrowserPageMetadataChange: (tabId: string, metadata: BrowserSidePaneMetadata) => void;
   onSelectGitSource: (value: GitChangeSourceId) => void;
 }) {
@@ -1054,7 +1054,10 @@ export function AnimatedSidePanePanel({
                           tab={tab}
                           isPanelVisible={isVisible}
                           isSelected={tab.id === visibleActiveTabId}
-                          isCurrentTask={tab.sessionId === sidePaneOwnerId}
+                          isCurrentTask={
+                            tab.sessionId === sidePaneOwnerId &&
+                            (tab.workspaceKey == null || tab.workspaceKey === workspaceKey)
+                          }
                           screenshotSurfaceRequest={
                             screenshotSurfaceTab?.id === tab.id ? screenshotSurfaceRequest : null
                           }
@@ -1066,7 +1069,7 @@ export function AnimatedSidePanePanel({
                           workspacePath={workspaceAbsPath}
                           workspaceIdentity={workspaceIdentity}
                           residencyGeneration={tab.residencyGeneration}
-                          onUrlChange={(url) => onBrowserUrlChange(tab.id, url)}
+                          onUrlChange={(url) => onBrowserUrlChange(tab.id, url, tab.workspaceKey)}
                           onPageMetadataChange={(metadata) =>
                             onBrowserPageMetadataChange(tab.id, metadata)
                           }
@@ -1218,7 +1221,7 @@ export function AnimatedSidePanePanel({
                             remoteSessionId={tab.remoteSessionId ?? workspaceRemoteSessionId}
                             residencyGeneration={tab.residencyGeneration}
                             sessionId={tab.ownerTaskId ?? "unscoped"}
-                            onUrlChange={(url) => onBrowserUrlChange(tab.id, url)}
+                            onUrlChange={(url) => onBrowserUrlChange(tab.id, url, tab.workspaceKey)}
                             onPageMetadataChange={(metadata) =>
                               onBrowserPageMetadataChange(tab.id, metadata)
                             }

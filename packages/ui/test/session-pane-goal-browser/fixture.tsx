@@ -13,6 +13,8 @@ export const scenario = {
   drafts: new Map<string, any>(),
   resolvers: new Map<string, (ack: any) => void>(),
   switchScope: (_kind: string) => {},
+  switchSession: (_id: string) => {},
+  projectAgents: (_id: string, _running: number, _ended: number) => {},
   projectGoal: () => {},
   projectUiDesign: () => {},
   settle: (index: number, status: string) => {
@@ -31,8 +33,10 @@ let currentId = "A";
 let projectedGoal = false;
 let projectedUiDesign = false;
 const snapshots = new Map<string, any>();
+const agentsBySession = new Map<string, { running: number; ended: number }>();
 function snapshot(id: string) {
-  const key = `${currentId}:${id}:${projectedGoal}:${projectedUiDesign}`;
+  const agents = agentsBySession.get(id);
+  const key = `${currentId}:${id}:${projectedGoal}:${projectedUiDesign}:${JSON.stringify(agents)}`;
   if (!snapshots.has(key))
     snapshots.set(key, {
       sessionId: id,
@@ -48,6 +52,14 @@ function snapshot(id: string) {
       extensionStatuses: projectedUiDesign ? [{ key: "ui-design", text: "active" }] : [],
       extensionWidgets: [],
       backgroundWorks: [],
+      subagents: {
+        revision: agents ? 1 : 0,
+        childSessionIds: agents?.running ? [`child-${id}`] : [],
+        running: agents?.running
+          ? [{ childSessionId: `child-${id}`, subagentType: "worker", status: "running" }]
+          : [],
+        endedTotal: agents?.ended ?? 0,
+      },
       availability: { pauseGoal: { allowed: true }, resumeGoal: { allowed: true } },
       goal:
         currentId === "A" || projectedGoal
@@ -213,6 +225,25 @@ export function ConversationComposer(props: any) {
     </div>
   );
 }
+export function ConversationStatusPanel(props: any) {
+  return (
+    <div>
+      <button
+        data-testid="toggle-agents"
+        onClick={() => props.onAgentSectionOpenChange(!props.agentSectionOpen)}
+      >
+        Agents
+      </button>
+      <output data-testid="agent-section-open">{String(props.agentSectionOpen)}</output>
+      {props.agentSectionOpen ? (
+        <output data-testid="visible-agents">
+          {props.runningSubagents.map((agent: any) => agent.childSessionId).join(",")}
+          {props.endedSubagentCount > 0 ? `ended:${props.endedSubagentCount}` : ""}
+        </output>
+      ) : null}
+    </div>
+  );
+}
 export const Empty = () => null;
 export const Wrapper = ({ children }: any) => children;
 export const Timeline = ({ bottomDock }: any) => bottomDock;
@@ -227,6 +258,14 @@ function App() {
   scenario.switchScope = (kind) => {
     currentId = "B";
     setScope((value) => ({ ...value, [kind]: `${value[kind as keyof typeof value]}-B` }));
+  };
+  scenario.switchSession = (id) => {
+    currentId = id;
+    setScope((value) => ({ ...value, sessionId: id }));
+  };
+  scenario.projectAgents = (id, running, ended) => {
+    agentsBySession.set(id, { running, ended });
+    render((n) => n + 1);
   };
   scenario.projectGoal = () => {
     projectedGoal = true;

@@ -220,7 +220,7 @@ export interface WorkspaceShellLayoutProps extends Omit<AppProps, "baseFeedbackS
   ) => void;
   handleOpenCommandCenter: () => void;
   handleRefreshGit: () => void;
-  handleBrowserUrlChange: (tabId: string, url: string) => void;
+  handleBrowserUrlChange: (tabId: string, url: string, workspaceKey?: string | null) => void;
   handleBrowserPageMetadataChange: (tabId: string, metadata: BrowserSidePaneMetadata) => void;
   handleToggleSidebar: () => void;
   handleToggleTerminal: () => void;

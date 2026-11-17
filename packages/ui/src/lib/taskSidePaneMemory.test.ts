@@ -18,6 +18,26 @@ const target = {
 const callKey = (changes = {}, toolCallId = "call") =>
   buildPluginUiSurfaceKey({ ...target, ...changes }, { kind: "toolCall", toolCallId });
 
+describe("workspace side pane memory", () => {
+  it("keeps owned and unscoped tabs while excluding another workspace's mounted browser", () => {
+    const workspace = "workspace-memory-owner";
+    const own = { id: "browser:own", type: "browser" as const, workspaceKey: workspace };
+    const background = {
+      id: "browser:background",
+      type: "browser" as const,
+      workspaceKey: "other",
+    };
+    const unscoped = { id: "git" as const, type: "git" as const };
+    saveTaskSidePaneMemoryState(workspace, {
+      sidePaneState: { tabs: [own, background, unscoped], activeTabId: own.id },
+    });
+    expect(readTaskSidePaneMemoryState(workspace).sidePaneState).toEqual({
+      tabs: [own, unscoped],
+      activeTabId: own.id,
+    });
+  });
+});
+
 describe("MCP App automatic sidebar opening", () => {
   it("consumes a call across remounts without changing the saved close preference", () => {
     const workspace = "sidebar-remount";
