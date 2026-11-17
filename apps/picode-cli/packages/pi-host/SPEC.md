@@ -249,6 +249,8 @@ UI 设计模式是输入框模式菜单里的勾选，不是斜杠命令。点�
 
 运行列表上的角色名是 `picode_subagent` 的 `agent`，不是工具名 `subagent`。新子会话把这个名字写在 jsonl 旁边的 `.role`，并放进本进程活表。更早的文件没有 `.role` 时，从系统提示第一句 `You are <name>.` 读。两边都没有才留 `subagent`。
 
+前台子代理等待子会话结束后，把正文作为原 `picode_subagent` 工具调用的结果返回。同批多个调用由 Pi 并行执行，全部结算后父模型才继续，不另外发完成通知。工具提示明确区分并行和后台：需要同批结果时不必开启 `run_in_background`。显式后台调用仍立即返回启动回执，完成时经 Pi 的安全 steering 队列在当前模型响应和整批工具完成后提供结果，不 abort 父任务，也不强迫父任务先输出最终答复。结果正文说明继续已授权的原任务；用户停止后只持久化结果，不自动唤醒，下次显式输入成功启动才解除暂停。手动 compact 同样保持暂停，压缩期间等待 SDK 收口再投递，dispose 拒绝迟到投递。完整边界与参考实现见 `docs/specs/subagent-background-dispatch.md`。
+
 后台子代理的结算通知在时间线上画成一张卡，不是一大段正文：摘要行报子智能体图标、角色名和状态词，报告正文收在展开区（默认收起），角色名是右侧子会话详情的入口。卡片靠 `assistantText` 行的 `subagentSettlement` 字段识别，它由 `sendCustomMessage` 的 `details` 投影而来，实时与 jsonl 重放走同一个 `appendCustomMessageEvent`，所以刷新前后长得一样。这条行不是模型答复：不切工作折叠、不当最终答复、不挂复制/分叉/重试（`syncActions` 同样排除）；也不进「已工作」折叠，否则这一轮唯一的结果就被默认收起了。`details` 字段不全时回退成普通正文行。
 
 设置页拥有代理定义：用户 `~/.PiCode/agents`，项目 `<workspace>/.PiCode/agents`，内置 `scout`、`researcher`、`evidence-auditor`、`worker`、`reviewer`、`oracle`、`delegate`。这些角色对齐 [pi-subagents](https://github.com/nicobailon/pi-subagents) 的内置分工、工具和默认思考档位，不再提供 `general-purpose` / `Explore`。Pi 会话挂一个 `picode_subagent` 工具，按这份定义起子会话。子会话按角色的 `tools` 建工具白名单：Pi 内置工具按可用集收口，其它名字按工具名反查提供它的扩展并只加载那几个（`file://` 形式的 `additionalExtensionPaths` + `noExtensions`），不会把用户的全部插件再起一份。codemode、tool-search、MCP 是 Pi 内置扩展，需要注册对应工厂才会加载，子会话不注册，所以本来就不挂。设置页覆盖里显式列出的扩展工具在解析后仍找不到 provider 时直接失败（`subagent failed: tools not available: ...`）；内置工具的平台差异（如非 Windows 的 powershell）与角色默认缺失只静默裁剪，否则没装 web 插件的用户所有内置角色都起不来。用户/项目/插件角色维持原有的静默裁剪。子会话不再挂这个工具，也不挂 MCP。同名的 Pi 插件工具 `subagent` 在主会话上禁用，避免两套定义争用。
