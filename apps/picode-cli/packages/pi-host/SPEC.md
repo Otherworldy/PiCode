@@ -59,6 +59,12 @@ Registry drain 与 V4 提升共用 `HostQueue` 的真实 consumer claim，在模
 
 分类和 pi-cc `/context` 同一口径，不新做扩展：System prompt、Memory（系统提示里的 `project_instructions`）、Skills、Tools definition、Tool results、Context。字符数除以 4 估算；System / Memory / Skills / Tools 保持原值，后两项缩放到总量。对不上的差额是 Other。`breakdown[].chars` 与 `tokens` 都写缩放后的 token，弹层用这个数。供应商用量比内容估算小一个数量级时，总量改用估算。
 
+## 上下文总结模型
+
+模型设置可为 Pi 默认 compact 摘要器单独指定 provider/model；未配置或目录中的模型已移除时跟随会话实际模型。配置归目标 Host agentDir 的 `picode-compaction.json`，通过现有 `pi/models/mutate` 修改。Pi SDK 1.5.0 的兼容边界集中在 `bindCompactionModel`：只替换 `_runDefaultCompaction` 的模型参数，手动、threshold、overflow 都复用原认证、重试、取消和 JSONL 路径，插件接管仍优先。不修改 session 主模型/思考档位、阈值和保留策略。
+
+Host 将派生的 `usage.compactionModel`（providerId/modelId/source）发到 V4；配置持久化、模型目录改变和会话模型切换刷新相同投影，即使用量未变也发布。Desktop continuous 与 Mobile replayable 共用该事实，旧 Host 缺字段时 UI 省略。详细边界与验收见 `docs/specs/compaction-model.md`。
+
 ## Goal 生命周期
 
 ### 显式退出目标

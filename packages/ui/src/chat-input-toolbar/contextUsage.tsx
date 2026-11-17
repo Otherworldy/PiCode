@@ -14,6 +14,7 @@ import {
   type ZCodeContextUsageBreakdownItem,
   type ZCodeProvider,
 } from "@picode/shared";
+import type { SessionUsageState } from "@picode/shared/picode-protocol-v4";
 import {
   Context,
   ContextContentBody,
@@ -250,6 +251,7 @@ export function ChatContextUsage({
   codingPlanUsageRemaining,
   startPlanBalance,
   taskUsage,
+  compactionModel,
   selectedProvider: _selectedProvider,
   intl,
   locale,
@@ -264,6 +266,7 @@ export function ChatContextUsage({
     cache?: { hitRate: number | null };
     breakdown?: ZCodeContextUsageBreakdownItem[];
   } | null;
+  compactionModel?: SessionUsageState["compactionModel"];
   selectedProvider: ZCodeProvider;
   intl: ReturnType<typeof useZCodeIntl>["intl"];
   locale: string;
@@ -839,6 +842,7 @@ export function ChatContextUsage({
     (!renderableTaskUsage || !contextUsageLabel) &&
     !hasCodingPlanUsageRemaining &&
     !hasStartPlanBalance &&
+    !compactionModel &&
     !onSendCompressionCommand
   ) {
     return null;
@@ -860,7 +864,9 @@ export function ChatContextUsage({
     (hasCodingPlanUsageRemaining
       ? intl.formatMessage({ id: "sidebar.usage.plan.title" })
       : intl.formatMessage({
-          id: "settings.modelProvider.startPlan.balance.title",
+          id: compactionModel
+            ? "chat.contextUsage.compactionModel"
+            : "settings.modelProvider.startPlan.balance.title",
         }));
   const contextUsedTokens = renderableTaskUsage?.used ?? 0;
   const contextMaxTokens = renderableTaskUsage?.size ?? 1;
@@ -1012,6 +1018,24 @@ export function ChatContextUsage({
                 </div>
               ) : null}
             </>
+          ) : null}
+          {compactionModel ? (
+            <div data-testid="context-compaction-model" className="min-w-0 space-y-1 text-ui-sm">
+              <div className="font-medium text-foreground">
+                {intl.formatMessage({ id: "chat.contextUsage.compactionModel" })}
+              </div>
+              <div className="break-all font-mono text-foreground-subtle">
+                {compactionModel.providerId}/{compactionModel.modelId}
+              </div>
+              <div className="text-foreground-subtle">
+                {intl.formatMessage({
+                  id:
+                    compactionModel.source === "configured"
+                      ? "chat.contextUsage.compactionConfigured"
+                      : "settings.modelProvider.pi.compactionFollow",
+                })}
+              </div>
+            </div>
           ) : null}
           {codingPlanUsageRemainingWithClose && hasCodingPlanUsageRemaining ? (
             <ChatCodingPlanUsageRemainingPanel

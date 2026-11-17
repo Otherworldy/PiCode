@@ -82,6 +82,12 @@ export async function mutatePiModels(rawParams: unknown) {
     ...(params.titleSummaryModel !== undefined
       ? { titleSummaryModel: params.titleSummaryModel }
       : {}),
+    ...(params.compactionProvider !== undefined
+      ? { compactionProvider: params.compactionProvider }
+      : {}),
+    ...(params.compactionModel !== undefined
+      ? { compactionModel: params.compactionModel }
+      : {}),
   });
 }
 

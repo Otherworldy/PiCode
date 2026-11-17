@@ -11,6 +11,7 @@ import {
   type PendingInteraction,
   type QueueState,
   type StatePatch,
+  type SessionUsageState,
   type SubagentSettlement,
   type ToolCallRow,
   type TurnUsage,
@@ -603,6 +604,16 @@ export class PiToV4Projector {
     if (titleSource !== "custom" && this.snapshot.meta.titleSource === "custom") return [];
     if (titleSource !== "custom" && isControlCommandTitle(title)) return [];
     return this.applyState({ meta: { title, titleSource } });
+  }
+
+  setCompactionModel(model: SessionUsageState["compactionModel"]): ConversationDelta[] {
+    const current = this.snapshot.usage.compactionModel;
+    if (
+      current?.providerId === model?.providerId &&
+      current?.modelId === model?.modelId &&
+      current?.source === model?.source
+    ) return [];
+    return this.applyState({ usage: { ...this.snapshot.usage, compactionModel: model } });
   }
 
   setContextUsage(

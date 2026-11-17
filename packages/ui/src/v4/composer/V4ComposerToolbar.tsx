@@ -1025,6 +1025,7 @@ function V4ComposerModelControlsImpl({
       <ChatContextUsage
         codingPlanUsageRemaining={codingPlanUsageRemaining}
         taskUsage={taskUsage}
+        compactionModel={usage?.compactionModel}
         startPlanBalance={contextStartPlanBalance}
         selectedProvider={displayProvider}
         intl={intl}

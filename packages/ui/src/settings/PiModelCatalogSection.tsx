@@ -10,6 +10,7 @@ import { SettingsSegmentedTabs } from "@/settings/SettingsSegmentedTabs.js";
 import {
   DefaultModelCatalogTab,
   TITLE_SUMMARY_FOLLOW_VALUE,
+  COMPACTION_FOLLOW_VALUE,
   type FlatModelEntry,
 } from "@/settings/DefaultModelCatalogTab.js";
 import {
@@ -177,6 +178,21 @@ export function PiModelCatalogSection({
       ? `${view.titleSummaryProvider}/${view.titleSummaryModel}`
       : TITLE_SUMMARY_FOLLOW_VALUE;
 
+  const compactionValue =
+    view?.compactionProvider && view.compactionModel
+      ? `${view.compactionProvider}/${view.compactionModel}`
+      : COMPACTION_FOLLOW_VALUE;
+
+  const handleCompactionModelChange = (value: string) => {
+    const slash = value.indexOf("/");
+    if (value !== COMPACTION_FOLLOW_VALUE && slash <= 0) return;
+    void mutate({
+      action: "setDefault",
+      compactionProvider: value === COMPACTION_FOLLOW_VALUE ? "" : value.slice(0, slash),
+      compactionModel: value === COMPACTION_FOLLOW_VALUE ? "" : value.slice(slash + 1),
+    }).catch(() => {});
+  };
+
   const handleTitleSummaryEnabledChange = (enabled: boolean) => {
     void mutate({ action: "setDefault", titleSummaryEnabled: enabled });
   };
@@ -228,6 +244,9 @@ export function PiModelCatalogSection({
           defaultThought={view?.defaultThought}
           titleSummaryEnabled={view?.titleSummaryEnabled !== false}
           titleSummaryValue={titleSummaryValue}
+          compactionValue={compactionValue}
+          compactionBusy={busy}
+          onCompactionModelChange={handleCompactionModelChange}
           onDefaultModelChange={handleDefaultModelChange}
           onDefaultThoughtChange={handleDefaultThoughtChange}
           onTitleSummaryEnabledChange={handleTitleSummaryEnabledChange}

@@ -1,5 +1,5 @@
 import type { BackgroundBashOutputResult } from "@picode/shared";
-import type { BackgroundWorkSummary } from "@picode/shared/picode-protocol-v4";
+import type { SessionUsageState, BackgroundWorkSummary } from "@picode/shared/picode-protocol-v4";
 import type { PiContextUsage } from "./context-breakdown.js";
 import type { ToolPermissionCheck } from "./permission-gate.js";
 import type { ToolLoadoutPort } from "./tool-loadout.js";
@@ -134,6 +134,7 @@ export type PiHostEvent =
       isError?: boolean;
       workId?: string;
     }
+  | { type: "context_usage_changed" }
   | { type: "compaction_start"; reason?: string }
   | {
       type: "compaction_end";
@@ -294,6 +295,7 @@ export interface PiSessionPort {
   compact(): Promise<void>;
   /** Pi `getContextUsage()`，外加按来源拆开的估算。 */
   contextUsage?(): PiContextUsage | null;
+  compactionModel?(): SessionUsageState["compactionModel"];
   readonly isCompacting?: boolean;
   abortBranchSummary?(): void;
   /** 裁切前记下将被丢掉的路径。没有可总结的内容时不返回。 */
@@ -409,6 +411,7 @@ export function contextUsagePublish(event: PiHostEvent): "now" | "soon" | "no" {
     event.type === "message_end" ||
     event.type === "tool_execution_end" ||
     event.type === "compaction_end" ||
+    event.type === "context_usage_changed" ||
     (event.type === "agent_end" && !event.willRetry)
   ) {
     return "now";
