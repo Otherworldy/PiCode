@@ -89,12 +89,15 @@ import {
   addPluginMarketplace,
   configurePlugin,
   describePlugin,
+  getPluginCapabilities,
   getPluginsOverview,
+  grantPluginCapabilitiesCommand,
   installPlugin,
   listPlugins,
   removePluginMarketplace,
   resetPluginConfig,
   restoreBuiltinPlugin,
+  revokePluginCapabilitiesCommand,
   setPluginEnabled,
   uninstallPlugin,
   updatePlugin,
@@ -146,6 +149,7 @@ import {
 import {
   createPiCapabilityPorts,
   hostBrowserSkillPaths,
+  nativePluginSkillPaths,
   piRuntimeMcpServers,
 } from "./pi-capabilities.js";
 import { createInMemorySessionEventStore } from "@picode/contracts";
@@ -343,7 +347,10 @@ export class ZCodeProtocolAgentServer {
                 config: config as unknown as McpServerConfig,
               }),
           },
-          skillPaths: (cwd) => hostBrowserSkillPaths(this.context, cwd),
+          skillPaths: (cwd) => [
+            ...hostBrowserSkillPaths(this.context, cwd),
+            ...nativePluginSkillPaths(this.context, cwd),
+          ],
         }),
         loadExtensions: true,
         createToolPermission: (hosted) => {
@@ -811,6 +818,12 @@ export class ZCodeProtocolAgentServer {
         return await resetPluginConfig(this.context, request.params);
       case zcodeProtocolMethods.pluginsValidate:
         return await validatePlugin(this.context, request.params);
+      case zcodeProtocolMethods.pluginsCapabilities:
+        return await getPluginCapabilities(this.context, request.params);
+      case zcodeProtocolMethods.pluginsGrantCapabilities:
+        return await grantPluginCapabilitiesCommand(this.context, request.params);
+      case zcodeProtocolMethods.pluginsRevokeCapabilities:
+        return await revokePluginCapabilitiesCommand(this.context, request.params);
       case zcodeProtocolMethods.pluginsReferenceCatalogWithCategory:
         return await getPluginReferenceCatalog(this.context, request.params, true);
       case zcodeProtocolMethods.pluginsReferenceCatalog:

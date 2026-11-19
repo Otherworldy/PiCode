@@ -38,6 +38,7 @@ import {
 import { scanSkillFilesUnderRootSync } from "../skills/scan.js";
 import { loadPluginMcpServerDefinitions, resolvePluginMcpServers } from "./mcp.js";
 import { parsePluginUiSurfaces } from "./ui-surfaces.js";
+import { parsePluginContributionsForPlugin } from "./contributions.js";
 import { listPluginHookSources } from "./hook-sources.js";
 import { enumeratePluginComponents } from "./plugin-components.js";
 import {
@@ -92,6 +93,23 @@ export {
 } from "./official-marketplace.js";
 
 export { getPluginSourceDiagnosticCode } from "./source-errors.js";
+
+export {
+  forgetPluginCapabilityGrants,
+  grantPluginCapabilities,
+  PLUGIN_CAPABILITY_GRANTS_FILE,
+  readPluginCapabilityGrants,
+  resolveCapabilitySourceKind,
+  revokePluginCapabilities,
+  writePluginCapabilityGrants,
+  type PluginCapabilityGrantError,
+  type PluginCapabilityGrantResult,
+  type PluginCapabilityGrantTarget,
+} from "./capability-grants.js";
+
+export { computePluginInstallDigest } from "./install-digest.js";
+
+export { parsePluginContributionsForPlugin } from "./contributions.js";
 
 export {
   comparePluginUpdate,
@@ -218,6 +236,7 @@ export class NodePluginAdapter implements PluginPort {
           request.config.options[loaded.id] ?? {},
           // 插件 UI 面板入口（A5）：与启用态无关地解析，禁用插件的入口由 listUiSurfaces 过滤。
           parsePluginUiSurfaces({ loaded, declaredMcpServerNames, diagnostics }),
+          parsePluginContributionsForPlugin({ loaded, declaredMcpServerNames, diagnostics }),
         ),
       );
     }
@@ -296,6 +315,7 @@ function createPluginMetadata(
   declaredMcpServerNames: string[],
   configuredOptions: Record<string, string | number | boolean>,
   uiSurfaces: PluginUiSurfaceDefinition[],
+  contributions: PluginMetadata["contributions"],
 ): PluginMetadata {
   // manifest 的 author/homepage 作为详情页信息区的回退来源（商店 listing 优先）。
   const author = normalizeAuthorValue(loaded.manifest.author);
@@ -330,6 +350,7 @@ function createPluginMetadata(
     skillRootCount: component.skillRoots.length,
     source: loaded.source,
     ...(uiSurfaces.length > 0 ? { uiSurfaces } : {}),
+    ...(contributions && contributions.length > 0 ? { contributions } : {}),
     userConfig: loaded.manifest.userConfig,
     version: loaded.manifest.version,
   };

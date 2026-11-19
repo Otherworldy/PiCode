@@ -22,6 +22,9 @@ import type {
   ZCodePluginsSetEnabledResult,
   ZCodePluginsUninstallResult,
   ZCodePluginsValidateResult,
+  ZCodePluginsCapabilitiesResult,
+  ZCodePluginsGrantCapabilitiesResult,
+  ZCodePluginsRevokeCapabilitiesResult,
 } from "@picode/shared";
 import { ServiceChannels } from "@picode/shared";
 import { createServiceDescriptor } from "../descriptors.js";
@@ -42,6 +45,9 @@ import type {
   ZCodeAgentUpdatePluginMarketplaceParams,
   ZCodeAgentUpdatePluginParams,
   ZCodeAgentValidatePluginParams,
+  ZCodeAgentPluginCapabilitiesParams,
+  ZCodeAgentGrantPluginCapabilitiesParams,
+  ZCodeAgentRevokePluginCapabilitiesParams,
 } from "../picode-agent/picodeAgentPluginParams.js";
 
 export interface IPluginManagementService {
@@ -86,6 +92,16 @@ export interface IPluginManagementService {
   validatePlugin(params: ZCodeAgentValidatePluginParams): Promise<ZCodePluginsValidateResult>;
   describePlugin(params: ZCodeAgentDescribePluginParams): Promise<ZCodePluginsDescribeResult>;
   setPluginEnabled(params: ZCodeAgentSetPluginEnabledParams): Promise<ZCodePluginsSetEnabledResult>;
+  /** 原生能力授权：列表、授予、撤销。授权只由宿主解析安装记录后写入。 */
+  getPluginCapabilities(
+    params: ZCodeAgentPluginCapabilitiesParams,
+  ): Promise<ZCodePluginsCapabilitiesResult>;
+  grantPluginCapabilities(
+    params: ZCodeAgentGrantPluginCapabilitiesParams,
+  ): Promise<ZCodePluginsGrantCapabilitiesResult>;
+  revokePluginCapabilities(
+    params: ZCodeAgentRevokePluginCapabilitiesParams,
+  ): Promise<ZCodePluginsRevokeCapabilitiesResult>;
 }
 
 export const IPluginManagementService = createServiceDescriptor<IPluginManagementService>(

@@ -68,6 +68,12 @@ import type { HostedGoalCapability } from "./goal-capability.js";
 import type { ToolPermissionCheck } from "./permission-gate.js";
 import { scheduleLiveSessionTitleSummary } from "./session-title-live.js";
 import { completePiPrompt } from "./session-factory.js";
+import type { PiCapabilityPorts } from "./host-capabilities.js";
+import type { HostAskQuestion } from "./types.js";
+import {
+  attachNativePluginCapabilities,
+  type NativePluginCapabilityHost,
+} from "./native-plugin-capabilities.js";
 import { reloadHostedSessionResources } from "./session-resource-reload.js";
 import {
   applyWorkspaceMemoryPatch,
@@ -116,6 +122,10 @@ export interface HostedSession {
   readonly sessionFile: string;
   readonly parentSessionId?: string;
   readonly workId?: string;
+  /** 原生插件能力宿主：未授权不装配，撤销后拒绝新请求。 */
+  capabilities?: NativePluginCapabilityHost;
+  /** 会话级 MCP tap：宿主复用 Pi 已建立的连接（MCP Apps bridge 也用它）。 */
+  readonly mcpTaps?: import("./mcp-connection-tap.js").McpTapRegistry;
   /** 本会话是否允许使用工作区记忆；远端和侧聊为 false。不随项目开关变化。 */
   readonly memoryCapable: boolean;
   /** 创建时的开关快照，只用于遥测与日志；实时判定走 `readMemoryEnabled()`。 */
@@ -269,6 +279,8 @@ export interface RegistryOptions {
   profile?: DeliveryProfileName;
   loadExtensions?: boolean;
   createToolPermission?: (hosted: HostedSession) => ToolPermissionCheck;
+  /** 原生插件能力绑定来源（宿主按安装记录 + 授权推导）。 */
+  capabilities?: PiCapabilityPorts;
   /** Pi 原生会话根目录，缺省 `~/.pi/agent/sessions`。测试可注入。 */
   nativeSessionsRoot?: string;
   /**
@@ -466,6 +478,7 @@ export class HostSessionRegistry {
   private readonly sessions = new Map<string, HostedSession>();
   private readonly children = new Map<string, Set<string>>();
   private readonly toolChecks = new Map<string, ToolPermissionCheck>();
+  private readonly capabilityHosts = new Map<string, NativePluginCapabilityHost>();
 
   constructor(private readonly options: RegistryOptions) {
     if (options.redirectPlannotatorToEmbeddedBrowser) {
@@ -706,6 +719,8 @@ export class HostSessionRegistry {
     if (hosted) {
       files.add(hosted.sessionFile);
       await hosted.abort().catch(() => undefined);
+      this.capabilityHosts.get(sessionId)?.dispose("session deleted");
+      this.capabilityHosts.delete(sessionId);
       await hosted.dispose();
       this.sessions.delete(sessionId);
       this.toolChecks.delete(sessionId);
@@ -859,6 +874,7 @@ export class HostSessionRegistry {
       memoryEnabled: input.memoryEnabled === true && input.memoryEnabledAtCreation === true,
     });
     const registered = await this.register(hosted, input.priorReadMs ?? 0);
+    await this.attachCapabilities(registered.hosted);
     this.options.onConversationOpenTiming?.({
       sessionId: registered.hosted.sessionId,
       readJsonlMs: registered.readJsonlMs,
@@ -1081,6 +1097,56 @@ export class HostSessionRegistry {
       bytes: Buffer.byteLength(content),
       eventCount: hydrated.eventCount,
     };
+  }
+
+  /**
+   * 装配原生插件能力：绑定只来自宿主推导（安装记录 + 授权 + 摘要复核）。
+   * 特权入口未授权就不装；工具门禁叠加在既有 permission check 之外，只收紧不放宽。
+   */
+  private async attachCapabilities(hosted: HostedSession): Promise<void> {
+    const taps = hosted.mcpTaps;
+    if (!taps) return;
+    const load = this.options.capabilities?.capabilityBindings;
+    if (!load) return;
+    const bindings = await load(hosted.cwd).catch(() => []);
+    if (bindings.length === 0) return;
+    const pluginUi = createHostExtensionUi(hosted.ui, () => hosted.publishUi());
+    const host = await attachNativePluginCapabilities({
+      bindings,
+      ports: {
+        // 问答走与 pi-ask-me 相同的桥：PendingInteraction → V4 resolveInteraction，天然可跨端。
+        ask: async ({ questions }) => {
+          const id = randomUUID();
+          const waiting = hosted.ui.wait(id);
+          hosted.ui.handle({
+            id,
+            method: "ask",
+            questions: (questions ?? []) as HostAskQuestion[],
+            type: "extension_ui_request",
+          });
+          hosted.publishUi();
+          const response = await waiting;
+          if ("cancelled" in response) return { cancelled: true };
+          return "content" in response ? { answers: response.content } : { cancelled: true };
+        },
+        status: ({ key, pluginId, text }) => {
+          pluginUi.setStatus(`plugin:${pluginId}:${key}`, text);
+        },
+        progress: ({ current, id, label, pluginId, total }) => {
+          const suffix =
+            current !== undefined && total !== undefined ? ` ${current}/${total}` : "";
+          pluginUi.setStatus(`plugin:${pluginId}:${id}`, `${label ?? id}${suffix}`);
+        },
+      },
+      sessionId: hosted.sessionId,
+      taps,
+      workspaceIdentity: hosted.identity,
+      workspacePath: hosted.workspacePath,
+    });
+    hosted.capabilities = host;
+    this.capabilityHosts.set(hosted.sessionId, host);
+    // 既有 check（用户授权、cowork 模式）保持在里层：策略只能再加限制。
+    this.toolChecks.set(hosted.sessionId, host.wrapPermissionCheck(this.toolChecks.get(hosted.sessionId)));
   }
 
   private wrap(

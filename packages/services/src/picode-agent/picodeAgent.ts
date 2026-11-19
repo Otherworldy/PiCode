@@ -39,7 +39,10 @@ import type {
   ZCodePluginsUninstallResult,
   ZCodePluginsRestoreBuiltinResult,
   ZCodePluginsConfigureResult,
+  ZCodePluginsCapabilitiesResult,
   ZCodePluginsDescribeResult,
+  ZCodePluginsGrantCapabilitiesResult,
+  ZCodePluginsRevokeCapabilitiesResult,
   ZCodePluginsValidateResult,
   ZCodePluginsSetEnabledResult,
   ZCodePluginsCancelOperationResult,
@@ -112,6 +115,9 @@ import type {
   ZCodeAgentCreateAutomationParams,
   ZCodeAgentDeleteAutomationRunParams,
   ZCodeAgentDescribePluginParams,
+  ZCodeAgentGrantPluginCapabilitiesParams,
+  ZCodeAgentPluginCapabilitiesParams,
+  ZCodeAgentRevokePluginCapabilitiesParams,
   ZCodeAgentInstallPluginParams,
   ZCodeAgentListMcpServerStatusesParams,
   ZCodeAgentPluginViewParams,
@@ -666,6 +672,16 @@ export interface IZCodeAgentService {
   ): Promise<ZCodePluginsConfigureResult>;
   validatePlugin(params: ZCodeAgentValidatePluginParams): Promise<ZCodePluginsValidateResult>;
   describePlugin(params: ZCodeAgentDescribePluginParams): Promise<ZCodePluginsDescribeResult>;
+  /** 按能力授权：列表、授予、撤销。宿主重新解析安装记录与安装树摘要。 */
+  getPluginCapabilities(
+    params: ZCodeAgentPluginCapabilitiesParams,
+  ): Promise<ZCodePluginsCapabilitiesResult>;
+  grantPluginCapabilities(
+    params: ZCodeAgentGrantPluginCapabilitiesParams,
+  ): Promise<ZCodePluginsGrantCapabilitiesResult>;
+  revokePluginCapabilities(
+    params: ZCodeAgentRevokePluginCapabilitiesParams,
+  ): Promise<ZCodePluginsRevokeCapabilitiesResult>;
   setPluginEnabled(params: ZCodeAgentSetPluginEnabledParams): Promise<ZCodePluginsSetEnabledResult>;
   // ---- 定时任务(automation)管理 ----
   listAutomations(params: ZCodeAgentWorkspaceTarget): Promise<ZCodeAutomation[]>;

@@ -1,0 +1,140 @@
+# PiCode 原生插件能力（V1）
+
+状态：已实现能力契约与宿主仲裁；样包验收与真实发布件验收分列（见文末矩阵）。
+
+## 范围
+
+在既有 `.zcode-plugin/plugin.json`、市场安装链、PiCode 私有数据目录和 `UI_PLUGIN` 页面之上，增加**版本化、按能力授权**的宿主接口。插件作者不需要 Pi `ExtensionAPI`，也不需要在宿主进程内加载 `.cjs`。
+
+非目标（V1 明确不给）：
+
+- 不复刻 Pi 扩展 API，不恢复 `.cjs` Agent 加载器，不开放 Pi 事件总线。
+- 不给运行时工具替换；`toolPolicy` 只收紧，不能替换实现或放宽审批。
+- 不给任意 TUI/worker/API 注入、通用 KV、原始模型请求/headers、密钥容器、包管理控制。
+- 不把能力授权描述成 OS 沙箱。插件 MCP 服务以本机用户身份运行，拥有该用户已有的文件/进程/网络权限。
+- 不自动迁移任何现有 Pi 包；现有 UI 设计模式（`pi-host/src/ui-design-mode.ts`）与 `pi-processes` 专用桥（`pi-host/src/pi-process-bridge.ts`）并行保留。
+
+## 所有者与事件顺序
+
+```text
+市场安装（adapters/marketplace，持 pluginStorageLock）
+  → 安装记录 installed_plugins.json（唯一权威）
+  → 安装树摘要 installDigest（首次激活前核验）
+  → 能力授权 plugin_capability_grants.json（唯一权威，插件 id + 能力 + epoch）
+  → 会话创建：按授权 + 摘要复核装配能力（不匹配 → stale，不装配）
+  → 插件 MCP 服务连接（Pi 持有，宿主在 transport 上复用同一连接）
+  → 宿主仲裁：模式 / 工具门禁 / 队列 / 预算
+  → V4 投影：Desktop 连续推送；手机按位点恢复
+撤销 / 升级 / 卸载（同一把锁，epoch+1）→ 关闭绑定 → 结算未决 → 丢弃迟到结果
+```
+
+- 授权与安装记录的写者只有 CLI 侧插件管理（`bootstrap/src/picode-protocol/plugins.ts` + `bootstrap/src/plugins.ts`），都在 `withPluginStorageLock` 内。Renderer 只发意图。
+- 会话侧不持有可写授权副本；每个请求在应用前比对当前 epoch 与授予集合，不匹配即拒。
+- 插件侧传入的 `pluginId`/`sessionId` 不作为身份凭据；宿主从连接绑定推导。
+
+## 清单契约
+
+`plugin.json` 增加可选 `contributions: { schemaVersion: 1, entries: [...] }`。纯校验在 `contracts/src/plugins/contributions.ts`，IO 与诊断投影在 `adapters/src/plugins/contributions.ts`。
+
+| `kind`           | 宿主版本 | 用途                                           | 关键字段                                        |
+| ---------------- | -------- | ---------------------------------------------- | ----------------------------------------------- |
+| `command`        | 1        | 命令面板可执行项，触发已声明动作或提交模板     | `title`、`prompt`、`description?`               |
+| `prompt`         | 1        | 提示模板，进入命令目录，由宿主决定是否开新回合 | `title`、`prompt`                               |
+| `skill`          | 1        | 声明技能根（相对插件根）                       | `path`                                          |
+| `ask`            | 1        | 原生问卷/确认（可跨端 continue）               | `server`                                        |
+| `status`         | 1        | 命名空间内状态、有限进度、结果摘要             | `server`                                        |
+| `mode`           | 1        | 会话模式（独占或可叠加）+ 模式提示段           | `modeId`、`title`、`exclusive`、`promptSection` |
+| `toolPolicy`     | 1        | 只收紧：工具 + 规范路径白名单 + 禁 Shell       | `tools`、`pathPatterns`、`denyShell`            |
+| `turnSignal`     | 1        | 接收成功/失败信号并请求有限续跑                | `maxContinuations`（0–3）                       |
+| `backgroundWork` | 1        | 后台工作项：列表、输出、停止                   | `server`                                        |
+| `review`         | 1        | 绑定会话/回合/产物的审查句柄                   | `title`、`resourceUri?`                         |
+| `modelCatalog`   | 1        | 提交模型目录候选                               | `providerName`、`server`                        |
+
+规则：
+
+- `schemaVersion` 不是 1 → 全部条目拒绝（`plugin_contribution_unsupported_schema`，error）。
+- 条目 `version` 高于宿主表 → 该条按 `required` 处理：`required !== false` 记 error 并跳过；否则 warning 跳过（`plugin_contribution_unsupported_version`）。
+- `id` 匹配 `[A-Za-z0-9][A-Za-z0-9_.-]{0,63}`，同插件内唯一；重复记 `plugin_contribution_duplicate_id`。
+- 需要动态通道的 kind 必须给出 `server`，且必须是清单 `mcpServers` 里声明的键；缺省时若只声明了一个 server 才取其名。
+- 未声明 `contributions` 的旧包行为不变：只有 `mcpServers`/`skills`/`commands` 等既有字段生效。
+- 清单自称官方不产生权限：官方身份只认宿主核验的 `zcode-plugins-official` 安装记录。
+
+## 能力授权
+
+授权文件：`<pluginStorageRoot>/plugin_capability_grants.json`（`version: 1`，按插件 id 存记录）。
+
+```ts
+type PluginCapabilityGrantRecord = {
+  pluginId: string; // name@marketplace
+  name: string;
+  marketplace: string;
+  scope: "user" | "workspace";
+  capabilities: PluginContributionKind[]; // 已授予
+  installDigest: string; // 授予时规范化安装树 sha256
+  artifactDigest?: string; // 宿主核验过的下载摘要（zip）
+  sourceKind: "official" | "zip" | "cache" | "inline";
+  epoch: number; // 授予/撤销每次 +1
+  grantedAt: string;
+};
+```
+
+- **信任资格**：`sourceKind` 为 `zip`（`{source:"url", type:"zip", url: https, sha256}` 且宿主已完成摘要校验）或 `official`（宿主 seed 的官方缓存）。`git`/`directory`/`npm`/远程 MCP URL 不获得新增特权，仍按既有规则使用普通能力。ZIP 摘要只证明完整性，不证明发布者身份；UI 必须如实呈现。
+- **授予**：Renderer 只提交 `pluginId + capabilities`；宿主重新解析安装记录与摘要，摘要与授予时不一致则拒绝（`plugin_capability_stale_install`）。成功后 `epoch+1`。
+- **撤销**：删除对应能力并 `epoch+1`；已执行外部副作用不回滚。撤销是提交边界：持久化完成才回执，之后旧 epoch 的请求一律 `plugin_capability_revoked`。
+- **升级/降级/重装**：安装树摘要变化 → 授权状态变 `stale_digest`，能力不装配，直到用户重新确认。扩权永远需要重新确认。
+- **生命周期**：未授权不启动特权入口；若同一 MCP 服务同时提供普通工具，跟随既有启用状态启动，仅拒绝特权方法（`plugin_capability_not_granted`）。
+- 授权、页面权限同意、应用数据保留是三种不同状态；同 id 新安装不继承旧授权（`installDigest`/`epoch` 均不同）。
+
+## 运行通道
+
+需要主动通知、反向请求或上报状态的贡献，走**该会话已有的、由 Pi 持有的 stdio MCP 连接**：宿主在 `createZcodeMcpTransport` 处包装 transport（`pi-host/src/mcp-connection-tap.ts`），用独立字符串 id 空间（`picode:<n>`）复用同一连接发送请求、答复服务器反向请求、接收通知。不新起 MCP 服务，不发起第二次 `initialize`，不让插件连入接受任意会话 id 的本地接口。
+
+- 宿主请求插件：`picode/handshake`、`picode/modelCatalog/refresh`、`picode/backgroundWork/stop`、`picode/session/shutdown`。
+- 插件请求宿主：`picode/ask`、`picode/review/open`、`picode/continue`、`picode/backgroundWork/upsert`、`picode/backgroundWork/remove`。
+- 插件通知宿主：`picode/status`、`picode/progress`、`picode/backgroundWork/changed`、`picode/result`。
+- `picode/*` 方法在 Pi 客户端之前被 tap 消费，不下发给 Pi；非 `picode/*` 消息原样透传，Pi 的工具调用、资源读取与 OAuth 行为不变。
+- 版本协商：`handshake` 应答 `{ version, capabilities }`；宿主只启用双方都支持的集合，未知必需能力不装配。连接关闭、会话重载、撤销后 tap 关闭，未决请求以 `plugin_capability_detached` 结算，迟到结果丢弃。
+- 限流：状态/进度按 key 合并，配额 64 条状态、32 条进度、每秒 20 次事件；超限丢弃并记一次诊断。工作项上限 64。
+
+## 会话宿主行为
+
+- **模式（mode）**：插件模式进入宿主模式表，由 `session-registry` 统一仲裁——Goal 与其他独占模式同时只允许一个；退出只清插件当前提示段，不重写历史。插件不能写会话快照。
+- **工具策略（toolPolicy）**：由宿主在 `tool_call` 阶段裁决，工具按稳定注册身份（`plugin:<name>:<server>` 命名空间）识别，不按显示名。规范路径白名单对 write/edit 等路径类工具生效；`denyShell` 拒绝 `bash`/`powershell`。无法证明约束适用的嵌套入口（codemode 等）在策略生效期间直接拒绝。提示词不是门禁。
+- **回合信号与续跑（turnSignal）**：宿主派发 `tool_result` 成功/失败事实；续跑请求受 `maxContinuations` 预算，用户发起的一轮内最多 1 次（可配置到 3）。停止、异常、过期、撤销均不续。
+- **问答（ask）**：复用 `ExtensionUiHost` pending + V4 `resolveInteraction`，跨端 `web-remote-replayable`；取消、重复、迟到、已停止会话不重复写答复。
+- **状态/进度（status）**：进入 V4 扩展状态与工具展示投影，不接收任意 DOM/JS UI；复杂界面仍走 `UI_PLUGIN`。
+- **后台工作（backgroundWork）**：`pluginId + sessionId + workId` 三元组分离归属，走宿主统一工作项与事件队列（`backgroundWorks` 投影），不复用 `processes:*` 私有事件。停止工作不等于停止对话；会话关闭/插件失效执行清理。
+- **审查（review）**：绑定工作区、会话、回合与产物版本；关闭不是批准；内容变化需重新审查。
+- **模型目录（modelCatalog）**：经 schema 校验后进入宿主模型目录来源表，插件不写 `models.json`、不替换 stream、不访问宿主凭据；撤销只移除自己的贡献。
+
+## 协议与失败语义
+
+- 管理面继续走 `plugins/*`（`packages/shared/src/picode-protocol`），新增 `plugins/capabilities`、`plugins/grantCapabilities`、`plugins/revokeCapabilities`，均带 `protocolVersion: 1`。旧 Host/壳缺方法时返回 `capability: { supported: false }`，UI 显示"不支持"而不假装成功。
+- 会话面保持 `unsupported` 语义：Desktop 远端、独立 Web Host、手机对新能力显示不支持；手机远控复用同一 Desktop Host 的投影与问答，不另起 Agent/插件实例，不从手机授权、不打开 `UI_PLUGIN`。
+- 失败码：`plugin_capability_not_granted`、`plugin_capability_revoked`、`plugin_capability_stale_install`、`plugin_capability_untrusted_source`、`plugin_capability_unsupported_version`、`plugin_capability_detached`。
+
+## 兼容与迁移
+
+- 旧清单、旧安装记录、旧 `UI_PLUGIN` 页面无新增字段时行为不变。
+- 修正过时描述：`pi-host/SPEC.md` 原文称"插件市场不再作为能力源、`plugins/*` 已删除"，与现状（市场安装链 + `plugins/*` 管理协议已上线）矛盾，按当前实现更正。
+- 迁移现有 Pi 包（Plannotator / `pi-models` / `@aliou/pi-processes`）不在 V1 范围；若迁移 `pi-models`，必须先退出宿主 `models.json` 与运行时双写路径。
+
+## 验证矩阵
+
+| 项                                                                              | 证据                                                                                           | 状态                                                            |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| 清单解析、版本/重复/服务器校验                                                  | `adapters/src/plugins/contributions.test.ts`                                                   | 单测                                                            |
+| 安装树摘要、路径逃逸拒绝                                                        | `adapters/src/plugins/install-digest.test.ts`                                                  | 单测                                                            |
+| 授权/撤销/epoch、来源资格、摘要失效                                             | `adapters/src/plugins/capability-grants.test.ts`                                               | 单测                                                            |
+| 管理协议版本与旧壳降级                                                          | `plugins-dispatch.test.ts`                                                                     | 单测                                                            |
+| 单连接复用（工具/资源/反向请求/通知/关闭）                                      | `pi-host/src/mcp-connection-tap.test.ts`                                                       | 单测（进程内夹具）                                              |
+| 会话能力仲裁（模式/策略/续跑/工作项/问答/目录）                                 | `pi-host/src/native-plugin-capabilities.test.ts`                                               | 单测                                                            |
+| 样包：问答→状态→模型目录→门禁（真实 stdio MCP 子进程 + Pi 客户端 + tap 同连接） | `pi-host/src/native-plugin-capabilities.integration.test.ts`                                   | 样包已验收                                                      |
+| 样包：后台工作停止                                                              | 同上（`picode/backgroundWork/stop` 走同一连接）                                                | 契约已验收；列表/日志/唤醒未接宿主投影                          |
+| Pi 会话里的页面读写与工具附页                                                   | `bootstrap/src/picode-protocol/mcp-ui/hostedAccess.test.ts`                                    | 单测已验收（进程内连接）；Desktop 端到端未验证                  |
+| 技能贡献进入 Pi 会话                                                            | `bootstrap/src/picode-protocol/pi-capabilities.ts` `nativePluginSkillPaths`                    | 已接线；命令/提示模板贡献仍只在授权列表里可见，未进 Pi 斜杠菜单 |
+| 问答跨端、状态/进度                                                             | `pi-host/src/session-registry.ts` `attachCapabilities`（复用 `ExtensionUiHost` + `publishUi`） | 已接线；跨端实测未验证                                          |
+| 审查交接、模型目录写入宿主目录                                                  | 端口未接                                                                                       | 未接线（宿主回答 `plugin_capability_unsupported`，不假装成功）  |
+| 真实发布件（UI_PLUGIN 页面 + 工具附页）                                         | 需 Desktop + 已发布件                                                                          | 未验证（本文件不含结论）                                        |
+| Plannotator 独立审查产物                                                        | 需固定 CLI 版本 + 无 Pi 扩展 profile                                                           | 未验证                                                          |
+| 手机远控新能力                                                                  | 需 Desktop + 手机配对                                                                          | 未验证                                                          |

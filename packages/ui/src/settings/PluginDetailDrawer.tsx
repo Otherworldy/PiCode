@@ -6,6 +6,7 @@ import {
   PluginStoreAdvancedSection,
   PluginStoreDetailView,
 } from "@/settings/PluginStoreDetailView.js";
+import { PluginCapabilityPanel } from "@/settings/PluginCapabilityPanel.js";
 import type { PluginStoreActions } from "@/settings/PluginStoreCard.js";
 import {
   canUpdatePluginItem,
@@ -61,6 +62,7 @@ export function PluginDetailDrawer({
             advanced={
               detailItem.info ? (
                 <PluginStoreAdvancedSection>
+                  <PluginCapabilityPanel pluginId={detailItem.id} />
                   {detailWarnings.length > 0 ? (
                     <ul className="space-y-1 text-ui-sm text-warning">
                       {detailWarnings.map((warning) => (

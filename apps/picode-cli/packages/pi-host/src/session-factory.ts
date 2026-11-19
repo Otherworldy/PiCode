@@ -70,6 +70,7 @@ import {
   createLazyChromeDevtoolsExtension,
   lazyChromeDevtoolsPrompt,
 } from "./chrome-devtools-lazy.js";
+import { McpTapRegistry } from "./mcp-connection-tap.js";
 import {
   createZcodeMcpTransport,
   loadLazyChromeDevtoolsServers,
@@ -450,6 +451,8 @@ export function createSdkSessionFactory(
       omitHostExtensions: input.omitHostExtensions,
     });
     let mcpRuntime: ReturnType<typeof registerableMcpServers> = [];
+    // 会话级 tap：宿主在 Pi 已建立的连接上复用同一个 MCP 客户端，不另起服务。
+    const taps = new McpTapRegistry();
     const codingForMcp = usePiMcp ? piCoding() : undefined;
     let lazyChrome: ReturnType<typeof loadLazyChromeDevtoolsServers> = [];
     const extraSystemPrompts = () => [
@@ -500,6 +503,7 @@ export function createSdkSessionFactory(
                   createTransport: createZcodeMcpTransport({
                     compat: options.mcpCompat,
                     sessionId: input.sessionId,
+                    taps,
                   }),
                 }),
               ]
@@ -728,6 +732,7 @@ export function createSdkSessionFactory(
     );
     return {
       ...goalAdapter,
+      mcpTaps: taps,
       sessionId: input.sessionId,
       sessionFile: session.sessionFile ?? input.sessionFile,
       get currentModel() {
@@ -1039,6 +1044,7 @@ export function createSdkSessionFactory(
         };
       },
       dispose: () => {
+        taps.closeAll();
         subagentResults?.dispose();
         compactionModel.dispose();
         inputIdentity.cancelPending();

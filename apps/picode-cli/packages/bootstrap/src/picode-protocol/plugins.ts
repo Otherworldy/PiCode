@@ -1,5 +1,9 @@
 import {
+  PLUGIN_CAPABILITY_PROTOCOL_VERSION,
+  zcodePluginsCapabilitiesParamsSchema,
   zcodePluginsConfigureParamsSchema,
+  zcodePluginsGrantCapabilitiesParamsSchema,
+  zcodePluginsRevokeCapabilitiesParamsSchema,
   zcodePluginsResetConfigParamsSchema,
   zcodePluginsInstallParamsSchema,
   zcodePluginsMarketplaceAddParamsSchema,
@@ -26,6 +30,10 @@ import {
   type ZCodePluginsMarketplaceMutationResult,
   type ZCodePluginsOverviewResult,
   type ZCodePluginsRestoreBuiltinResult,
+  type ZCodePluginCapabilityState,
+  type ZCodePluginsCapabilitiesResult,
+  type ZCodePluginsGrantCapabilitiesResult,
+  type ZCodePluginsRevokeCapabilitiesResult,
   type ZCodePluginsSetEnabledResult,
   type ZCodePluginsUninstallResult,
   type ZCodePluginsValidateResult,
@@ -47,11 +55,31 @@ import {
   validateZCodePlugin,
 } from "../plugins.js";
 import { listInstalledPluginRecords } from "@picode/adapters/plugins";
+import {
+  computePluginInstallDigest,
+  forgetPluginCapabilityGrants,
+  grantPluginCapabilities,
+  readPluginCapabilityGrants,
+  resolveCapabilitySourceKind,
+  revokePluginCapabilities,
+  type InstalledPluginRecord,
+} from "@picode/adapters/plugins";
+import {
+  contributionKinds,
+  isCapabilitySourceEligible,
+  ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+  type PluginCapabilityGrantRecord,
+  type PluginCapabilitySourceKind,
+} from "@picode/contracts";
 import { withPluginStorageLock } from "../lib/plugin-storage-lock.js";
 import { getCliStorageRoot, getPluginStorageRoot } from "../app/paths.js";
 import { resolveOfficialPluginHostMcpServerNames } from "../app/official-plugin-definitions.js";
 import { createConfig, resolvePath, type ConfigResult } from "@picode/adapters/config";
-import { parseParams, type ZCodeProtocolAgentServerContext } from "./server-types.js";
+import {
+  parseParams,
+  ProtocolRequestError,
+  type ZCodeProtocolAgentServerContext,
+} from "./server-types.js";
 
 // 把 CLI 的 PluginMetadata 投影成协议可序列化的 ZCodePluginInfo (只保留 UI 需要的字段)。
 function toPluginInfo(plugin: PluginMetadata, configResult?: ConfigResult): ZCodePluginInfo {
@@ -369,6 +397,13 @@ export async function uninstallPlugin(
     removeCache: params.removeCache,
     workingDirectory: params.workspace.workspacePath,
   });
+  if (removed) {
+    const storageRoot = resolvePluginStorageRoot(params.workspace.workspacePath);
+    // 卸载后清掉授权：同 id 重装不能继承旧 epoch 与能力。
+    await withPluginStorageLock(storageRoot, () =>
+      forgetPluginCapabilityGrants({ pluginId: removed.id, storageRoot }),
+    );
+  }
   return {
     ...(removed ? { removedPlugin: toInstalledPluginSummary(removed) } : {}),
     diagnostics: removed
@@ -599,4 +634,220 @@ function resolvePluginStorageRoot(workingDirectory: string): string {
   const config = createConfig({ workingDirectory });
   const storageRoot = resolvePath(config.config.storage.dir);
   return getPluginStorageRoot(getCliStorageRoot(storageRoot));
+}
+
+// ============================================================
+// 原生插件能力授权：唯一写者在这里（同一把 pluginStorageLock），
+// Renderer 只提交 pluginId + 能力；宿主重新解析安装记录与安装树摘要。
+// ============================================================
+
+function negotiatedCapability(requestedVersion: number | undefined): {
+  supported: boolean;
+  protocolVersion: number;
+  reason?: string;
+} {
+  if (requestedVersion === undefined || requestedVersion === PLUGIN_CAPABILITY_PROTOCOL_VERSION) {
+    return { protocolVersion: PLUGIN_CAPABILITY_PROTOCOL_VERSION, supported: true };
+  }
+  return {
+    protocolVersion: PLUGIN_CAPABILITY_PROTOCOL_VERSION,
+    reason: "protocol_version_unsupported",
+    supported: false,
+  };
+}
+
+function tryInstallDigest(rootPath: string): string | undefined {
+  if (!rootPath) return undefined;
+  try {
+    return computePluginInstallDigest(rootPath);
+  } catch {
+    // 链接/越界/读失败都算「无法核验内容」，能力按 stale 处理而不是放行。
+    return undefined;
+  }
+}
+
+function toCapabilityState(input: {
+  plugin: PluginMetadata;
+  record?: InstalledPluginRecord;
+  grant?: PluginCapabilityGrantRecord;
+  installDigest?: string;
+}): ZCodePluginCapabilityState {
+  const contributions = input.plugin.contributions ?? [];
+  const sourceKind: PluginCapabilitySourceKind | undefined = input.record
+    ? resolveCapabilitySourceKind(input.record, ZCODE_OFFICIAL_PLUGIN_MARKETPLACE)
+    : input.grant?.sourceKind;
+  const eligible = sourceKind ? isCapabilitySourceEligible(sourceKind) : false;
+  const capabilities: ZCodePluginCapabilityState["capabilities"] = [];
+  for (const kind of contributionKinds(contributions)) {
+    const entries = contributions.filter((contribution) => contribution.kind === kind);
+    const granted = input.grant?.capabilities.includes(kind) ?? false;
+    let state: ZCodePluginCapabilityState["capabilities"][number]["state"];
+    if (!granted) {
+      state = eligible ? "pending" : "untrusted_source";
+    } else if (!input.installDigest || input.installDigest !== input.grant?.installDigest) {
+      state = "stale_digest";
+    } else {
+      state = "granted";
+    }
+    capabilities.push({
+      kind,
+      contributionIds: entries.map((contribution) => contribution.id),
+      requestedVersion: Math.max(...entries.map((contribution) => contribution.version)),
+      required: entries.some((contribution) => contribution.required),
+      state,
+    });
+  }
+  return {
+    pluginId: input.plugin.id,
+    epoch: input.grant?.epoch ?? 0,
+    ...(sourceKind ? { sourceKind } : {}),
+    ...(input.installDigest ? { installDigest: input.installDigest } : {}),
+    capabilities,
+  };
+}
+
+function resolveCapabilityTarget(
+  context: ZCodeProtocolAgentServerContext,
+  workspacePath: string,
+  pluginId: string | undefined,
+): {
+  storageRoot: string;
+  plugins: PluginMetadata[];
+  records: Map<string, InstalledPluginRecord>;
+  grants: ReturnType<typeof readPluginCapabilityGrants>;
+} {
+  const configResult = createPluginConfigView(context, workspacePath, undefined);
+  const outcome = resolveZCodePlugins({
+    configResult,
+    logger: context.logger,
+    workingDirectory: workspacePath,
+  });
+  const plugins = pluginId
+    ? outcome.plugins.filter((plugin) => plugin.id === pluginId)
+    : outcome.plugins;
+  const storageRoot = resolvePluginStorageRoot(workspacePath);
+  const records = new Map(
+    listInstalledPluginRecords(storageRoot).map((record) => [record.id, record]),
+  );
+  return { grants: readPluginCapabilityGrants(storageRoot), plugins, records, storageRoot };
+}
+
+export async function getPluginCapabilities(
+  context: ZCodeProtocolAgentServerContext,
+  rawParams: unknown,
+): Promise<ZCodePluginsCapabilitiesResult> {
+  const params = parseParams(zcodePluginsCapabilitiesParamsSchema, rawParams);
+  const target = resolveCapabilityTarget(context, params.workspace.workspacePath, params.pluginId);
+  const capability = negotiatedCapability(params.protocolVersion);
+  if (!capability.supported) return { capability, plugins: [] };
+  const plugins = target.plugins.map((plugin) => {
+    const record = target.records.get(plugin.id);
+    const grant = target.grants.plugins[plugin.id];
+    const installDigest =
+      record || grant ? tryInstallDigest(plugin.rootPath || record?.installPath || "") : undefined;
+    return toCapabilityState({
+      ...(grant ? { grant } : {}),
+      ...(installDigest ? { installDigest } : {}),
+      plugin,
+      ...(record ? { record } : {}),
+    });
+  });
+  return { capability, plugins };
+}
+
+export async function grantPluginCapabilitiesCommand(
+  context: ZCodeProtocolAgentServerContext,
+  rawParams: unknown,
+  abortSignal?: AbortSignal,
+): Promise<ZCodePluginsGrantCapabilitiesResult> {
+  const params = parseParams(zcodePluginsGrantCapabilitiesParamsSchema, rawParams);
+  const capability = negotiatedCapability(params.protocolVersion);
+  if (!capability.supported) return { capability, diagnostics: [] };
+  abortSignal?.throwIfAborted();
+  const target = resolveCapabilityTarget(context, params.workspace.workspacePath, params.pluginId);
+  const plugin = target.plugins[0];
+  const record = target.records.get(params.pluginId);
+  if (!plugin || !record) {
+    throw new ProtocolRequestError(-32000, "Plugin is not installed", {
+      reasonCode: "plugin_not_found",
+      pluginId: params.pluginId,
+    });
+  }
+  try {
+    const result = await withPluginStorageLock(target.storageRoot, () =>
+      grantPluginCapabilities({
+        capabilities: params.capabilities,
+        ...(params.expectedInstallDigest
+          ? { expectedInstallDigest: params.expectedInstallDigest }
+          : {}),
+        storageRoot: target.storageRoot,
+        target: {
+          officialMarketplace: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+          record,
+          rootPath: plugin.rootPath || record.installPath,
+        },
+      }),
+    );
+    abortSignal?.throwIfAborted();
+    return {
+      capability,
+      state: toCapabilityState({
+        grant: result.record,
+        installDigest: result.record.installDigest,
+        plugin,
+        record,
+      }),
+      diagnostics: [],
+    };
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    const reasonCode =
+      code === "plugin_capability_stale_install"
+        ? "plugin_capability_stale_install"
+        : code === "plugin_capability_untrusted_source"
+          ? "plugin_capability_untrusted_source"
+          : "plugin_capability_invalid";
+    throw new ProtocolRequestError(-32000, (error as Error).message, {
+      reasonCode,
+      pluginId: params.pluginId,
+    });
+  }
+}
+
+export async function revokePluginCapabilitiesCommand(
+  context: ZCodeProtocolAgentServerContext,
+  rawParams: unknown,
+  abortSignal?: AbortSignal,
+): Promise<ZCodePluginsRevokeCapabilitiesResult> {
+  const params = parseParams(zcodePluginsRevokeCapabilitiesParamsSchema, rawParams);
+  const capability = negotiatedCapability(params.protocolVersion);
+  if (!capability.supported) return { capability, diagnostics: [] };
+  abortSignal?.throwIfAborted();
+  const target = resolveCapabilityTarget(context, params.workspace.workspacePath, params.pluginId);
+  const record = target.records.get(params.pluginId);
+  const plugin = target.plugins[0];
+  const revoked = await withPluginStorageLock(target.storageRoot, () =>
+    revokePluginCapabilities({
+      ...(params.capabilities ? { capabilities: params.capabilities } : {}),
+      pluginId: params.pluginId,
+      storageRoot: target.storageRoot,
+    }),
+  );
+  abortSignal?.throwIfAborted();
+  // 撤销回执只在持久化之后：调用方拿到它时，旧 epoch 已被同一文件拒绝。
+  if (!plugin) return { capability, diagnostics: [] };
+  const installDigest =
+    record || revoked.record
+      ? tryInstallDigest(plugin.rootPath || record?.installPath || "")
+      : undefined;
+  return {
+    capability,
+    state: toCapabilityState({
+      ...(revoked.record ? { grant: revoked.record } : {}),
+      ...(installDigest ? { installDigest } : {}),
+      plugin,
+      ...(record ? { record } : {}),
+    }),
+    diagnostics: [],
+  };
 }

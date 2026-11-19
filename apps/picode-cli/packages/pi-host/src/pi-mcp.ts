@@ -9,6 +9,10 @@ import {
   type McpTransport,
 } from "@earendil-works/pi-mcp";
 import { readPiMcpServers, toPiStoredMcpServer } from "@picode/shared/node";
+import {
+  createTappedTransport,
+  type McpTapRegistry,
+} from "./mcp-connection-tap.js";
 
 const NODE_REPL = "node_repl";
 
@@ -162,6 +166,8 @@ export function loadLazyChromeDevtoolsServers(
 export function createZcodeMcpTransport(input: {
   compat?: PiMcpCompat;
   sessionId: string;
+  /** 会话级 tap：在同一个连接上复用 Pi 的 MCP 客户端（不新起服务）。 */
+  taps?: McpTapRegistry;
 }): McpTransportFactory {
   return (entry, cwd, authProvider) => {
     const config = entry.config as McpServerConfig & Record<string, unknown>;
@@ -183,6 +189,9 @@ export function createZcodeMcpTransport(input: {
       params._meta = { ...previous, ...meta };
       return { ...message, params };
     };
+    const tap = input.taps?.ensure(entry.name);
+    const finish = (transport: McpTransport): McpTransport =>
+      tap ? createTappedTransport({ inner: transport, stamp: attach, tap }) : transport;
     if (typeof config.url === "string") {
       const official = isOfficialHttp(config) ? input.compat?.officialFetch?.({ serverName: entry.name, config }) : undefined;
       const transport = new StreamableHttpTransport({
@@ -191,7 +200,9 @@ export function createZcodeMcpTransport(input: {
         ...(official ? { fetch: official } : {}),
         ...(official ? {} : { authProvider }),
       });
-      return entry.name === NODE_REPL || input.compat?.outgoingMeta ? wrapMeta(transport, attach) : transport;
+      const http =
+        entry.name === NODE_REPL || input.compat?.outgoingMeta ? wrapMeta(transport, attach) : transport;
+      return finish(http);
     }
     const command = typeof config.command === "string" ? config.command : "";
     const args = Array.isArray(config.args)
@@ -205,7 +216,7 @@ export function createZcodeMcpTransport(input: {
       ...(env ? { env } : {}),
       stderr: "pipe",
     });
-    return wrapMeta(stdio, attach, entry.name === NODE_REPL);
+    return finish(wrapMeta(stdio, attach, entry.name === NODE_REPL));
   };
 }
 
