@@ -27,6 +27,7 @@ import {
   PanelLeftClose,
   Minimize2,
   Plus,
+  Puzzle,
   Search,
   X,
 } from "lucide-react";
@@ -263,9 +264,9 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
   onOpenAutomations,
   onOpenTodos,
   todosActive = false,
-  onOpenPluginStore: _onOpenPluginStore,
+  onOpenPluginStore,
   automationsActive = false,
-  pluginStoreActive: _pluginStoreActive = false,
+  pluginStoreActive = false,
   onFileTreeOpenChange,
 }: {
   workspacePath: string;
@@ -1320,6 +1321,22 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
                 {intl.formatMessage({ id: "workspaceSidebar.automations" })}
               </span>
             </button>
+            {onOpenPluginStore ? (
+              <button
+                type="button"
+                data-testid="sidebar-plugin-marketplace"
+                onClick={() => onOpenPluginStore()}
+                className={cn(
+                  "inline-flex h-8 w-full shrink-0 items-center gap-2 overflow-hidden rounded-lg px-2.5 text-ui-base hover:bg-surface-hover hover:text-foreground",
+                  pluginStoreActive && "bg-surface-hover text-foreground",
+                )}
+              >
+                <Puzzle className="size-4 shrink-0" />
+                <span className="truncate">
+                  {intl.formatMessage({ id: "workspace.openPluginsSettings" })}
+                </span>
+              </button>
+            ) : null}
             <Button
               variant="ghost"
               onClick={onOpenCommandCenter}

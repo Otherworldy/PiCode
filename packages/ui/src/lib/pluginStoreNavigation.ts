@@ -4,6 +4,32 @@ export interface PluginStoreOpenTarget {
   pluginId?: string;
   intent?: "add-marketplace";
   returnScopeKey?: string;
+  /** 入口所属工作区路径；设置页据此定位要查询的 Host。 */
+  workspacePath?: string;
+  /** 入口所属工作区身份键；与 workspacePath 一起标识唯一 Host，不能只按路径匹配。 */
+  workspaceIdentity?: string;
+}
+
+/**
+ * 去掉空字符串字段，保留对象本身（`{}` 表示“浏览可安装”，与 undefined 的默认已安装区分）。
+ * 设置导航意图和事件详情共用这一套归一化，避免两条链路语义漂移。
+ */
+export function normalizePluginStoreTarget(
+  value: PluginStoreOpenTarget | undefined,
+): PluginStoreOpenTarget | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const pluginId = value.pluginId?.trim();
+  const workspacePath = value.workspacePath?.trim();
+  const workspaceIdentity = value.workspaceIdentity?.trim();
+  return {
+    ...(pluginId ? { pluginId } : {}),
+    ...(value.intent === "add-marketplace" ? { intent: "add-marketplace" as const } : {}),
+    ...(value.returnScopeKey ? { returnScopeKey: value.returnScopeKey } : {}),
+    ...(workspacePath ? { workspacePath } : {}),
+    ...(workspaceIdentity ? { workspaceIdentity } : {}),
+  };
 }
 
 let pendingTarget: PluginStoreOpenTarget | null = null;
@@ -13,7 +39,10 @@ export function requestPluginStoreOpen(value?: string | PluginStoreOpenTarget): 
   const normalized = typeof value === "string" ? value.trim() : undefined;
   pendingTarget =
     typeof value === "object"
-      ? { ...value, ...(value.returnScopeKey ? { returnScopeKey: "user" } : {}) }
+      ? (normalizePluginStoreTarget({
+          ...value,
+          ...(value.returnScopeKey ? { returnScopeKey: "user" } : {}),
+        }) ?? {})
       : normalized
         ? normalized.includes("@")
           ? { pluginId: normalized }

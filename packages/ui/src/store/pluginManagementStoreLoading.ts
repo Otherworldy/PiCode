@@ -11,6 +11,19 @@ function buildWorkspaceKey(workspacePath: string, workspaceIdentity: string | nu
   return workspaceIdentity?.trim() || workspacePath;
 }
 
+/** 统一的 workspace 目标参数：服务公开签名（ZCodeAgentWorkspaceTarget）支持 remoteSessionId。 */
+export function toWorkspaceTarget(input: {
+  workspacePath: string;
+  workspaceIdentity: string | null;
+  remoteSessionId: string | null;
+}): { workspacePath: string; workspaceIdentity?: string; remoteSessionId?: string } {
+  return {
+    workspacePath: input.workspacePath,
+    ...(input.workspaceIdentity ? { workspaceIdentity: input.workspaceIdentity } : {}),
+    ...(input.remoteSessionId ? { remoteSessionId: input.remoteSessionId } : {}),
+  };
+}
+
 const inFlightLoads = new Map<string, Promise<void>>();
 
 export async function runWorkspaceOperation(
@@ -18,33 +31,41 @@ export async function runWorkspaceOperation(
   get: () => PluginManagementState,
   pluginService: IPluginManagementService,
   operationId: string,
-  operation: (workspace: { workspacePath: string; workspaceIdentity?: string }) => Promise<void>,
+  operation: (workspace: {
+    workspacePath: string;
+    workspaceIdentity?: string;
+    remoteSessionId?: string;
+  }) => Promise<void>,
 ): Promise<boolean> {
-  const { workspacePath, workspaceIdentity, configScope } = get();
+  const current = get();
+  const { workspacePath, workspaceIdentity, remoteSessionId, configScope, contextGeneration } =
+    current;
   if (!workspacePath) return false;
-  const operationVersion = get().operationVersion + 1;
+  // 旧服务引用属于其他 Host 绑定：拒绝写入，避免把同一路径的写操作送到错误附件。
+  if (current.pluginService && current.pluginService !== pluginService) {
+    logger.warn("[plugins] reject operation from stale service binding", { operationId });
+    return false;
+  }
+  const operationVersion = current.operationVersion + 1;
   set({ operationId, operationVersion, error: null, lastFailedPluginId: null });
   const isCurrentContext = (): boolean => {
-    const current = get();
-    return (
-      current.workspacePath === workspacePath &&
-      current.workspaceIdentity === workspaceIdentity &&
-      current.configScope === configScope
-    );
+    const state = get();
+    // 代数而非字段比较：A→B→A 回绑后字段会重新相等，旧目标的回执仍必须拒绝。
+    return state.contextGeneration === contextGeneration && state.pluginService === pluginService;
   };
   const ownsVisibleOperation = (): boolean =>
     isCurrentContext() && get().operationId === operationId;
   try {
-    await operation({
-      workspacePath,
-      ...(workspaceIdentity ? { workspaceIdentity } : {}),
-    });
+    await operation(toWorkspaceTarget({ workspacePath, workspaceIdentity, remoteSessionId }));
     // operationId 只是共享的 UI 忙碌指示器。自动刷新可能在当前操作完成前覆盖它，
     // 但不能因此把已经成功落盘的添加/安装操作报告成失败，否则调用方会保留弹窗。
     if (!isCurrentContext()) return false;
+    // 写回执后推进读取代次：写前启动的 overview/list 不能回答写后事实。
+    set({ readGeneration: get().readGeneration + 1 });
     await loadInto(set, get, {
       workspacePath,
       workspaceIdentity,
+      remoteSessionId,
       configScope,
       pluginService,
     });
@@ -74,18 +95,27 @@ export async function loadInto(
   params: {
     workspacePath: string;
     workspaceIdentity: string | null;
+    remoteSessionId: string | null;
     configScope: ZCodePluginScope | null;
     pluginService: IPluginManagementService;
   },
 ): Promise<void> {
   const workspaceKey = buildWorkspaceKey(params.workspacePath, params.workspaceIdentity);
-  const loadKey = `${workspaceKey}\u0000${params.configScope ?? "effective"}`;
+  // 读取代次与目标代数一起进 key：换绑或写回执后的读取不复用旧请求（否则写后会读到写前快照）。
+  const loadKey = [
+    workspaceKey,
+    params.remoteSessionId ?? "",
+    params.configScope ?? "effective",
+    get().contextGeneration,
+    get().readGeneration,
+  ].join("\u0000");
   const existing = inFlightLoads.get(loadKey);
   if (existing) {
     logger.debug("[plugins] join in-flight list", {
       configScope: params.configScope,
       workspaceKey,
     });
+    // 复用请求但按自己的读取代次回写：调用方可能已在等待期间推进代数。
     await existing;
     return;
   }
@@ -106,17 +136,20 @@ async function runLoadInto(
   params: {
     workspacePath: string;
     workspaceIdentity: string | null;
+    remoteSessionId: string | null;
     configScope: ZCodePluginScope | null;
     workspaceKey: string;
     pluginService: IPluginManagementService;
   },
 ): Promise<void> {
+  const contextGeneration = get().contextGeneration;
+  const readGeneration = get().readGeneration;
   const setIfCurrent = (partial: Partial<PluginManagementState>): void => {
     const current = get();
+    // 目标已换绑（含 A→B→A）或写入推进了读取代次时，本次读取结果已过期，不能回写。
     if (
-      current.workspacePath !== params.workspacePath ||
-      current.workspaceIdentity !== params.workspaceIdentity ||
-      current.configScope !== params.configScope
+      current.contextGeneration !== contextGeneration ||
+      current.readGeneration !== readGeneration
     ) {
       return;
     }
@@ -129,13 +162,11 @@ async function runLoadInto(
     // 请求，并在仍处于同一 workspace 时才回写结果，避免过期响应覆盖当前设置页。
     const [listResult, overviewResult] = await Promise.all([
       params.pluginService.listPlugins({
-        workspacePath: params.workspacePath,
-        ...(params.workspaceIdentity ? { workspaceIdentity: params.workspaceIdentity } : {}),
+        ...toWorkspaceTarget(params),
         ...(params.configScope ? { configScope: params.configScope } : {}),
       }),
       params.pluginService.getPluginsOverview({
-        workspacePath: params.workspacePath,
-        ...(params.workspaceIdentity ? { workspaceIdentity: params.workspaceIdentity } : {}),
+        ...toWorkspaceTarget(params),
         ...(params.configScope ? { configScope: params.configScope } : {}),
       }),
     ]);
@@ -159,8 +190,7 @@ async function runLoadInto(
     });
     try {
       const result = await params.pluginService.listPlugins({
-        workspacePath: params.workspacePath,
-        ...(params.workspaceIdentity ? { workspaceIdentity: params.workspaceIdentity } : {}),
+        ...toWorkspaceTarget(params),
         ...(params.configScope ? { configScope: params.configScope } : {}),
       });
       setIfCurrent({

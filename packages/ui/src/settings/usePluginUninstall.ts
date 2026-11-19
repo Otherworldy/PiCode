@@ -55,9 +55,10 @@ export function usePluginUninstall({
 
   const confirmUninstall = useCallback(async () => {
     if (!pendingId) return;
-    await uninstallPlugin(pendingId, pluginService);
-    await onAfterUninstall();
+    // 失败由插件页展示，保留安装行及其重试入口；不能触发成功后的能力刷新。
+    const removed = await uninstallPlugin(pendingId, pluginService);
     setPendingId(null);
+    if (removed) await onAfterUninstall();
   }, [pluginService, onAfterUninstall, pendingId, uninstallPlugin]);
 
   return { pendingPlugin, uninstalling, requestUninstall, cancelUninstall, confirmUninstall };

@@ -2538,6 +2538,30 @@ const enUS: Record<string, string> = {
     "Disabled {plugin} in this workspace (overriding User default)",
   "settings.plugins.toggle.failed": "Couldn't update {plugin}. Try again.",
   "settings.plugins.pi.title": "Pi plugins",
+  "settings.plugins.picode.inlineTitle": "PiCode Plugins",
+  "settings.plugins.picode.availableTab": "Available",
+  "settings.plugins.picode.refreshAll": "Refresh all",
+  "settings.plugins.picode.viewLabel": "Plugin type",
+  "settings.plugins.picode.filterLabel": "Plugin status",
+  "settings.plugins.picode.addSource": "Add source",
+  "settings.plugins.picode.sourcesTitle": "Plugin sources",
+  "settings.plugins.picode.sourcePolicy":
+    "Manage the official marketplace and sources you add. Adding a source does not install plugins.",
+  "settings.plugins.picode.manageEmpty": "No installed PiCode plugins.",
+  "settings.plugins.picode.manageHint":
+    "After installing, updating, enabling, disabling, or uninstalling a plugin, reload existing sessions from the session menu.",
+  "settings.plugins.picode.emptySources": "No plugin sources yet.",
+  "settings.plugins.picode.targetUnavailable": "The selected host is disconnected.",
+  "settings.plugins.picode.detailUnavailable": "This plugin was not found on the selected host.",
+  "settings.plugins.picode.catalogFailed": "Couldn't load the PiCode plugin catalog.",
+  "settings.plugins.picode.inventoryUnknown":
+    "Couldn't confirm the installed plugins. Refresh to try again.",
+  "settings.plugins.picode.sourceWorkspaceClosed":
+    "The source workspace is closed. Reopen it, or use the settings sidebar to manage plugins for the current workspace.",
+  "settings.plugins.pi.updating": "Updating…",
+  "settings.plugins.pi.uninstalling": "Uninstalling…",
+  "settings.plugins.pi.uninstall.confirmDescription":
+    "This removes the plugin from the Pi config and deletes the downloaded package. Saved plugin settings are cleared too, and it cannot be undone.",
   "settings.plugins.pi.remove": "Remove",
   "settings.plugins.pi.removed": "Removed",
   "settings.plugins.pi.kind.package": "package",
@@ -2642,9 +2666,11 @@ const enUS: Record<string, string> = {
   "settings.modelProvider.pi.titleSummaryModelDesc":
     "When unset, use the model of that conversation.",
   "settings.modelProvider.pi.compactionModel": "Context compaction model (Compact)",
-  "settings.modelProvider.pi.compactionModelDesc": "Model for Pi’s default summarizer during manual and automatic compaction. Plugins retain priority.",
+  "settings.modelProvider.pi.compactionModelDesc":
+    "Model for Pi’s default summarizer during manual and automatic compaction. Plugins retain priority.",
   "settings.modelProvider.pi.compactionFollow": "Follow session model",
-  "settings.modelProvider.pi.compactionUnavailable": "{model} (saved, unavailable; currently following session)",
+  "settings.modelProvider.pi.compactionUnavailable":
+    "{model} (saved, unavailable; currently following session)",
   "chat.contextUsage.compactionModel": "Default compact model",
   "chat.contextUsage.compactionConfigured": "Configured separately",
   "settings.modelProvider.pi.titleSummaryFollow": "Follow conversation model",

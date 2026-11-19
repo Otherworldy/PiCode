@@ -118,7 +118,9 @@ export function PluginStoreDetailView({
   const orderedGroups = SECTION_ORDER.map((kind) =>
     componentGroups.find((group) => group.kind === kind),
   ).filter((group): group is PluginComponentDisplayGroup => group !== undefined);
-  const componentsLoading = !item.info && (describeEntry?.status ?? "loading") === "loading";
+  // 孤立条目（来源已移除）没有可查询的目录记录，不该永远转圈等 describe。
+  const componentsLoading =
+    !item.info && !item.orphaned && (describeEntry?.status ?? "loading") === "loading";
   const componentsFailed = !item.info && describeEntry?.status === "error";
 
   return (

@@ -1,8 +1,14 @@
-import { Download } from "lucide-react";
+import { Download, Loader2, MoreHorizontal, Settings2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button.js";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu.js";
 import { Switch } from "@/components/ui/switch.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
-import { PluginAvatarPlaceholder, PluginKindBadge } from "@/settings/PiPluginCardVisuals.js";
+import { pluginInitialsOf } from "@/settings/pluginInitials.js";
 
 type InstalledPlugin = {
   id: string;
@@ -14,9 +20,18 @@ type InstalledPlugin = {
   excludedResources?: number;
 };
 
+/** 进行中的操作类型，决定行内显示「更新中…」还是「卸载中…」。 */
+export type PiPluginPendingAction = "update" | "remove" | "toggle";
+
+/**
+ * 已安装 Pi 插件列表：统一单列行，名称 / 来源分两行，操作只留「更新」「⋯」「开关」。
+ * 卸载与配置收进 ⋯ 菜单，避免每行出现醒目删除按钮；进行中的行给出扫光与文案。
+ */
 export function PiPluginInstalledCards({
   plugins,
   pendingId,
+  pendingAction,
+  flashed,
   hasUpdate,
   hasConfig,
   onUpdate,
@@ -26,6 +41,9 @@ export function PiPluginInstalledCards({
 }: {
   plugins: readonly InstalledPlugin[];
   pendingId: string | null;
+  pendingAction?: PiPluginPendingAction | null;
+  /** 刚装好或刚更新完的条目：播一次入场 / 高亮，避免不知道装到哪去了。 */
+  flashed?: ReadonlySet<string>;
   hasUpdate: (id: string) => boolean;
   hasConfig: (id: string) => boolean;
   onUpdate: (id: string) => void;
@@ -35,48 +53,70 @@ export function PiPluginInstalledCards({
 }) {
   const { intl } = useZCodeIntl();
   return (
-    <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3 min-[1500px]:grid-cols-4">
-      {plugins.map((plugin) => (
-        <div
-          key={plugin.id}
-          className="flex flex-col justify-between gap-3 rounded-lg border border-border bg-card p-3 transition-colors hover:border-brand/40"
-        >
-          <div className="flex gap-3">
-            <PluginAvatarPlaceholder name={plugin.name} kind={plugin.kind} />
+    <>
+      {plugins.map((plugin) => {
+        const update = hasUpdate(plugin.id);
+        const configure = hasConfig(plugin.id);
+        const busy = pendingId === plugin.id;
+        // 启停只禁用开关，不把整行换成进度态，否则开关会在切换瞬间消失。
+        const progress = busy && (pendingAction === "update" || pendingAction === "remove");
+        const busyLabel =
+          !progress || !pendingAction
+            ? null
+            : intl.formatMessage({
+                id:
+                  pendingAction === "remove"
+                    ? "settings.plugins.pi.uninstalling"
+                    : "settings.plugins.pi.updating",
+              });
+        return (
+          <div
+            key={plugin.id}
+            data-testid="pi-plugin-row"
+            data-plugin-id={plugin.id}
+            data-state={busy ? "busy" : flashed?.has(plugin.id) ? "done" : undefined}
+            aria-busy={busy || undefined}
+            className={`relative flex min-w-0 shrink-0 items-center gap-2.5 overflow-hidden rounded-lg px-2 py-1.5 transition-colors ${
+              busy ? "bg-surface" : "hover:bg-hover"
+            } ${flashed?.has(plugin.id) ? "plugin-row-pulse" : ""}`}
+          >
+            <div
+              aria-hidden="true"
+              className="grid size-8 shrink-0 place-items-center rounded-lg bg-surface font-mono text-ui-xs font-semibold text-foreground-subtle"
+            >
+              {pluginInitialsOf(plugin.name)}
+            </div>
             <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-2">
-                <div className="truncate font-mono text-ui-sm font-semibold text-foreground">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate text-ui-base font-semibold text-foreground">
                   {plugin.name}
-                </div>
-                {hasUpdate(plugin.id) ? (
-                  <span className="shrink-0 rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.2 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
-                    Update
+                </span>
+                {update ? (
+                  <span className="shrink-0 rounded-full bg-success/14 px-1.5 py-0.5 text-ui-xs leading-none text-success">
+                    {intl.formatMessage({ id: "settings.plugins.pi.update" })}
                   </span>
-                ) : plugin.enabled ? (
-                  <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                    <span className="size-1.5 rounded-full bg-emerald-500" />
+                ) : null}
+                {!plugin.enabled ? (
+                  <span className="shrink-0 rounded-full bg-surface px-1.5 py-0.5 text-ui-xs leading-none text-foreground-subtlest">
+                    {intl.formatMessage({ id: "settings.plugins.detail.disabled" })}
                   </span>
                 ) : null}
               </div>
-              {plugin.detail ? (
-                <p className="mt-1 line-clamp-2 text-ui-sm leading-5 text-foreground-subtle">
-                  {plugin.detail}
-                </p>
-              ) : null}
-              <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                <PluginKindBadge
-                  kind={plugin.kind}
-                  label={intl.formatMessage({
+              <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-ui-sm text-foreground-subtlest">
+                {plugin.detail ? <span className="truncate font-mono">{plugin.detail}</span> : null}
+                <span aria-hidden="true">·</span>
+                <span className="shrink-0">
+                  {intl.formatMessage({
                     id:
                       plugin.kind === "extension"
                         ? "settings.plugins.pi.kind.extension"
                         : "settings.plugins.pi.kind.package",
                   })}
-                />
+                </span>
                 {plugin.enabled && plugin.exclusion ? (
                   <span
                     title={intl.formatMessage({ id: "settings.plugins.pi.excluded.hint" })}
-                    className="rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-ui-xs font-medium text-amber-600 dark:text-amber-400"
+                    className="shrink-0 text-warning"
                   >
                     {plugin.exclusion === "all"
                       ? intl.formatMessage({ id: "settings.plugins.pi.excluded.all" })
@@ -88,47 +128,65 @@ export function PiPluginInstalledCards({
                 ) : null}
               </div>
             </div>
+            {progress ? (
+              <span className="flex shrink-0 items-center gap-1.5 pr-1 text-ui-sm text-foreground-subtle">
+                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                {busyLabel}
+              </span>
+            ) : (
+              <div className="flex shrink-0 items-center gap-1.5">
+                {update ? (
+                  <Button type="button" size="sm" onClick={() => onUpdate(plugin.id)}>
+                    <Download aria-hidden="true" />
+                    {intl.formatMessage({ id: "settings.plugins.pi.update" })}
+                  </Button>
+                ) : null}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="size-7 p-0"
+                      data-testid="pi-plugin-menu"
+                      data-plugin-id={plugin.id}
+                      aria-label={intl.formatMessage({ id: "settings.plugins.store.menu.label" })}
+                    >
+                      <MoreHorizontal className="size-4" aria-hidden="true" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="min-w-36">
+                    {configure ? (
+                      <DropdownMenuItem
+                        data-testid="pi-plugin-menu-configure"
+                        onSelect={() => onConfigure(plugin.id)}
+                      >
+                        <Settings2 className="size-4" aria-hidden="true" />
+                        {intl.formatMessage({ id: "settings.plugins.pi.configure" })}
+                      </DropdownMenuItem>
+                    ) : null}
+                    <DropdownMenuItem
+                      data-testid="pi-plugin-menu-remove"
+                      variant="destructive"
+                      onSelect={() => onRemove(plugin.id)}
+                    >
+                      <Trash2 className="size-4" aria-hidden="true" />
+                      {intl.formatMessage({ id: "settings.plugins.detail.uninstall" })}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                <Switch
+                  checked={plugin.enabled}
+                  disabled={busy}
+                  data-testid={`pi-plugin-switch-${plugin.kind}`}
+                  onCheckedChange={(enabled) => onToggle(plugin.id, enabled)}
+                />
+              </div>
+            )}
+            {busy ? <span aria-hidden="true" className="plugin-row-progress" /> : null}
           </div>
-          <div className="flex items-center justify-end gap-2 border-t border-border pt-2">
-            {hasUpdate(plugin.id) ? (
-              <Button
-                type="button"
-                size="default"
-                disabled={pendingId === plugin.id}
-                onClick={() => onUpdate(plugin.id)}
-              >
-                <Download />
-                {intl.formatMessage({ id: "settings.plugins.pi.update" })}
-              </Button>
-            ) : null}
-            {hasConfig(plugin.id) ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="default"
-                onClick={() => onConfigure(plugin.id)}
-              >
-                {intl.formatMessage({ id: "settings.plugins.pi.configure" })}
-              </Button>
-            ) : null}
-            <Button
-              type="button"
-              variant="destructive"
-              size="default"
-              disabled={pendingId === plugin.id}
-              onClick={() => onRemove(plugin.id)}
-            >
-              {intl.formatMessage({ id: "settings.plugins.pi.remove" })}
-            </Button>
-            <Switch
-              checked={plugin.enabled}
-              disabled={pendingId === plugin.id}
-              data-testid={`pi-plugin-switch-${plugin.kind}`}
-              onCheckedChange={(enabled) => onToggle(plugin.id, enabled)}
-            />
-          </div>
-        </div>
-      ))}
-    </div>
+        );
+      })}
+    </>
   );
 }

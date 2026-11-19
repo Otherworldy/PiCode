@@ -793,15 +793,13 @@ export async function uninstallZCodeMarketplacePlugin(
       (plugin) => plugin.id === pluginId && plugin.source === "official",
     );
     if (builtin) {
-      await addSuppressedBuiltinInFileConfig(configResult.sources.user.path, pluginId);
-      // 先清掉 user config 里的 enabledPlugins[id] 与 options[id]，再删目录：抑制标记已是
-      // 唯一真相源（写入用原子 temp+rename），即使后续删除抛错，下次 resolve 也会跳过并补删
-      // 缓存；把 config 清理放在删除之前可保证「恢复时从干净状态开始」即便删除中途失败。
-      await removePluginFromFileConfig(configResult.sources.user.path, pluginId);
+      // Windows 上的 MCP 文件锁可能阻止删除数据。先清理数据，失败时不隐藏卸载入口。
       // 不删除官方 cache：它与 Marketplace Catalog 同属详情/恢复所需的只读资产。
       if (options.keepData !== true) {
         await rm(getPluginDataDir(pluginStorageRoot, pluginId), { force: true, recursive: true });
       }
+      await addSuppressedBuiltinInFileConfig(configResult.sources.user.path, pluginId);
+      await removePluginFromFileConfig(configResult.sources.user.path, pluginId);
       const now = new Date().toISOString();
       return toInstalledPluginData(
         {

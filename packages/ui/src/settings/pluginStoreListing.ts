@@ -292,6 +292,22 @@ export function buildStoreItems(input: {
       ...(metaById.get(info.id) ? { installedMeta: metaById.get(info.id) } : {}),
     });
   }
+  for (const record of input.installedPlugins) {
+    const existing = items.get(record.id);
+    // 安装记录比目录和运行时发现的元数据存活更久；缺少其中一个不能丢失卸载入口。
+    if (existing?.installed) continue;
+    items.set(record.id, {
+      ...existing,
+      id: record.id,
+      name: record.name,
+      marketplace: record.marketplace,
+      installed: true,
+      restorable: false,
+      orphaned: input.marketplaceAvailabilityKnown && !marketplaceIds.has(record.marketplace),
+      listing: existing?.listing ?? record.listing,
+      installedMeta: record,
+    });
+  }
   return [...items.values()];
 }
 

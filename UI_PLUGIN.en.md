@@ -187,59 +187,57 @@ Implementation and page examples: [Gen UI contract](packages/ui/src/gen-ui/CONTR
 
 ## Development and Debugging
 
-### Responsibilities of the Two Repositories
+### Install a Built ZCode Plugin
 
-| Repository                                                        | Branch           | What to change                                                                 | Where to run or find it                                                   |
-| ----------------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
-| [zai-org/ZCode](https://github.com/zai-org/ZCode)                 | `feat/ui-plugin` | Host protocol, side panels and inline views, sandbox, approvals, and lifecycle | `pnpm dev:desktop`                                                        |
-| [zai-org/zcode-plugins](https://github.com/zai-org/zcode-plugins) | `feat/ui-plugin` | Plugin manifests, MCP servers, pages, application data, and resource packaging | Sources in `ui-plugins/<name>`; installable artifacts in `plugins/<name>` |
+1. Open **Settings → Plugins → PiCode Plugins → Available**, then choose **Add Source**.
+2. Enter the absolute path to `dist/local-marketplace`, a compatible Git/GitHub marketplace source, or an HTTP(S) marketplace JSON URL. A local path must be visible to the selected host. The catalogue must reference built, runnable packages. An HTTP(S) catalogue must reference independently downloadable packages, such as a Git repository or a ZIP with its SHA-256 digest. A GitHub webpage or a `ui-plugins/<name>` source directory is not an installable package.
+3. Adding a source does not install anything. Select and install a plugin, then check the version and enabled status under **Installed**. Standard MCP packages also appear under PiCode. A sidebar panel requires `ui.surfaces`; a tool-only MCP App does not need to declare a sidebar panel.
+4. Open a new session in a **local Desktop workspace**, or choose **Reload Current Session** while an existing session is idle. This reloads the session's plugin resources. Installation does not guarantee an MCP connection. Remote Desktop workspaces, Web, and mobile do not open these pages.
 
-The development and debugging steps in this guide target the `feat/ui-plugin` branch in each repository. **This branch is not yet available in the public ZCode repository.** Once it is ready, check it out from the repository above to test plugins with the host.
+`zcode-plugins-official` is a reserved marketplace ID. Do not add a repository root or CDN catalogue with the same ID as a personal source. Refreshing a source does not upgrade installed plugins. Check the new version and update it from **Installed**. Removing a source keeps existing installations, but you must add the source back before updating from it.
 
-The shell examples below target macOS / Linux. Replace both paths with your own checkouts. Use Node.js `24.14.0` and pnpm `10.33.2`. On Windows, set the same environment variables in PowerShell, then run the corresponding `pnpm` / `node` commands in each repository.
+**Verified scope:** On Windows x64, Excalidraw 0.3.4 was installed from a local release artifact in Desktop Settings, and via the CLI from a local catalogue and a loopback HTTP test catalogue pointing to the upstream ZIP. The Electron sandbox on the legacy session path verified the 0.2.3 canvas and MCP editing, reopening the same canvas after upgrading to 0.3.4, and uninstall after stopping the Agent that held the data file open. **Current Pi sessions are not yet connected to the MCP Apps bridge.** Settings can install the plugin and the sidebar can list its panel, but opening it returns `This session does not support the requested Core capability`. The legacy sandbox result is not an end-to-end pass for Desktop. No directly addable public marketplace URL or other operating system was verified.
 
-### First Run: Install Only the Plugins You Want to Test
+### Development: Install from Local Artifacts
+
+This PiCode checkout provides the host. The compatible plugin repository provides manifests, MCP servers, and pages. This example uses a [zai-org/zcode-plugins](https://github.com/zai-org/zcode-plugins) checkout that generates `dist/local-marketplace`; it does not require a specific public branch. Use Node.js `24.14.0` and pnpm `10.33.2`. On Windows, set the same variables in PowerShell.
 
 ```sh
-ZCODE_REPO=/path/to/z-code
+PICODE_REPO=/path/to/picode
 PLUGINS_REPO=/path/to/zcode-plugins
 
-# Optional isolated development profile; use the same value for the CLI and desktop.
-export ZCODE_DATA_BASE_DIR="$HOME/.zcode-ui-plugin-dev"
+# Use the same isolated configuration in the CLI and Desktop. DATA_BASE_DIR alone does not isolate plugin inventory.
+export ZCODE_DATA_BASE_DIR="$HOME/.picode-ui-plugin-dev"
+export ZCODE_STORAGE_DIR="$ZCODE_DATA_BASE_DIR/storage"
+export PI_CODING_AGENT_DIR="$ZCODE_DATA_BASE_DIR/pi"
 
-# Initialize the main repository once; skip if already done.
-cd "$ZCODE_REPO"
-pnpm bootstrap
-
-# Build plugins and generate the local catalogue; this does not register or install them.
+# Skip the plugin build if you already have runnable release artifacts.
 cd "$PLUGINS_REPO"
 pnpm install --frozen-lockfile
 pnpm build
 
-# Use the freshly built CLI to install into the same development profile.
-cd "$ZCODE_REPO"
+cd "$PICODE_REPO"
+pnpm bootstrap
+node scripts/build-desktop-agent-cli.mjs
 node apps/picode-cli/packages/cli/dist/zcode.cjs plugins marketplace add "$PLUGINS_REPO/dist/local-marketplace" --scope user
 node apps/picode-cli/packages/cli/dist/zcode.cjs plugins install excalidraw@zcode-plugins-local --scope user
-node apps/picode-cli/packages/cli/dist/zcode.cjs plugins enable excalidraw@zcode-plugins-local --scope user
 node apps/picode-cli/packages/cli/dist/zcode.cjs plugins list --json
 pnpm dev:desktop
 ```
 
-Alternatively, open **Plugin Marketplace → Add** in the same desktop instance, add the absolute path to `dist/local-marketplace`, and choose the plugins to install and enable. The default local source name is `zcode-plugins-local`. The official name in the root manifest is reserved, so do not add the repository root directly. `pnpm dev:desktop` starts the host; it does not register plugins automatically.
-
-If you are using an existing desktop client, build the plugin repository and install through the UI as described above. That client must support the features in this guide. When using an installed `zcode` CLI, ensure it uses the same data profile as the desktop app. A new isolated profile also needs its own login or model setup.
+The example catalogue is named `zcode-plugins-local`. If you generate a different name, use it in the install command. An installed `picode` CLI supports the same `plugins` commands. `pnpm dev:desktop` does not register or install plugins. A new isolated profile needs its own login or model configuration before calling a model.
 
 ### Update Loop After Changes
 
 ```sh
 cd "$PLUGINS_REPO"
 pnpm build
-cd "$ZCODE_REPO"
+cd "$PICODE_REPO"
 node apps/picode-cli/packages/cli/dist/zcode.cjs plugins marketplace update zcode-plugins-local
 node apps/picode-cli/packages/cli/dist/zcode.cjs plugins install excalidraw@zcode-plugins-local --scope user
 ```
 
-Restart the corresponding desktop instance and verify in a new session. Source watching does not automatically copy plugin repository changes into installed plugins. Refreshing a source updates the catalogue; reinstalling updates the installed code. During development, reinstalling the same version copies the files again. Changes to distributed content still require version bumps in the plugin manifest, marketplace entry, and source package.
+Reload an idle session or open a new one to verify. Source watching does not automatically copy plugin repository changes into installed plugins. Refreshing a source updates the catalogue; reinstalling updates the installed code. During development, reinstalling the same version copies the files again. Changes to distributed content still require version bumps in the plugin manifest, marketplace entry, and source package. If uninstall reports `EBUSY` or `EPERM` on Windows while an MCP server holds a plugin data file open, stop the Desktop instance or Agent holding the file, then restart and retry.
 
 If you already use another local source name, preserve that identity with `pnpm marketplace:local --name my-local-plugins --output dist/my-local-plugins` and adjust the marketplace name in the commands accordingly. Avoid creating multiple installation identities just to update one source. `python3 scripts/build_dist.py` clears the root `dist/` directory; run `pnpm marketplace:local` afterward to regenerate the local catalogue.
 
@@ -251,14 +249,14 @@ If you already use another local source name, preserve that identity with `pnpm 
 | Communication and application unit tests  | Plugin repository | `pnpm test`                                                  | Automated regressions for connection order, revision conflicts, cancellation, and related behavior                        |
 | Standalone installable artifacts          | Plugin repository | `pnpm test:artifacts`                                        | Starting built artifacts outside the repository, reading pages/resources, and checking runtime dependencies               |
 | Official App/AppBridge page communication | Plugin repository | `pnpm test:pages`                                            | Real SDK handshakes, initial results, themes, and cancellation for Blender, Excalidraw, and OpenPencil                    |
-| Excalidraw smoke test                     | Plugin repository | `pnpm --filter @picode/plugin-excalidraw smoke`               | The actual stdio server and resource interfaces                                                                           |
-| Excalidraw browser interactions           | Plugin repository | `pnpm --filter @picode/plugin-excalidraw test:e2e`            | Real canvas interactions, saving, undo/redo, and cold starts; the test host bridge does not exercise the Electron sandbox |
+| Excalidraw smoke test                     | Plugin repository | `pnpm --filter @picode/plugin-excalidraw smoke`              | The actual stdio server and resource interfaces                                                                           |
+| Excalidraw browser interactions           | Plugin repository | `pnpm --filter @picode/plugin-excalidraw test:e2e`           | Real canvas interactions, saving, undo/redo, and cold starts; the test host bridge does not exercise the Electron sandbox |
 | Showcase desktop integration              | Main repository   | The `--showcase-only` command below                          | The Agent, sandbox, real page, and session communication in the current source                                            |
 
 Run `pnpm build` before testing pages. Browser tests require Chrome, or Chromium selected through `CHROME_PATH`. Excalidraw browser screenshots default to `excalidraw-e2e` under the system temporary directory; set `EXCALIDRAW_E2E_ARTIFACTS` to choose an output path.
 
 ```sh
-cd "$ZCODE_REPO"
+cd "$PICODE_REPO"
 ZCODE_SHOWCASE_SERVER="$PLUGINS_REPO/plugins/showcase/dist/server.mjs" \
   node packages/desktop/scripts/mcp-apps-host-e2e.mjs --showcase-only
 ```
@@ -338,7 +336,7 @@ The current host implementation and pinned SDK types define the supported behavi
 
 ### Official MCP Apps API
 
-| API / event                                                     | Purpose                                                              | PiCode behavior and usage notes                                                                                                                        |
+| API / event                                                     | Purpose                                                              | PiCode behavior and usage notes                                                                                                                       |
 | --------------------------------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `new App(info, capabilities, options)`, `connect()`             | Create the page connection and complete the handshake                | Create one App per live page; do not also access `window.zcode`, which can trigger another connection                                                 |
 | `getHostVersion()`, `getHostCapabilities()`, `getHostContext()` | Read host information, capabilities, theme, locale, and display mode | Use after connecting; do not infer capabilities from the host version alone                                                                           |
@@ -358,7 +356,7 @@ The current host implementation and pinned SDK types define the supported behavi
 | `downloadFile({ contents })`                                    | Open a native save dialog                                            | Requires `downloadFile`; accepts embedded resources or resource links from the current server; cancellation or write failure returns `isError: true`  |
 | `sendLog({ level, data })`                                      | Send observable page diagnostics                                     | Keep debug logs out of a stdio server's stdout; do not log secrets or user content                                                                    |
 | `onteardown`                                                    | Release page listeners and other resources                           | Host teardown has a time limit; do not leave the only save operation until teardown                                                                   |
-| `requestTeardown()`                                             | Ask the host to release the page                                     | PiCode currently only logs the request; actual lifecycle follows the card/panel, so this is not a close button                                         |
+| `requestTeardown()`                                             | Ask the host to release the page                                     | PiCode currently only logs the request; actual lifecycle follows the card/panel, so this is not a close button                                        |
 
 Sampling uses the task model selected when the request is accepted. It does not read the main conversation history; only history explicitly supplied by the App enters the request. Unsupported parameters such as `temperature`, `tools`, and native audio are rejected, and `includeContext` only supports `none`. Responses and cancellations should not automatically be appended as main conversation turns.
 

@@ -85,7 +85,22 @@ import {
   unsubscribeMcpUiResource,
 } from "./mcp-ui/index.js";
 import { listPluginUiSurfaces } from "./plugin-ui-surfaces.js";
-import { listPlugins } from "./plugins.js";
+import {
+  addPluginMarketplace,
+  configurePlugin,
+  describePlugin,
+  getPluginsOverview,
+  installPlugin,
+  listPlugins,
+  removePluginMarketplace,
+  resetPluginConfig,
+  restoreBuiltinPlugin,
+  setPluginEnabled,
+  uninstallPlugin,
+  updatePlugin,
+  updatePluginMarketplace,
+  validatePlugin,
+} from "./plugins.js";
 import { getPluginReferenceCatalog } from "./plugin-reference-catalog.js";
 import { updateInteractionPreferences } from "./interaction-preferences.js";
 import { updateAccountProviderConfig } from "./account-provider-config.js";
@@ -770,6 +785,32 @@ export class ZCodeProtocolAgentServer {
         return await resolveMcpUiAppToolCall(this.context, request.params);
       case zcodeProtocolMethods.pluginsList:
         return await listPlugins(this.context, request.params);
+      case zcodeProtocolMethods.pluginsOverview:
+        return await getPluginsOverview(this.context, request.params);
+      case zcodeProtocolMethods.pluginsSetEnabled:
+        return await setPluginEnabled(this.context, request.params);
+      case zcodeProtocolMethods.pluginsMarketplaceAdd:
+        return await addPluginMarketplace(this.context, request.params);
+      case zcodeProtocolMethods.pluginsMarketplaceRemove:
+        return await removePluginMarketplace(this.context, request.params);
+      case zcodeProtocolMethods.pluginsMarketplaceUpdate:
+        return await updatePluginMarketplace(this.context, request.params);
+      case zcodeProtocolMethods.pluginsInstall:
+        return await installPlugin(this.context, request.params);
+      case zcodeProtocolMethods.pluginsUninstall:
+        return await uninstallPlugin(this.context, request.params);
+      case zcodeProtocolMethods.pluginsUpdate:
+        return await updatePlugin(this.context, request.params);
+      case zcodeProtocolMethods.pluginsRestoreBuiltin:
+        return await restoreBuiltinPlugin(this.context, request.params);
+      case zcodeProtocolMethods.pluginsDescribe:
+        return await describePlugin(this.context, request.params);
+      case zcodeProtocolMethods.pluginsConfigure:
+        return await configurePlugin(this.context, request.params);
+      case zcodeProtocolMethods.pluginsResetConfig:
+        return await resetPluginConfig(this.context, request.params);
+      case zcodeProtocolMethods.pluginsValidate:
+        return await validatePlugin(this.context, request.params);
       case zcodeProtocolMethods.pluginsReferenceCatalogWithCategory:
         return await getPluginReferenceCatalog(this.context, request.params, true);
       case zcodeProtocolMethods.pluginsReferenceCatalog:

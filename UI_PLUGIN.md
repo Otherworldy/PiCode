@@ -187,59 +187,57 @@ flowchart LR
 
 ## 开发与调试
 
-### 两个仓库分别负责什么
+### 安装已构建的 ZCode 插件
 
-| 仓库地址                                                          | 分支             | 修改范围                                       | 运行位置                                                |
-| ----------------------------------------------------------------- | ---------------- | ---------------------------------------------- | ------------------------------------------------------- |
-| [zai-org/ZCode](https://github.com/zai-org/ZCode)                 | `feat/ui-plugin` | 宿主协议、侧栏和内联展示、沙箱、审批与生命周期 | `pnpm dev:desktop`                                      |
-| [zai-org/zcode-plugins](https://github.com/zai-org/zcode-plugins) | `feat/ui-plugin` | 插件清单、MCP 服务、页面、业务数据与资源打包   | `ui-plugins/<name>` 为源码；`plugins/<name>` 为安装产物 |
+1. 在 **设置 → 插件 → PiCode 插件 → 可安装** 选择 **添加来源**。
+2. 输入 `dist/local-marketplace` 的绝对路径，或输入兼容的 Git/GitHub 市场来源、HTTP(S) 市场 JSON 地址。本地路径必须对目标 Host 可见。市场须引用已构建、可运行的包；网络目录须引用可独立下载的产物，例如 Git 仓库或带 SHA-256 的 ZIP。不接受把 GitHub 网页或 `ui-plugins/<name>` 源码目录当作安装包。
+3. 登记来源不会安装插件。在列表中选中插件并安装；在 **已安装** 中检查版本和启用状态。普通 MCP 包也在 PiCode 侧；只有声明了 `ui.surfaces` 的插件才有侧栏面板。仅提供 MCP 工具附页的包无需声明侧栏。
+4. 回到 **Desktop 本地工作区** 开新会话，或在已有会话空闲时选择 **重载当前会话**，让会话重新读取插件资源。安装成功不等于 MCP 已连接；Desktop 远端、Web 和手机不创建这些页面。
 
-本文的开发与调试步骤对应两个仓库各自的 `feat/ui-plugin` 分支。**ZCode 公开仓库的该分支目前尚未建好**，待分支准备就绪后再从上述仓库检出并联调。
+`zcode-plugins-official` 是保留市场 ID；不要把提供相同 ID 的仓库根或 CDN 目录再添加为个人来源。刷新来源不会升级插件；确认新版本后，在已安装条目中更新。移除来源不卸载已安装插件，但在重新添加来源前不能从该来源更新。
 
-以下 shell 示例适用于 macOS / Linux，先把两个路径改为自己的检出目录。Node.js 使用 `24.14.0`，pnpm 使用 `10.33.2`。Windows 可在 PowerShell 中设置相同环境变量，再执行各仓库的 `pnpm` / `node` 命令。
+**实测范围：**Windows x64 上，Excalidraw 0.3.4 通过真实桌面设置页从本地发布产物安装，也通过 CLI 从本地市场和指向上游 ZIP 的本机 HTTP 测试目录安装。旧会话路径的 Electron 沙箱验证了 0.2.3 的画布和 MCP 编辑、升级到 0.3.4 后读回原画布，以及关闭持有数据文件的 Agent 后卸载。**当前 Pi 会话尚未接通 MCP Apps bridge**：设置页能安装，侧栏能列出面板，但打开面板报 `This session does not support the requested Core capability`，不能把旧会话的沙箱结果视为 Desktop 端到端通过。未确认可直接添加的公开市场地址，也未验证其他系统。
 
-### 首次联调：只安装要测的插件
+### 开发联调：从本地产物安装
+
+当前检出的 PiCode 仓库负责宿主，兼容插件仓库负责清单、MCP 服务和页面。下面以 [zai-org/zcode-plugins](https://github.com/zai-org/zcode-plugins) 中能生成 `dist/local-marketplace` 的检出为例；不是要求使用某个公开分支。命令使用 Node.js `24.14.0` 与 pnpm `10.33.2`；Windows 可在 PowerShell 里设置相同环境变量。
 
 ```sh
-ZCODE_REPO=/path/to/z-code
+PICODE_REPO=/path/to/picode
 PLUGINS_REPO=/path/to/zcode-plugins
 
-# 可选隔离开发配置；后续 CLI 和桌面启动保持同一个值。
-export ZCODE_DATA_BASE_DIR="$HOME/.zcode-ui-plugin-dev"
+# CLI 和 Desktop 使用同一套隔离配置；只改 DATA_BASE_DIR 不会隔离插件库存。
+export ZCODE_DATA_BASE_DIR="$HOME/.picode-ui-plugin-dev"
+export ZCODE_STORAGE_DIR="$ZCODE_DATA_BASE_DIR/storage"
+export PI_CODING_AGENT_DIR="$ZCODE_DATA_BASE_DIR/pi"
 
-# 主仓库首次初始化；已完成时跳过。
-cd "$ZCODE_REPO"
-pnpm bootstrap
-
-# 插件仓库：编译并生成本地目录，不会自动注册或安装插件。
+# 已有可运行的发布产物可跳过插件仓库的构建。
 cd "$PLUGINS_REPO"
 pnpm install --frozen-lockfile
 pnpm build
 
-# 主仓库：使用刚构建的 CLI，将插件装进同一个开发配置。
-cd "$ZCODE_REPO"
+cd "$PICODE_REPO"
+pnpm bootstrap
+node scripts/build-desktop-agent-cli.mjs
 node apps/picode-cli/packages/cli/dist/zcode.cjs plugins marketplace add "$PLUGINS_REPO/dist/local-marketplace" --scope user
 node apps/picode-cli/packages/cli/dist/zcode.cjs plugins install excalidraw@zcode-plugins-local --scope user
-node apps/picode-cli/packages/cli/dist/zcode.cjs plugins enable excalidraw@zcode-plugins-local --scope user
 node apps/picode-cli/packages/cli/dist/zcode.cjs plugins list --json
 pnpm dev:desktop
 ```
 
-也可以在同一桌面实例的 **插件市场 → 新增** 中添加 `dist/local-marketplace` 的绝对路径，再选插件安装和启用。默认本地来源名是 `zcode-plugins-local`；根清单的官方名称是保留名称，不能直接添加仓库根目录。`pnpm dev:desktop` 只启动宿主，不自动注册插件。
-
-如只用现成桌面客户端，在插件仓库构建后走上述 UI 安装即可；客户端本身需要支持本文功能。使用已安装的 `zcode` CLI 时，确认它和桌面使用同一个数据配置。首次使用隔离配置时，也需在该配置中完成登录或模型设置。
+示例目录的市场名为 `zcode-plugins-local`；生成其他市场名时，安装命令中的 ID 也要对应替换。已安装的 `picode` CLI 同样能执行这些 `plugins` 命令。`pnpm dev:desktop` 不会自动登记或安装插件。新的隔离配置需要配置自己的登录或模型才能发起模型调用。
 
 ### 修改后的更新循环
 
 ```sh
 cd "$PLUGINS_REPO"
 pnpm build
-cd "$ZCODE_REPO"
+cd "$PICODE_REPO"
 node apps/picode-cli/packages/cli/dist/zcode.cjs plugins marketplace update zcode-plugins-local
 node apps/picode-cli/packages/cli/dist/zcode.cjs plugins install excalidraw@zcode-plugins-local --scope user
 ```
 
-随后重启对应桌面实例，打开新会话验证。源码监听不会把插件仓库的修改自动复制到已安装插件；刷新来源只刷新目录，重新安装才更新代码副本。开发时同版本重装会重新复制；正式分发内容变化仍需升级插件清单、marketplace 和源码包版本。
+随后重载空闲会话或开新会话验证。源码监听不会把插件仓库的修改自动复制到已安装插件；刷新来源只刷新目录，重新安装才更新代码副本。开发时同版本重装会重新复制；正式分发内容变化仍需升级插件清单、marketplace 和源码包版本。Windows 上若卸载报 `EBUSY` 或 `EPERM` 且 MCP 服务仍占用插件数据文件，先退出持有该文件的 Desktop／Agent，再重启并重试。
 
 已有其他本地来源名称时，用 `pnpm marketplace:local --name my-local-plugins --output dist/my-local-plugins` 保持原身份，命令中的市场名也随之调整。不要为了更新同一个本地来源重复创建多个安装身份。`python3 scripts/build_dist.py` 会清空根 `dist/`，之后可执行 `pnpm marketplace:local` 重建本地目录。
 
@@ -251,14 +249,14 @@ node apps/picode-cli/packages/cli/dist/zcode.cjs plugins install excalidraw@zcod
 | 通信与业务单测              | 插件仓库   | `pnpm test`                                                  | 连接顺序、版本冲突、取消等自动化回归                                  |
 | 独立安装产物                | 插件仓库   | `pnpm test:artifacts`                                        | 从仓库外启动构建产物、读取页面/资源，检查运行依赖                     |
 | 官方 App/AppBridge 页面通信 | 插件仓库   | `pnpm test:pages`                                            | Blender、Excalidraw、OpenPencil 的真实 SDK 握手、初始结果、主题和取消 |
-| Excalidraw 冒烟             | 插件仓库   | `pnpm --filter @picode/plugin-excalidraw smoke`               | 实际 stdio 服务与资源接口                                             |
-| Excalidraw 浏览器交互       | 插件仓库   | `pnpm --filter @picode/plugin-excalidraw test:e2e`            | 真实画布交互、保存、撤销/重做和冷启动；测试宿主桥不等于 Electron 沙箱 |
+| Excalidraw 冒烟             | 插件仓库   | `pnpm --filter @picode/plugin-excalidraw smoke`              | 实际 stdio 服务与资源接口                                             |
+| Excalidraw 浏览器交互       | 插件仓库   | `pnpm --filter @picode/plugin-excalidraw test:e2e`           | 真实画布交互、保存、撤销/重做和冷启动；测试宿主桥不等于 Electron 沙箱 |
 | Showcase 桌面联调           | 主仓库     | 下方 `--showcase-only` 命令                                  | 当前源码的 Agent、沙箱、真实页面与会话通信                            |
 
 测试页面前先 `pnpm build`；浏览器测试需要 Chrome，或通过 `CHROME_PATH` 指定 Chromium。Excalidraw 浏览器截图默认在系统临时目录的 `excalidraw-e2e`，可用 `EXCALIDRAW_E2E_ARTIFACTS` 指定输出路径。
 
 ```sh
-cd "$ZCODE_REPO"
+cd "$PICODE_REPO"
 ZCODE_SHOWCASE_SERVER="$PLUGINS_REPO/plugins/showcase/dist/server.mjs" \
   node packages/desktop/scripts/mcp-apps-host-e2e.mjs --showcase-only
 ```
@@ -338,7 +336,7 @@ stdio MCP 服务的 stdout 只输出协议消息，调试日志写 stderr。定�
 
 ### 官方 MCP Apps API
 
-| API / 事件                                                      | 用途                                 | PiCode 行为与注意事项                                                                          |
+| API / 事件                                                      | 用途                                 | PiCode 行为与注意事项                                                                         |
 | --------------------------------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------- |
 | `new App(info, capabilities, options)`、`connect()`             | 创建页面连接并完成握手               | 每个活页面只建一个 App；不要同时访问会触发另一连接的 `window.zcode`                           |
 | `getHostVersion()`、`getHostCapabilities()`、`getHostContext()` | 读取宿主、能力、主题、语言和展示模式 | 在连接完成后使用；不要只按宿主版本号猜能力                                                    |
@@ -358,7 +356,7 @@ stdio MCP 服务的 stdout 只输出协议消息，调试日志写 stderr。定�
 | `downloadFile({ contents })`                                    | 调用原生保存对话框                   | 需要 `downloadFile` 能力；支持嵌入资源或当前服务的资源链接；取消/写入失败返回 `isError: true` |
 | `sendLog({ level, data })`                                      | 发送可观察的页面诊断                 | 不向 stdio 服务的 stdout 写调试日志；不要记录密钥或用户内容                                   |
 | `onteardown`                                                    | 释放页面监听器等资源                 | 宿主做有时限的 teardown，不应把唯一保存操作留到此时                                           |
-| `requestTeardown()`                                             | 请求宿主释放页面                     | 当前 PiCode 只记录请求；实际生命周期跟随卡片/面板，不能把它当关闭按钮                          |
+| `requestTeardown()`                                             | 请求宿主释放页面                     | 当前 PiCode 只记录请求；实际生命周期跟随卡片/面板，不能把它当关闭按钮                         |
 
 Sampling 使用接纳请求时的任务模型，不读取主聊天历史；只有 App 明确传入的历史进入请求。当前不接受 `temperature`、`tools`、原生 audio 等未实现参数，`includeContext` 只支持 `none`。回答和取消不应被自动追加为主对话回合。
 

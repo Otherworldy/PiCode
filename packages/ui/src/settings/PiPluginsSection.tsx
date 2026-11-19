@@ -1,128 +1,123 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RefreshCw } from "lucide-react";
-import type { ZCodePiPluginsResult } from "@picode/shared";
+import type { RemoteTarget } from "@picode/shared";
 import { Button } from "@/components/ui/button.js";
 import { toast } from "@/components/ui/toast.js";
-import { useZCodeSessionService } from "@/hooks/usePiCodeSessionService.js";
+import { useWorkspaceServicesResolution } from "@/hooks/useWorkspaceServices.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { piPluginUpdateWorkspaceKey } from "@/lib/piPluginUpdateCheck.js";
 import { logger } from "@/logger.js";
 import { PiPluginConfigDialog } from "@/settings/PiPluginConfigDialog.js";
-import { PiPluginInstalledCards } from "@/settings/PiPluginInstalledCards.js";
+import {
+  PiPluginInstalledCards,
+  type PiPluginPendingAction,
+} from "@/settings/PiPluginInstalledCards.js";
 import { PiPluginMarket } from "@/settings/PiPluginMarket.js";
 import { PiPluginToolNotice } from "@/settings/PiPluginToolNotice.js";
-import { usePiPluginUpdateStore } from "@/store/piPluginUpdateStore.js";
+import { PiPluginUninstallDialog } from "@/settings/PiPluginUninstallDialog.js";
+import { applyPiPluginsResult } from "@/settings/piPluginsResult.js";
+import { useJustAddedIds, usePluginRowFlash } from "@/settings/pluginRowMotion.js";
+import {
+  configFor,
+  draftOf,
+  type PiPlugin,
+  type PiPluginConfig,
+  type PiPluginConfigValue,
+} from "@/settings/piPluginConfigMatch.js";
+import { usePiPluginUpdateStore, type PiPluginUpdate } from "@/store/piPluginUpdateStore.js";
 
-type PiPlugin = ZCodePiPluginsResult["plugins"][number];
-type PiPluginConfig = NonNullable<ZCodePiPluginsResult["configs"]>[number];
-type PiPluginConfigValue = PiPluginConfig["fields"][number]["value"];
+/** 其它目标工作区的快照不能当成本目标的更新列表；常量让选择器返回稳定引用。 */
+const NO_UPDATES: PiPluginUpdate[] = [];
 
-function draftOf(config: PiPluginConfig): Record<string, PiPluginConfigValue> {
-  return Object.fromEntries(config.fields.map((field) => [field.key, field.value]));
+/**
+ * 已安装面板 + 操作按钮 + 可安装面板的投影。
+ * 页面骨架（分类、列表容器、内嵌滚动）由上层设置页提供，Pi 侧只交出这组片段。
+ */
+export interface PiPluginInventory {
+  cards: ReactNode;
+  check: ReactNode;
+  market: (visible: boolean) => ReactNode;
+  openSource: () => void;
+  count: number;
+  total: number;
+  updateCount: number;
+  notice: ReactNode;
+  loading: boolean;
 }
 
-function namesOf(plugin: PiPlugin): Set<string> {
-  const keys = new Set<string>();
-  const push = (value: string) => {
-    const lower = value.trim().toLowerCase();
-    if (!lower) return;
-    keys.add(lower);
-    const bare = lower.replace(/^pi-/u, "");
-    keys.add(bare);
-    if (bare.endsWith("s")) keys.add(bare.slice(0, -1));
-  };
-  push(plugin.name);
-  push(
-    plugin.detail
-      .split(/[\\/:@]/u)
-      .filter(Boolean)
-      .at(-1) ?? "",
+function defaultRenderInventory({ cards, notice }: PiPluginInventory) {
+  return (
+    <div className="space-y-3">
+      {cards}
+      {notice}
+    </div>
   );
-  return keys;
-}
-
-function editDistance(left: string, right: string): number {
-  if (Math.abs(left.length - right.length) > 1) return 2;
-  let changes = 0;
-  let i = 0;
-  let j = 0;
-  while (i < left.length && j < right.length) {
-    if (left[i] === right[j]) {
-      i += 1;
-      j += 1;
-      continue;
-    }
-    changes += 1;
-    if (changes > 1) return 2;
-    if (left.length > right.length) i += 1;
-    else if (right.length > left.length) j += 1;
-    else {
-      i += 1;
-      j += 1;
-    }
-  }
-  return changes + (left.length - i) + (right.length - j);
-}
-
-function configFor(plugin: PiPlugin, configs: PiPluginConfig[]): PiPluginConfig | undefined {
-  const keys = namesOf(plugin);
-  const exact = configs.filter((config) => {
-    const id = config.id.toLowerCase();
-    const bare = id.replace(/^pi-/u, "");
-    return keys.has(id) || keys.has(bare) || (bare.endsWith("s") && keys.has(bare.slice(0, -1)));
-  });
-  if (exact.length > 0) {
-    return (
-      exact.find((config) => config.id.toLowerCase() === plugin.name.toLowerCase()) ?? exact[0]
-    );
-  }
-  const near = configs.filter(
-    (config) => editDistance(plugin.name.toLowerCase(), config.id.toLowerCase()) === 1,
-  );
-  return near.length === 1 ? near[0] : undefined;
 }
 
 export function PiPluginsSection({
   workspacePath,
   workspaceIdentity,
+  remoteSessionId,
+  remoteTarget,
   scope,
   searchQuery,
-  onSearchQueryChange,
-  onVisibleCountChange,
+  renderInventory = defaultRenderInventory,
 }: {
   workspacePath: string;
   workspaceIdentity?: string;
+  remoteSessionId?: string;
+  remoteTarget?: RemoteTarget | null;
   scope: "user" | "project";
   searchQuery: string;
-  onSearchQueryChange?: (value: string) => void;
-  onVisibleCountChange?: (count: number) => void;
+  renderInventory?: (inventory: PiPluginInventory) => ReactNode;
 }) {
   const { intl } = useZCodeIntl();
-  const session = useZCodeSessionService(workspacePath, null, workspaceIdentity);
+  const {
+    services: { zcodeSessionService: session },
+    rpcReady,
+    remoteSessionId: attachmentId,
+  } = useWorkspaceServicesResolution(
+    workspacePath,
+    remoteSessionId,
+    workspaceIdentity,
+    remoteTarget,
+  );
   const [plugins, setPlugins] = useState<PiPlugin[] | null>(null);
   const [configs, setConfigs] = useState<PiPluginConfig[]>([]);
   const [editing, setEditing] = useState<PiPluginConfig | null>(null);
   const [draft, setDraft] = useState<Record<string, PiPluginConfigValue>>({});
   const [pendingId, setPendingId] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<PiPluginPendingAction | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [installedOnly, setInstalledOnly] = useState(false);
+  const [sourceOpen, setSourceOpen] = useState(false);
   const [tools, setTools] = useState<{ npm: boolean; git: boolean } | null>(null);
   const workspaceKey = piPluginUpdateWorkspaceKey(workspacePath, workspaceIdentity);
   const updates = usePiPluginUpdateStore((state) =>
-    state.workspaceKey === workspaceKey ? state.updates : [],
+    state.workspaceKey === workspaceKey ? state.updates : NO_UPDATES,
   );
   const workspace = useMemo(
     () => ({
       workspacePath,
       ...(workspaceIdentity ? { workspaceIdentity } : {}),
+      ...(attachmentId ? { remoteSessionId: attachmentId } : {}),
     }),
-    [workspaceIdentity, workspacePath],
+    [attachmentId, workspaceIdentity, workspacePath],
   );
 
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const load = useCallback(async () => {
     try {
       const result = await session.mutatePiPlugins({ ...workspace, action: "list" });
+      if (!mounted.current) return;
       setPlugins(result.plugins);
       setConfigs(result.configs ?? []);
       usePiPluginUpdateStore
@@ -130,16 +125,18 @@ export function PiPluginsSection({
         .apply(workspaceKey, result.updates ?? [], result.updatesCheckedAt);
     } catch (error) {
       logger.warn("[pi-plugins] load failed", { error });
+      if (!mounted.current) return;
       setPlugins([]);
       toast(intl.formatMessage({ id: "settings.plugins.pi.failed" }));
     }
   }, [intl, session, workspace, workspaceKey]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (rpcReady) void load();
+  }, [load, rpcReady]);
 
   useEffect(() => {
+    if (!rpcReady) return;
     let cancelled = false;
     session
       .mutatePiPlugins({ ...workspace, action: "prerequisites" })
@@ -152,23 +149,27 @@ export function PiPluginsSection({
     return () => {
       cancelled = true;
     };
-  }, [session, workspace]);
+  }, [rpcReady, session, workspace]);
 
   const needle = searchQuery.trim().toLowerCase();
-  const visible = (plugins ?? []).filter((plugin) => {
-    if (plugin.scope !== scope) return false;
+  const scoped = (plugins ?? []).filter((plugin) => plugin.scope === scope);
+  const visible = scoped.filter((plugin) => {
     if (!needle) return true;
     return `${plugin.name} ${plugin.detail}`.toLowerCase().includes(needle);
   });
-  useEffect(() => {
-    onVisibleCountChange?.(visible.length);
-  }, [onVisibleCountChange, visible.length]);
-
+  // 刚装好的条目靠「上一轮 id」比对高亮，更新成功由回调手动标记。
+  const justAdded = useJustAddedIds(
+    scoped.map((plugin) => plugin.id),
+    { key: `${workspaceKey}|${scope}` },
+  );
+  const [updated, markUpdated] = usePluginRowFlash();
+  const flashed = useMemo(() => new Set([...justAdded, ...updated]), [justAdded, updated]);
   const checkUpdates = useCallback(() => {
     setChecking(true);
     void session
       .mutatePiPlugins({ ...workspace, action: "checkUpdates" })
       .then((result) => {
+        if (!mounted.current) return;
         const found = result.updates ?? [];
         const count = found.filter((item) => item.scope === scope).length;
         setPlugins(result.plugins);
@@ -193,135 +194,174 @@ export function PiPluginsSection({
       .finally(() => setChecking(false));
   }, [intl, scope, session, workspace, workspaceKey]);
 
-  return (
-    <div className="mb-6 space-y-4">
-      <PiPluginToolNotice tools={tools ?? null} />
+  // 卸载是破坏性操作：行内菜单只负责发起确认，真正执行放在确认之后。
+  const confirmRemove = useCallback(() => {
+    const id = removingId;
+    if (!id) return;
+    setRemoving(true);
+    setPendingId(id);
+    setPendingAction("remove");
+    void session
+      .mutatePiPlugins({ ...workspace, action: "remove", id })
+      .then((result) => {
+        applyPiPluginsResult(
+          workspaceKey,
+          result,
+          { plugins: setPlugins, configs: setConfigs },
+          id,
+        );
+        toast(intl.formatMessage({ id: "settings.plugins.pi.removed" }));
+      })
+      .catch((error) => {
+        logger.warn("[pi-plugins] remove failed", { error });
+        toast(intl.formatMessage({ id: "settings.plugins.pi.failed" }));
+      })
+      .finally(() => {
+        setPendingId(null);
+        setPendingAction(null);
+        setRemoving(false);
+        setRemovingId(null);
+      });
+  }, [intl, removingId, session, workspace, workspaceKey]);
+
+  const cards = (
+    <PiPluginInstalledCards
+      plugins={visible}
+      pendingId={pendingId}
+      hasUpdate={(id) => updates.some((item) => item.id === id && item.scope === scope)}
+      hasConfig={(id) => {
+        const plugin = visible.find((item) => item.id === id);
+        return scope === "user" && plugin !== undefined && configFor(plugin, configs) !== undefined;
+      }}
+      pendingAction={pendingAction}
+      flashed={flashed}
+      onUpdate={(id) => {
+        setPendingId(id);
+        setPendingAction("update");
+        void session
+          .mutatePiPlugins({ ...workspace, action: "update", id })
+          .then((result) => {
+            applyPiPluginsResult(
+              workspaceKey,
+              result,
+              { plugins: setPlugins, configs: setConfigs },
+              id,
+            );
+            markUpdated(id);
+            toast(intl.formatMessage({ id: "settings.plugins.pi.updated" }));
+          })
+          .catch((error) => {
+            logger.warn("[pi-plugins] update failed", { error });
+            toast(intl.formatMessage({ id: "settings.plugins.pi.failed" }));
+          })
+          .finally(() => {
+            setPendingId(null);
+            setPendingAction(null);
+          });
+      }}
+      onRemove={setRemovingId}
+      onConfigure={(id) => {
+        const plugin = visible.find((item) => item.id === id);
+        const config = plugin ? configFor(plugin, configs) : undefined;
+        if (!config) return;
+        setEditing(config);
+        setDraft(draftOf(config));
+      }}
+      onToggle={(id, enabled) => {
+        setPendingId(id);
+        setPendingAction("toggle");
+        void session
+          .mutatePiPlugins({
+            ...workspace,
+            action: "setEnabled",
+            id,
+            enabled,
+          })
+          .then((result) => setPlugins(result.plugins))
+          .catch((error) => {
+            logger.warn("[pi-plugins] toggle failed", { error });
+            toast(intl.formatMessage({ id: "settings.plugins.pi.failed" }));
+          })
+          .finally(() => {
+            setPendingId(null);
+            setPendingAction(null);
+          });
+      }}
+    />
+  );
+  const check = (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      disabled={checking || !plugins}
+      onClick={checkUpdates}
+    >
+      <RefreshCw />
+      {intl.formatMessage({ id: "settings.plugins.checkForUpdates" })}
+    </Button>
+  );
+  const openSource = () => setSourceOpen(true);
+  const market = (showCatalog: boolean) =>
+    plugins !== null ? (
+      <PiPluginMarket
+        key={scope}
+        plugins={plugins}
+        scope={scope}
+        searchQuery={searchQuery}
+        showCatalog={showCatalog}
+        sourceOpen={sourceOpen}
+        setSourceOpen={setSourceOpen}
+        workspace={workspace}
+        session={session}
+        install={(source) =>
+          session.mutatePiPlugins({ ...workspace, action: "install", source, scope })
+        }
+        onInstalled={(result) => {
+          setPlugins(result.plugins);
+          setConfigs(result.configs ?? []);
+        }}
+      />
+    ) : showCatalog ? (
       <p className="text-ui-sm text-foreground-subtle">
-        {intl.formatMessage({ id: "settings.plugins.pi.reloadHint" })}
+        {intl.formatMessage({ id: "settings.plugins.pi.loading" })}
       </p>
-      {plugins !== null ? (
-        <PiPluginMarket
-          plugins={plugins}
-          scope={scope}
-          onSearchQueryChange={onSearchQueryChange}
-          installedOnly={installedOnly}
-          onInstalledOnlyChange={setInstalledOnly}
-          installedPanel={
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-ui-sm text-foreground-subtle">
-                  {intl.formatMessage({ id: "settings.plugins.pi.hint" })}
-                </span>
-                <Button type="button" size="default" disabled={checking} onClick={checkUpdates}>
-                  <RefreshCw />
-                  {intl.formatMessage({ id: "settings.plugins.checkForUpdates" })}
-                </Button>
-              </div>
-              {visible.length === 0 ? (
-                <div className="text-ui-base text-foreground-subtle">
-                  {intl.formatMessage({ id: "settings.plugins.pi.empty" })}
-                </div>
-              ) : (
-                <PiPluginInstalledCards
-                  plugins={visible}
-                  pendingId={pendingId}
-                  hasUpdate={(id) => updates.some((item) => item.id === id && item.scope === scope)}
-                  hasConfig={(id) => {
-                    const plugin = visible.find((item) => item.id === id);
-                    return (
-                      scope === "user" &&
-                      plugin !== undefined &&
-                      configFor(plugin, configs) !== undefined
-                    );
-                  }}
-                  onUpdate={(id) => {
-                    setPendingId(id);
-                    void session
-                      .mutatePiPlugins({ ...workspace, action: "update", id })
-                      .then((result) => {
-                        setPlugins(result.plugins);
-                        setConfigs(result.configs ?? []);
-                        const state = usePiPluginUpdateStore.getState();
-                        state.apply(
-                          workspaceKey,
-                          result.updates ?? state.updates.filter((item) => item.id !== id),
-                          result.updatesCheckedAt ?? state.checkedAt,
-                        );
-                        toast(intl.formatMessage({ id: "settings.plugins.pi.updated" }));
-                      })
-                      .catch((error) => {
-                        logger.warn("[pi-plugins] update failed", { error });
-                        toast(intl.formatMessage({ id: "settings.plugins.pi.failed" }));
-                      })
-                      .finally(() => setPendingId(null));
-                  }}
-                  onRemove={(id) => {
-                    setPendingId(id);
-                    void session
-                      .mutatePiPlugins({ ...workspace, action: "remove", id })
-                      .then((result) => {
-                        setPlugins(result.plugins);
-                        setConfigs(result.configs ?? []);
-                        const state = usePiPluginUpdateStore.getState();
-                        state.apply(
-                          workspaceKey,
-                          (result.updates ?? state.updates).filter((item) => item.id !== id),
-                          result.updatesCheckedAt ?? state.checkedAt,
-                        );
-                        toast(intl.formatMessage({ id: "settings.plugins.pi.removed" }));
-                      })
-                      .catch((error) => {
-                        logger.warn("[pi-plugins] remove failed", { error });
-                        toast(intl.formatMessage({ id: "settings.plugins.pi.failed" }));
-                      })
-                      .finally(() => setPendingId(null));
-                  }}
-                  onConfigure={(id) => {
-                    const plugin = visible.find((item) => item.id === id);
-                    const config = plugin ? configFor(plugin, configs) : undefined;
-                    if (!config) return;
-                    setEditing(config);
-                    setDraft(draftOf(config));
-                  }}
-                  onToggle={(id, enabled) => {
-                    setPendingId(id);
-                    void session
-                      .mutatePiPlugins({
-                        ...workspace,
-                        action: "setEnabled",
-                        id,
-                        enabled,
-                      })
-                      .then((result) => setPlugins(result.plugins))
-                      .catch((error) => {
-                        logger.warn("[pi-plugins] toggle failed", { error });
-                        toast(intl.formatMessage({ id: "settings.plugins.pi.failed" }));
-                      })
-                      .finally(() => setPendingId(null));
-                  }}
-                />
-              )}
-            </div>
-          }
-          workspace={workspace}
-          install={(source) =>
-            session.mutatePiPlugins({
-              ...workspace,
-              action: "install",
-              source,
-              scope,
-            })
-          }
-          onInstalled={(result) => {
-            setPlugins(result.plugins);
-            setConfigs(result.configs ?? []);
-          }}
-        />
-      ) : (
-        <div className="text-ui-base text-foreground-subtle">
-          {intl.formatMessage({ id: "settings.plugins.pi.loading" })}
-        </div>
-      )}
+    ) : null;
+
+  const toolsNotice = <PiPluginToolNotice tools={tools} />;
+  const reloadHint = (
+    <p className="text-ui-sm text-foreground-subtle">
+      {intl.formatMessage({ id: "settings.plugins.pi.reloadHint" })}
+    </p>
+  );
+
+  return (
+    <div className="space-y-4" data-testid="pi-plugin-inventory">
+      {renderInventory({
+        cards,
+        check,
+        market,
+        openSource,
+        count: visible.length,
+        total: scoped.length,
+        updateCount: updates.filter((item) => item.scope === scope).length,
+        notice: (
+          <>
+            {toolsNotice}
+            {reloadHint}
+          </>
+        ),
+        loading: plugins === null,
+      })}
+      <PiPluginUninstallDialog
+        open={removingId !== null}
+        name={plugins?.find((plugin) => plugin.id === removingId)?.name ?? removingId ?? ""}
+        pending={removing}
+        onCancel={() => {
+          if (!removing) setRemovingId(null);
+        }}
+        onConfirm={confirmRemove}
+      />
       <PiPluginConfigDialog
         editing={editing}
         draft={draft}

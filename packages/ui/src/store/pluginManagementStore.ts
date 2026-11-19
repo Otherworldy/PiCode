@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- 插件管理库存、目标代数与迟到读写的归属判断需要集中维护，拆文件会扩大行为面。 */
 import { create } from "zustand";
 import type {
   ZCodeAvailablePluginSummary,
@@ -10,7 +11,11 @@ import type {
 } from "@picode/shared";
 import type { IPluginManagementService } from "@picode/services";
 import { logger } from "@/logger.js";
-import { loadInto, runWorkspaceOperation } from "@/store/pluginManagementStoreLoading.js";
+import {
+  loadInto,
+  runWorkspaceOperation,
+  toWorkspaceTarget,
+} from "@/store/pluginManagementStoreLoading.js";
 import { setPluginEnabledOptimistically } from "@/store/pluginManagementStoreEnabled.js";
 
 // 市场详情按需拉取的组件清单缓存：按 pluginId 记 loading/data/error，避免重复请求与切换闪烁。
@@ -26,7 +31,15 @@ export interface PluginDescribeEntry {
 export interface PluginManagementState {
   workspacePath: string | null;
   workspaceIdentity: string | null;
+  /** 远端 workspace 的运行时会话身份；与 workspacePath 一起构成目标绑定。 */
+  remoteSessionId: string | null;
   configScope: ZCodePluginScope | null;
+  /** initialize 时绑定的权威服务引用；旧引用的读写一律拒绝，避免写错 Host。 */
+  pluginService: IPluginManagementService | null;
+  /** 目标/附件/配置范围切换时递增；用于拒绝 A→B→A 回绑后旧目标的迟到响应。 */
+  contextGeneration: number;
+  /** 读取代次：写回执后递增，写前启动的读取不得再回写。 */
+  readGeneration: number;
   plugins: ZCodePluginInfo[];
   marketplaces: ZCodePluginMarketplaceSummary[];
   /** 最近一次 overview 是否成功；false 表示来源存在性未知，不能推导孤立状态。 */
@@ -51,6 +64,7 @@ export interface PluginManagementState {
   initialize: (params: {
     workspacePath: string;
     workspaceIdentity?: string;
+    remoteSessionId?: string;
     configScope?: ZCodePluginScope;
     pluginService: IPluginManagementService;
   }) => Promise<void>;
@@ -74,7 +88,7 @@ export interface PluginManagementState {
     pluginId: string,
     pluginService: IPluginManagementService,
     removeCache?: boolean,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   updatePlugin: (pluginId: string, pluginService: IPluginManagementService) => Promise<void>;
   restoreBuiltin: (pluginId: string, pluginService: IPluginManagementService) => Promise<void>;
   configurePlugin: (
@@ -120,7 +134,11 @@ function throwForErrorDiagnostic(diagnostics: ZCodePluginDiagnostic[]): void {
 export const usePluginManagementStore = create<PluginManagementState>((set, get) => ({
   workspacePath: null,
   workspaceIdentity: null,
+  remoteSessionId: null,
   configScope: null,
+  pluginService: null,
+  contextGeneration: 0,
+  readGeneration: 0,
   plugins: [],
   marketplaces: [],
   marketplaceAvailabilityKnown: false,
@@ -136,52 +154,90 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
   operationVersion: 0,
   describeCache: {},
 
-  async initialize({ workspacePath, workspaceIdentity, configScope, pluginService }) {
+  async initialize({
+    workspacePath,
+    workspaceIdentity,
+    remoteSessionId,
+    configScope,
+    pluginService,
+  }) {
     const normalizedIdentity = workspaceIdentity?.trim() || null;
+    const normalizedRemoteSessionId = remoteSessionId?.trim() || null;
     const normalizedConfigScope = configScope ?? null;
     const current = get();
     const contextChanged =
       current.workspacePath !== workspacePath ||
       current.workspaceIdentity !== normalizedIdentity ||
-      current.configScope !== normalizedConfigScope;
-    const hasCache =
-      current.plugins.length > 0 &&
-      current.workspacePath === workspacePath &&
-      current.workspaceIdentity === normalizedIdentity &&
-      current.configScope === normalizedConfigScope;
-    set({
-      workspacePath,
-      workspaceIdentity: normalizedIdentity,
-      configScope: normalizedConfigScope,
-      // 有缓存时后台刷新、保留列表, 避免切换 workspace 时闪烁; 无缓存才显示阻塞 loading。
-      loading: !hasCache,
-      marketplaceAvailabilityKnown: hasCache ? current.marketplaceAvailabilityKnown : false,
-      error: null,
-      lastFailedPluginId: null,
-      // 配置保存后的 overview 刷新可能还没结束，用户已切到另一层配置视图；
-      // 旧层的 operationId 不能继续把新层的输入控件置灰。旧操作结束时由版本号防止
-      // 它误清理新层后来启动的同名操作。
-      ...(contextChanged ? { operationId: null } : {}),
-    });
+      current.remoteSessionId !== normalizedRemoteSessionId ||
+      current.configScope !== normalizedConfigScope ||
+      current.pluginService !== pluginService;
+    if (contextChanged) {
+      // 目标/附件/配置范围切换：递增代数并清空旧目标的快照、详情与忙碌态。
+      // 用代数而不只比较字段，是因为 A→B→A 回绑后字段会重新相等；旧目标的迟到读写
+      // 仍必须被拒绝。配置保存后的 overview 刷新可能还没结束，旧 operationId 也不能
+      // 继续把新目标的输入控件置灰，故一并清空并用版本号防止旧操作误清理。
+      set({
+        workspacePath,
+        workspaceIdentity: normalizedIdentity,
+        remoteSessionId: normalizedRemoteSessionId,
+        configScope: normalizedConfigScope,
+        pluginService,
+        contextGeneration: current.contextGeneration + 1,
+        readGeneration: current.readGeneration + 1,
+        plugins: [],
+        marketplaces: [],
+        marketplaceAvailabilityKnown: false,
+        availablePlugins: [],
+        installedPlugins: [],
+        restorableBuiltins: [],
+        diagnostics: [],
+        loading: true,
+        error: null,
+        lastFailedPluginId: null,
+        togglingPluginId: null,
+        operationId: null,
+        operationVersion: current.operationVersion + 1,
+        describeCache: {},
+      });
+    } else {
+      // 同一绑定的重复 initialize 保留缓存，并复用正在进行的读取。
+      const hasCache = current.plugins.length > 0;
+      set({
+        workspacePath,
+        workspaceIdentity: normalizedIdentity,
+        remoteSessionId: normalizedRemoteSessionId,
+        configScope: normalizedConfigScope,
+        pluginService,
+        loading: !hasCache,
+        marketplaceAvailabilityKnown: hasCache ? current.marketplaceAvailabilityKnown : false,
+        error: null,
+        lastFailedPluginId: null,
+      });
+    }
     await loadInto(set, get, {
       workspacePath,
       workspaceIdentity: normalizedIdentity,
+      remoteSessionId: normalizedRemoteSessionId,
       configScope: normalizedConfigScope,
       pluginService,
     });
   },
 
   async refresh(pluginService) {
-    const { workspacePath, workspaceIdentity, configScope } = get();
+    const { workspacePath, workspaceIdentity, remoteSessionId, configScope } = get();
     if (!workspacePath) {
       return;
     }
+    // 读路径以 initialize 绑定的服务为准：调用方可能持有旧引用（例如远端同步刷新
+    // 仍按旧签名传入），不能让它把读取切到别的 Host。
+    const boundService = get().pluginService ?? pluginService;
     set({ error: null, lastFailedPluginId: null });
     await loadInto(set, get, {
       workspacePath,
       workspaceIdentity,
+      remoteSessionId,
       configScope,
-      pluginService,
+      pluginService: boundService,
     });
   },
 
@@ -271,17 +327,18 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
   },
 
   async uninstallPlugin(pluginId, pluginService, removeCache = true) {
-    await runWorkspaceOperation(
+    return runWorkspaceOperation(
       set,
       get,
       pluginService,
       `plugin:uninstall:${pluginId}`,
       async (workspace) => {
-        await pluginService.uninstallPlugin({
+        const result = await pluginService.uninstallPlugin({
           ...workspace,
           pluginId,
           removeCache,
         });
+        throwForErrorDiagnostic(result.diagnostics);
       },
     );
   },
@@ -348,21 +405,41 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
   },
 
   async validateSource(source, pluginService) {
-    const { workspacePath, workspaceIdentity } = get();
+    const current = get();
+    const { workspacePath, workspaceIdentity, remoteSessionId, contextGeneration, readGeneration } =
+      current;
     if (!workspacePath) return;
-    set({ operationId: `marketplace:validate:${source}`, error: null });
+    if (current.pluginService && current.pluginService !== pluginService) {
+      logger.warn("[plugins] reject validate from stale service binding", { source });
+      return;
+    }
+    const operationId = `marketplace:validate:${source}`;
+    const operationVersion = current.operationVersion + 1;
+    set({ operationId, operationVersion, error: null });
+    // 校验回执也必须按启动时的目标与读取代次检查，迟到结果不能写进新目标的 diagnostics。
+    const isCurrentRead = (): boolean => {
+      const state = get();
+      return (
+        state.contextGeneration === contextGeneration &&
+        state.readGeneration === readGeneration &&
+        state.pluginService === pluginService
+      );
+    };
     try {
       const result = await pluginService.validatePlugin({
-        workspacePath,
-        ...(workspaceIdentity ? { workspaceIdentity } : {}),
+        ...toWorkspaceTarget({ workspacePath, workspaceIdentity, remoteSessionId }),
         source,
       });
+      if (!isCurrentRead()) return;
       set({ diagnostics: result.diagnostics });
     } catch (error) {
       logger.error("[plugins] validate source failed", { source, error: toMessage(error) });
+      if (!isCurrentRead()) return;
       set({ error: toMessage(error), lastFailedPluginId: null });
     } finally {
-      set({ operationId: null });
+      if (get().operationId === operationId && get().operationVersion === operationVersion) {
+        set({ operationId: null });
+      }
     }
   },
 
@@ -371,21 +448,53 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
   },
 
   async describePlugin(pluginId, pluginName, marketplace, pluginService, force = false) {
-    const { workspacePath, workspaceIdentity, describeCache } = get();
+    const current = get();
+    const {
+      workspacePath,
+      workspaceIdentity,
+      remoteSessionId,
+      describeCache,
+      contextGeneration,
+      readGeneration,
+    } = current;
     if (!workspacePath) return;
+    if (current.pluginService && current.pluginService !== pluginService) {
+      logger.warn("[plugins] reject describe from stale service binding", { pluginId });
+      return;
+    }
     const cached = describeCache[pluginId];
     // 已加载或正在加载时命中缓存，不重复请求；force 时强制重试。
     if (!force && cached && cached.status !== "error") return;
+    const loadingEntry: PluginDescribeEntry = { status: "loading" };
     set({
-      describeCache: { ...get().describeCache, [pluginId]: { status: "loading" } },
+      describeCache: { ...get().describeCache, [pluginId]: loadingEntry },
     });
+    const isCurrentRead = (): boolean => {
+      const state = get();
+      return (
+        state.contextGeneration === contextGeneration &&
+        state.readGeneration === readGeneration &&
+        state.pluginService === pluginService
+      );
+    };
+    // 迟到 describe 不能写进新目标的缓存；同时只清理自己留下的 loading 占位，
+    // 避免把后来重试的条目误删或让缓存永远停在 loading。
+    const dropStalePlaceholder = (): void => {
+      if (get().describeCache[pluginId] !== loadingEntry) return;
+      const nextCache = { ...get().describeCache };
+      delete nextCache[pluginId];
+      set({ describeCache: nextCache });
+    };
     try {
       const data = await pluginService.describePlugin({
-        workspacePath,
-        ...(workspaceIdentity ? { workspaceIdentity } : {}),
+        ...toWorkspaceTarget({ workspacePath, workspaceIdentity, remoteSessionId }),
         marketplace,
         pluginName,
       });
+      if (!isCurrentRead()) {
+        dropStalePlaceholder();
+        return;
+      }
       const blockingDiagnostic = data.diagnostics?.find(
         (diagnostic) => diagnostic.severity === "error",
       );
@@ -413,6 +522,10 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
         marketplace,
         error: toMessage(error),
       });
+      if (!isCurrentRead()) {
+        dropStalePlaceholder();
+        return;
+      }
       set({
         describeCache: {
           ...get().describeCache,

@@ -1,7 +1,7 @@
 import type { IPluginManagementService } from "@picode/services";
 import type { ZCodePluginScope } from "@picode/shared";
 import { logger } from "@/logger.js";
-import { loadInto } from "@/store/pluginManagementStoreLoading.js";
+import { loadInto, toWorkspaceTarget } from "@/store/pluginManagementStoreLoading.js";
 import type { PluginManagementState } from "@/store/pluginManagementStore.js";
 
 function toMessage(error: unknown): string {
@@ -14,11 +14,12 @@ const activeToggleRequests = new Map<string, number>();
 function buildToggleRequestKey(input: {
   workspacePath: string;
   workspaceIdentity: string | null;
+  remoteSessionId: string | null;
   configScope: ZCodePluginScope | null;
   pluginId: string;
 }): string {
   const workspaceKey = input.workspaceIdentity?.trim() || input.workspacePath;
-  return `${workspaceKey}\u0000${input.configScope ?? "effective"}\u0000${input.pluginId}`;
+  return `${workspaceKey}\u0000${input.remoteSessionId ?? ""}\u0000${input.configScope ?? "effective"}\u0000${input.pluginId}`;
 }
 
 export async function setPluginEnabledOptimistically(
@@ -29,25 +30,34 @@ export async function setPluginEnabledOptimistically(
   pluginService: IPluginManagementService,
   scope: ZCodePluginScope = "user",
 ): Promise<boolean> {
-  const { workspacePath, workspaceIdentity, configScope } = get();
+  const current = get();
+  const { workspacePath, workspaceIdentity, remoteSessionId, configScope, contextGeneration } =
+    current;
   if (!workspacePath) return false;
+  // 旧服务引用属于其他 Host 绑定：拒绝写入，避免把启停送错附件。
+  if (current.pluginService && current.pluginService !== pluginService) {
+    logger.warn("[plugins] reject setEnabled from stale service binding", { pluginId });
+    return false;
+  }
 
   const requestKey = buildToggleRequestKey({
     workspacePath,
     workspaceIdentity,
+    remoteSessionId,
     configScope,
     pluginId,
   });
   const requestId = ++nextToggleRequestId;
   activeToggleRequests.set(requestKey, requestId);
   const isCurrentRequest = (): boolean => {
-    const current = get();
+    const state = get();
+    // 目标代数变化（含 A→B→A 回绑）后，旧请求的迟到回执不能投影到新目标的库存。
     return (
       activeToggleRequests.get(requestKey) === requestId &&
-      current.workspacePath === workspacePath &&
-      current.workspaceIdentity === workspaceIdentity &&
-      current.configScope === configScope &&
-      current.togglingPluginId === pluginId
+      state.contextGeneration === contextGeneration &&
+      state.pluginService === pluginService &&
+      state.configScope === configScope &&
+      state.togglingPluginId === pluginId
     );
   };
 
@@ -69,8 +79,7 @@ export async function setPluginEnabledOptimistically(
 
   try {
     const result = await pluginService.setPluginEnabled({
-      workspacePath,
-      ...(workspaceIdentity ? { workspaceIdentity } : {}),
+      ...toWorkspaceTarget({ workspacePath, workspaceIdentity, remoteSessionId }),
       pluginId,
       enabled,
       scope,
@@ -81,9 +90,12 @@ export async function setPluginEnabledOptimistically(
         plugin.id === pluginId ? { ...plugin, ...result.plugin, enabled: result.enabled } : plugin,
       ),
     });
+    // 写回执后推进读取代次，强制读取启停后的事实而不是复用写前 in-flight 请求。
+    set({ readGeneration: get().readGeneration + 1 });
     await loadInto(set, get, {
       workspacePath,
       workspaceIdentity,
+      remoteSessionId,
       configScope,
       pluginService,
     });

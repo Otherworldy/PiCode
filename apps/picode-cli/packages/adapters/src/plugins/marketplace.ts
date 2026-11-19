@@ -654,19 +654,18 @@ export async function uninstallMarketplacePlugin(input: {
 }): Promise<InstalledPluginRecord | null> {
   const state = loadInstalledPluginsSync(input.storageRoot);
   const index = state.plugins.findIndex((record) => record.id === input.pluginId);
-  if (index < 0) return null;
-  const [removed] = state.plugins.splice(index, 1);
-  await saveInstalledPlugins(input.storageRoot, state);
-  if (removed && input.removeCache === true) {
-    await rm(removed.installPath, { force: true, recursive: true });
-    // 彻底卸载：data/<plugin-id> 是持久化的 per-plugin 目录（含 materialize 的 generated-commands）。
-    // 按「卸载最后一份安装时一并删除」语义，保证重装是干净的。
-
+  const removed = state.plugins[index];
+  if (!removed) return null;
+  if (input.removeCache === true) {
+    // Windows 上运行中的 MCP 可能锁住数据文件。先清理数据，失败时保留安装记录与包，便于重试。
     if (input.keepData !== true) {
       await rm(getPluginDataDir(input.storageRoot, removed.id), { force: true, recursive: true });
     }
+    await rm(removed.installPath, { force: true, recursive: true });
   }
-  return removed ?? null;
+  state.plugins.splice(index, 1);
+  await saveInstalledPlugins(input.storageRoot, state);
+  return removed;
 }
 
 export async function validateMarketplacePlugin(input: {

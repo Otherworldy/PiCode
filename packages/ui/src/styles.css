@@ -2195,3 +2195,75 @@ body {
 .prompt-mention[data-mention-category="plugins"]::before {
   border-radius: var(--radius-sm);
 }
+
+/* 插件行状态动效：安装 / 更新 / 卸载的反馈只在这一层做，组件只挂类名。
+   只动 transform / opacity，行高不参与过渡，避免列表滚动位置跳动。
+   进度条用不定长扫光表达「没有真实百分比」，不做假进度数字。 */
+@keyframes plugin-row-indet {
+  0% {
+    transform: translateX(-120%) scaleX(0.45);
+  }
+  60% {
+    transform: translateX(160%) scaleX(0.85);
+  }
+  100% {
+    transform: translateX(330%) scaleX(0.45);
+  }
+}
+
+@keyframes plugin-row-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes plugin-row-pulse {
+  0%,
+  55% {
+    background-color: color-mix(in oklab, var(--color-success) 12%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.plugin-row-progress {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.plugin-row-progress::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--color-foreground-subtle), transparent);
+  animation: plugin-row-indet 1.15s cubic-bezier(0.2, 0, 0, 1) infinite;
+}
+
+.plugin-row-enter {
+  animation: plugin-row-enter 260ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.plugin-row-pulse {
+  animation: plugin-row-pulse 1600ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* 降级后状态仍靠文案与底色表达，动画一律关停。 */
+  .plugin-row-progress::after,
+  .plugin-row-enter,
+  .plugin-row-pulse {
+    animation: none;
+  }
+}
