@@ -26,6 +26,9 @@ interface PluginManagementServiceDependencies {
     | "validatePlugin"
     | "describePlugin"
     | "setPluginEnabled"
+    | "getPluginCapabilities"
+    | "grantPluginCapabilities"
+    | "revokePluginCapabilities"
   >;
 }
 
@@ -53,5 +56,8 @@ export function createPluginManagementService(
     validatePlugin: (params) => agent.validatePlugin(params),
     describePlugin: (params) => agent.describePlugin(params),
     setPluginEnabled: (params) => agent.setPluginEnabled(params),
+    getPluginCapabilities: (params) => agent.getPluginCapabilities(params),
+    grantPluginCapabilities: (params) => agent.grantPluginCapabilities(params),
+    revokePluginCapabilities: (params) => agent.revokePluginCapabilities(params),
   };
 }

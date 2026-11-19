@@ -3231,6 +3231,128 @@ export const zcodePluginsValidateResultSchema = z
   .strict();
 export type ZCodePluginsValidateResult = z.infer<typeof zcodePluginsValidateResultSchema>;
 
+// ============================================================
+// 原生插件能力授权（plugins/capabilities、grantCapabilities、revokeCapabilities）
+// 独立版本：宿主能力协议与插件包版本、旧 extension.apiVersion 无关。
+// 旧 Host/壳不认识这些方法时按 unsupported 处理；带 protocolVersion 的新客户端
+// 收到不匹配的版本也只显示“不支持”，不假装成功。
+// ============================================================
+
+export const PLUGIN_CAPABILITY_PROTOCOL_VERSION = 1;
+
+export const zcodePluginCapabilityKindSchema = z.enum([
+  "command",
+  "prompt",
+  "skill",
+  "ask",
+  "status",
+  "mode",
+  "toolPolicy",
+  "turnSignal",
+  "backgroundWork",
+  "review",
+  "modelCatalog",
+]);
+export type ZCodePluginCapabilityKind = z.infer<typeof zcodePluginCapabilityKindSchema>;
+
+export const zcodePluginCapabilityTrustStateSchema = z.enum([
+  "granted",
+  "pending",
+  "revoked",
+  "stale_digest",
+  "unsupported",
+  "untrusted_source",
+]);
+
+export const zcodePluginCapabilitySourceKindSchema = z.enum(["official", "zip", "cache", "inline"]);
+
+export const zcodePluginCapabilityEntrySchema = z
+  .object({
+    kind: zcodePluginCapabilityKindSchema,
+    contributionIds: z.array(z.string()),
+    requestedVersion: z.number().int().positive(),
+    required: z.boolean(),
+    state: zcodePluginCapabilityTrustStateSchema,
+  })
+  .strict();
+export type ZCodePluginCapabilityEntry = z.infer<typeof zcodePluginCapabilityEntrySchema>;
+
+export const zcodePluginCapabilityStateSchema = z
+  .object({
+    pluginId: nonEmptyString,
+    epoch: z.number().int().nonnegative(),
+    sourceKind: zcodePluginCapabilitySourceKindSchema.optional(),
+    installDigest: z.string().optional(),
+    capabilities: z.array(zcodePluginCapabilityEntrySchema),
+  })
+  .strict();
+export type ZCodePluginCapabilityState = z.infer<typeof zcodePluginCapabilityStateSchema>;
+
+const zcodeCapabilityNegotiationSchema = z
+  .object({
+    supported: z.boolean(),
+    protocolVersion: z.number().int().positive(),
+    reason: z.string().optional(),
+  })
+  .strict();
+
+export const zcodePluginsCapabilitiesParamsSchema = z
+  .object({
+    workspace: zcodeWorkspaceRefSchema,
+    pluginId: nonEmptyString.optional(),
+    protocolVersion: z.number().int().positive().optional(),
+  })
+  .strict();
+
+export const zcodePluginsCapabilitiesResultSchema = z
+  .object({
+    capability: zcodeCapabilityNegotiationSchema,
+    plugins: z.array(zcodePluginCapabilityStateSchema),
+  })
+  .strict();
+export type ZCodePluginsCapabilitiesResult = z.infer<typeof zcodePluginsCapabilitiesResultSchema>;
+
+export const zcodePluginsGrantCapabilitiesParamsSchema = z
+  .object({
+    workspace: zcodeWorkspaceRefSchema,
+    pluginId: nonEmptyString,
+    capabilities: z.array(zcodePluginCapabilityKindSchema).min(1),
+    expectedInstallDigest: z.string().optional(),
+    protocolVersion: z.number().int().positive().optional(),
+  })
+  .strict();
+
+export const zcodePluginsGrantCapabilitiesResultSchema = z
+  .object({
+    capability: zcodeCapabilityNegotiationSchema,
+    state: zcodePluginCapabilityStateSchema.optional(),
+    diagnostics: z.array(zcodePluginDiagnosticSchema),
+  })
+  .strict();
+export type ZCodePluginsGrantCapabilitiesResult = z.infer<
+  typeof zcodePluginsGrantCapabilitiesResultSchema
+>;
+
+export const zcodePluginsRevokeCapabilitiesParamsSchema = z
+  .object({
+    workspace: zcodeWorkspaceRefSchema,
+    pluginId: nonEmptyString,
+    capabilities: z.array(zcodePluginCapabilityKindSchema).optional(),
+    protocolVersion: z.number().int().positive().optional(),
+  })
+  .strict();
+
+export const zcodePluginsRevokeCapabilitiesResultSchema = z
+  .object({
+    capability: zcodeCapabilityNegotiationSchema,
+    state: zcodePluginCapabilityStateSchema.optional(),
+    diagnostics: z.array(zcodePluginDiagnosticSchema),
+  })
+  .strict();
+export type ZCodePluginsRevokeCapabilitiesResult = z.infer<
+  typeof zcodePluginsRevokeCapabilitiesResultSchema
+>;
+
 // plugins/describe：按需枚举单个插件的组件「名称 + 描述」。
 // 已安装插件读本地缓存目录；未安装候选按需解析/临时 clone 源后枚举再清理。
 export const zcodePluginsDescribeParamsSchema = z
@@ -3587,6 +3709,9 @@ export const zcodeProtocolMethods = {
   pluginsValidate: "plugins/validate",
   pluginsReferenceCatalog: "plugins/referenceCatalog",
   pluginsListUiSurfaces: "plugins/listUiSurfaces",
+  pluginsCapabilities: "plugins/capabilities",
+  pluginsGrantCapabilities: "plugins/grantCapabilities",
+  pluginsRevokeCapabilities: "plugins/revokeCapabilities",
   pluginsReferenceCatalogWithCategory: "plugins/referenceCatalogWithCategory",
   skillsReferenceCatalog: "skills/referenceCatalog",
   agentToolCatalog: "agents/toolCatalog",

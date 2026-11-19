@@ -1,8 +1,12 @@
 import type { CustomCommandRoot } from "../commands/index.js";
+import type { PluginContribution } from "./contributions.js";
 import type { HookEventName, HookMatcherConfig } from "../hooks/index.js";
 import type { McpServerConfig } from "../interfaces/mcp.port.js";
 import type { SkillRoot } from "../skills/index.js";
 import type { ExecutionContext, TraceContext } from "../tracing/tracer.js";
+
+export * from "./capabilities.js";
+export * from "./contributions.js";
 
 export const ZCODE_OFFICIAL_PLUGIN_MARKETPLACE = "zcode-plugins-official";
 export const ZCODE_INLINE_PLUGIN_MARKETPLACE = "inline";
@@ -41,7 +45,11 @@ export type PluginDiagnosticCode =
   | "plugin_variable_missing"
   | "plugin_duplicate_id"
   | "plugin_not_found"
-  | "plugin_ambiguous_name";
+  | "plugin_ambiguous_name"
+  | "plugin_contribution_invalid"
+  | "plugin_contribution_unsupported_schema"
+  | "plugin_contribution_unsupported_version"
+  | "plugin_contribution_duplicate_id";
 
 export interface PluginUserConfigOption {
   default?: string | number | boolean;
@@ -132,6 +140,8 @@ export interface PluginManifest {
   author?: unknown;
   channels?: unknown;
   commands?: unknown;
+  /** 原生能力清单：`{ schemaVersion, entries[] }`，见 contributions.ts。 */
+  contributions?: unknown;
   dependencies?: unknown;
   description?: string;
   homepage?: string;
@@ -206,6 +216,8 @@ export interface PluginMetadata {
   source: PluginSource;
   /** 清单 `ui.surfaces[]` 解析结果（已校验）；未声明或全部非法时缺省。 */
   uiSurfaces?: PluginUiSurfaceDefinition[];
+  /** 清单 `contributions` 解析结果（已逐条校验）；未声明或全部非法时缺省。 */
+  contributions?: PluginContribution[];
   userConfig?: Record<string, PluginUserConfigOption>;
   version?: string;
 }

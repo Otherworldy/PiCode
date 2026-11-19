@@ -1,0 +1,310 @@
+import type { JsonRpcMessage, JsonRpcRequest, McpTransport } from "@earendil-works/pi-mcp";
+
+/**
+ * 会话级 MCP 连接复用（单连接）。
+ *
+ * Pi 自己持有 `McpClient`，我们不另起服务和连接：在同一个 transport 上用一个独立字符串
+ * id 空间（`picode:<n>`）发送宿主请求、答复服务器反向请求、接收通知。
+ * 宿主的应答在交给 Pi 客户端前被消费，Pi 不会看到“unknown response id”。
+ * 非 `picode/*` 消息原样透传，Pi 的工具调用与资源读取行为不变。
+ */
+
+const TAP_ID_PREFIX = "picode:";
+const DEFAULT_TIMEOUT_MS = 30_000;
+const NAMESPACE = "picode/";
+
+export interface McpConnectionTapRequestOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+type PendingEntry = {
+  reject: (error: Error) => void;
+  resolve: (result: unknown) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+export type McpConnectionTapRequestHandler = (
+  params: unknown,
+  context: { signal: AbortSignal },
+) => unknown | Promise<unknown>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function tapError(code: string, message: string): Error {
+  return Object.assign(new Error(message), { code });
+}
+
+export function isPicodeTapMethod(method: unknown): boolean {
+  return typeof method === "string" && method.startsWith(NAMESPACE);
+}
+
+export class McpConnectionTap {
+  private sendRaw: ((message: JsonRpcMessage) => Promise<void>) | undefined;
+  private nextId = 1;
+  private closed = false;
+  private readonly pending = new Map<string, PendingEntry>();
+  private readonly requestHandlers = new Map<string, McpConnectionTapRequestHandler>();
+  private readonly notificationHandlers = new Map<
+    string,
+    Set<(params: unknown) => void>
+  >();
+  private readonly closeListeners = new Set<() => void>();
+
+  constructor(readonly serverName: string) {}
+
+  get isOpen(): boolean {
+    return !this.closed;
+  }
+
+  /** 由 transport 包装器在建立时注入；同一连接上复用 Pi 的发送路径。 */
+  bind(send: (message: JsonRpcMessage) => Promise<void>): void {
+    this.sendRaw = send;
+  }
+
+  async request(
+    method: string,
+    params?: Record<string, unknown>,
+    options?: McpConnectionTapRequestOptions,
+  ): Promise<unknown> {
+    if (this.closed || !this.sendRaw) {
+      throw tapError("plugin_capability_detached", `MCP connection "${this.serverName}" is closed`);
+    }
+    const id = `${TAP_ID_PREFIX}${this.nextId++}`;
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const promise = new Promise<unknown>((resolvePromise, rejectPromise) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        rejectPromise(tapError("plugin_capability_timeout", `MCP request timed out: ${method}`));
+      }, timeoutMs);
+      timer.unref?.();
+      this.pending.set(id, { reject: rejectPromise, resolve: resolvePromise, timer });
+    });
+    const onAbort = (): void => {
+      const entry = this.pending.get(id);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      this.pending.delete(id);
+      entry.reject(tapError("plugin_capability_aborted", `MCP request aborted: ${method}`));
+    };
+    options?.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      await this.sendRaw({
+        id,
+        jsonrpc: "2.0",
+        method,
+        ...(params ? { params } : {}),
+      } as JsonRpcMessage);
+    } catch (error) {
+      onAbort();
+      throw error;
+    } finally {
+      options?.signal?.removeEventListener("abort", onAbort);
+    }
+    return promise;
+  }
+
+  async notify(method: string, params?: Record<string, unknown>): Promise<void> {
+    if (this.closed || !this.sendRaw) return;
+    await this.sendRaw({
+      jsonrpc: "2.0",
+      method,
+      ...(params ? { params } : {}),
+    } as JsonRpcMessage);
+  }
+
+  onNotification(method: string, listener: (params: unknown) => void): () => void {
+    const set = this.notificationHandlers.get(method) ?? new Set();
+    set.add(listener);
+    this.notificationHandlers.set(method, set);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) this.notificationHandlers.delete(method);
+    };
+  }
+
+  /** 连接关闭（会话结束、服务退出）。MCP Apps 实例据此关页面，不等下一次调用。 */
+  onClose(listener: () => void): () => void {
+    if (this.closed) {
+      listener();
+      return () => undefined;
+    }
+    this.closeListeners.add(listener);
+    return () => this.closeListeners.delete(listener);
+  }
+
+  onRequest(method: string, handler: McpConnectionTapRequestHandler): () => void {
+    this.requestHandlers.set(method, handler);
+    return () => {
+      if (this.requestHandlers.get(method) === handler) this.requestHandlers.delete(method);
+    };
+  }
+
+  /**
+   * 宿主消费一条入站消息时返回 true，transport 不再交给 Pi。
+   * 只接管 `picode/*` 方法与 `picode:` 响应；其余消息完全不变。
+   */
+  consumeInbound(message: JsonRpcMessage): boolean {
+    if ("id" in message && !("method" in message)) {
+      const id = message.id;
+      if (typeof id !== "string" || !id.startsWith(TAP_ID_PREFIX)) return false;
+      const entry = this.pending.get(id);
+      if (!entry) return true;
+      this.pending.delete(id);
+      clearTimeout(entry.timer);
+      if ("error" in message && message.error) {
+        entry.reject(tapError("plugin_capability_error", message.error.message));
+      } else {
+        entry.resolve("result" in message ? message.result : undefined);
+      }
+      return true;
+    }
+    if ("method" in message && isPicodeTapMethod(message.method)) {
+      if ("id" in message) {
+        void this.answerInbound(message as JsonRpcRequest);
+        return true;
+      }
+      this.dispatchNotification(message.method as string, message.params);
+      return true;
+    }
+    return false;
+  }
+
+  close(reason = "connection closed"): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const [id, entry] of this.pending) {
+      clearTimeout(entry.timer);
+      this.pending.delete(id);
+      entry.reject(tapError("plugin_capability_detached", `${reason}: ${this.serverName}`));
+    }
+    this.requestHandlers.clear();
+    this.notificationHandlers.clear();
+    const listeners = [...this.closeListeners];
+    this.closeListeners.clear();
+    for (const listener of listeners) {
+      try {
+        listener();
+      } catch {
+        // 监听器异常不能影响会话关闭。
+      }
+    }
+  }
+
+  private dispatchNotification(method: string, params: unknown): void {
+    const set = this.notificationHandlers.get(method);
+    if (!set) return;
+    for (const listener of [...set]) {
+      try {
+        listener(params);
+      } catch {
+        // 监听器异常不能影响 Pi 的连接。
+      }
+    }
+  }
+
+  private async answerInbound(message: JsonRpcRequest): Promise<void> {
+    const handler = this.requestHandlers.get(message.method);
+    const controller = new AbortController();
+    if (!handler) {
+      await this.reply({
+        error: { code: -32601, message: `Method not found: ${message.method}` },
+        id: message.id,
+      });
+      return;
+    }
+    try {
+      const result = await handler(message.params, { signal: controller.signal });
+      await this.reply({ id: message.id, result: result ?? {} });
+    } catch (error) {
+      await this.reply({
+        error: { code: -32000, message: error instanceof Error ? error.message : String(error) },
+        id: message.id,
+      });
+    }
+  }
+
+  private async reply(payload: { id: unknown; result?: unknown; error?: unknown }): Promise<void> {
+    if (!this.sendRaw || this.closed) return;
+    await this.sendRaw({
+      jsonrpc: "2.0",
+      ...(payload.error ? { error: payload.error } : { result: payload.result ?? {} }),
+      id: payload.id,
+    } as JsonRpcMessage).catch(() => undefined);
+  }
+}
+
+/**
+ * 把 tap 挂到 Pi 自己的 transport 上。tap 的入站监听先于 Pi 客户端注册，
+ * 因此 `picode:` 响应不会漏到 Pi 客户端。
+ */
+export function createTappedTransport(input: {
+  inner: McpTransport;
+  tap: McpConnectionTap;
+  stamp: (message: JsonRpcMessage) => JsonRpcMessage | Promise<JsonRpcMessage>;
+}): McpTransport {
+  const { inner, tap, stamp } = input;
+  const listeners = new Set<(message: JsonRpcMessage) => void>();
+  let started = false;
+  const send = async (message: JsonRpcMessage): Promise<void> => {
+    await inner.send(await stamp(message));
+  };
+  const detachInbound = inner.onMessage((message) => {
+    if (tap.consumeInbound(message)) return;
+    for (const listener of [...listeners]) listener(message);
+  });
+  inner.onClose(() => {
+    tap.close();
+    detachInbound();
+  });
+  tap.bind(send);
+  return {
+    start: async () => {
+      if (started) return;
+      started = true;
+      await inner.start();
+    },
+    close: async () => {
+      tap.close();
+      await inner.close();
+    },
+    send,
+    onMessage: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    onError: (listener) => inner.onError(listener),
+    onClose: (listener) => inner.onClose(listener),
+    setProtocolVersion: inner.setProtocolVersion?.bind(inner),
+  };
+}
+/**
+ * 每个会话一份：按 namespaced server 名登记 tap，供宿主侧（能力宿主、MCP Apps bridge）
+ * 复用 Pi 已经建立的连接。会话关闭时统一断开。
+ */
+export class McpTapRegistry {
+  private readonly taps = new Map<string, McpConnectionTap>();
+
+  get(serverName: string): McpConnectionTap | undefined {
+    return this.taps.get(serverName);
+  }
+
+  ensure(serverName: string): McpConnectionTap {
+    const existing = this.taps.get(serverName);
+    if (existing) return existing;
+    const created = new McpConnectionTap(serverName);
+    this.taps.set(serverName, created);
+    return created;
+  }
+
+  names(): string[] {
+    return [...this.taps.keys()];
+  }
+
+  closeAll(reason = "session closed"): void {
+    for (const tap of this.taps.values()) tap.close(reason);
+    this.taps.clear();
+  }
+}

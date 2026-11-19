@@ -247,6 +247,8 @@ export type SessionResumeResult = {
 };
 
 export interface PiSessionPort {
+  /** 会话级 MCP 连接复用：宿主在 Pi 已建立的连接上请求资源/工具，不新起服务。 */
+  readonly mcpTaps?: import("./mcp-connection-tap.js").McpTapRegistry;
   readonly sessionId: string;
   readonly sessionFile?: string;
   readonly isStreaming: boolean;

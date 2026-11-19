@@ -60,6 +60,9 @@ import {
   zcodePluginsSetEnabledResultSchema,
   zcodePluginsUninstallResultSchema,
   zcodePluginsValidateResultSchema,
+  zcodePluginsCapabilitiesResultSchema,
+  zcodePluginsGrantCapabilitiesResultSchema,
+  zcodePluginsRevokeCapabilitiesResultSchema,
   zcodePluginOperationProgressNotificationSchema,
   zcodeAutomationCheckTaskBindingParamsSchema,
   zcodeAutomationCreateParamsSchema,
@@ -194,6 +197,9 @@ import type {
   ZCodeAgentUpdatePluginMarketplaceParams,
   ZCodeAgentValidatePluginParams,
   ZCodeAgentDescribePluginParams,
+  ZCodeAgentGrantPluginCapabilitiesParams,
+  ZCodeAgentPluginCapabilitiesParams,
+  ZCodeAgentRevokePluginCapabilitiesParams,
   ZCodeAgentListMcpServerStatusesParams,
   ZCodeAgentWorkspaceTarget,
   ZCodeAgentCuaPermissionObservation,
@@ -4306,6 +4312,30 @@ export function createZCodeAgentService(
         zcodeProtocolMethods.pluginsValidate,
         params,
         zcodePluginsValidateResultSchema,
+      );
+    },
+
+    async getPluginCapabilities(params: ZCodeAgentPluginCapabilitiesParams) {
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsCapabilities,
+        params,
+        zcodePluginsCapabilitiesResultSchema,
+      );
+    },
+
+    async grantPluginCapabilities(params: ZCodeAgentGrantPluginCapabilitiesParams) {
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsGrantCapabilities,
+        params,
+        zcodePluginsGrantCapabilitiesResultSchema,
+      );
+    },
+
+    async revokePluginCapabilities(params: ZCodeAgentRevokePluginCapabilitiesParams) {
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsRevokeCapabilities,
+        params,
+        zcodePluginsRevokeCapabilitiesResultSchema,
       );
     },
 

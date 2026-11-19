@@ -95,6 +95,19 @@ export {
 export type { PiMcpCompat, PiMcpRuntimeServer } from "./pi-mcp.js";
 export type { PiDiscoveredModel, PiModelConfigView, PiProviderDraft } from "./model-config-file.js";
 export { gateTool, type ToolPermissionCheck } from "./permission-gate.js";
+export {
+  McpConnectionTap,
+  McpTapRegistry,
+  createTappedTransport,
+} from "./mcp-connection-tap.js";
+export {
+  attachNativePluginCapabilities,
+  NativePluginCapabilityHost,
+  compilePathPattern,
+  type NativePluginCapabilityBinding,
+  type NativePluginCapabilityHostInput,
+  type NativePluginCapabilityPorts,
+} from "./native-plugin-capabilities.js";
 export type {
   CreatePiSession,
   PiHostEvent,

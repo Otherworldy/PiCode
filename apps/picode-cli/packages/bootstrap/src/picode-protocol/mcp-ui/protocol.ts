@@ -31,7 +31,11 @@ import {
 } from "./contract.js";
 import { clearMcpUiInstanceCalls, createMcpUiHandlers } from "./handlers.js";
 import { mcpUiInstances } from "./instances.js";
-import { createMcpUiSessionAccess } from "./sessionAccess.js";
+import {
+  createMcpUiSessionAccess,
+  mcpUiConnectionSnapshot,
+  onMcpUiConnectionInvalidated,
+} from "./sessionAccess.js";
 
 /** `mcp/readResource`：插件 UI 的 `ui://` 资源读取，走 session 自己的 mcpPort。 */
 export async function readMcpUiResource(
@@ -44,7 +48,7 @@ export async function readMcpUiResource(
   const active = mcpUiInstances.validate(
     params.instance,
     params,
-    legacyApp(record).getMcpAppConnectionSnapshot(params.serverName),
+    mcpUiConnectionSnapshot(record, params.serverName),
   );
   if (active.binding.resourceUri !== params.uri)
     throw new ProtocolRequestError(-32602, "MCP App resource binding mismatch");
@@ -220,7 +224,7 @@ export async function openMcpUiInstance(
 ) {
   const params = parseParams(zcodeMcpUiOpenInstanceParamsSchema, rawParams);
   const record = requireSession(context, params.sessionId, { operation: "mcp/uiOpenInstance" });
-  const source = legacyApp(record).getMcpAppConnectionSnapshot(params.serverName);
+  const source = mcpUiConnectionSnapshot(record, params.serverName);
   if (!source) throw new ProtocolRequestError(-32001, "MCP App connection is unavailable");
   const lease = mcpUiInstances.open(
     {
@@ -256,7 +260,7 @@ export async function openMcpUiInstance(
         activity,
       },
     });
-  const off = legacyApp(record).onMcpAppConnectionInvalidated(params.serverName, () =>
+  const off = onMcpUiConnectionInvalidated(record, params.serverName, () =>
     mcpUiInstances.close(lease),
   );
   active.cancel.signal.addEventListener(
@@ -268,9 +272,12 @@ export async function openMcpUiInstance(
         scopeId: lease.token,
         generation: lease.generation,
       });
-      void legacyApp(record)
-        .unsubscribeMcpResourcesForUi(`${params.sessionId}|${lease.token}|`)
-        .catch(() => undefined);
+      // 旧会话按 session|scope 前缀清理订阅；Pi 会话的订阅随 tap 关闭一起结束。
+      if (!record.hosted) {
+        void legacyApp(record)
+          .unsubscribeMcpResourcesForUi(`${params.sessionId}|${lease.token}|`)
+          .catch(() => undefined);
+      }
       context.v4Gateway?.ingest(params.sessionId, {
         id: createEventId(),
         sessionId: params.sessionId as never,
@@ -319,7 +326,7 @@ export async function validateMcpUiInstance(
   mcpUiInstances.validate(
     params.instance,
     params,
-    legacyApp(record).getMcpAppConnectionSnapshot(params.serverName),
+    mcpUiConnectionSnapshot(record, params.serverName),
   );
   return {};
 }

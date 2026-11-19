@@ -45,6 +45,24 @@ export interface ZCodeAgentInstallPluginParams extends ZCodeAgentWorkspaceTarget
   scope?: "user" | "workspace";
 }
 
+export interface ZCodeAgentPluginCapabilitiesParams extends ZCodeAgentWorkspaceTarget {
+  pluginId?: string;
+  protocolVersion?: number;
+}
+
+export interface ZCodeAgentGrantPluginCapabilitiesParams extends ZCodeAgentWorkspaceTarget {
+  pluginId: string;
+  capabilities: import("@picode/shared").ZCodePluginCapabilityKind[];
+  expectedInstallDigest?: string;
+  protocolVersion?: number;
+}
+
+export interface ZCodeAgentRevokePluginCapabilitiesParams extends ZCodeAgentWorkspaceTarget {
+  pluginId: string;
+  capabilities?: import("@picode/shared").ZCodePluginCapabilityKind[];
+  protocolVersion?: number;
+}
+
 export interface ZCodeAgentCancelPluginOperationParams {
   operationId: string;
 }

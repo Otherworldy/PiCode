@@ -28,6 +28,9 @@ test("stdio routes plugin management through strict handlers without starting a 
       zcodeProtocolMethods.pluginsReferenceCatalog,
       zcodeProtocolMethods.pluginsReferenceCatalogWithCategory,
       zcodeProtocolMethods.pluginsListUiSurfaces,
+      zcodeProtocolMethods.pluginsCapabilities,
+      zcodeProtocolMethods.pluginsGrantCapabilities,
+      zcodeProtocolMethods.pluginsRevokeCapabilities,
     ];
     for (const [id, method] of methods.entries()) {
       const result = await server.handleMessage({ jsonrpc: "2.0", id, method, params: {} });

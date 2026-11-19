@@ -7,6 +7,7 @@ import { noteLiveSubagentUsage, trackLiveSubagent } from "./live-subagents.js";
 import { mapThought } from "./model-delegate.js";
 import { listPiAgentExtensions } from "./pi-agent-tools.js";
 import { ensurePiSdk, piCoding } from "./pi-sdk.js";
+import type { NativePluginCapabilityBinding } from "./native-plugin-capabilities.js";
 import { PI_BUILTIN_NAME_SET, piLocalToolNames } from "./pi-tool-names.js";
 import {
   createPermissionExtension,
@@ -259,6 +260,11 @@ function resolveDefaultModel<TModel>(input: {
 
 export interface PiCapabilityPorts {
   listSubagents(cwd: string): Promise<ZcodeSubagentProfile[]>;
+  /**
+   * 原生插件能力绑定：只有宿主已授予、且安装树摘要仍一致的插件才出现在这里。
+   * 未授权/摘要失效的插件不装配特权能力。
+   */
+  capabilityBindings?(cwd: string): Promise<NativePluginCapabilityBinding[]>;
 }
 
 /** 联网工具由用户扩展注册（pi-web-tools 等）。设置页存的是 Claude 风格的名字，这里对到实际工具名。 */

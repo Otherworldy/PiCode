@@ -3,6 +3,13 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createConfig, resolvePath } from "@picode/adapters/config";
+import {
+  computePluginInstallDigest,
+  listInstalledPluginRecords,
+  readPluginCapabilityGrants,
+} from "@picode/adapters/plugins";
+import { contributionKinds, type PluginContributionKind } from "@picode/contracts";
+import { resolveZCodePlugins } from "../plugins.js";
 import { normalizeAgentProfiles } from "@picode/core";
 import { type Logger, type McpServerConfig } from "@picode/contracts";
 import { toZcodeSubagentProfile, type PiCapabilityPorts } from "@picode/pi-host";
@@ -135,6 +142,44 @@ export async function piRuntimeMcpServers(
     .map(([name, config]) => ({ name, config: { ...config } }));
 }
 
+/**
+ * 已授予 `skill` 贡献的技能根（绝对路径）。
+ * 撤销后下次 reload 就不再出现：这里每次都按当前授权重算，不缓存。
+ */
+export function nativePluginSkillPaths(
+  context: ZCodeProtocolAgentServerContext,
+  cwd: string,
+): string[] {
+  const configResult = createConfig({ env: context.deps.env, workingDirectory: cwd });
+  const storageRoot = getPluginStorageRoot(
+    getCliStorageRoot(resolvePath(configResult.config.storage.dir)),
+  );
+  const outcome = resolveZCodePlugins({
+    configResult,
+    logger: context.logger,
+    workingDirectory: cwd,
+  });
+  const grants = readPluginCapabilityGrants(storageRoot);
+  const paths: string[] = [];
+  for (const plugin of outcome.plugins) {
+    if (!plugin.enabled) continue;
+    const grant = grants.plugins[plugin.id];
+    if (!grant?.capabilities.includes("skill")) continue;
+    let digest: string | undefined;
+    try {
+      digest = computePluginInstallDigest(plugin.rootPath);
+    } catch {
+      digest = undefined;
+    }
+    if (!digest || digest !== grant.installDigest) continue;
+    for (const contribution of plugin.contributions ?? []) {
+      if (contribution.kind !== "skill") continue;
+      paths.push(join(plugin.rootPath, contribution.path));
+    }
+  }
+  return paths;
+}
+
 export function createPiCapabilityPorts(
   getContext: () => ZCodeProtocolAgentServerContext,
 ): PiCapabilityPorts {
@@ -154,6 +199,60 @@ export function createPiCapabilityPorts(
         builtInModelSelectionOverrides: loaded.builtInModelSelectionOverrides,
         builtInToolOverrides: loaded.builtInToolOverrides,
       }).map(toZcodeSubagentProfile);
+    },
+    async capabilityBindings(cwd) {
+      const context = getContext();
+      const configResult = createConfig({
+        env: context.deps.env,
+        workingDirectory: cwd,
+      });
+      const storageRoot = getPluginStorageRoot(
+        getCliStorageRoot(resolvePath(configResult.config.storage.dir)),
+      );
+      const outcome = resolveZCodePlugins({
+        configResult,
+        logger: context.logger,
+        workingDirectory: cwd,
+      });
+      const records = new Map(
+        listInstalledPluginRecords(storageRoot).map((record) => [record.id, record]),
+      );
+      const grants = readPluginCapabilityGrants(storageRoot);
+      const bindings = [];
+      for (const plugin of outcome.plugins) {
+        if (!plugin.enabled) continue;
+        const grant = grants.plugins[plugin.id];
+        const contributions = plugin.contributions ?? [];
+        if (!grant || contributions.length === 0) continue;
+        // 授权绑定安装内容：摘要不一致（升级/被改）时不装配，等用户重新确认。
+        let digest: string | undefined;
+        try {
+          digest = computePluginInstallDigest(plugin.rootPath || records.get(plugin.id)?.installPath || "");
+        } catch {
+          digest = undefined;
+        }
+        if (!digest || digest !== grant.installDigest) continue;
+        const declared = new Set(contributionKinds(contributions));
+        const capabilities: PluginContributionKind[] = grant.capabilities.filter((kind) =>
+          declared.has(kind),
+        );
+        if (capabilities.length === 0) continue;
+        const servers = new Set<string>();
+        for (const contribution of contributions) {
+          if (contribution.server) servers.add(`plugin:${plugin.name}:${contribution.server}`);
+        }
+        for (const serverName of servers) {
+          bindings.push({
+            capabilities,
+            contributions,
+            epoch: grant.epoch,
+            installDigest: digest,
+            pluginId: plugin.id,
+            serverName,
+          });
+        }
+      }
+      return bindings;
     },
   };
 }
