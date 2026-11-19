@@ -215,7 +215,9 @@ export function PluginStoreInstallButton({
       {installing ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : null}
       {installing
         ? intl.formatMessage({ id: "settings.plugins.marketplace.installing" })
-        : intl.formatMessage({ id: "settings.plugins.store.install" })}
+        : intl.formatMessage({
+            id: item.restorable ? "settings.plugins.restore" : "settings.plugins.store.install",
+          })}
     </Button>
   );
 }
@@ -280,37 +282,44 @@ export function PluginStoreUpdateButton({
 }
 
 /**
- * 商店卡片（双列网格单元）：40px 头像 + 显示名 + 单行截断描述；
- * 尾部动作：已安装 → 「…」菜单，未安装 → 「安装」胶囊。点击主体进入详情页。
+ * 商店卡片（单列紧凑行）：32px 头像 + 显示名 + 单行截断描述；
+ * 尾部动作：已安装 → 行内「更新」与「…」菜单，未安装 → 「安装」胶囊。点击主体进入详情页。
  */
 export function PluginStoreCard({
   item,
   actions,
   locale,
+  justAdded,
 }: {
   item: StorePluginItem;
   actions: PluginStoreActions;
   locale: string;
+  /** 刚安装完成的条目：播一次入场 + 高亮，避免用户不知道装到哪去了。 */
+  justAdded?: boolean;
 }) {
   const { intl } = useZCodeIntl();
   const displayName = resolveItemDisplayName(item, locale);
   const description = resolveItemDescription(item, locale);
+  const busy = isItemBusy(item, actions);
   return (
     <div
       role="button"
       tabIndex={0}
       data-testid="plugin-store-card"
       data-plugin-id={item.id}
-      className="group/card flex min-w-0 cursor-pointer items-center gap-3 rounded-xl px-2 py-2.5 transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-input-border-focused"
+      aria-busy={busy || undefined}
+      className={`group/card relative flex min-w-0 shrink-0 cursor-pointer items-center gap-3 overflow-hidden rounded-xl px-2 py-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-input-border-focused ${busy ? "bg-surface hover:bg-surface" : "hover:bg-hover"} ${justAdded ? "plugin-row-pulse" : ""}`}
       onClick={() => actions.onOpenDetail(item.id)}
       onKeyDown={(event) => {
+        // 行内菜单/按钮自身处理键盘事件，冒泡到行上不应再次打开详情。
+        if (event.target !== event.currentTarget) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           actions.onOpenDetail(item.id);
         }
       }}
     >
-      <PluginStoreAvatar item={item} className="size-10" />
+      <PluginStoreAvatar item={item} className="size-8" />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="min-w-0 truncate text-ui-base font-semibold text-foreground">
@@ -347,6 +356,8 @@ export function PluginStoreCard({
           <PluginStoreInstallButton item={item} actions={actions} />
         )}
       </div>
+      {/* 进行中：行内扫光表达还在跑，不再只靠按钮图标旋转。 */}
+      {busy ? <span aria-hidden="true" className="plugin-row-progress" /> : null}
     </div>
   );
 }

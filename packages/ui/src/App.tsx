@@ -64,6 +64,7 @@ import { useWorkspaceMainViewSettingsExit } from "@/app-shell/useWorkspaceMainVi
 import {
   useWorkspaceTaskNavigation,
   type AutomationsNavigationTarget,
+  type PluginStoreNavigationTarget,
 } from "@/app-shell/useWorkspaceTaskNavigation.js";
 import { useTaskSidePaneMemoryBridge } from "@/app-shell/useTaskSidePaneMemoryBridge.js";
 import { resolveAppWorkspaceRpcTarget } from "@/app-shell/workspaceRpcTarget.js";
@@ -858,10 +859,24 @@ export function App({
     setOpenAutomationTab(target.automationTab ?? null);
     setWorkspaceMainView("automations");
   }, []);
-  const handleNavigateToPluginStoreMain = useCallback(() => {
-    setPendingSettingsPluginIntent("plugins");
-    openSettingsTab();
-  }, [openSettingsTab]);
+  const handleNavigateToPluginStoreMain = useCallback(
+    (target: PluginStoreNavigationTarget) => {
+      // 商店已合并进设置页的插件分区：这里只下发一次性目标（插件详情/来源表单/所属 Host），
+      // 设置页未打开时会话存储保证首帧消费，已打开时由同窗口意图事件重新消费。
+      setPendingSettingsPluginIntent("plugins", {
+        origin: "plugin-store",
+        scopeKey: "user",
+        pluginStoreTarget: {
+          ...(target.pluginId ? { pluginId: target.pluginId } : {}),
+          ...(target.intent ? { intent: target.intent } : {}),
+          ...(target.workspacePath ? { workspacePath: target.workspacePath } : {}),
+          ...(target.workspaceIdentity ? { workspaceIdentity: target.workspaceIdentity } : {}),
+        },
+      });
+      openSettingsTab();
+    },
+    [openSettingsTab],
+  );
   const handleOpenAutomationConsumed = useCallback(() => {
     setOpenAutomationId(null);
     setOpenAutomationTab(null);
@@ -886,16 +901,23 @@ export function App({
     onNavigateToPluginStore: handleNavigateToPluginStoreMain,
   });
   const handleOpenPluginStoreForScope = useCallback(
-    (_target: PluginStoreOpenTarget = {}) => {
+    (target: PluginStoreOpenTarget = {}) => {
       // Workspace Marketplace 已收敛为全局入口。兼容旧事件中的 Workspace key，但返回
       // 目标统一归一为 User，避免旧 sessionStorage/同窗口事件把设置页带回失效 scope。
       const returnScopeKey = "user";
+      const navigationTarget = {
+        ...(target.pluginId ? { pluginId: target.pluginId } : {}),
+        ...(target.intent ? { intent: target.intent } : {}),
+        ...(target.workspacePath ? { workspacePath: target.workspacePath } : {}),
+        ...(target.workspaceIdentity ? { workspaceIdentity: target.workspaceIdentity } : {}),
+      };
       if (workspaceMainView === "plugin-store") {
         setPluginStoreReturnScopeKey(returnScopeKey);
         setPluginStoreOpenVersion((version) => version + 1);
+        handleOpenPluginStore(navigationTarget);
         return;
       }
-      handleOpenPluginStore();
+      handleOpenPluginStore(navigationTarget);
       setPluginStoreReturnScopeKey(returnScopeKey);
     },
     [handleOpenPluginStore, workspaceMainView],

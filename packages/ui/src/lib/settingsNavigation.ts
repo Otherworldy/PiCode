@@ -1,5 +1,9 @@
 /* eslint-disable max-lines -- 设置导航意图集中管理 sessionStorage、事件桥接和解析校验，拆分会让一次性意图消费顺序更难保证。 */
 import { logger } from "@/logger.js";
+import {
+  normalizePluginStoreTarget,
+  type PluginStoreOpenTarget,
+} from "@/lib/pluginStoreNavigation.js";
 
 export type SettingsSectionId =
   | "general"
@@ -33,6 +37,7 @@ const SETTINGS_SECTION_INTENT_KEY = "zcode-settings-section-intent",
   SETTINGS_PLUGIN_ORIGIN_INTENT_KEY = "zcode-settings-plugin-origin-intent",
   SETTINGS_PLUGIN_SCOPE_KEY_INTENT_KEY = "zcode-settings-plugin-scope-key-intent";
 const SETTINGS_MODEL_PROVIDER_ID_INTENT_KEY = "zcode-settings-model-provider-id-intent";
+const SETTINGS_PLUGIN_STORE_TARGET_INTENT_KEY = "zcode-settings-plugin-store-target-intent";
 const SETTINGS_SECTION_INTENT_EVENT = "zcode:settings-section-intent",
   SETTINGS_LAST_SECTION_STORAGE_KEY = "zcode-settings-last-section";
 const HIDDEN_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
@@ -54,6 +59,7 @@ interface SettingsSectionIntentEventDetail {
   pluginTab?: SettingsPluginTabTarget;
   pluginOrigin?: SettingsPluginNavigationOrigin;
   pluginScopeKey?: string;
+  pluginStoreTarget?: PluginStoreOpenTarget;
   usageTab?: SettingsUsageTabTarget;
   modelProviderId?: string;
 }
@@ -201,6 +207,7 @@ export function setPendingSettingsPluginIntent(
   options: {
     origin?: SettingsPluginNavigationOrigin;
     scopeKey?: string;
+    pluginStoreTarget?: PluginStoreOpenTarget;
   } = {},
 ): void {
   const section =
@@ -215,6 +222,7 @@ export function setPendingSettingsPluginIntent(
     pluginTab: tab === "plugins" ? tab : undefined,
     pluginOrigin: options.origin,
     pluginScopeKey: options.scopeKey,
+    pluginStoreTarget: options.pluginStoreTarget,
   });
 }
 
@@ -224,6 +232,7 @@ export function setPendingSettingsSectionIntent(
     pluginTab?: SettingsPluginTabTarget;
     pluginOrigin?: SettingsPluginNavigationOrigin;
     pluginScopeKey?: string;
+    pluginStoreTarget?: PluginStoreOpenTarget;
     modelProviderId?: string;
     usageTab?: SettingsUsageTabTarget;
   } = {},
@@ -231,6 +240,8 @@ export function setPendingSettingsSectionIntent(
   if (typeof window === "undefined") {
     return;
   }
+
+  const pluginStoreTarget = normalizePluginStoreTarget(options.pluginStoreTarget);
 
   try {
     window.sessionStorage.setItem(SETTINGS_SECTION_INTENT_KEY, section);
@@ -258,6 +269,15 @@ export function setPendingSettingsSectionIntent(
     } else {
       window.sessionStorage.removeItem(SETTINGS_MODEL_PROVIDER_ID_INTENT_KEY);
     }
+    // 插件页已合并商店入口：目标对象本身（包括空对象）才是“本次从商店进入”的一次性意图。
+    if (pluginStoreTarget) {
+      window.sessionStorage.setItem(
+        SETTINGS_PLUGIN_STORE_TARGET_INTENT_KEY,
+        JSON.stringify(pluginStoreTarget),
+      );
+    } else {
+      window.sessionStorage.removeItem(SETTINGS_PLUGIN_STORE_TARGET_INTENT_KEY);
+    }
   } catch {
     // 忽略浏览器存储异常，不影响主流程。
   }
@@ -271,6 +291,7 @@ export function setPendingSettingsSectionIntent(
         pluginTab: options.pluginTab,
         pluginOrigin: options.pluginOrigin,
         pluginScopeKey: options.pluginScopeKey?.trim() || undefined,
+        pluginStoreTarget,
         usageTab: options.usageTab,
         modelProviderId: options.modelProviderId,
       },
@@ -290,6 +311,7 @@ function clearPendingSettingsSectionIntent(): void {
     window.sessionStorage.removeItem(SETTINGS_PLUGIN_TAB_INTENT_KEY);
     window.sessionStorage.removeItem(SETTINGS_PLUGIN_ORIGIN_INTENT_KEY);
     window.sessionStorage.removeItem(SETTINGS_PLUGIN_SCOPE_KEY_INTENT_KEY);
+    window.sessionStorage.removeItem(SETTINGS_PLUGIN_STORE_TARGET_INTENT_KEY);
   } catch {
     // 忽略浏览器存储异常，不影响主流程。
   }
@@ -375,6 +397,32 @@ export function clearPendingSettingsPluginOrigin(): void {
   if (typeof window === "undefined") return;
   try {
     window.sessionStorage.removeItem(SETTINGS_PLUGIN_ORIGIN_INTENT_KEY);
+  } catch {
+    // 忽略浏览器存储异常，不影响设置页打开。
+  }
+}
+
+/**
+ * 读取但不删除商店目标：React StrictMode 会双执行 state initializer，
+ * 删除式读取会让第二次初始化丢掉本次意图；清理放在挂载完成的 effect 里。
+ */
+export function readPendingSettingsPluginStoreTarget(): PluginStoreOpenTarget | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    const raw = window.sessionStorage.getItem(SETTINGS_PLUGIN_STORE_TARGET_INTENT_KEY);
+    if (!raw) return undefined;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return undefined;
+    return normalizePluginStoreTarget(parsed as PluginStoreOpenTarget);
+  } catch {
+    return undefined;
+  }
+}
+
+export function clearPendingSettingsPluginStoreTarget(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(SETTINGS_PLUGIN_STORE_TARGET_INTENT_KEY);
   } catch {
     // 忽略浏览器存储异常，不影响设置页打开。
   }

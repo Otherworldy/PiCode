@@ -29,7 +29,8 @@ export function PluginUiLauncherItems(props: PluginUiLauncherItemsProps) {
   const { locale } = useZCodeIntl();
   const surfaces = usePluginUiSurfaces({
     workspacePath: props.workspacePath,
-    ...(props.workspaceIdentity ? { workspaceIdentity: props.workspaceIdentity } : {}),
+    workspaceIdentity: props.workspaceIdentity,
+    remoteSessionId: props.remoteSessionId,
     enabled: props.sessionId !== null,
   });
   if (props.sessionId === null || surfaces.length === 0) return null;

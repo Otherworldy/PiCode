@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   PI_PLUGIN_CATALOG_PAGE_SIZE,
   isRecommendedPiPluginInstalled,
@@ -6,6 +6,7 @@ import {
   recommendedPiPlugins,
   type ZCodePiPluginsResult,
 } from "@picode/shared";
+import type { IZCodeSessionService } from "@picode/services";
 import { Button } from "@/components/ui/button.js";
 import {
   Dialog,
@@ -17,7 +18,6 @@ import {
 } from "@/components/ui/dialog.js";
 import { Input } from "@/components/ui/input.js";
 import { toast } from "@/components/ui/toast.js";
-import { useZCodeSessionService } from "@/hooks/usePiCodeSessionService.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { logger } from "@/logger.js";
 import { piPluginFailureDetail } from "@/settings/piPluginMarketFormat.js";
@@ -31,31 +31,27 @@ type CatalogSort = "downloads" | "recent" | "name";
 export function PiPluginMarket({
   plugins,
   scope,
-  onSearchQueryChange,
-  installedOnly,
-  onInstalledOnlyChange,
-  installedPanel,
+  searchQuery,
+  showCatalog,
+  sourceOpen,
+  setSourceOpen,
   workspace,
+  session,
   install,
   onInstalled,
 }: {
   plugins: readonly PiPlugin[];
   scope: "user" | "project";
-  onSearchQueryChange?: (value: string) => void;
-  installedOnly: boolean;
-  onInstalledOnlyChange: (value: boolean) => void;
-  installedPanel: ReactNode;
-  workspace: { workspacePath: string; workspaceIdentity?: string };
+  searchQuery: string;
+  showCatalog: boolean;
+  sourceOpen: boolean;
+  setSourceOpen: (open: boolean) => void;
+  workspace: { workspacePath: string; workspaceIdentity?: string; remoteSessionId?: string };
+  session: IZCodeSessionService;
   install: (source: string) => Promise<ZCodePiPluginsResult>;
   onInstalled: (result: ZCodePiPluginsResult) => void;
 }) {
   const { intl } = useZCodeIntl();
-  const session = useZCodeSessionService(
-    workspace.workspacePath,
-    null,
-    workspace.workspaceIdentity,
-  );
-  const [sourceOpen, setSourceOpen] = useState(false);
   const [sourceDraft, setSourceDraft] = useState("");
   const [pending, setPending] = useState<string | "all" | null>(null);
   const [catalog, setCatalog] = useState<CatalogPackage[] | null>(null);
@@ -66,9 +62,8 @@ export function PiPluginMarket({
   const [page, setPage] = useState(0);
   const [kind, setKind] = useState<"all" | CatalogKind>("all");
   const [sort, setSort] = useState<CatalogSort>("downloads");
-  const [queryDraft, setQueryDraft] = useState("");
-  const [appliedQuery, setAppliedQuery] = useState("");
   const searchSeq = useRef(0);
+  const appliedQuery = searchQuery.trim();
 
   const loadCatalog = useCallback(
     async (query: string, from: number) => {
@@ -106,21 +101,15 @@ export function PiPluginMarket({
   }, [appliedQuery, kind, sort]);
 
   useEffect(() => {
-    if (installedOnly) return;
+    if (!showCatalog) return;
     const handle = setTimeout(() => {
       void loadCatalog(appliedQuery, page * PI_PLUGIN_CATALOG_PAGE_SIZE);
-    }, 0);
+    }, 250);
     return () => {
       clearTimeout(handle);
       searchSeq.current += 1;
     };
-  }, [appliedQuery, installedOnly, loadCatalog, page]);
-
-  const submitSearch = () => {
-    const next = queryDraft.trim();
-    setAppliedQuery(next);
-    onSearchQueryChange?.(next);
-  };
+  }, [appliedQuery, showCatalog, loadCatalog, page]);
 
   const needle = appliedQuery.toLowerCase();
   const pinned = recommendedPiPlugins.filter((item) => {
@@ -185,34 +174,29 @@ export function PiPluginMarket({
 
   return (
     <>
-      <PiPluginMarketView
-        pinned={pinned}
-        plugins={plugins}
-        scope={scope}
-        pending={pending}
-        missing={missing}
-        rows={rows}
-        catalog={catalog}
-        catalogFrom={catalogFrom}
-        catalogTotal={catalogTotal}
-        catalogError={catalogError}
-        loading={loading}
-        queryDraft={queryDraft}
-        onQueryDraft={setQueryDraft}
-        onSearch={submitSearch}
-        installedOnly={installedOnly}
-        onInstalledOnlyChange={onInstalledOnlyChange}
-        installedPanel={installedPanel}
-        kind={kind}
-        sort={sort}
-        currentPage={Math.min(page + 1, pageCount)}
-        pageCount={pageCount}
-        onKind={setKind}
-        onSort={setSort}
-        onPage={setPage}
-        onInstall={run}
-        onSourceOpen={() => setSourceOpen(true)}
-      />
+      {showCatalog ? (
+        <PiPluginMarketView
+          pinned={pinned}
+          plugins={plugins}
+          scope={scope}
+          pending={pending}
+          missing={missing}
+          rows={rows}
+          catalog={catalog}
+          catalogFrom={catalogFrom}
+          catalogTotal={catalogTotal}
+          catalogError={catalogError}
+          loading={loading}
+          kind={kind}
+          sort={sort}
+          currentPage={Math.min(page + 1, pageCount)}
+          pageCount={pageCount}
+          onKind={setKind}
+          onSort={setSort}
+          onPage={setPage}
+          onInstall={run}
+        />
+      ) : null}
       <Dialog open={sourceOpen} onOpenChange={setSourceOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>

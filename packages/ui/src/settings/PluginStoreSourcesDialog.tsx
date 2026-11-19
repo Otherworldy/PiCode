@@ -1,4 +1,4 @@
-import { AlertTriangle, Loader2, RefreshCw, Trash2 } from "lucide-react";
+import { AlertTriangle, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import type { ZCodePluginMarketplaceSummary } from "@picode/shared";
 import { Button } from "@/components/ui/button.js";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog.js";
@@ -37,7 +37,7 @@ function PluginStoreSourceRefreshFailure({
   );
 }
 
-/** 顶栏齿轮 → 市场源管理：列出已登记市场，支持刷新与移除（新增走 New 按钮）。 */
+/** 顶栏齿轮 → 插件来源管理：列出已登记市场，支持刷新与移除；新增来源也在这里发起。 */
 export function PluginStoreSourcesDialog({
   open,
   onOpenChange,
@@ -45,6 +45,7 @@ export function PluginStoreSourcesDialog({
   onUpdateMarketplace,
   onRemoveMarketplace,
   operationId,
+  onAddMarketplace,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -52,6 +53,8 @@ export function PluginStoreSourcesDialog({
   onUpdateMarketplace: (marketplace: string) => void;
   onRemoveMarketplace: (marketplace: string) => void;
   operationId: string | null;
+  /** 由使用方打开添加来源表单；不传时隐藏入口（例如只读目标）。 */
+  onAddMarketplace?: () => void;
 }) {
   const { intl, locale } = useZCodeIntl();
   const sortedMarketplaces = sortMarketplaceSources(marketplaces, locale);
@@ -62,8 +65,24 @@ export function PluginStoreSourcesDialog({
         data-testid="plugin-store-sources-dialog"
       >
         <DialogTitle className="text-ui-lg font-medium text-foreground">
-          {intl.formatMessage({ id: "settings.plugins.store.sources.title" })}
+          {intl.formatMessage({ id: "settings.plugins.picode.sourcesTitle" })}
         </DialogTitle>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-0 flex-1 text-ui-sm text-foreground-subtle">
+            {intl.formatMessage({ id: "settings.plugins.picode.sourcePolicy" })}
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="plugin-store-sources-add"
+            onClick={onAddMarketplace}
+            disabled={!onAddMarketplace || Boolean(operationId)}
+          >
+            <Plus aria-hidden="true" />
+            {intl.formatMessage({ id: "settings.plugins.picode.addSource" })}
+          </Button>
+        </div>
         <div className="max-h-[min(420px,60vh)] space-y-1 overflow-y-auto">
           {sortedMarketplaces.length === 0 ? (
             <p className="px-1 py-2 text-ui-base text-foreground-subtle">

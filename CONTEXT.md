@@ -22,35 +22,20 @@ _Avoid_: 网络插件、在线插件
 用户自行添加的一切插件来源：git/GitHub/URL/本地目录市场、inline 插件。
 _Avoid_: 无
 
-**Catalog Auto-Refresh（目录自动刷新）**:
-进入商店页时对 Official Marketplace 目录的节流后台刷新，用户无感知；只覆盖官方市场。
-_Avoid_: 与 Manual Refresh 混用；把它称作"检查更新"（更新角标只是刷新的副产物）
-
 **Manual Refresh（手动刷新）**:
-商店页顶栏刷新按钮触发的全市场刷新，不受自动刷新节流影响。
+在设置中的 PiCode 插件页手动刷新来源；作用于所选目标 Host 的目录，不等于安装或更新插件。
 _Avoid_: 刷新、检查更新（口语可用，文档统一"手动刷新"）
 
-### 商店页结构
+### 插件页结构
 
-**Public Segment（公开）**:
-商店列表页的分段之一，展示且仅展示官方市场的目录（Featured + 分类区块）。
-_Avoid_: 官方 tab、商店 tab
+**Plugin Owner（安装所有者）**：
+「PiCode 插件」由目标 Host 管理，市场使用该 Host 的 User 库存；「Pi 插件」由 Pi 管理，保留 User/Project 作用域。按安装所有者分组，不按文件格式或能力分组。
 
-**Personal Segment（个人）**:
-商店列表页的另一分段，展示全部个人来源的目录，按市场分组。
-_Avoid_: 第三方 tab、我的 tab
+**Installed / Available（已安装 / 可安装）**：
+两种插件各自的二级视图。已安装用于管理现有安装；可安装用于浏览目录、登记来源和安装。PiCode 的来源筛选以同一可安装视图内的 chips 呈现，不另开商店。
 
-**Featured（精选）**:
-公开分段顶部的策展区，名单由官方 CDN 目录的 `featured` 字段远程控制。仅存在于公开分段。
-_Avoid_: 与 Recommended 混用
-
-**Installed Strip（已安装条）**:
-列表页顶部的一排已安装插件图标，点击图标进入详情页。
-_Avoid_: 已安装列表（那是 Manage Installed 视图的事）
-
-**Manage Installed View（管理已安装视图）**:
-已安装条右侧齿轮进入的管理界面，承载插件级启停开关、更新、卸载、启用状态筛选。
-_Avoid_: Installed tab（旧 IA 术语，已废弃）
+**UI Plugin（UI 插件）**：
+使用 `.zcode-plugin/plugin.json` 和 MCP Apps 为 PiCode 提供交互页面的包。有效 `ui.surfaces` 提供侧栏面板；工具可通过 `_meta.ui.resourceUri` 提供附页，不要求声明侧栏。UI 是能力，不是独立的安装分类或安装门槛。
 
 ### 元数据
 
@@ -73,7 +58,7 @@ _Avoid_: 快捷指令、prompt 模板、立即试用
 _Avoid_: 仅把“安装成功”称为完整生命周期
 
 **Restorable Builtin（可恢复内置插件）**:
-被用户卸载并进入持久化抑制状态的 Builtin Plugin。应用重启不得自动重新播种；它继续出现在 Public Segment，并通过“安装”入口执行干净恢复。
+被用户卸载并进入持久化抑制状态的 Builtin Plugin。应用重启不得自动重新播种；在「PiCode 插件 → 已安装」单独显示「恢复」入口，不计入已安装，也不走下载。
 _Avoid_: 未安装 CDN 插件、临时禁用的内置插件
 
 **Orphaned Installed Plugin（孤立已安装插件）**:

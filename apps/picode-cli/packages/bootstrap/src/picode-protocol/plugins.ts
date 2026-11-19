@@ -371,7 +371,9 @@ export async function uninstallPlugin(
   });
   return {
     ...(removed ? { removedPlugin: toInstalledPluginSummary(removed) } : {}),
-    diagnostics: [],
+    diagnostics: removed
+      ? []
+      : [{ code: "plugin_not_installed", message: "Plugin is not installed", severity: "error" }],
   };
 }
 

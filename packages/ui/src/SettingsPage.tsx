@@ -34,13 +34,16 @@ import {
   addPendingSettingsSectionListener,
   clearPendingSettingsPluginOrigin,
   clearPendingSettingsPluginScopeKey,
+  clearPendingSettingsPluginStoreTarget,
   consumeInitialSettingsSection,
   consumePendingSettingsPluginOrigin,
   consumePendingSettingsPluginScopeKey,
   consumePendingSettingsPluginTab,
   consumePendingSettingsModelProviderTarget,
   consumePendingSettingsUsageTab,
+  readPendingSettingsPluginStoreTarget,
   resolveSettingsSection,
+  setPendingSettingsPluginIntent,
   shouldFallbackSettingsUsageTabToApp,
   writeLastSettingsSectionPreference,
   type SettingsModelProviderTarget,
@@ -103,7 +106,7 @@ import {
 } from "./settingsPageHelpers.js";
 import { AppearanceSectionContent } from "./settingsCodePreview.js";
 import type { SettingsSectionId } from "@/lib/settingsNavigation.js";
-import { requestPluginStoreOpen } from "@/lib/pluginStoreNavigation.js";
+import { type PluginStoreOpenTarget } from "@/lib/pluginStoreNavigation.js";
 
 function SettingsUsageProviderTabs({
   activeTab,
@@ -296,12 +299,18 @@ export function SettingsPage({
   const [pluginScopeKey, setPluginScopeKey] = useState(() =>
     consumePendingSettingsPluginScopeKey(),
   );
+  // 插件页已合并商店：undefined 表示普通进入（PiCode 已安装），
+  // 定义（含空对象）表示从商店入口进入（可安装），带 pluginId/intent 时再定位详情或弹来源表单。
+  const [pluginStoreTarget, setPluginStoreTarget] = useState<PluginStoreOpenTarget | undefined>(
+    () => readPendingSettingsPluginStoreTarget(),
+  );
   const [settingsSectionNavigationVersion, setSettingsSectionNavigationVersion] = useState(0);
   useEffect(() => {
-    // React Strict Mode 会双执行 state initializer；来源和 scopeKey 都在挂载完成后再清理，
+    // React Strict Mode 会双执行 state initializer；来源、scopeKey 和商店目标都在挂载完成后再清理，
     // Marketplace 只返回 User 已安装视图；Workspace 仍通过设置页自身的配置层切换进入。
     clearPendingSettingsPluginOrigin();
     clearPendingSettingsPluginScopeKey();
+    clearPendingSettingsPluginStoreTarget();
   }, []);
   const [settingsBreadcrumbItems, setSettingsBreadcrumbItems] = useState<
     readonly SettingsBreadcrumbItem[]
@@ -581,6 +590,15 @@ export function SettingsPage({
     // 但头像菜单的“使用统计”应该停留在设置页并切到 Usage，不能跟着返回工作区。
     setActiveSettingsSection("usage");
   }, [setActiveSettingsSection]);
+  const handleOpenPluginStoreInSettings = useCallback((intent?: "add-marketplace") => {
+    // 插件市场已并入插件分区：浏览/添加来源不再“先离开设置再打开商店”，
+    // 改为下发一次性商店目标，由本页（已挂载）消费后重挂插件页，和外部入口走同一意图。
+    setPendingSettingsPluginIntent("plugins", {
+      origin: "plugin-store",
+      scopeKey: "user",
+      pluginStoreTarget: intent ? { intent } : {},
+    });
+  }, []);
   const activeWorkspacePath = useTabStore((state) => state.activeWorkspacePath);
   const tabs = useTabStore((state) => state.tabs);
   const workspaceTabs = useMemo(() => tabs.filter(isWorkspaceTab), [tabs]);
@@ -683,6 +701,11 @@ export function SettingsPage({
         } else if (resolveSettingsSection(section) !== "plugin") {
           setPluginNavigationOrigin(undefined);
         }
+        // 商店目标是一次性意图：落到插件分区时用本次值（含 undefined，即普通进入已安装），
+        // 落到其他分区则清空，避免下次切回插件页沿用旧的详情/来源表单目标。
+        setPluginStoreTarget(
+          resolveSettingsSection(section) === "plugin" ? detail?.pluginStoreTarget : undefined,
+        );
         if (section === "modelProvider" && detail?.modelProviderId) {
           setPendingModelProviderTarget({
             providerId: detail.modelProviderId,
@@ -990,9 +1013,6 @@ export function SettingsPage({
                       })}
                       className="m-1 w-[calc(100%-0.5rem)] justify-start gap-2 rounded-xl px-1.5 text-foreground-subtle hover:bg-surface-hover hover:text-foreground max-lg:m-1 max-lg:size-10 max-lg:justify-center max-lg:px-0"
                       onClick={() => {
-                        if (pluginNavigationOrigin === "plugin-store") {
-                          requestPluginStoreOpen("user");
-                        }
                         onBack?.();
                       }}
                     >
@@ -1054,6 +1074,8 @@ export function SettingsPage({
                               data-testid={testId(TID_SETTINGS_SECTION_NAV, id)}
                               onClick={() => {
                                 setPluginNavigationOrigin(undefined);
+                                // 设置侧栏是普通入口：不带商店目标时插件页默认回到 PiCode 已安装。
+                                setPluginStoreTarget(undefined);
                                 setSettingsSectionNavigationVersion((version) => version + 1);
                                 setActiveSettingsSection(id);
                               }}
@@ -1278,14 +1300,14 @@ export function SettingsPage({
                             isWindowsDesktop={Boolean(isWindowsDesktop)}
                             initialTab={pluginTab}
                             initialScopeKey={pluginScopeKey}
+                            pluginStoreTarget={pluginStoreTarget}
                             workspacePath={activeWorkspacePath}
                             workspaceIdentity={activeWorkspaceIdentity}
                             showMarketplaceBreadcrumb={pluginNavigationOrigin === "plugin-store"}
                             onCreateTask={onCreateTask}
                             onOpenPluginStore={(_returnScopeKey, intent) => {
-                              // 添加市场与浏览插件都先离开设置层，再显示商店。
-                              requestPluginStoreOpen({ returnScopeKey: "user", intent });
-                              onBack?.();
+                              // 浏览插件与添加来源都留在设置页内，由插件页自行切到可安装并弹出来源表单。
+                              handleOpenPluginStoreInSettings(intent);
                             }}
                           />
                         ) : activeSection === "mcp" ? (
@@ -1296,9 +1318,8 @@ export function SettingsPage({
                             workspaceIdentity={activeWorkspaceIdentity}
                             onCreateTask={onCreateTask}
                             onOpenPluginStore={(_returnScopeKey, intent) => {
-                              // 添加市场与浏览插件都先离开设置层，再显示商店。
-                              requestPluginStoreOpen({ returnScopeKey: "user", intent });
-                              onBack?.();
+                              // 统一落在设置页的插件分区，浏览/添加来源不再跳出设置层。
+                              handleOpenPluginStoreInSettings(intent);
                             }}
                           />
                         ) : activeSection === "skill" ? (
@@ -1309,9 +1330,8 @@ export function SettingsPage({
                             workspaceIdentity={activeWorkspaceIdentity}
                             onCreateTask={onCreateTask}
                             onOpenPluginStore={(_returnScopeKey, intent) => {
-                              // 添加市场与浏览插件都先离开设置层，再显示商店。
-                              requestPluginStoreOpen({ returnScopeKey: "user", intent });
-                              onBack?.();
+                              // 统一落在设置页的插件分区，浏览/添加来源不再跳出设置层。
+                              handleOpenPluginStoreInSettings(intent);
                             }}
                           />
                         ) : activeSection === "migration" ? (
@@ -1346,9 +1366,8 @@ export function SettingsPage({
                             workspaceIdentity={activeWorkspaceIdentity}
                             onCreateTask={onCreateTask}
                             onOpenPluginStore={(_returnScopeKey, intent) => {
-                              // 添加市场与浏览插件都先离开设置层，再显示商店。
-                              requestPluginStoreOpen({ returnScopeKey: "user", intent });
-                              onBack?.();
+                              // 统一落在设置页的插件分区，浏览/添加来源不再跳出设置层。
+                              handleOpenPluginStoreInSettings(intent);
                             }}
                           />
                         ) : activeSection === "hooks" ? (

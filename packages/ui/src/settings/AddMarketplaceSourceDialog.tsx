@@ -18,17 +18,20 @@ export function AddMarketplaceSourceDialog({
   onAddMarketplace,
   operationId,
   error,
+  allowLocalPath = true,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onAddMarketplace: (source: string) => Promise<boolean>;
   operationId: string | null;
   error?: string | null;
+  /** 仅当前目标 Host 能看到该路径时才允许目录选择与拖放；远端目标置 false。 */
+  allowLocalPath?: boolean;
 }) {
   const { intl } = useZCodeIntl();
   const platform = useOptionalPlatform();
   // 仅桌面端能把拖拽 File / 目录选择框解析成 agent 可访问的本地绝对路径；Web 端隐藏这些入口。
-  const canPickPath = platform?.canSelectFilePath ?? false;
+  const canPickPath = allowLocalPath && (platform?.canSelectFilePath ?? false);
   const [source, setSource] = useState("");
   const [dragActive, setDragActive] = useState(false);
   const trimmedSource = source.trim();

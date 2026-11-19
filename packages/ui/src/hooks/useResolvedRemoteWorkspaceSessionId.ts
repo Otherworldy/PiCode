@@ -14,7 +14,7 @@ function resolveRemoteWorkspaceSessionIdForTarget<TServices>(params: {
   activeTab?: WorkspaceTabState | null;
   state: WorkspaceServiceResolverState<TServices>;
 }): string | null {
-  if (!params.workspacePath) {
+  if (!params.workspacePath || params.remoteTarget === null) {
     return null;
   }
 
@@ -57,7 +57,7 @@ export function useResolvedRemoteWorkspaceSessionId(
   remoteTarget?: unknown,
 ): string | null {
   const activeWorkspaceTab = useTabStore((state) => {
-    if (!workspacePath || !state.activeTabId) {
+    if (!workspacePath || remoteTarget === null || !state.activeTabId) {
       return null;
     }
 

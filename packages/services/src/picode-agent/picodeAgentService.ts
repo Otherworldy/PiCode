@@ -6,6 +6,7 @@ import { requestPluginReferenceCatalog } from "#src/picode-agent/pluginReference
 import { sessionDebugSnapshotSchema } from "@picode/shared";
 /* oxlint-disable eslint(max-lines) -- PiCode Protocol transport、通知 wiring 和 app-facing session 方法必须共享同一个 client/emitter 上下文。 */
 import { randomUUID } from "node:crypto";
+import type { ZodType } from "zod";
 import { ensureIndependentPlanSupport } from "./independentPlanSupport.js";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -49,6 +50,16 @@ import {
   zcodeMcpUiListResourceTemplatesResultSchema,
   zcodeMcpUiResourceSubscriptionResultSchema,
   zcodePluginsListUiSurfacesResultSchema,
+  zcodePluginsConfigureResultSchema,
+  zcodePluginsDescribeResultSchema,
+  zcodePluginsInstallResultSchema,
+  zcodePluginsListResultSchema,
+  zcodePluginsMarketplaceMutationResultSchema,
+  zcodePluginsOverviewResultSchema,
+  zcodePluginsRestoreBuiltinResultSchema,
+  zcodePluginsSetEnabledResultSchema,
+  zcodePluginsUninstallResultSchema,
+  zcodePluginsValidateResultSchema,
   zcodePluginOperationProgressNotificationSchema,
   zcodeAutomationCheckTaskBindingParamsSchema,
   zcodeAutomationCreateParamsSchema,
@@ -66,6 +77,7 @@ import {
   summarizeOfficialMcpIdentityHeaders,
   zcodeProtocolEmptyResultSchema,
   zcodeProtocolMethods,
+  type ZCodeProtocolMethod,
   zcodeProtocolNotifications,
   zcodeSessionCloseResultSchema,
   zcodeSessionDeleteResultSchema,
@@ -3049,6 +3061,27 @@ export function createZCodeAgentService(
     return (await getOrStartReadOnlyClient(params)).client;
   }
 
+  async function requestPluginManagement<T>(
+    method: ZCodeProtocolMethod,
+    params: ZCodeAgentWorkspaceTarget,
+    resultSchema: ZodType<T>,
+  ): Promise<T> {
+    // 管理进程的内部 cwd 不代表目标：保留调用方的 workspace ref，避免写到错误的配置层。
+    const controlWorkspace = { workspacePath: ensurePluginManagementWorkspacePath() };
+    const client = await pluginProcessManager.getClient(controlWorkspace);
+    wireClient(client, controlWorkspace);
+    const { workspacePath, workspaceIdentity, remoteSessionId, ...request } = params;
+    return client.request(
+      method,
+      {
+        ...request,
+        workspace: buildWorkspaceRef({ workspacePath, workspaceIdentity, remoteSessionId }),
+      },
+      resultSchema,
+      { timeoutMs: 5 * 60_000 },
+    );
+  }
+
   // mcp/list 专用：与插件管理命令隔离进程，见 mcpStatusProcessManager 处的说明。
   async function getMcpStatusClient(): Promise<ZCodeProtocolClient> {
     const workspace = { workspacePath: ensurePluginManagementWorkspacePath() };
@@ -3793,8 +3826,12 @@ export function createZCodeAgentService(
       }
     },
 
-    async listPlugins(_params: ZCodeAgentPluginViewParams) {
-      return { plugins: [], diagnostics: [] };
+    async listPlugins(params: ZCodeAgentPluginViewParams) {
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsList,
+        params,
+        zcodePluginsListResultSchema,
+      );
     },
 
     async getPluginReferenceCatalog(_params: ZCodeAgentPluginReferenceCatalogParams) {
@@ -4180,71 +4217,112 @@ export function createZCodeAgentService(
       );
     },
 
-    async getPluginsOverview(_params: ZCodeAgentPluginViewParams) {
-      return {
-        marketplaces: [],
-        availablePlugins: [],
-        installedPlugins: [],
-        restorableBuiltins: [],
-        diagnostics: [],
-        capability: { supported: false, reason: "removed" },
-      };
+    async getPluginsOverview(params: ZCodeAgentPluginViewParams) {
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsOverview,
+        params,
+        zcodePluginsOverviewResultSchema,
+      );
     },
 
-    async addPluginMarketplace(_params: ZCodeAgentAddPluginMarketplaceParams) {
-      return { diagnostics: [] };
+    async addPluginMarketplace(params: ZCodeAgentAddPluginMarketplaceParams) {
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsMarketplaceAdd,
+        params,
+        zcodePluginsMarketplaceMutationResultSchema,
+      );
     },
 
-    async removePluginMarketplace(_params: ZCodeAgentRemovePluginMarketplaceParams) {
-      return { diagnostics: [] };
+    async removePluginMarketplace(params: ZCodeAgentRemovePluginMarketplaceParams) {
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsMarketplaceRemove,
+        params,
+        zcodePluginsMarketplaceMutationResultSchema,
+      );
     },
 
-    async updatePluginMarketplace(_params: ZCodeAgentUpdatePluginMarketplaceParams) {
-      return { diagnostics: [] };
+    async updatePluginMarketplace(params: ZCodeAgentUpdatePluginMarketplaceParams) {
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsMarketplaceUpdate,
+        params,
+        zcodePluginsMarketplaceMutationResultSchema,
+      );
     },
 
-    async installPlugin(_params: ZCodeAgentInstallPluginParams) {
-      return { installedPlugins: [], dependencyClosure: [], diagnostics: [] };
+    async installPlugin(params: ZCodeAgentInstallPluginParams) {
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsInstall,
+        params,
+        zcodePluginsInstallResultSchema,
+      );
     },
 
     async cancelPluginOperation(params: ZCodeAgentCancelPluginOperationParams) {
       return { operationId: params.operationId, cancelled: false };
     },
 
-    async uninstallPlugin(_params: ZCodeAgentUninstallPluginParams) {
-      return { diagnostics: [] };
+    async uninstallPlugin(params: ZCodeAgentUninstallPluginParams) {
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsUninstall,
+        params,
+        zcodePluginsUninstallResultSchema,
+      );
     },
 
-    async updatePlugin(_params: ZCodeAgentUpdatePluginParams) {
-      return { installedPlugins: [], dependencyClosure: [], diagnostics: [] };
+    async updatePlugin(params: ZCodeAgentUpdatePluginParams) {
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsUpdate,
+        params,
+        zcodePluginsInstallResultSchema,
+      );
     },
 
     async restoreBuiltinPlugin(params: ZCodeAgentRestoreBuiltinPluginParams) {
-      return { pluginId: params.pluginId, diagnostics: [] };
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsRestoreBuiltin,
+        params,
+        zcodePluginsRestoreBuiltinResultSchema,
+      );
     },
 
     async configurePlugin(params: ZCodeAgentConfigurePluginParams) {
-      return { pluginId: params.pluginId, diagnostics: [] };
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsConfigure,
+        params,
+        zcodePluginsConfigureResultSchema,
+      );
     },
 
     async resetPluginConfig(params: ZCodeAgentResetPluginConfigParams) {
-      return { pluginId: params.pluginId, diagnostics: [] };
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsResetConfig,
+        params,
+        zcodePluginsConfigureResultSchema,
+      );
     },
 
-    async validatePlugin(_params: ZCodeAgentValidatePluginParams) {
-      return {
-        ok: false,
-        diagnostics: [],
-        compatibility: { runnable: [], diagnosticOnly: [], unsupported: [] },
-      };
+    async validatePlugin(params: ZCodeAgentValidatePluginParams) {
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsValidate,
+        params,
+        zcodePluginsValidateResultSchema,
+      );
     },
 
-    async describePlugin(_params: ZCodeAgentDescribePluginParams) {
-      return { components: [] };
+    async describePlugin(params: ZCodeAgentDescribePluginParams) {
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsDescribe,
+        params,
+        zcodePluginsDescribeResultSchema,
+      );
     },
 
-    async setPluginEnabled(_params: ZCodeAgentSetPluginEnabledParams) {
-      throw new Error("PiCode plugin protocol removed");
+    async setPluginEnabled(params: ZCodeAgentSetPluginEnabledParams) {
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsSetEnabled,
+        params,
+        zcodePluginsSetEnabledResultSchema,
+      );
     },
 
     async listAutomations(params: ZCodeAgentWorkspaceTarget) {

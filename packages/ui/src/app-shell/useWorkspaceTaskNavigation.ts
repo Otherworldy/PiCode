@@ -33,6 +33,17 @@ export interface AutomationsNavigationTarget {
   automationTab?: AutomationsNavigationTab;
 }
 
+/**
+ * 商店入口目标：插件页已合并进设置页，插件查找/来源表单意图和所属 Host 一起下发。
+ * 历史里只记工作区身份（纯浏览），回放时按该身份重新打开可安装列表。
+ */
+export interface PluginStoreNavigationTarget {
+  workspacePath: string;
+  workspaceIdentity?: string;
+  pluginId?: string;
+  intent?: "add-marketplace";
+}
+
 export function useWorkspaceTaskNavigation({
   intl,
   workspaceAbsPath,
@@ -48,7 +59,7 @@ export function useWorkspaceTaskNavigation({
   activateTabByPath: (workspacePath: string, options?: { workspaceIdentity?: string }) => boolean;
   onNavigateToTask?: () => void;
   onNavigateToAutomations?: (target: AutomationsNavigationTarget) => void;
-  onNavigateToPluginStore?: (target: Omit<AutomationsNavigationTarget, "automationId">) => void;
+  onNavigateToPluginStore?: (target: PluginStoreNavigationTarget) => void;
 }) {
   // 跨 workspace 选择会先同步切换 tab，但本次 React render 捕获的 ambient
   // services 仍可能属于旧 remote attachment。local 目标必须固定从 window base attachment
@@ -219,10 +230,25 @@ export function useWorkspaceTaskNavigation({
     [onNavigateToAutomations, taskNavPushAutomations, workspaceAbsPath, workspaceIdentity],
   );
 
-  const handleOpenPluginStore = useCallback(() => {
-    taskNavPushPluginStore(workspaceAbsPath, workspaceIdentity);
-    onNavigateToPluginStore?.({ workspacePath: workspaceAbsPath, workspaceIdentity });
-  }, [onNavigateToPluginStore, taskNavPushPluginStore, workspaceAbsPath, workspaceIdentity]);
+  const handleOpenPluginStore = useCallback(
+    (target?: Partial<PluginStoreNavigationTarget>) => {
+      // 侧栏/事件入口默认落在当前 workspace；跨工作区回放时不沿用本页身份，
+      // 否则同一路径的不同 Host 会查到另一条库存。
+      const targetWorkspacePath = target?.workspacePath ?? workspaceAbsPath;
+      const targetWorkspaceIdentity = target?.workspacePath
+        ? target.workspaceIdentity
+        : (target?.workspaceIdentity ?? workspaceIdentity);
+      // 历史只保存纯浏览条目，来源表单/插件详情等一次性动作不写入历史。
+      taskNavPushPluginStore(targetWorkspacePath, targetWorkspaceIdentity);
+      onNavigateToPluginStore?.({
+        workspacePath: targetWorkspacePath,
+        ...(targetWorkspaceIdentity ? { workspaceIdentity: targetWorkspaceIdentity } : {}),
+        ...(target?.pluginId ? { pluginId: target.pluginId } : {}),
+        ...(target?.intent ? { intent: target.intent } : {}),
+      });
+    },
+    [onNavigateToPluginStore, taskNavPushPluginStore, workspaceAbsPath, workspaceIdentity],
+  );
 
   const handleTaskNavBack = useCallback(() => {
     const currentWorkspaceState = useZCodeSessionStore
