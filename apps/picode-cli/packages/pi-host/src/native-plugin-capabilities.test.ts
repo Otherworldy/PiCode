@@ -90,16 +90,19 @@ function createHost(input: {
 }): { host: NativePluginCapabilityHost; server: FakeServer; taps: McpTapRegistry } {
   const bindings = input.bindings ?? (input.binding ? [input.binding] : []);
   const server = createFakeServer();
-  if (input.handshake !== undefined) {
-    server.hostRequestResults.set("picode/handshake", input.handshake);
-  }
+  server.hostRequestResults.set(
+    "picode/handshake",
+    input.handshake === undefined
+      ? { capabilities: bindings[0]?.capabilities ?? [], version: 1 }
+      : input.handshake,
+  );
   const taps = new McpTapRegistry();
   const tap = taps.ensure(bindings[0]!.serverName, input.owner ?? bindings[0]!.pluginId);
   tap.bind(async (message) => {
     const request = message as { id?: unknown; method?: string; params?: unknown };
     if (request.method) {
       server.sent.push({ method: request.method, params: request.params });
-      const result = server.hostRequestResults.get(request.method) ?? {};
+      const result = server.hostRequestResults.get(request.method);
       // 宿主请求的应答走同一条入站通道。
       tap.consumeInbound({ id: request.id, jsonrpc: "2.0", result } as JsonRpcMessage);
       return;
@@ -363,6 +366,36 @@ describe("native plugin capability host", () => {
     host.dispose();
   });
 
+  it("blocks host requests when the handshake does not negotiate their capabilities", async () => {
+    const { host, server } = createHost({
+      binding: createBinding({
+        capabilities: ["modelCatalog", "backgroundWork"],
+        contributions: [
+          {
+            id: "models",
+            kind: "modelCatalog",
+            providerName: "sample",
+            required: true,
+            version: 1,
+          },
+          { id: "jobs", kind: "backgroundWork", required: true, version: 1 },
+        ],
+      }),
+      handshake: { capabilities: ["modelCatalog", "backgroundWork"], version: 2 },
+    });
+    await host.attach();
+
+    await assert.rejects(() => host.refreshModelCatalog("sample@remote"), {
+      code: "plugin_capability_not_granted",
+    });
+    assert.equal(await host.stopBackgroundWork("sample@remote", "w1"), false);
+    assert.deepEqual(
+      server.sent.map(({ method }) => method),
+      ["picode/handshake"],
+    );
+    host.dispose();
+  });
+
   it("only enables the capabilities the plugin reports in the handshake", async () => {
     const statuses: string[] = [];
     const { host, server } = createHost({
@@ -387,18 +420,46 @@ describe("native plugin capability host", () => {
     host.dispose();
   });
 
-  it("disables every dynamic capability when the plugin speaks a newer protocol", async () => {
-    const { host, server } = createHost({
-      binding: createBinding({
-        capabilities: ["ask"],
-        contributions: [{ id: "a", kind: "ask", required: true, version: 1 }],
-      }),
-      handshake: { capabilities: ["ask"], version: 99 },
-    });
-    await host.attach();
-    const answer = await server.serverRequest("picode/ask", { questions: [] });
-    assert.equal(answer.error?.includes("not granted"), true);
-    host.dispose();
+  it("disables every dynamic capability for empty or malformed handshakes", async () => {
+    const invalidHandshakes: Array<{ name: string; response: unknown }> = [
+      { name: "empty response", response: {} },
+      { name: "null response", response: null },
+      { name: "missing version", response: { capabilities: ["ask"] } },
+      { name: "missing capabilities", response: { version: 1 } },
+      { name: "non-array capabilities", response: { capabilities: "ask", version: 1 } },
+      { name: "non-string capability", response: { capabilities: ["ask", 1], version: 1 } },
+      { name: "non-object response", response: [] },
+    ];
+
+    for (const { name, response } of invalidHandshakes) {
+      const { host, server } = createHost({
+        binding: createBinding({
+          capabilities: ["ask"],
+          contributions: [{ id: "a", kind: "ask", required: true, version: 1 }],
+        }),
+        handshake: response,
+      });
+      await host.attach();
+      const answer = await server.serverRequest("picode/ask", { questions: [] });
+      assert.equal(answer.errorCode, "plugin_capability_not_granted", name);
+      host.dispose();
+    }
+  });
+
+  it("disables every dynamic capability for unsupported lower or higher versions", async () => {
+    for (const version of [0, 2, 99]) {
+      const { host, server } = createHost({
+        binding: createBinding({
+          capabilities: ["ask"],
+          contributions: [{ id: "a", kind: "ask", required: true, version: 1 }],
+        }),
+        handshake: { capabilities: ["ask"], version },
+      });
+      await host.attach();
+      const answer = await server.serverRequest("picode/ask", { questions: [] });
+      assert.equal(answer.errorCode, "plugin_capability_not_granted", `version ${version}`);
+      host.dispose();
+    }
   });
 
   it("routes ask through the host port when granted", async () => {

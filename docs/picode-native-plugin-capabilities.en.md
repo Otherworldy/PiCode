@@ -89,7 +89,7 @@ The host reuses the MCP connection Pi already opened; it never starts a second s
 
 `handshake` carries the host-derived `pluginId`, `sessionId`, `workspaceIdentity`, `epoch` and granted capabilities. Ids the plugin sends back are not credentials. Every other MCP method (tools, resources, subscriptions, OAuth) keeps its behavior.
 
-The `capabilities` array in the `handshake` reply is what the plugin actually supports: the host enables only the intersection, and a newer protocol version leaves that connection without dynamic capabilities. Ungranted capabilities answer `plugin_capability_not_granted`.
+The `handshake` reply must include `version: 1` and a string-array `capabilities`. Missing or malformed fields, or any other version, leave dynamic capabilities disabled. The host enables only the intersection of granted and plugin-supported capabilities; host-initiated model catalog refresh and background-work stop requests also require negotiation on that connection generation. Ungranted capabilities answer `plugin_capability_not_granted`.
 
 Limits: 64 status keys, 32 progress entries, 20 events per second, 64 work items. Excess data is dropped rather than projected without bound.
 

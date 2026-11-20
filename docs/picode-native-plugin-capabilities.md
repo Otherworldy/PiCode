@@ -89,7 +89,7 @@ PiCode 插件可以只写清单和 MCP 服务，就接入宿主的问卷、状�
 
 `handshake` 里带宿主推导的 `pluginId`、`sessionId`、`workspaceIdentity`、`epoch` 与已授予能力。插件传回的 id 不作为身份凭据。其它 MCP 方法（工具、资源、订阅、OAuth）行为不变。
 
-`handshake` 应答里的 `capabilities` 是插件实际支持的能力：宿主只启用双方都支持的集合；插件报更高版本时该连接没有动态能力。未授予的能力回答 `plugin_capability_not_granted`。
+`handshake` 应答必须包含 `version: 1` 和字符串数组 `capabilities`；缺字段、格式错误或版本不等于 1 时不启用动态能力。宿主只启用双方都支持的能力交集；宿主主动请求模型目录刷新或后台工作停止也必须通过本代握手协商，否则不发出请求。未授予的能力回答 `plugin_capability_not_granted`。
 
 限制：状态 64 条、进度 32 条、事件每秒 20 条、后台工作 64 个；超限丢弃，不无界投影。
 
