@@ -1114,6 +1114,10 @@ export class HostSessionRegistry {
     const host = await attachNativePluginCapabilities({
       bindings,
       ports: {
+        // 每个请求重新核对授权：撤销后同一会话立即失效，不等重开会话。
+        ...(this.options.capabilities?.verifyCapabilityBinding
+          ? { verify: this.options.capabilities.verifyCapabilityBinding }
+          : {}),
         // 问答走与 pi-ask-me 相同的桥：PendingInteraction → V4 resolveInteraction，天然可跨端。
         ask: async ({ questions }) => {
           const id = randomUUID();
@@ -1165,6 +1169,12 @@ export class HostSessionRegistry {
     },
   ): HostedSession {
     const queue = new HostQueue();
+    // 新用户输入 = 新回合：插件续跑预算按回合重算，不按会话固化。
+    const enqueueInput = queue.enqueue.bind(queue);
+    queue.enqueue = (item) => {
+      this.capabilityHosts.get(meta.sessionId)?.resetTurn();
+      return enqueueInput(item);
+    };
     const ui = new ExtensionUiHost();
     const projector = new PiToV4Projector(meta.sessionId, `epoch:${meta.sessionId}`, {
       profile: this.options.profile,
