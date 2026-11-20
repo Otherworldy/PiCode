@@ -76,7 +76,7 @@ PiCode 插件可以只写清单和 MCP 服务，就接入宿主的问卷、状�
 - 安装、启用、能力授权是三件事。安装不会自动获得任何能力。
 - 可申请的来源：宿主校验过 sha256 的 HTTPS 发布 ZIP，或宿主随包内置的官方插件。摘要只证明完整性，不证明发布者身份。
 - 授权绑定安装树摘要。升级、降级、重装或目录被改后状态变 `stale_digest`，需要重新确认。
-- 撤销在会话内立即生效：新请求得到 `plugin_capability_revoked`，未决请求以 `plugin_capability_detached` 结算。
+- 撤销在会话内立即生效：新请求得到 `plugin_capability_revoked`（`error.data.code` 同值），已提出的待答项随之下线；连接重连后仍回答 revoked，不退化成 `Method not found`。
 - 授权不是沙箱：MCP 服务仍以你的用户身份运行。
 
 ## 同一条连接上的扩展方法
@@ -92,6 +92,8 @@ PiCode 插件可以只写清单和 MCP 服务，就接入宿主的问卷、状�
 `handshake` 应答里的 `capabilities` 是插件实际支持的能力：宿主只启用双方都支持的集合；插件报更高版本时该连接没有动态能力。未授予的能力回答 `plugin_capability_not_granted`。
 
 限制：状态 64 条、进度 32 条、事件每秒 20 条、后台工作 64 个；超限丢弃，不无界投影。
+
+连接名是 `plugin_<name>_<server>_<哈希>`：Pi 的 `registerMcpServer` 只接受 `[A-Za-z0-9_-]`，带冒号的旧格式在 SDK 注册层直接被拒。连接名不含来源，所以同名插件只有一个能拿到这条连接，而且归属（`pluginId`）随连接固定，跨重连保留；后续装配与它不一致时不装配。
 
 ## 样包
 

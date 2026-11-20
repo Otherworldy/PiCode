@@ -3,7 +3,7 @@ import { buildPluginSandboxPartition, buildPluginSandboxShellUrl } from "./contr
 
 /** host 登记后 main 返回给 host 的句柄应满足的派生规则。 */
 export function exampleRegister(registry: PluginSandboxRegistryPort) {
-  const serverName = "plugin:example-plugin:widget";
+  const serverName = "plugin_example_plugin_widget_849c8b05";
   const handle = registry.register({
     instance: {
       runtimeId: "example",

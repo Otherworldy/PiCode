@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import { McpClient, StdioTransport } from "@earendil-works/pi-mcp";
-import { parsePluginContributions } from "@picode/contracts";
+import { parsePluginContributions, pluginMcpServerName } from "@picode/contracts";
 import { McpTapRegistry, createTappedTransport } from "./mcp-connection-tap.js";
 import {
   NativePluginCapabilityHost,
@@ -17,7 +17,7 @@ import {
  */
 
 const FIXTURE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "test", "fixtures", "native-capabilities");
-const SERVER = "plugin:native-capabilities-fixture:app";
+const SERVER = pluginMcpServerName("native-capabilities-fixture", "app");
 
 function loadFixtureBinding(): NativePluginCapabilityBinding {
   const manifest = JSON.parse(readFileSync(join(FIXTURE_ROOT, "plugin.json"), "utf8")) as {
@@ -42,7 +42,7 @@ describe("native capability sample package", () => {
   it("serves ask, status, catalog and tool policy over one MCP connection", async () => {
     const binding = loadFixtureBinding();
     const taps = new McpTapRegistry();
-    const tap = taps.ensure(SERVER);
+    const tap = taps.ensure(SERVER, "native-capabilities-fixture@remote");
     const transport = createTappedTransport({
       inner: new StdioTransport({
         args: [join(FIXTURE_ROOT, "server.mjs")],

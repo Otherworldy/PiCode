@@ -30,6 +30,7 @@ export type PluginDiagnosticCode =
   | "plugin_mcp_invalid"
   | "plugin_mcp_server_disabled"
   | "plugin_mcp_namespace_conflict"
+  | "plugin_mcp_server_name_conflict"
   | "plugin_hook_read_failed"
   | "plugin_hook_invalid"
   | "plugin_hook_unsupported_event"
@@ -302,6 +303,35 @@ export interface PluginDiscoverRequest {
 export interface PluginOperationOptions {
   context?: ExecutionContext;
   signal?: AbortSignal;
+}
+
+/** FNV-1a：连接名后缀只需要稳定，不需要密码学强度。 */
+function foldHash(value: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+function foldNamePart(value: string): string {
+  return value.replace(/[^A-Za-z0-9_]/g, "_");
+}
+
+/**
+ * 插件 MCP server 的连接名。
+ *
+ * Pi 只接受 `[A-Za-z0-9_-]`（`mcp-servers.ts` 的 SERVER_NAME），而 PiCode 早先用
+ * `plugin:<name>:<server>`，注册时直接被 Pi 拒掉。这里折叠成下划线并把 `-` 也折进去：
+ * Pi 按 `mcpNamespace()` 把 `-` 当 `_`，连字符会制造额外的 namespace 冲突。
+ *
+ * `_` 既是分隔符又可能出现在插件名里，所以拼完再补一段由原始身份推导的短哈希：
+ * 折叠把两个不同插件映到同一个连接名时仍然分得开，`claimMcpNamespaces` 再兜一层。
+ */
+export function pluginMcpServerName(pluginName: string, serverName: string): string {
+  const hash = foldHash(`${pluginName}\u0000${serverName}`);
+  return `plugin_${foldNamePart(pluginName)}_${foldNamePart(serverName)}_${hash}`;
 }
 
 export interface PluginPort {

@@ -6,7 +6,7 @@ export async function examplePrepareAndMount(bridge: IPluginUiBridgeService) {
     workspacePath: "/repo",
     sessionId: "session_1",
     pluginId: "example-plugin@example-marketplace",
-    serverName: "plugin:example-plugin:widget",
+    serverName: "plugin_example_plugin_widget_849c8b05",
     scopeId: "tool:call_1",
     resourceUri: "ui://example-plugin/widget.html",
     ownerWebContentsId: 1,
@@ -26,7 +26,7 @@ export async function exampleReadBlob(bridge: IPluginUiBridgeService) {
     workspacePath: "/repo",
     sessionId: "session_1",
     pluginId: "example-plugin@example-marketplace",
-    serverName: "plugin:example-plugin:widget",
+    serverName: "plugin_example_plugin_widget_849c8b05",
     uri: "ui://example-plugin/model.glb",
   });
   return result.contents[0]?.blob ?? null;

@@ -9,8 +9,10 @@ import type { McpServerFailureKind } from "./picode-protocol/index.js";
 // CUA official plugin 身份常量（port 自 feat；UI 设置面板 + bootstrap 复用以避免字面量漂移）。
 export const ZCODE_CUA_OFFICIAL_PLUGIN_ID = "computer-use@zcode-plugins-official";
 // CUA server 身份串（port 自 feat mcp.ts）：server key = 模型可见工具前缀段（刻意不带 zcode-）；
-// namespace name = official plugin 运行时命名空间 plugin:<pluginId>:<serverKey>。
-export const ZCODE_CUA_OFFICIAL_MCP_NAMESPACE_NAME = "plugin:computer-use:computer-use";
+// namespace name = 插件 MCP 连接名，即 `pluginMcpServerName("computer-use", "computer-use")`。
+// Pi 只接受 [A-Za-z0-9_-]，旧值 `plugin:computer-use:computer-use` 会被 Pi 直接拒掉；
+// 本包不能引 contracts，故写死并包一层单测锁住与生成函数一致。
+export const ZCODE_CUA_OFFICIAL_MCP_NAMESPACE_NAME = "plugin_computer_use_computer_use_9b607931";
 // 插件身份 env key：resolver（adapters/src/plugins/mcp.ts）权威写入 loaded.id，manifest/user env 不可覆盖。
 // bootstrap + cli/plugin-host-command.ts 复用此常量识别 official zcode-cua plugin server，避免字面量漂移。
 export const ZCODE_PLUGIN_ID_ENV_KEY = "ZCODE_PLUGIN_ID";

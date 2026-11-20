@@ -13,7 +13,7 @@ import type { ToolPermissionCheck } from "./permission-gate.js";
 
 export interface NativePluginCapabilityBinding {
   pluginId: string;
-  /** 运行时 namespaced server 名（`plugin:<name>:<server>`）。 */
+  /** 运行时 namespaced server 名（`pluginMcpServerName`）。 */
   serverName: string;
   epoch: number;
   installDigest: string;
@@ -51,6 +51,11 @@ export interface NativePluginCapabilityPorts {
   continuation?: (input: { pluginId: string; reason: string }) => Promise<boolean>;
   /** 每个请求重新核对授权（epoch/能力集合）。返回 false 视为已撤销。同步读授权文件。 */
   verify?: (binding: NativePluginCapabilityBinding) => boolean;
+  /**
+   * 撤销时结算该插件已提出的待答项（界面上把它们关掉）。
+   * 不结算的话问答会一直挂着，既阻塞会话重载，又让用户答一个拿不到回执的问题。
+   */
+  settleAsks?: (pluginId: string) => void;
 }
 
 export interface NativePluginCapabilityHostInput {
@@ -180,7 +185,6 @@ export class NativePluginCapabilityHost {
   private readonly continuationBudget = new Map<string, number>();
   /** 握手协商后启用的动态能力。 */
   private readonly active = new Map<string, Set<PluginContributionKind>>();
-  private readonly activeDetachers = new Map<string, () => void>();
 
   constructor(private readonly input: NativePluginCapabilityHostInput) {}
 
@@ -197,11 +201,12 @@ export class NativePluginCapabilityHost {
     for (const binding of this.input.bindings) {
       const tap = this.input.taps.get(binding.serverName);
       if (!tap) continue;
-      // 连接名只到插件名：同名来源冲突时 Host 已按归属过滤，这里再兜一层，
-      // 保证一条连接只有一个 pluginId 能注册处理器。
+      // 连接名不含来源：只有确认这条连接真的是这个插件起的，才能把授权挂上去。
+      // 归属由发现阶段的 mcpServerOwners 决定，随 server 交给 Pi，再由 registry 固定在 tap 上。
+      if (tap.owner !== binding.pluginId) continue;
       if (claimed.has(binding.serverName)) continue;
       claimed.add(binding.serverName);
-      const detach = this.register(binding, tap);
+      this.register(binding, tap);
       // 默认按授权集合启用；插件明确列出的能力才做交集，没列则视为“未额外声明”。
       let active: PluginContributionKind[] = [...binding.capabilities];
       try {
@@ -228,11 +233,9 @@ export class NativePluginCapabilityHost {
         active = [];
       }
       this.active.set(binding.pluginId, new Set(active));
-      this.activeDetachers.set(binding.pluginId, detach);
       if (active.length === 0) {
         // 没有动态能力：处理器保留，但一律回答 not_granted。
         // 撤掉处理器会让插件把「版本不认识」误读成「没这个方法」。
-        void detach;
       }
     }
   }
@@ -250,7 +253,6 @@ export class NativePluginCapabilityHost {
     this.progressKeys.clear();
     this.continuationBudget.clear();
     this.active.clear();
-    this.activeDetachers.clear();
     void reason;
   }
 
@@ -512,12 +514,17 @@ export class NativePluginCapabilityHost {
     return detach;
   }
 
-  /** 撤销一个插件的动态能力：撤掉处理器并清掉已登记的预算/状态。 */
+  /** 撤销一个插件的动态能力：清掉已登记的预算/状态。
+   *
+   * 处理器刻意保留：摘掉它们，插件下一个请求就只能拿到 `Method not found`，
+   * 与「撤销后回答 `plugin_capability_revoked`」的契约相反。保留后 `gate()` 的
+   * `assertAuthorized` 每请求都会拦住，同时把该连接标记为已撤销，重连也照样回答 revoked。
+   */
   private revoke(pluginId: string): void {
-    this.activeDetachers.get(pluginId)?.();
-    this.activeDetachers.delete(pluginId);
     this.active.delete(pluginId);
     this.continuationBudget.delete(pluginId);
+    this.input.taps.revoke(pluginId);
+    this.input.ports?.settleAsks?.(pluginId);
   }
 
   private takeEvent(): boolean {
