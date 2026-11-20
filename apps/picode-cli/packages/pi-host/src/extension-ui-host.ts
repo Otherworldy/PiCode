@@ -23,7 +23,6 @@ type PendingDialog = {
 export class ExtensionUiHost {
   autoConfirm = false;
   private readonly dialogs = new Map<string, PendingDialog>();
-  private readonly queued = new Map<string, PiExtensionUiResponse>();
   private pending: PendingInteraction[] = [];
   private widgets: ExtensionUiState["widgets"] = [];
   private statuses: ExtensionUiState["statuses"] = [];
@@ -131,11 +130,6 @@ export class ExtensionUiHost {
   }
 
   wait(id: string): Promise<PiExtensionUiResponse> {
-    const queued = this.queued.get(id);
-    if (queued) {
-      this.queued.delete(id);
-      return Promise.resolve(queued);
-    }
     return new Promise((resolve) => {
       this.dialogs.set(id, { id, resolve });
     });
@@ -161,11 +155,9 @@ export class ExtensionUiHost {
   }
 
   private deliver(response: PiExtensionUiResponse): boolean {
+    // 所有提问入口先注册 wait；未知或已取消 ID 的迟到答复不能留给未来交互。
     const dialog = this.dialogs.get(response.id);
-    if (!dialog) {
-      this.queued.set(response.id, response);
-      return false;
-    }
+    if (!dialog) return false;
     this.dialogs.delete(response.id);
     dialog.resolve(response);
     return true;

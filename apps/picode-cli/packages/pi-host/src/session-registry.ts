@@ -1301,11 +1301,17 @@ export class HostSessionRegistry {
     };
     const respondToExtensionUi = ui.respond.bind(ui);
     ui.respond = (response) => {
-      if ("cancelled" in response && response.cancelled && extensionRuntime.depth > 0) {
-        // 关掉当前提问就结束这一次命令里后面的全部提问，不用把向导走完。
+      const delivered = respondToExtensionUi(response);
+      if (
+        delivered &&
+        "cancelled" in response &&
+        response.cancelled &&
+        extensionRuntime.depth > 0
+      ) {
+        // 只有当前待答项确实收到取消，才结束这条扩展命令的后续提问。
         extensionRuntime.dismissed = true;
       }
-      return respondToExtensionUi(response);
+      return delivered;
     };
     const cancelPendingInteractions = () => {
       // 取消只属于当前扩展命令，不能污染以后发起的提问。

@@ -1413,6 +1413,75 @@ test("a dismissed extension command stops swallowing questions after it ends", a
   await rm(root, { recursive: true, force: true });
 });
 
+test("a late cancellation does not dismiss a later extension command", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-host-"));
+  const pi = new FakePiSession("s");
+  pi.slashCommands = [
+    { name: "prompt", description: "", inputHint: "/prompt", source: "extension" },
+  ];
+  const registry = new HostSessionRegistry({
+    storageRoot: root,
+    nativeSessionsRoot: join(root, "pi-sessions"),
+    createSession: async () => pi,
+  });
+  const session = await registry.create({ workspacePath: root });
+  const ui = pi.boundUi as TestAskUi;
+  const staleQuestion = askOnce(ui);
+  const oldInteractionId = session.ui.snapshot().pending[0]?.interactionId ?? "";
+  session.ui.respond({ id: oldInteractionId, cancelled: true });
+  await staleQuestion;
+
+  let commandStarted!: () => void;
+  let continueCommand!: () => void;
+  let questionReady!: () => void;
+  let commandFinished!: () => void;
+  const started = new Promise<void>((resolve) => {
+    commandStarted = resolve;
+  });
+  const commandGate = new Promise<void>((resolve) => {
+    continueCommand = resolve;
+  });
+  const ready = new Promise<void>((resolve) => {
+    questionReady = resolve;
+  });
+  const finished = new Promise<void>((resolve) => {
+    commandFinished = resolve;
+  });
+  let answer: unknown;
+
+  pi.prompt = async () => {
+    commandStarted();
+    await commandGate;
+    const pending = askOnce(ui);
+    questionReady();
+    answer = await pending;
+    commandFinished();
+    return "handled";
+  };
+  await session.bridge.admitSend({
+    text: "/prompt second",
+    clientId: "c",
+    commandId: "2",
+    delivery: "startNow",
+    streaming: false,
+  });
+  await started;
+  assert.equal(session.ui.respond({ id: oldInteractionId, cancelled: true }), false);
+  continueCommand();
+  await ready;
+  const current = session.ui.snapshot().pending[0];
+  if (current?.payload.kind !== "userInput") throw new Error("expected a question");
+  session.ui.respond({
+    id: current.interactionId,
+    content: { answer_0: "still active" },
+  });
+  await finished;
+  assert.deepEqual(answer, [
+    { answer: "still active", custom: true, question: "继续吗？" },
+  ]);
+  await rm(root, { recursive: true, force: true });
+});
+
 test("stopping inside an extension command cancels its remaining questions only", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-host-"));
   const pi = new FakePiSession("s");
@@ -1502,6 +1571,25 @@ test("full access skips confirms but still shows questions", async () => {
   assert.equal(confirm.pending.length, 1);
   assert.equal(confirm.pending[0]?.interactionId, "q1");
   assert.deepEqual(await confirmWait, { id: "q2", confirmed: true });
+});
+
+test("extension ui drops responses that arrive after cancellation", async () => {
+  const ui = new ExtensionUiHost();
+  const id = "cancelled-ask";
+  const waiting = ui.wait(id);
+  ui.handle({
+    type: "extension_ui_request",
+    id,
+    method: "ask",
+    questions: [{ header: "Pick", options: [{ label: "A" }], question: "Choose" }],
+  });
+  assert.equal(ui.cancel(id), true);
+  assert.deepEqual(await waiting, { id, cancelled: true });
+  assert.equal(ui.respond({ id, value: "stale" }), false);
+
+  const next = ui.wait(id);
+  assert.equal(ui.respond({ id, value: "fresh" }), true);
+  assert.deepEqual(await next, { id, value: "fresh" });
 });
 
 test("tool permission ask projects PermissionDialog payload", async () => {

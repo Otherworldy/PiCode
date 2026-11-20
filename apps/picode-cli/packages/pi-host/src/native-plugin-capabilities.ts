@@ -179,6 +179,7 @@ export class NativePluginCapabilityHost {
   private disposed = false;
   private readonly detachers = new Set<() => void>();
   private readonly revoked = new Set<string>();
+  private readonly activeByTap = new Map<McpConnectionTap, Set<PluginContributionKind>>();
   private stopReady?: () => void;
   private readonly eventWindow: number[] = [];
   private readonly statusKeys = new Set<string>();
@@ -207,7 +208,7 @@ export class NativePluginCapabilityHost {
     const binding = this.bindings.find(
       (entry) => entry.serverName === tap.serverName && entry.pluginId === tap.owner,
     );
-    if (!binding || this.disposed) return;
+    if (!binding || this.disposed || !tap.isOpen || this.activeByTap.has(tap)) return;
     if (this.revoked.has(binding.pluginId) || this.input.ports?.verify?.(binding) === false) {
       this.revoke(binding.pluginId);
       return;
@@ -215,14 +216,16 @@ export class NativePluginCapabilityHost {
     this.input.taps.allow(binding.pluginId);
     // 协商结果属于这一代连接。协商中、失败或被替换时都不启用动态能力。
     const active = new Set<PluginContributionKind>();
+    this.activeByTap.set(tap, active);
     const detach = this.register(binding, tap, active);
     const offClose = tap.onClose(() => {
-      detach();
+      stop();
       this.detachers.delete(stop);
     });
     const stop = () => {
       offClose();
       detach();
+      this.activeByTap.delete(tap);
     };
     this.detachers.add(stop);
     try {
@@ -236,10 +239,19 @@ export class NativePluginCapabilityHost {
       });
       if (this.disposed || !tap.isOpen || this.revoked.has(binding.pluginId)) return;
       const record = isRecord(result) ? result : {};
-      if (typeof record.version === "number" && record.version > TAP_PROTOCOL_VERSION) return;
-      const advertised = Array.isArray(record.capabilities) ? record.capabilities : undefined;
+      // 握手缺字段或版本不匹配时保持 fail-closed，不能把缺席能力解释成全量授权。
+      if (
+        record.version !== TAP_PROTOCOL_VERSION ||
+        !Array.isArray(record.capabilities) ||
+        !record.capabilities.every(
+          (capability): capability is string => typeof capability === "string",
+        )
+      ) {
+        return;
+      }
+      const advertised = new Set(record.capabilities);
       for (const kind of binding.capabilities) {
-        if (!advertised || advertised.includes(kind)) active.add(kind);
+        if (advertised.has(kind)) active.add(kind);
       }
     } catch {
       // 握手失败时保留处理器，已声明的方法仍能返回明确的授权状态。
@@ -257,6 +269,7 @@ export class NativePluginCapabilityHost {
     this.stopReady?.();
     for (const detach of this.detachers) detach();
     this.detachers.clear();
+    this.activeByTap.clear();
     for (const { pluginId } of this.bindings) this.input.ports?.settleAsks?.(pluginId);
     this.statusKeys.clear();
     this.progressKeys.clear();
@@ -324,19 +337,35 @@ export class NativePluginCapabilityHost {
     };
   }
 
+  /** 宿主发往插件的请求也必须通过该代连接的能力协商。 */
+  private assertOutboundCapability(
+    binding: NativePluginCapabilityBinding,
+    tap: McpConnectionTap,
+    kind: PluginContributionKind,
+  ): void {
+    if (this.disposed || !tap.isOpen) throw unsupported("plugin_capability_detached");
+    if (this.revoked.has(binding.pluginId) || this.input.ports?.verify?.(binding) === false) {
+      this.revoke(binding.pluginId);
+      throw revoked(kind);
+    }
+    if (!this.activeByTap.get(tap)?.has(kind)) throw notGranted(kind);
+  }
+
   /** 宿主主动请求模型目录刷新；失败保留上次确认的目录（由端口决定）。 */
   async refreshModelCatalog(pluginId: string): Promise<void> {
     if (this.disposed) throw unsupported("plugin_capability_detached");
     const binding = this.bindings.find((entry) => entry.pluginId === pluginId);
     if (!binding?.capabilities.includes("modelCatalog")) {
-      throw unsupported("modelCatalog is not granted");
+      throw notGranted("modelCatalog");
     }
     const tap = this.input.taps.get(binding.serverName);
     if (!tap) throw unsupported("modelCatalog channel is unavailable");
+    this.assertOutboundCapability(binding, tap, "modelCatalog");
     const contribution = binding.contributions.find((entry) => entry.kind === "modelCatalog");
     const result = await tap.request("picode/modelCatalog/refresh", {
       providerName: contribution && "providerName" in contribution ? contribution.providerName : "",
     });
+    this.assertOutboundCapability(binding, tap, "modelCatalog");
     const entries = isRecord(result) && Array.isArray(result.entries) ? result.entries : [];
     const port = this.input.ports?.modelCatalog;
     if (!port) throw unsupported("model catalog port is unavailable");
@@ -353,8 +382,10 @@ export class NativePluginCapabilityHost {
     const binding = this.bindings.find((entry) => entry.pluginId === pluginId);
     if (!binding?.capabilities.includes("backgroundWork")) return false;
     const tap = this.input.taps.get(binding.serverName);
-    if (!tap) return false;
+    if (!tap || !tap.isOpen || !this.activeByTap.get(tap)?.has("backgroundWork")) return false;
+    this.assertOutboundCapability(binding, tap, "backgroundWork");
     const result = await tap.request("picode/backgroundWork/stop", { workId });
+    this.assertOutboundCapability(binding, tap, "backgroundWork");
     return isRecord(result) && result.stopped === true;
   }
 

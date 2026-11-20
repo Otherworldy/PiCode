@@ -104,7 +104,7 @@ type PluginCapabilityGrantRecord = {
 - 插件请求宿主：`picode/ask`、`picode/review/open`、`picode/continue`、`picode/backgroundWork/upsert`、`picode/backgroundWork/remove`。
 - 插件通知宿主：`picode/status`、`picode/progress`、`picode/backgroundWork/changed`、`picode/result`。
 - `picode/*` 方法在 Pi 客户端之前被 tap 消费，不下发给 Pi；非 `picode/*` 消息原样透传，Pi 的工具调用、资源读取与 OAuth 行为不变。
-- 版本协商：`handshake` 应答 `{ version, capabilities }`；宿主只启用双方都支持的集合，插件报了更高版本则该连接没有动态能力。未授予的能力回答 `plugin_capability_not_granted`，撤销后回答 `plugin_capability_revoked`（不是「方法不存在」）。失败码同时出现在 JSON-RPC 错误的 `data.code` 里，插件不需要匹配文案。
+- 版本协商：`handshake` 应答必须是 `{ version: 1, capabilities: string[] }`；缺少字段、字段格式错误或版本不等于当前支持版本时，该连接没有动态能力。宿主只启用授权集合与插件声明集合的交集；宿主主动调用（模型目录刷新、后台工作停止）和插件反向请求/通知都必须属于同一代连接已协商的能力，不得只凭绑定声明放行。未授权能力回答 `plugin_capability_not_granted`，撤销后回答 `plugin_capability_revoked`（不是「方法不存在」）。失败码同时出现在 JSON-RPC 错误的 `data.code` 里，插件不需要匹配文案。
 - 连接关闭或会话重载使旧 tap 失效。该代连接上的问卷随之结算，迟到结果丢弃。撤销保留标准 MCP 连接。
 - 撤销在会话内立即生效：宿主每个请求前用目标 Host 的授权记录复核 `epoch` 与能力集合。复核同时覆盖通知（状态、进度、后台工作变更）：撤销后不再投影。
 - 撤销不摘处理器：摘掉后插件下一个请求只能拿到 `Method not found`，与这里的承诺相反。处理器保留，由每请求的授权复核拦住；连接同时被标记为已撤销，**重连后的新连接仍回答 `plugin_capability_revoked`**。
@@ -117,7 +117,7 @@ type PluginCapabilityGrantRecord = {
 - **模式（mode）**：插件模式进入宿主模式表，由 `session-registry` 统一仲裁——Goal 与其他独占模式同时只允许一个；退出只清插件当前提示段，不重写历史。插件不能写会话快照。
 - **工具策略（toolPolicy）**：由宿主在 `tool_call` 阶段裁决，工具按稳定注册身份（`pluginMcpServerName` 生成的连接名）识别，不按显示名。路径参数先按路径语义折叠 `..` 并校验仍落在工作区内，再匹配白名单；`denyShell` 拒绝 shell 入口。无法证明约束适用的入口在策略生效期间直接拒绝：`codemode`/`node_repl`/`js`/子代理，以及**其它 MCP server 的工具**（它们能任意读写，不能借道绕过）。提示词不是门禁。
 - **回合信号与续跑（turnSignal）**：续跑请求受 `maxContinuations` 预算，预算按**用户回合**重置（新输入入队即重置），端口拒绝不消耗预算。停止、异常、过期、撤销均不续。
-- **问答（ask）**：复用 `ExtensionUiHost` pending + V4 `resolveInteraction`，跨端 `web-remote-replayable`；取消、重复、迟到、已停止会话不重复写答复。
+- **问答（ask）**：复用 `ExtensionUiHost` pending + V4 `resolveInteraction`，跨端 `web-remote-replayable`；取消后不保留该交互的答复，迟到/重复答复直接丢弃、不进入排队响应；只有成功投递到当前待答项的取消才结束当前扩展命令的后续问答，迟到/未知 ID 不得影响后续命令；已停止会话不重复写答复。
 - **状态/进度（status）**：进入 V4 扩展状态与工具展示投影，不接收任意 DOM/JS UI；复杂界面仍走 `UI_PLUGIN`。
 - **后台工作（backgroundWork）**：`pluginId + sessionId + workId` 三元组分离归属，走宿主统一工作项与事件队列（`backgroundWorks` 投影），不复用 `processes:*` 私有事件。停止工作不等于停止对话；会话关闭/插件失效执行清理。
 - **审查（review）**：绑定工作区、会话、回合与产物版本；关闭不是批准；内容变化需重新审查。
@@ -147,6 +147,7 @@ type PluginCapabilityGrantRecord = {
 | 连接名符合 Pi 的 server 名校验、折叠撞名分得开、CUA 常量不漂移                  | `adapters/src/plugins/mcp-server-name.test.ts`                                                 | 单测                                                            |
 | 归属不符的连接不装配、面板不留                                                  | `adapters/src/plugins/ui-surfaces.test.ts`、`pi-host/src/native-plugin-capabilities.test.ts`   | 单测                                                            |
 | 撤销覆盖通知与在途结果、撤销后仍回答 revoked、重连保留撤销与归属                | `pi-host/src/native-plugin-capabilities.test.ts`                                               | 单测                                                            |
+| 握手字段完整性、协议版本精确匹配、能力交集及宿主调用门禁            | `pi-host/src/native-plugin-capabilities.test.ts`                                               | 单测                                                            |
 | 正式撤销回执前持久化并结算待答项，同名来源切换后重新握手与核对归属              | `bootstrap/src/picode-protocol/plugins-capabilities-lifecycle.test.ts`                         | 真实 Pi 会话和 stdio 样包集成测试。跨端实测未验证               |
 | 单连接复用（工具/资源/反向请求/通知/关闭）                                      | `pi-host/src/mcp-connection-tap.test.ts`                                                       | 单测（进程内夹具）                                              |
 | 会话能力仲裁（模式/策略/续跑/工作项/问答/目录）                                 | `pi-host/src/native-plugin-capabilities.test.ts`                                               | 单测                                                            |
