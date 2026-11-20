@@ -70,10 +70,7 @@ import { scheduleLiveSessionTitleSummary } from "./session-title-live.js";
 import { completePiPrompt } from "./session-factory.js";
 import type { PiCapabilityPorts } from "./host-capabilities.js";
 import type { HostAskQuestion } from "./types.js";
-import {
-  attachNativePluginCapabilities,
-  type NativePluginCapabilityHost,
-} from "./native-plugin-capabilities.js";
+import { NativePluginCapabilityHost } from "./native-plugin-capabilities.js";
 import { reloadHostedSessionResources } from "./session-resource-reload.js";
 import {
   applyWorkspaceMemoryPatch,
@@ -478,7 +475,6 @@ export class HostSessionRegistry {
   private readonly sessions = new Map<string, HostedSession>();
   private readonly children = new Map<string, Set<string>>();
   private readonly toolChecks = new Map<string, ToolPermissionCheck>();
-  private readonly capabilityHosts = new Map<string, NativePluginCapabilityHost>();
 
   constructor(private readonly options: RegistryOptions) {
     if (options.redirectPlannotatorToEmbeddedBrowser) {
@@ -713,14 +709,26 @@ export class HostSessionRegistry {
     return true;
   }
 
+  revokePluginCapabilities(pluginId: string, storageRoot: string, epoch: number): void {
+    for (const { capabilities: host } of this.sessions.values()) {
+      if (
+        host?.bindings.some(
+          (binding) =>
+            binding.pluginId === pluginId &&
+            binding.storageRoot === storageRoot &&
+            binding.epoch < epoch,
+        )
+      )
+        host.revoke(pluginId);
+    }
+  }
+
   async delete(sessionId: string, identity?: string): Promise<boolean> {
     const files = new Set<string>();
     const hosted = this.sessions.get(sessionId);
     if (hosted) {
       files.add(hosted.sessionFile);
       await hosted.abort().catch(() => undefined);
-      this.capabilityHosts.get(sessionId)?.dispose("session deleted");
-      this.capabilityHosts.delete(sessionId);
       await hosted.dispose();
       this.sessions.delete(sessionId);
       this.toolChecks.delete(sessionId);
@@ -855,6 +863,10 @@ export class HostSessionRegistry {
           }
         : {}),
       checkPermission: async (request) => {
+        await this.get(input.sessionId)?.capabilities?.checkToolPolicy(
+          request.toolName,
+          request.args,
+        );
         const check = this.toolChecks.get(input.sessionId);
         if (!check) return "allow";
         return check(request);
@@ -1109,7 +1121,7 @@ export class HostSessionRegistry {
     const load = this.options.capabilities?.capabilityBindings;
     if (!load) return;
     const bindings = await load(hosted.cwd).catch(() => []);
-    if (bindings.length === 0) return;
+    if (bindings.length === 0 || this.get(hosted.sessionId) !== hosted) return;
     const pluginUi = createHostExtensionUi(hosted.ui, () => hosted.publishUi());
     // ask 的待答项按插件记账：撤销时要能找到并结算它们。
     const pendingAsks = new Map<string, Set<string>>();
@@ -1119,7 +1131,7 @@ export class HostSessionRegistry {
       ids.delete(id);
       if (ids.size === 0) pendingAsks.delete(pluginId);
     };
-    const host = await attachNativePluginCapabilities({
+    const host = new NativePluginCapabilityHost({
       bindings,
       ports: {
         // 每个请求重新核对授权：撤销后同一会话立即失效，不等重开会话。
@@ -1127,7 +1139,7 @@ export class HostSessionRegistry {
           ? { verify: this.options.capabilities.verifyCapabilityBinding }
           : {}),
         // 问答走与 pi-ask-me 相同的桥：PendingInteraction → V4 resolveInteraction，天然可跨端。
-        ask: async ({ pluginId, questions }) => {
+        ask: async ({ pluginId, questions, signal }) => {
           const id = randomUUID();
           const waiting = hosted.ui.wait(id);
           const ids = pendingAsks.get(pluginId) ?? new Set<string>();
@@ -1139,12 +1151,17 @@ export class HostSessionRegistry {
             questions: (questions ?? []) as HostAskQuestion[],
             type: "extension_ui_request",
           });
+          const cancel = () => {
+            if (hosted.ui.cancel(id)) hosted.publishUi();
+          };
+          signal.addEventListener("abort", cancel, { once: true });
           hosted.publishUi();
           try {
             const response = await waiting;
             if ("cancelled" in response) return { cancelled: true };
             return "content" in response ? { answers: response.content } : { cancelled: true };
           } finally {
+            signal.removeEventListener("abort", cancel);
             forgetAsk(pluginId, id);
           }
         },
@@ -1152,7 +1169,7 @@ export class HostSessionRegistry {
         settleAsks: (pluginId) => {
           const ids = pendingAsks.get(pluginId);
           if (!ids) return;
-          for (const id of [...ids]) hosted.ui.respond({ cancelled: true, id });
+          for (const id of ids) hosted.ui.cancel(id);
           pendingAsks.delete(pluginId);
           hosted.publishUi();
         },
@@ -1171,9 +1188,7 @@ export class HostSessionRegistry {
       workspacePath: hosted.workspacePath,
     });
     hosted.capabilities = host;
-    this.capabilityHosts.set(hosted.sessionId, host);
-    // 既有 check（用户授权、cowork 模式）保持在里层：策略只能再加限制。
-    this.toolChecks.set(hosted.sessionId, host.wrapPermissionCheck(this.toolChecks.get(hosted.sessionId)));
+    await host.attach();
   }
 
   private wrap(
@@ -1195,7 +1210,7 @@ export class HostSessionRegistry {
     // 新用户输入 = 新回合：插件续跑预算按回合重算，不按会话固化。
     const enqueueInput = queue.enqueue.bind(queue);
     queue.enqueue = (item) => {
-      this.capabilityHosts.get(meta.sessionId)?.resetTurn();
+      this.get(meta.sessionId)?.capabilities?.resetTurn();
       return enqueueInput(item);
     };
     const ui = new ExtensionUiHost();
@@ -1987,7 +2002,8 @@ export class HostSessionRegistry {
         })
       );
     };
-    return {
+    const hosted: HostedSession = {
+      mcpTaps: pi.mcpTaps,
       sessionId: meta.sessionId,
       identity: meta.identity,
       workspacePath: meta.workspacePath,
@@ -2017,7 +2033,12 @@ export class HostSessionRegistry {
           pi,
           queue,
           hasBlockingWork: hasResidencyBlockingWork,
-          afterReload: publishContext,
+          beforeReload: () => hosted.capabilities?.dispose("resources reloaded"),
+          afterReload: async () => {
+            hosted.capabilities = undefined;
+            await this.attachCapabilities(hosted);
+            publishContext();
+          },
         }),
       // 开关随时可改：每次要用时重读项目配置，权限判定、注入与抽取都看到最新值。
       // 能力位为 false 的会话（侧聊、远端）永远不读，避免读到本地同名目录。
@@ -2297,6 +2318,7 @@ export class HostSessionRegistry {
       },
       dispose: () => {
         if (disposing) return disposing;
+        hosted.capabilities?.dispose();
         goal.dispose();
         memoryExtractionController?.abort();
         flushPendingTitleName();
@@ -2358,5 +2380,6 @@ export class HostSessionRegistry {
         };
       },
     };
+    return hosted;
   }
 }

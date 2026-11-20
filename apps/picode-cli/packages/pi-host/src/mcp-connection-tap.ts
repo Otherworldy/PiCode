@@ -45,6 +45,8 @@ export class McpConnectionTap {
   private sendRaw: ((message: JsonRpcMessage) => Promise<void>) | undefined;
   private nextId = 1;
   private closed = false;
+  private ready = false;
+  private readonly lifetime = new AbortController();
   private revokedOwner: string | undefined;
   private readonly pending = new Map<string, PendingEntry>();
   private readonly requestHandlers = new Map<string, McpConnectionTapRequestHandler>();
@@ -58,7 +60,22 @@ export class McpConnectionTap {
     readonly serverName: string,
     /** 连接归属的 `pluginId`（由 registry 在登记时固定）。用户自己的 server 没有。 */
     readonly owner?: string,
+    private readonly onReady?: (tap: McpConnectionTap) => void,
   ) {}
+
+  get signal(): AbortSignal {
+    return this.lifetime.signal;
+  }
+
+  get isReady(): boolean {
+    return this.ready && !this.closed;
+  }
+
+  markReady(): void {
+    if (this.ready || this.closed) return;
+    this.ready = true;
+    this.onReady?.(this);
+  }
 
   get isOpen(): boolean {
     return !this.closed;
@@ -69,7 +86,7 @@ export class McpConnectionTap {
     return this.revokedOwner;
   }
 
-  markRevoked(pluginId: string): void {
+  markRevoked(pluginId: string | undefined): void {
     this.revokedOwner = pluginId;
   }
 
@@ -83,8 +100,13 @@ export class McpConnectionTap {
     params?: Record<string, unknown>,
     options?: McpConnectionTapRequestOptions,
   ): Promise<unknown> {
-    if (this.closed || !this.sendRaw) {
+    const sendRaw = this.sendRaw;
+    if (this.closed || !sendRaw) {
       throw tapError("plugin_capability_detached", `MCP connection "${this.serverName}" is closed`);
+    }
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      throw tapError("plugin_capability_aborted", `MCP request aborted: ${method}`);
     }
     const id = `${TAP_ID_PREFIX}${this.nextId++}`;
     const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -103,29 +125,26 @@ export class McpConnectionTap {
       this.pending.delete(id);
       entry.reject(tapError("plugin_capability_aborted", `MCP request aborted: ${method}`));
     };
-    options?.signal?.addEventListener("abort", onAbort, { once: true });
+    signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      await this.sendRaw({
-        id,
-        jsonrpc: "2.0",
-        method,
-        ...(params ? { params } : {}),
-      } as JsonRpcMessage);
-    } catch (error) {
-      // 发送失败只能由调用方承担：清掉登记项后直接抛，不能让 promise 变成无人处理的 rejection。
+      // 换代可能发生在写入完成前，发送和应答必须同时等待，避免关闭变成未处理的拒绝。
+      const sending = async () =>
+        sendRaw({
+          id,
+          jsonrpc: "2.0",
+          method,
+          ...(params ? { params } : {}),
+        } as JsonRpcMessage);
+      const [result] = await Promise.all([promise, sending()]);
+      return result;
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
       const entry = this.pending.get(id);
       if (entry) {
         clearTimeout(entry.timer);
         this.pending.delete(id);
       }
-      throw error;
-    } finally {
-      options?.signal?.removeEventListener("abort", onAbort);
     }
-    if (options?.signal?.aborted) {
-      onAbort();
-    }
-    return promise;
   }
 
   async notify(method: string, params?: Record<string, unknown>): Promise<void> {
@@ -201,6 +220,7 @@ export class McpConnectionTap {
   close(reason = "connection closed"): void {
     if (this.closed) return;
     this.closed = true;
+    this.lifetime.abort();
     for (const [id, entry] of this.pending) {
       clearTimeout(entry.timer);
       this.pending.delete(id);
@@ -234,7 +254,7 @@ export class McpConnectionTap {
   private async answerInbound(message: JsonRpcRequest): Promise<void> {
     const handler = this.requestHandlers.get(message.method);
     const controller = new AbortController();
-    if (!handler) {
+    if (!handler || this.revokedOwner) {
       await this.reply({
         error: this.revokedOwner
           ? {
@@ -288,6 +308,8 @@ export function createTappedTransport(input: {
   let started = false;
   const send = async (message: JsonRpcMessage): Promise<void> => {
     await inner.send(await stamp(message));
+    // Pi 初始化成功才会发送此通知，提前握手会撞上还未启动的 transport。
+    if ("method" in message && message.method === "notifications/initialized") tap.markReady();
   };
   const detachInbound = inner.onMessage((message) => {
     if (tap.consumeInbound(message)) return;
@@ -325,8 +347,7 @@ export function createTappedTransport(input: {
 export class McpTapRegistry {
   private readonly taps = new Map<string, McpConnectionTap>();
   private readonly generations = new Map<string, number>();
-  /** 连接名 → 归属 `pluginId`。跨重建连接保留：归属不随一次断线改变。 */
-  private readonly owners = new Map<string, string>();
+  private readonly readyListeners = new Set<(tap: McpConnectionTap) => void>();
   /** 已撤销的 `pluginId`：重连后的新连接也要继续回答 revoked，不能退成「没这个方法」。 */
   private readonly revoked = new Set<string>();
 
@@ -342,12 +363,16 @@ export class McpTapRegistry {
   ensure(serverName: string, owner?: string): McpConnectionTap {
     const existing = this.taps.get(serverName);
     // 已关闭的 tap 不能复用：重连必须换新实例，否则宿主通道永久 detached。
-    if (existing?.isOpen) return existing;
-    // 归属只认第一次登记：后来的绑定不能改写已建立的连接归属。
-    const resolvedOwner = this.owners.get(serverName) ?? owner;
-    if (resolvedOwner) this.owners.set(serverName, resolvedOwner);
-    const created = new McpConnectionTap(serverName, resolvedOwner);
-    if (resolvedOwner && this.revoked.has(resolvedOwner)) created.markRevoked(resolvedOwner);
+    if (existing?.isOpen && existing.owner === owner) return existing;
+    return this.connect(serverName, owner);
+  }
+
+  connect(serverName: string, owner?: string): McpConnectionTap {
+    this.taps.get(serverName)?.close("connection replaced");
+    const created = new McpConnectionTap(serverName, owner, (tap) => {
+      for (const listener of this.readyListeners) listener(tap);
+    });
+    if (owner && this.revoked.has(owner)) created.markRevoked(owner);
     this.taps.set(serverName, created);
     this.generations.set(serverName, (this.generations.get(serverName) ?? 0) + 1);
     return created;
@@ -359,6 +384,18 @@ export class McpTapRegistry {
     for (const tap of this.taps.values()) {
       if (tap.owner === pluginId) tap.markRevoked(pluginId);
     }
+  }
+
+  allow(pluginId: string): void {
+    if (!this.revoked.delete(pluginId)) return;
+    for (const tap of this.taps.values()) {
+      if (tap.owner === pluginId) tap.markRevoked(undefined);
+    }
+  }
+
+  onReady(listener: (tap: McpConnectionTap) => void): () => void {
+    this.readyListeners.add(listener);
+    return () => this.readyListeners.delete(listener);
   }
 
   names(): string[] {

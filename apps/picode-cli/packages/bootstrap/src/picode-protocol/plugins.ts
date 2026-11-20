@@ -729,7 +729,9 @@ function resolveCapabilityTarget(
   const plugins = pluginId
     ? outcome.plugins.filter((plugin) => plugin.id === pluginId)
     : outcome.plugins;
-  const storageRoot = resolvePluginStorageRoot(workspacePath);
+  const storageRoot = getPluginStorageRoot(
+    getCliStorageRoot(resolvePath(configResult.config.storage.dir)),
+  );
   const records = new Map(
     listInstalledPluginRecords(storageRoot).map((record) => [record.id, record]),
   );
@@ -830,15 +832,23 @@ export async function revokePluginCapabilitiesCommand(
   const target = resolveCapabilityTarget(context, params.workspace.workspacePath, params.pluginId);
   const record = target.records.get(params.pluginId);
   const plugin = target.plugins[0];
-  const revoked = await withPluginStorageLock(target.storageRoot, () =>
-    revokePluginCapabilities({
+  const revoked = await withPluginStorageLock(target.storageRoot, async () => {
+    const result = await revokePluginCapabilities({
       ...(params.capabilities ? { capabilities: params.capabilities } : {}),
       pluginId: params.pluginId,
       storageRoot: target.storageRoot,
-    }),
-  );
+    });
+    // 持久化成功后必须结算会话，即使管理请求已取消。
+    if (result.record) {
+      context.piHost?.revokePluginCapabilities(
+        params.pluginId,
+        target.storageRoot,
+        result.record.epoch,
+      );
+    }
+    return result;
+  });
   abortSignal?.throwIfAborted();
-  // 撤销回执只在持久化之后：调用方拿到它时，旧 epoch 已被同一文件拒绝。
   if (!plugin) return { capability, diagnostics: [] };
   const installDigest =
     record || revoked.record

@@ -11,7 +11,13 @@ import { McpConnectionTap, createTappedTransport } from "./mcp-connection-tap.js
 interface FakeServer {
   client: McpTransport;
   close: () => void;
-  count: { ask: number; initialize: number; readResource: number; status: number; toolCalls: number };
+  count: {
+    ask: number;
+    initialize: number;
+    readResource: number;
+    status: number;
+    toolCalls: number;
+  };
   sendReverseAsk: () => Promise<unknown>;
 }
 
@@ -188,6 +194,19 @@ describe("MCP single-connection tap", () => {
     off();
     assert.equal(tap.isOpen, true);
     await client.close();
+  });
+
+  it("settles when a replacement closes the tap during a pending send", async () => {
+    const tap = new McpConnectionTap("sample");
+    const sending = Promise.withResolvers<void>();
+    tap.bind(() => sending.promise);
+    const pending = tap.request("picode/handshake");
+    try {
+      tap.close("connection replaced");
+      await assert.rejects(pending, { code: "plugin_capability_detached" });
+    } finally {
+      sending.resolve();
+    }
   });
 
   it("rejects pending host requests when the connection closes", async () => {

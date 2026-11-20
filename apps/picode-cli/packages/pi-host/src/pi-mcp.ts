@@ -15,6 +15,7 @@ import {
 } from "./mcp-connection-tap.js";
 
 const NODE_REPL = "node_repl";
+export const PLUGIN_MCP_FACTORY = "picode-plugin-mcp";
 
 export interface PiMcpRuntimeServer {
   name: string;
@@ -66,7 +67,9 @@ function stringRecord(value: unknown): Record<string, string> | undefined {
 }
 
 function isOfficialHttp(config: Record<string, unknown>): boolean {
-  return typeof config.url === "string" && isRecord(config.auth) && config.auth.type === "zcode_official";
+  return (
+    typeof config.url === "string" && isRecord(config.auth) && config.auth.type === "zcode_official"
+  );
 }
 
 function sessionMeta(sessionId: string): Record<string, unknown> {
@@ -173,6 +176,7 @@ export function createZcodeMcpTransport(input: {
   sessionId: string;
   /** 会话级 tap：在同一个连接上复用 Pi 的 MCP 客户端（不新起服务）。 */
   taps?: McpTapRegistry;
+  pluginOwner?(serverName: string): string | undefined;
 }): McpTransportFactory {
   return (entry, cwd, authProvider) => {
     const config = entry.config as McpServerConfig & Record<string, unknown>;
@@ -194,7 +198,12 @@ export function createZcodeMcpTransport(input: {
       params._meta = { ...previous, ...meta };
       return { ...message, params };
     };
-    const tap = input.taps?.ensure(entry.name);
+    // Pi 的 mcp.json 可覆盖同名注册项，只有宿主的内联工厂入口能携带插件归属。
+    const owner =
+      entry.scope === "extension" && entry.source === `<inline:${PLUGIN_MCP_FACTORY}>`
+        ? input.pluginOwner?.(entry.name)
+        : undefined;
+    const tap = input.taps?.connect(entry.name, owner);
     const finish = (transport: McpTransport): McpTransport =>
       tap ? createTappedTransport({ inner: transport, stamp: attach, tap }) : transport;
     if (typeof config.url === "string") {

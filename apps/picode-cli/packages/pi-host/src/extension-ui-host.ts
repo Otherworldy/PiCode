@@ -141,6 +141,13 @@ export class ExtensionUiHost {
     });
   }
 
+  /** 取消已登记的问卷，避免对刚完成的问卷再写入排队答复。 */
+  cancel(id: string): boolean {
+    if (!this.dialogs.has(id)) return false;
+    this.pending = this.pending.filter((item) => item.interactionId !== id);
+    return this.deliver({ id, cancelled: true });
+  }
+
   respond(response: PiExtensionUiResponse): boolean {
     this.pending = this.pending.filter((item) => item.interactionId !== response.id);
     return this.deliver(response);
