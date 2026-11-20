@@ -255,6 +255,8 @@ export function createPiCapabilityPorts(
           if (contribution.server) servers.add(`plugin:${plugin.name}:${contribution.server}`);
         }
         for (const serverName of servers) {
+          // 连接名不含来源：同名插件撞名时只给归属者装配，否则授权会挂到别人的进程上。
+          if (outcome.mcpServerOwners[serverName] !== plugin.id) continue;
           bindings.push({
             capabilities,
             contributions,

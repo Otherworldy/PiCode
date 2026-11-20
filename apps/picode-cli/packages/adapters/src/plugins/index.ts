@@ -37,6 +37,7 @@ import {
 } from "./helpers.js";
 import { scanSkillFilesUnderRootSync } from "../skills/scan.js";
 import { loadPluginMcpServerDefinitions, resolvePluginMcpServers } from "./mcp.js";
+import { claimMcpNamespaces } from "./mcp-namespace.js";
 import { parsePluginUiSurfaces } from "./ui-surfaces.js";
 import { parsePluginContributionsForPlugin } from "./contributions.js";
 import { listPluginHookSources } from "./hook-sources.js";
@@ -158,6 +159,7 @@ export class NodePluginAdapter implements PluginPort {
     const commandRoots: CustomCommandRoot[] = [];
     const hooks: PluginLoadOutcome["hooks"] = {};
     const mcpServers: PluginLoadOutcome["mcpServers"] = {};
+    const mcpServerOwners = new Map<string, string>();
     const plugins: PluginMetadata[] = [];
     const seen = new Set<string>();
     const skillRoots: SkillRoot[] = [];
@@ -221,7 +223,21 @@ export class NodePluginAdapter implements PluginPort {
         : emptyComponents(hookInspection.details);
       priority += PRIORITY_STEP;
 
-      Object.assign(mcpServers, component.mcpServers);
+      // 连接名只到插件名，两个来源的同名插件会撞名：这里只让先登记者合并，
+      // 后到者保留其余组件，能力绑定时按归属者过滤，避免授权挂到别人的进程上。
+      const claimed = claimMcpNamespaces({
+        diagnostics,
+        manifestPath: loaded.manifestPath,
+        owners: mcpServerOwners,
+        pluginId: loaded.id,
+        serverNames: Object.keys(component.mcpServers),
+      });
+      Object.assign(
+        mcpServers,
+        Object.fromEntries(
+          claimed.map((name) => [name, component.mcpServers[name]!]),
+        ),
+      );
       mergeHookEvents(hooks, component.hooks);
       skillRoots.push(...component.skillRoots);
       commandRoots.push(...component.commandRoots);
@@ -235,7 +251,13 @@ export class NodePluginAdapter implements PluginPort {
           declaredMcpServerNames,
           request.config.options[loaded.id] ?? {},
           // 插件 UI 面板入口（A5）：与启用态无关地解析，禁用插件的入口由 listUiSurfaces 过滤。
-          parsePluginUiSurfaces({ loaded, declaredMcpServerNames, diagnostics }),
+          // 连接名判给别人时也不给自己留面板：否则页面会打开别人插件的连接。
+          parsePluginUiSurfaces({
+            declaredMcpServerNames,
+            diagnostics,
+            loaded,
+            ownedServerNames: new Set(claimed),
+          }),
           parsePluginContributionsForPlugin({ loaded, declaredMcpServerNames, diagnostics }),
         ),
       );
@@ -245,6 +267,7 @@ export class NodePluginAdapter implements PluginPort {
       commandRoots,
       diagnostics,
       hooks,
+      mcpServerOwners: Object.fromEntries(mcpServerOwners),
       mcpServers,
       plugins,
       skillRoots,
@@ -992,6 +1015,7 @@ function emptyOutcome(): PluginLoadOutcome {
     commandRoots: [],
     diagnostics: [],
     hooks: {},
+    mcpServerOwners: {},
     mcpServers: {},
     plugins: [],
     skillRoots: [],

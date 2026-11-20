@@ -59,6 +59,15 @@
 - 未声明 `contributions` 的旧包行为不变：只有 `mcpServers`/`skills`/`commands` 等既有字段生效。
 - 清单自称官方不产生权限：官方身份只认宿主核验的 `zcode-plugins-official` 安装记录。
 
+## 连接命名空间归属
+
+MCP 连接名是 `plugin:<清单 name>:<server>`，不含来源；授权记录按 `pluginId`（`<name>@<marketplace>`）存。两者不同键，因此同一会话里一个连接名只允许归一个安装实例：
+
+- 发现阶段按 `pluginId` 顺序登记连接名。已被别的 `pluginId` 占用的连接名不合并进 `mcpServers`，并记 `plugin_mcp_namespace_conflict`（error）；该插件其余组件（技能、命令）照常。
+- `PluginLoadOutcome.mcpServerOwners` 记录连接名到 `pluginId` 的归属；能力绑定时只给归属者装配，避免授权按 A 记录、通道却是 B 的进程。
+- 非归属者的 `ui.surfaces` 同时被丢弃：否则面板会打开别人的连接读到别人的数据。
+- 会话侧再兜一层：同一个连接名只让一个绑定注册处理器和握手。
+
 ## 能力授权
 
 授权文件：`<pluginStorageRoot>/plugin_capability_grants.json`（`version: 1`，按插件 id 存记录）。
@@ -94,7 +103,8 @@ type PluginCapabilityGrantRecord = {
 - 插件通知宿主：`picode/status`、`picode/progress`、`picode/backgroundWork/changed`、`picode/result`。
 - `picode/*` 方法在 Pi 客户端之前被 tap 消费，不下发给 Pi；非 `picode/*` 消息原样透传，Pi 的工具调用、资源读取与 OAuth 行为不变。
 - 版本协商：`handshake` 应答 `{ version, capabilities }`；宿主只启用双方都支持的集合，插件报了更高版本则该连接没有动态能力。未授予的能力回答 `plugin_capability_not_granted`，撤销后回答 `plugin_capability_revoked`（不是「方法不存在」）。连接关闭、会话重载、撤销后 tap 关闭，未决请求以 `plugin_capability_detached` 结算，迟到结果丢弃。
-- 撤销在会话内立即生效：宿主每个请求前用目标 Host 的授权记录复核 `epoch` 与能力集合，失败即断开该插件的动态能力。
+- 撤销在会话内立即生效：宿主每个请求前用目标 Host 的授权记录复核 `epoch` 与能力集合，失败即断开该插件的动态能力。复核同时覆盖通知（状态、进度、后台工作变更）：撤销后不再投影。
+- 撤销发生在插件等待答复期间时，结果回给插件前再核对一次授权：插件收到 `plugin_capability_revoked`，不会拿到成功回执。宿主不主动关闭界面上的待答项。
 - 限流：状态/进度按 key 合并，配额 64 条状态、32 条进度、每秒 20 次事件；超限丢弃并记一次诊断。工作项上限 64。
 
 ## 会话宿主行为
@@ -128,6 +138,8 @@ type PluginCapabilityGrantRecord = {
 | 安装树摘要、路径逃逸拒绝                                                        | `adapters/src/plugins/install-digest.test.ts`                                                  | 单测                                                            |
 | 授权/撤销/epoch、来源资格、摘要失效                                             | `adapters/src/plugins/capability-grants.test.ts`                                               | 单测                                                            |
 | 管理协议版本与旧壳降级                                                          | `plugins-dispatch.test.ts`                                                                     | 单测                                                            |
+| 同名来源的连接名归属、能力不串                                                  | `adapters/src/plugins/mcp-namespace.test.ts`                                                   | 单测                                                            |
+| 撤销覆盖通知与在途结果、一条连接只归一个绑定                                    | `pi-host/src/native-plugin-capabilities.test.ts`                                               | 单测                                                            |
 | 单连接复用（工具/资源/反向请求/通知/关闭）                                      | `pi-host/src/mcp-connection-tap.test.ts`                                                       | 单测（进程内夹具）                                              |
 | 会话能力仲裁（模式/策略/续跑/工作项/问答/目录）                                 | `pi-host/src/native-plugin-capabilities.test.ts`                                               | 单测                                                            |
 | 样包：问答→状态→模型目录→门禁（真实 stdio MCP 子进程 + Pi 客户端 + tap 同连接） | `pi-host/src/native-plugin-capabilities.integration.test.ts`                                   | 样包已验收                                                      |

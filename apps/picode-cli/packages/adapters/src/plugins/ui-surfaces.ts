@@ -19,6 +19,8 @@ export function parsePluginUiSurfaces(input: {
   loaded: LoadedPlugin;
   declaredMcpServerNames: readonly string[];
   diagnostics: PluginDiagnostic[];
+  /** 本次真正归本插件的连接名；连接名被判给别人时不能给自己留面板。 */
+  ownedServerNames?: ReadonlySet<string>;
 }): PluginUiSurfaceDefinition[] {
   const ui = input.loaded.manifest.ui;
   if (ui === undefined) return [];
@@ -52,10 +54,9 @@ export function parsePluginUiSurfaces(input: {
       return;
     }
     seen.add(surface.id);
-    surfaces.push({
-      ...surface,
-      server: `plugin:${input.loaded.manifest.name}:${surface.declaredServer}`,
-    });
+    const server = `plugin:${input.loaded.manifest.name}:${surface.declaredServer}`;
+    if (input.ownedServerNames && !input.ownedServerNames.has(server)) return;
+    surfaces.push({ ...surface, server });
   });
   return surfaces;
 }

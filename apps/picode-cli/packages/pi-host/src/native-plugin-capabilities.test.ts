@@ -69,16 +69,18 @@ function createBinding(input: {
 }
 
 function createHost(input: {
-  binding: NativePluginCapabilityBinding;
+  binding?: NativePluginCapabilityBinding;
+  bindings?: NativePluginCapabilityBinding[];
   ports?: NativePluginCapabilityPorts;
   handshake?: unknown;
 }): { host: NativePluginCapabilityHost; server: FakeServer; taps: McpTapRegistry } {
+  const bindings = input.bindings ?? (input.binding ? [input.binding] : []);
   const server = createFakeServer();
   if (input.handshake !== undefined) {
     server.hostRequestResults.set("picode/handshake", input.handshake);
   }
   const taps = new McpTapRegistry();
-  const tap = taps.ensure(input.binding.serverName);
+  const tap = taps.ensure(bindings[0]!.serverName);
   tap.bind(async (message) => {
     const request = message as { id?: unknown; method?: string; params?: unknown };
     if (request.method) {
@@ -91,7 +93,7 @@ function createHost(input: {
     server.replies.push(message as never);
   });
   const host = new NativePluginCapabilityHost({
-    bindings: [input.binding],
+    bindings,
     ports: input.ports,
     sessionId: "session-1",
     taps,
@@ -161,6 +163,77 @@ describe("native plugin capability host", () => {
     assert.equal(after.error?.includes("revoked"), true);
     // 撤销后处理器被撤掉，第二次不再进端口。
     assert.equal(asked.length, 1);
+    host.dispose();
+  });
+
+  it("stops projecting notifications once the grant is revoked", async () => {
+    let granted = true;
+    const statuses: string[] = [];
+    const { host, server } = createHost({
+      binding: createBinding({
+        capabilities: ["status"],
+        contributions: [{ id: "s", kind: "status", required: true, version: 1 }],
+      }),
+      ports: { status: (input) => statuses.push(input.key), verify: () => granted },
+    });
+    await host.attach();
+    server.inbound({
+      jsonrpc: "2.0",
+      method: "picode/status",
+      params: { key: "before", text: "1" },
+    } as JsonRpcMessage);
+    granted = false;
+    server.inbound({
+      jsonrpc: "2.0",
+      method: "picode/status",
+      params: { key: "after", text: "2" },
+    } as JsonRpcMessage);
+    // 通知也要按当前授权复核：撤销后不再进投影，不等会话重开。
+    assert.deepEqual(statuses, ["before"]);
+    host.dispose();
+  });
+
+  it("refuses to hand a result to a plugin revoked while it was waiting", async () => {
+    let granted = true;
+    const { host, server } = createHost({
+      binding: createBinding({
+        capabilities: ["ask"],
+        contributions: [{ id: "a", kind: "ask", required: true, version: 1 }],
+      }),
+      ports: {
+        ask: async () => {
+          granted = false;
+          return { answers: [{ optionId: "yes" }] };
+        },
+        verify: () => granted,
+      },
+    });
+    await host.attach();
+    const answer = await server.serverRequest("picode/ask", { questions: [] });
+    assert.equal(answer.error?.includes("revoked"), true);
+    assert.equal(answer.result, undefined);
+    host.dispose();
+  });
+
+  it("gives one connection name to a single plugin", async () => {
+    const first = createBinding({
+      capabilities: ["ask"],
+      contributions: [{ id: "a", kind: "ask", required: true, version: 1 }],
+    });
+    const askedFor: string[] = [];
+    const { host, server } = createHost({
+      bindings: [first, { ...first, pluginId: "other@remote" }],
+      ports: {
+        ask: async (input) => {
+          askedFor.push(input.pluginId);
+          return { answers: [] };
+        },
+      },
+    });
+    await host.attach();
+    await server.serverRequest("picode/ask", { questions: [] });
+    // 连接名不含来源：第二个绑定不能接管同一条连接上的处理器。
+    assert.deepEqual(askedFor, ["sample@remote"]);
     host.dispose();
   });
 
