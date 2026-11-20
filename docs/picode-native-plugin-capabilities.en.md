@@ -58,16 +58,16 @@ Add `contributions` to `.zcode-plugin/plugin.json`:
 
 | `kind`               | Host version | Notes                                                                                                             |
 | -------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------- |
-| `command` / `prompt` | 1            | Commands and prompt templates. Currently listed in grants only; not yet in the Pi slash menu.                     |
+| `command` / `prompt` | 1            | Commands and prompt templates. Not honored by the host yet: reported as unsupported.                              |
 | `skill`              | 1            | Plugin-relative skill root; added to session skill paths when granted and the digest matches.                     |
 | `ask`                | 1            | Native questions and confirmation through the host pending interaction; continues across clients.                 |
 | `status`             | 1            | Namespaced status and bounded progress.                                                                           |
-| `mode`               | 1            | Session mode; `exclusive` excludes other exclusive modes.                                                         |
+| `mode`               | 1            | Session mode; not honored by the host yet (unsupported).                                                          |
 | `toolPolicy`         | 1            | Tighten only: tool names plus canonical path whitelist and shell denial.                                          |
 | `turnSignal`         | 1            | Continuation budget, `maxContinuations` 0–3.                                                                      |
 | `backgroundWork`     | 1            | Background work items; `stop` uses the same connection. Listing, logs and wake are not projected by the host yet. |
-| `review`             | 1            | Review handoff. The host port is not wired, so calls return `plugin_capability_unsupported`.                      |
-| `modelCatalog`       | 1            | Model catalog candidates. The host catalog write port is not wired.                                               |
+| `review`             | 1            | Review handoff. The host port is not wired; reported as unsupported.                                              |
+| `modelCatalog`       | 1            | Model catalog candidates. The host catalog write port is not wired; reported as unsupported.                      |
 
 Validation degrades per entry: an unknown `schemaVersion` rejects the whole block; a `version` above the host version is an error or, when `required: false`, a warning and the entry is skipped; duplicate `id`s and `server` names missing from `mcpServers` drop that entry while the rest stay active.
 
@@ -76,7 +76,7 @@ Validation degrades per entry: an unknown `schemaVersion` rejects the whole bloc
 - Installing, enabling and granting are three separate things. Installing grants nothing.
 - Eligible sources: an HTTPS published ZIP whose sha256 the host verified, or a host-shipped official plugin. A digest proves integrity, not publisher identity.
 - A grant is bound to the installed-tree digest. Upgrading, downgrading, reinstalling or editing the directory turns the state into `stale_digest` and needs a fresh confirmation.
-- Revoking closes the binding immediately: new requests are rejected and in-flight ones settle with `plugin_capability_detached`.
+- Revoking takes effect inside the running session: new requests get `plugin_capability_revoked`, in-flight ones settle with `plugin_capability_detached`.
 - A grant is not a sandbox: the MCP server still runs as your user.
 
 ## Extension methods on the same connection
@@ -88,6 +88,8 @@ The host reuses the MCP connection Pi already opened; it never starts a second s
 - Plugin to host (notifications): `picode/status`, `picode/progress`, `picode/backgroundWork/changed`, `picode/result`.
 
 `handshake` carries the host-derived `pluginId`, `sessionId`, `workspaceIdentity`, `epoch` and granted capabilities. Ids the plugin sends back are not credentials. Every other MCP method (tools, resources, subscriptions, OAuth) keeps its behavior.
+
+The `capabilities` array in the `handshake` reply is what the plugin actually supports: the host enables only the intersection, and a newer protocol version leaves that connection without dynamic capabilities. Ungranted capabilities answer `plugin_capability_not_granted`.
 
 Limits: 64 status keys, 32 progress entries, 20 events per second, 64 work items. Excess data is dropped rather than projected without bound.
 

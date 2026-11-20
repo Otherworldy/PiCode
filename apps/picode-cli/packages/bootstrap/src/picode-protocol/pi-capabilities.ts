@@ -200,6 +200,19 @@ export function createPiCapabilityPorts(
         builtInToolOverrides: loaded.builtInToolOverrides,
       }).map(toZcodeSubagentProfile);
     },
+    verifyCapabilityBinding(binding) {
+      // 只核对授权代次与能力集合：安装树摘要已在会话装配时核验，避免每个请求重算全树哈希。
+      const configResult = createConfig({
+        env: getContext().deps.env,
+        workingDirectory: binding.workspacePath ?? process.cwd(),
+      });
+      const storageRoot = getPluginStorageRoot(
+        getCliStorageRoot(resolvePath(configResult.config.storage.dir)),
+      );
+      const grant = readPluginCapabilityGrants(storageRoot).plugins[binding.pluginId];
+      if (!grant || grant.epoch !== binding.epoch) return false;
+      return binding.capabilities.every((kind) => grant.capabilities.includes(kind));
+    },
     async capabilityBindings(cwd) {
       const context = getContext();
       const configResult = createConfig({
@@ -249,6 +262,7 @@ export function createPiCapabilityPorts(
             installDigest: digest,
             pluginId: plugin.id,
             serverName,
+            workspacePath: cwd,
           });
         }
       }

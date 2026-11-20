@@ -67,6 +67,7 @@ import {
 import {
   contributionKinds,
   isCapabilitySourceEligible,
+  PLUGIN_CONTRIBUTION_HOST_READY,
   ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
   type PluginCapabilityGrantRecord,
   type PluginCapabilitySourceKind,
@@ -682,7 +683,10 @@ function toCapabilityState(input: {
     const entries = contributions.filter((contribution) => contribution.kind === kind);
     const granted = input.grant?.capabilities.includes(kind) ?? false;
     let state: ZCodePluginCapabilityState["capabilities"][number]["state"];
-    if (!granted) {
+    if (!PLUGIN_CONTRIBUTION_HOST_READY.has(kind)) {
+      // 宿主还不能兑现（命令/模板/模式/审查/模型目录）：明说 unsupported，不显示成已授权。
+      state = granted ? "unsupported" : "unsupported";
+    } else if (!granted) {
       state = eligible ? "pending" : "untrusted_source";
     } else if (!input.installDigest || input.installDigest !== input.grant?.installDigest) {
       state = "stale_digest";

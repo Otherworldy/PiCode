@@ -93,14 +93,15 @@ type PluginCapabilityGrantRecord = {
 - 插件请求宿主：`picode/ask`、`picode/review/open`、`picode/continue`、`picode/backgroundWork/upsert`、`picode/backgroundWork/remove`。
 - 插件通知宿主：`picode/status`、`picode/progress`、`picode/backgroundWork/changed`、`picode/result`。
 - `picode/*` 方法在 Pi 客户端之前被 tap 消费，不下发给 Pi；非 `picode/*` 消息原样透传，Pi 的工具调用、资源读取与 OAuth 行为不变。
-- 版本协商：`handshake` 应答 `{ version, capabilities }`；宿主只启用双方都支持的集合，未知必需能力不装配。连接关闭、会话重载、撤销后 tap 关闭，未决请求以 `plugin_capability_detached` 结算，迟到结果丢弃。
+- 版本协商：`handshake` 应答 `{ version, capabilities }`；宿主只启用双方都支持的集合，插件报了更高版本则该连接没有动态能力。未授予的能力回答 `plugin_capability_not_granted`，撤销后回答 `plugin_capability_revoked`（不是「方法不存在」）。连接关闭、会话重载、撤销后 tap 关闭，未决请求以 `plugin_capability_detached` 结算，迟到结果丢弃。
+- 撤销在会话内立即生效：宿主每个请求前用目标 Host 的授权记录复核 `epoch` 与能力集合，失败即断开该插件的动态能力。
 - 限流：状态/进度按 key 合并，配额 64 条状态、32 条进度、每秒 20 次事件；超限丢弃并记一次诊断。工作项上限 64。
 
 ## 会话宿主行为
 
 - **模式（mode）**：插件模式进入宿主模式表，由 `session-registry` 统一仲裁——Goal 与其他独占模式同时只允许一个；退出只清插件当前提示段，不重写历史。插件不能写会话快照。
-- **工具策略（toolPolicy）**：由宿主在 `tool_call` 阶段裁决，工具按稳定注册身份（`plugin:<name>:<server>` 命名空间）识别，不按显示名。规范路径白名单对 write/edit 等路径类工具生效；`denyShell` 拒绝 `bash`/`powershell`。无法证明约束适用的嵌套入口（codemode 等）在策略生效期间直接拒绝。提示词不是门禁。
-- **回合信号与续跑（turnSignal）**：宿主派发 `tool_result` 成功/失败事实；续跑请求受 `maxContinuations` 预算，用户发起的一轮内最多 1 次（可配置到 3）。停止、异常、过期、撤销均不续。
+- **工具策略（toolPolicy）**：由宿主在 `tool_call` 阶段裁决，工具按稳定注册身份（`plugin:<name>:<server>` 命名空间）识别，不按显示名。路径参数先按路径语义折叠 `..` 并校验仍落在工作区内，再匹配白名单；`denyShell` 拒绝 shell 入口。无法证明约束适用的入口在策略生效期间直接拒绝：`codemode`/`node_repl`/`js`/子代理，以及**其它 MCP server 的工具**（它们能任意读写，不能借道绕过）。提示词不是门禁。
+- **回合信号与续跑（turnSignal）**：续跑请求受 `maxContinuations` 预算，预算按**用户回合**重置（新输入入队即重置），端口拒绝不消耗预算。停止、异常、过期、撤销均不续。
 - **问答（ask）**：复用 `ExtensionUiHost` pending + V4 `resolveInteraction`，跨端 `web-remote-replayable`；取消、重复、迟到、已停止会话不重复写答复。
 - **状态/进度（status）**：进入 V4 扩展状态与工具展示投影，不接收任意 DOM/JS UI；复杂界面仍走 `UI_PLUGIN`。
 - **后台工作（backgroundWork）**：`pluginId + sessionId + workId` 三元组分离归属，走宿主统一工作项与事件队列（`backgroundWorks` 投影），不复用 `processes:*` 私有事件。停止工作不等于停止对话；会话关闭/插件失效执行清理。

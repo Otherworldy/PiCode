@@ -7,6 +7,7 @@ import {
   createHostedMcpUiSessionAccess,
   hostedMcpUiSnapshot,
   onHostedMcpUiConnectionInvalidated,
+  watchHostedResourceNotifications,
 } from "./hostedAccess.js";
 import { mcpUiInstances } from "./instances.js";
 
@@ -163,6 +164,47 @@ describe("hosted MCP Apps access", () => {
     await access.unsubscribeResourceForUi(SERVER, "ui://sample/a.html", "session-1|scope-1|1");
     assert.ok(requests.includes("resources/subscribe"));
     assert.ok(requests.includes("resources/unsubscribe"));
+  });
+
+  it("delivers resource updates the instance subscribed to", async () => {
+    const { session } = createSession({
+      methods: {
+        "resources/subscribe": () => ({}),
+        "resources/unsubscribe": () => ({}),
+      },
+    });
+    const { instance, scope } = openInstance(session);
+    const access = createHostedMcpUiSessionAccess({ scope, session });
+    const events: Array<{ kind: string; uri?: string }> = [];
+    const stop = watchHostedResourceNotifications({
+      instanceToken: instance.token,
+      onEvent: (event) => events.push(event),
+      serverName: SERVER,
+      session,
+    });
+    const tap = session.mcpTaps?.get(SERVER);
+    // 没订阅的 uri 不投递。
+    tap?.consumeInbound({
+      jsonrpc: "2.0",
+      method: "notifications/resources/updated",
+      params: { uri: "ui://sample/other.html" },
+    } as JsonRpcMessage);
+    assert.deepEqual(events, []);
+    await access.subscribeResourceForUi(SERVER, "ui://sample/page.html", "session-1|scope-1|1");
+    tap?.consumeInbound({
+      jsonrpc: "2.0",
+      method: "notifications/resources/updated",
+      params: { uri: "ui://sample/page.html" },
+    } as JsonRpcMessage);
+    tap?.consumeInbound({
+      jsonrpc: "2.0",
+      method: "notifications/resources/list_changed",
+    } as JsonRpcMessage);
+    assert.deepEqual(events, [
+      { kind: "updated", uri: "ui://sample/page.html" },
+      { kind: "list_changed" },
+    ]);
+    stop();
   });
 
   it("fails closed for servers the session never connected", async () => {

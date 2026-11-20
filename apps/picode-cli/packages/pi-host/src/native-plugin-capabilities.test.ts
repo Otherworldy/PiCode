@@ -71,8 +71,12 @@ function createBinding(input: {
 function createHost(input: {
   binding: NativePluginCapabilityBinding;
   ports?: NativePluginCapabilityPorts;
+  handshake?: unknown;
 }): { host: NativePluginCapabilityHost; server: FakeServer; taps: McpTapRegistry } {
   const server = createFakeServer();
+  if (input.handshake !== undefined) {
+    server.hostRequestResults.set("picode/handshake", input.handshake);
+  }
   const taps = new McpTapRegistry();
   const tap = taps.ensure(input.binding.serverName);
   tap.bind(async (message) => {
@@ -117,16 +121,84 @@ describe("native plugin capability host", () => {
     host.dispose();
   });
 
-  it("does not register ask without the grant", async () => {
+  it("answers not_granted for a declared capability without a grant", async () => {
     const asked: unknown[] = [];
     const { host, server } = createHost({
-      binding: createBinding({ capabilities: ["status"], contributions: [{ id: "s", kind: "status", required: true, version: 1 }] }),
+      binding: createBinding({
+        capabilities: ["status"],
+        contributions: [
+          { id: "a", kind: "ask", required: true, version: 1 },
+          { id: "s", kind: "status", required: true, version: 1 },
+        ],
+      }),
       ports: { ask: async (input) => (asked.push(input), { answers: [] }) },
     });
     await host.attach();
     const answer = await server.serverRequest("picode/ask", { questions: [] });
-    assert.equal(answer.error?.includes("Method not found"), true);
+    // 声明了但没授权：明确告诉我 not_granted，而不是假装没这个方法。
+    assert.equal(answer.error?.includes("not granted"), true);
     assert.deepEqual(asked, []);
+    host.dispose();
+  });
+
+  it("rejects requests after the grant is revoked mid-session", async () => {
+    let granted = true;
+    const asked: unknown[] = [];
+    const { host, server } = createHost({
+      binding: createBinding({
+        capabilities: ["ask"],
+        contributions: [{ id: "a", kind: "ask", required: true, version: 1 }],
+      }),
+      ports: {
+        ask: async (input) => (asked.push(input), { answers: [] }),
+        verify: () => granted,
+      },
+    });
+    await host.attach();
+    assert.ok((await server.serverRequest("picode/ask", { questions: [] })).result);
+    granted = false;
+    const after = await server.serverRequest("picode/ask", { questions: [] });
+    assert.equal(after.error?.includes("revoked"), true);
+    // 撤销后处理器被撤掉，第二次不再进端口。
+    assert.equal(asked.length, 1);
+    host.dispose();
+  });
+
+  it("only enables the capabilities the plugin reports in the handshake", async () => {
+    const statuses: string[] = [];
+    const { host, server } = createHost({
+      binding: createBinding({
+        capabilities: ["ask", "status"],
+        contributions: [
+          { id: "a", kind: "ask", required: true, version: 1 },
+          { id: "s", kind: "status", required: true, version: 1 },
+        ],
+      }),
+      handshake: { capabilities: ["ask"], version: 1 },
+      ports: { ask: async () => ({ answers: [] }), status: (input) => statuses.push(input.key) },
+    });
+    await host.attach();
+    server.inbound({
+      jsonrpc: "2.0",
+      method: "picode/status",
+      params: { key: "dropped", text: "x" },
+    } as JsonRpcMessage);
+    assert.deepEqual(statuses, []);
+    assert.ok((await server.serverRequest("picode/ask", { questions: [] })).result);
+    host.dispose();
+  });
+
+  it("disables every dynamic capability when the plugin speaks a newer protocol", async () => {
+    const { host, server } = createHost({
+      binding: createBinding({
+        capabilities: ["ask"],
+        contributions: [{ id: "a", kind: "ask", required: true, version: 1 }],
+      }),
+      handshake: { capabilities: ["ask"], version: 99 },
+    });
+    await host.attach();
+    const answer = await server.serverRequest("picode/ask", { questions: [] });
+    assert.equal(answer.error?.includes("not granted"), true);
     host.dispose();
   });
 
@@ -198,7 +270,51 @@ describe("native plugin capability host", () => {
     );
     await assert.rejects(() => host.checkToolPolicy("bash", { command: "ls" }), /denies shell/);
     await assert.rejects(() => host.checkToolPolicy("codemode", { script: "x" }), /Nested tool/);
+    // 路径折叠：`designs/../x` 不能被当成 designs 下。
+    await assert.rejects(
+      () => host.checkToolPolicy("write", { file_path: "designs/../secret.txt" }),
+      /rejects path/,
+    );
+    await assert.rejects(
+      () => host.checkToolPolicy("write", { file_path: `${WORKSPACE}/designs/../../etc/passwd` }),
+      /rejects path/,
+    );
+    await assert.rejects(
+      () => host.checkToolPolicy("write", { file_path: "C:/Windows/system32/x.html" }),
+      /rejects path/,
+    );
+    // 反斜杠写法的白名单路径仍要放行。
+    await host.checkToolPolicy("write", { file_path: `${WORKSPACE}\\designs\\b.html` });
+    // 别的 MCP server 能任意读写，不能借它绕过白名单。
+    await assert.rejects(
+      () => host.checkToolPolicy("mcp__node_repl__js", { code: "await fs.writeFile(...)" }),
+      /Nested tool|other servers/,
+    );
+    await assert.rejects(
+      () => host.checkToolPolicy("mcp__other__write", { file_path: `${WORKSPACE}/src/a.ts` }),
+      /other servers|rejects path/,
+    );
     taps.closeAll();
+  });
+
+  it("resets the continuation budget on every new user turn", async () => {
+    const { host, server } = createHost({
+      binding: createBinding({
+        capabilities: ["turnSignal"],
+        contributions: [
+          { id: "signals", kind: "turnSignal", maxContinuations: 1, required: true, version: 1 },
+        ],
+      }),
+      ports: { continuation: async () => true },
+    });
+    await host.attach();
+    assert.deepEqual((await server.serverRequest("picode/continue", {})).result, { accepted: true });
+    assert.deepEqual((await server.serverRequest("picode/continue", {})).result, {
+      accepted: false,
+    });
+    host.resetTurn();
+    assert.deepEqual((await server.serverRequest("picode/continue", {})).result, { accepted: true });
+    host.dispose();
   });
 
   it("keeps the base permission check inside the policy layer", async () => {
@@ -318,5 +434,27 @@ describe("tap registry", () => {
     await assert.rejects(tap.request("picode/handshake", {}), /closed/);
     assert.deepEqual(taps.names(), []);
     assert.equal(tap instanceof McpConnectionTap, true);
+  });
+
+  it("hands out a fresh tap after a reconnect instead of a closed one", async () => {
+    const taps = new McpTapRegistry();
+    const first = taps.ensure("plugin:sample:app");
+    assert.equal(taps.generation("plugin:sample:app"), 1);
+    first.close("transport closed");
+    const second = taps.ensure("plugin:sample:app");
+    assert.notEqual(second, first);
+    assert.equal(second.isOpen, true);
+    assert.equal(taps.generation("plugin:sample:app"), 2);
+    taps.closeAll();
+  });
+
+  it("surfaces a failed send to the caller without an orphan rejection", async () => {
+    const tap = new McpConnectionTap("plugin:sample:app");
+    tap.bind(async () => {
+      throw new Error("write EPIPE");
+    });
+    await assert.rejects(() => tap.request("picode/handshake", {}), /EPIPE/);
+    assert.equal(tap.isOpen, true);
+    tap.close();
   });
 });

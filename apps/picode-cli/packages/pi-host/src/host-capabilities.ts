@@ -265,6 +265,8 @@ export interface PiCapabilityPorts {
    * 未授权/摘要失效的插件不装配特权能力。
    */
   capabilityBindings?(cwd: string): Promise<NativePluginCapabilityBinding[]>;
+  /** 每个能力请求前复核授权（epoch/能力集合）。撤销后返回 false。 */
+  verifyCapabilityBinding?(binding: NativePluginCapabilityBinding): boolean;
 }
 
 /** 联网工具由用户扩展注册（pi-web-tools 等）。设置页存的是 Claude 风格的名字，这里对到实际工具名。 */

@@ -154,7 +154,9 @@ export function createHostedMcpUiSessionAccess(input: {
     _subscriberKey: string,
     options?: { signal?: AbortSignal },
   ): Promise<void> => {
+    const already = hostedSubscribedUris(scope.instance.token).includes(uri);
     await requireTap(session, serverName).request("resources/subscribe", { uri }, options);
+    if (!already) trackHostedSubscription(scope.instance.token, uri);
   };
 
   const unsubscribeResourceForUi = async (
@@ -164,6 +166,8 @@ export function createHostedMcpUiSessionAccess(input: {
     options?: { signal?: AbortSignal },
   ): Promise<void> => {
     await requireTap(session, serverName).request("resources/unsubscribe", { uri }, options);
+    const uris = hostedSubscriptions.get(scope.instance.token);
+    uris?.delete(uri);
   };
 
   return {
@@ -244,4 +248,52 @@ export function createHostedMcpUiSessionAccess(input: {
         options?.signal,
       ),
   } satisfies McpUiSessionAccess & McpUiResourceSessionAccess;
+}
+/**
+ * 订阅登记：Pi 会话没有 adapter 转发 `resources/updated`，宿主自己在会话连接上监听。
+ * 每个 uri 只向插件发一次 unsubscribe（按实例计数），实例关闭时释放自己的订阅。
+ */
+const hostedSubscriptions = new Map<string, Set<string>>();
+
+export function releaseHostedSubscriptions(instanceToken: string): void {
+  const uris = hostedSubscriptions.get(instanceToken);
+  if (!uris) return;
+  hostedSubscriptions.delete(instanceToken);
+}
+
+export function trackHostedSubscription(instanceToken: string, uri: string): void {
+  const set = hostedSubscriptions.get(instanceToken) ?? new Set<string>();
+  set.add(uri);
+  hostedSubscriptions.set(instanceToken, set);
+}
+
+export function hostedSubscribedUris(instanceToken: string): readonly string[] {
+  return [...(hostedSubscriptions.get(instanceToken) ?? [])];
+}
+
+/**
+ * 把会话连接上的资源通知交给宿主投影。
+ * 只有当前实例订阅过的 uri（或 list_changed）才会投递，不认识的直接丢弃。
+ */
+export function watchHostedResourceNotifications(input: {
+  session: HostedSession;
+  serverName: string;
+  instanceToken: string;
+  onEvent: (event: { kind: "list_changed" | "updated"; uri?: string }) => void;
+}): () => void {
+  const tap = tapFor(input.session, input.serverName);
+  if (!tap) return () => undefined;
+  const detachUpdated = tap.onNotification("notifications/resources/updated", (params) => {
+    const uri = isRecord(params) && typeof params.uri === "string" ? params.uri : undefined;
+    if (!uri) return;
+    if (!hostedSubscribedUris(input.instanceToken).includes(uri)) return;
+    input.onEvent({ kind: "updated", uri });
+  });
+  const detachChanged = tap.onNotification("notifications/resources/list_changed", () => {
+    input.onEvent({ kind: "list_changed" });
+  });
+  return () => {
+    detachUpdated();
+    detachChanged();
+  };
 }

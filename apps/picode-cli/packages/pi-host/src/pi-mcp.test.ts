@@ -37,6 +37,18 @@ test("directTools becomes Pi direct exposure and SSE is dropped", () => {
   );
 });
 
+test("plugin namespaced servers are registerable in a Pi session", () => {
+  // 插件的 MCP server 叫 plugin:<name>:<server>；Pi 会把工具名里的 `:` 归一成 `_`。
+  // 早先只放行 [A-Za-z0-9_-]，插件工具因此从未进入 Pi 会话。
+  assert.deepEqual(
+    registerableMcpServers([
+      { name: "plugin:sample:app", config: { command: "node", args: ["server.mjs"] } },
+      { name: "plugin:other:app", config: { type: "sse", url: "https://example.test/sse" } },
+    ]).map((server) => server.name),
+    ["plugin:sample:app"],
+  );
+});
+
 test("an empty Pi mcp.json still receives the legacy servers once", () => {
   const cwd = mkdtempSync(join(tmpdir(), "zcode-mcp-migrate-"));
   const legacyDir = join(cwd, ".PiCode");

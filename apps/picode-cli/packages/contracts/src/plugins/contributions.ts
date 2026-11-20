@@ -39,6 +39,14 @@ export const PLUGIN_CONTRIBUTION_HOST_VERSION: Readonly<Record<PluginContributio
     modelCatalog: 1,
   });
 
+/**
+ * 宿主当前真的能兑现的 kind。未列出的能声明、能授权，但状态显示为 unsupported：
+ * 不允许「显示已授权、实际零行为」。
+ */
+export const PLUGIN_CONTRIBUTION_HOST_READY: ReadonlySet<PluginContributionKind> = new Set<
+  PluginContributionKind
+>(["skill", "ask", "status", "toolPolicy", "turnSignal", "backgroundWork"]);
+
 /** 需要与插件 MCP 服务建立动态通道的 kind。 */
 export const PLUGIN_DYNAMIC_CONTRIBUTION_KINDS: ReadonlySet<PluginContributionKind> = new Set([
   "ask",

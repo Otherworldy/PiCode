@@ -17,6 +17,8 @@ export interface NativePluginCapabilityBinding {
   serverName: string;
   epoch: number;
   installDigest: string;
+  /** 授权时的工作区路径；仅宿主内部复核用，不下发给插件。 */
+  workspacePath?: string;
   /** 已授予且本次装配的能力。 */
   capabilities: PluginContributionKind[];
   contributions: PluginContribution[];
@@ -47,6 +49,8 @@ export interface NativePluginCapabilityPorts {
     entries: readonly unknown[];
   }) => Promise<void>;
   continuation?: (input: { pluginId: string; reason: string }) => Promise<boolean>;
+  /** 每个请求重新核对授权（epoch/摘要/能力集合）。返回 false 视为已撤销。 */
+  verify?: (binding: NativePluginCapabilityBinding) => boolean | Promise<boolean>;
 }
 
 export interface NativePluginCapabilityHostInput {
@@ -63,8 +67,22 @@ const MAX_PROGRESS_ENTRIES = 32;
 const MAX_EVENTS_PER_SECOND = 20;
 const TAP_PROTOCOL_VERSION = 1;
 const SHELL_TOOLS = new Set(["bash", "powershell", "shell", "terminal"]);
-/** 无法证明约束适用的嵌套入口：策略生效期间直接拒绝。 */
-const NESTED_TOOL_ENTRIES = new Set(["codemode", "tool_search", "task", "delegate"]);
+/**
+ * 无法证明约束适用的入口：策略生效期间直接拒绝。
+ * `js` / `node_repl` 是宿主内置的可读写文件系统工具，不能让它绕过路径白名单。
+ */
+const NESTED_TOOL_ENTRIES = new Set([
+  "bash",
+  "codemode",
+  "delegate",
+  "js",
+  "node_repl",
+  "powershell",
+  "shell",
+  "task",
+  "terminal",
+  "tool_search",
+]);
 const PATH_ARG_KEYS = ["file_path", "filePath", "filepath", "path", "target", "target_path"];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -73,6 +91,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function unsupported(reason: string): Error {
   return Object.assign(new Error(reason), { code: "plugin_capability_unsupported" });
+}
+
+function notGranted(kind: PluginContributionKind): Error {
+  return Object.assign(new Error(`Capability "${kind}" is not granted`), {
+    code: "plugin_capability_not_granted",
+  });
+}
+
+function revoked(kind: string): Error {
+  return Object.assign(new Error(`Capability "${kind}" was revoked`), {
+    code: "plugin_capability_revoked",
+  });
 }
 
 /** `designs/**\/*.html` 这类清单声明转成正则；相对路径按 `/` 归一。 */
@@ -97,15 +127,37 @@ export function compilePathPattern(pattern: string): RegExp {
   return new RegExp(`^${source}$`);
 }
 
-function normalizeCandidatePath(value: string): string | undefined {
-  const normalized = value.replaceAll("\\", "/");
-  if (normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized)) {
-    // 绝对路径按工作区相对化；工作区外的绝对路径由调用方比较失败处理。
-    return normalized;
+/**
+ * 归一成工作区相对路径：任何 `..` 都按路径语义折叠，然后必须仍落在工作区内。
+ * 折叠后越界的（`designs/../..`、工作区外绝对路径）返回 undefined，调用方拒绝。
+ */
+function resolveWorkspaceRelative(workspacePath: string, value: string): string | undefined {
+  const workspace = workspacePath.replaceAll("\\", "/").replace(/\/+$/, "");
+  const input = value.replaceAll("\\", "/").trim();
+  if (input.length === 0) return undefined;
+  const absolute =
+    input.startsWith("/") || /^[A-Za-z]:\//.test(input) ? input : `${workspace}/${input}`;
+  const segments: string[] = [];
+  for (const segment of absolute.split("/")) {
+    if (segment.length === 0 || segment === ".") continue;
+    if (segment === "..") {
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
   }
-  const segments = normalized.split("/");
-  if (segments.includes("..")) return undefined;
-  return normalized.replace(/^\.\//, "");
+  const normalized = segments.join("/");
+  const workspaceSegments = workspace.split("/").filter((segment) => segment.length > 0);
+  const normalizedWorkspace = workspaceSegments.join("/");
+  const comparable = normalized.toLowerCase();
+  const comparableWorkspace = normalizedWorkspace.toLowerCase();
+  const relative = comparable.startsWith(`${comparableWorkspace}/`)
+    ? normalized.slice(normalizedWorkspace.length + 1)
+    : comparable === comparableWorkspace
+      ? ""
+      : undefined;
+  if (!relative) return undefined;
+  return relative;
 }
 
 function readPathArgs(args: unknown): string[] {
@@ -126,6 +178,9 @@ export class NativePluginCapabilityHost {
   private readonly progressKeys = new Set<string>();
   /** 每个回合的续跑预算（按插件），由宿主在用户发起新一轮时重置。 */
   private readonly continuationBudget = new Map<string, number>();
+  /** 握手协商后启用的动态能力。 */
+  private readonly active = new Map<string, Set<PluginContributionKind>>();
+  private readonly activeDetachers = new Map<string, () => void>();
 
   constructor(private readonly input: NativePluginCapabilityHostInput) {}
 
@@ -133,14 +188,19 @@ export class NativePluginCapabilityHost {
     return this.input.bindings;
   }
 
-  /** 握手：把 Host 推导出的绑定下发给插件，并登记该连接的反向请求/通知。 */
+  /**
+   * 握手：把 Host 推导出的绑定下发给插件，只启用双方都支持的动态能力。
+   * 未声明的连接能力不被启用；握手失败或版本不认识时该连接没有动态能力（静态声明不受影响）。
+   */
   async attach(): Promise<void> {
     for (const binding of this.input.bindings) {
       const tap = this.input.taps.get(binding.serverName);
       if (!tap) continue;
-      this.register(binding, tap);
+      const detach = this.register(binding, tap);
+      // 默认按授权集合启用；插件明确列出的能力才做交集，没列则视为“未额外声明”。
+      let active: PluginContributionKind[] = [...binding.capabilities];
       try {
-        await tap.request("picode/handshake", {
+        const result = await tap.request("picode/handshake", {
           capabilities: binding.capabilities,
           epoch: binding.epoch,
           pluginId: binding.pluginId,
@@ -148,9 +208,26 @@ export class NativePluginCapabilityHost {
           version: TAP_PROTOCOL_VERSION,
           workspaceIdentity: this.input.workspaceIdentity,
         });
+        const record = isRecord(result) ? result : {};
+        const version = typeof record.version === "number" ? record.version : TAP_PROTOCOL_VERSION;
+        const declared = Array.isArray(record.capabilities)
+          ? record.capabilities.filter((kind): kind is string => typeof kind === "string")
+          : undefined;
+        if (version > TAP_PROTOCOL_VERSION) {
+          active = [];
+        } else if (declared) {
+          // 只启用双方都支持的集合；应答里没提的能力一律不启用。
+          active = binding.capabilities.filter((kind) => declared.includes(kind));
+        }
       } catch {
-        // 插件没实现握手：不重试、不降级成更宽的能力，只是这个连接没有动态能力。
-        this.detachers.push(() => undefined);
+        active = [];
+      }
+      this.active.set(binding.pluginId, new Set(active));
+      this.activeDetachers.set(binding.pluginId, detach);
+      if (active.length === 0) {
+        // 没有动态能力：处理器保留，但一律回答 not_granted。
+        // 撤掉处理器会让插件把「版本不认识」误读成「没这个方法」。
+        void detach;
       }
     }
   }
@@ -167,6 +244,8 @@ export class NativePluginCapabilityHost {
     this.statusKeys.clear();
     this.progressKeys.clear();
     this.continuationBudget.clear();
+    this.active.clear();
+    this.activeDetachers.clear();
     void reason;
   }
 
@@ -196,29 +275,29 @@ export class NativePluginCapabilityHost {
       }
       const patterns = policy.pathPatterns.map(compilePathPattern);
       for (const candidate of candidates) {
-        const normalized = normalizeCandidatePath(candidate);
-        const absolute = candidate.replaceAll("\\", "/");
-        const relativeToWorkspace = absolute.startsWith(
-          `${this.input.workspacePath.replaceAll("\\", "/")}/`,
-        )
-          ? absolute.slice(this.input.workspacePath.replaceAll("\\", "/").length + 1)
-          : absolute;
-        const matches = patterns.some(
-          (pattern) =>
-            pattern.test(relativeToWorkspace) || (normalized ? pattern.test(normalized) : false),
-        );
-        if (!matches) {
+        const relative = resolveWorkspaceRelative(this.input.workspacePath, candidate);
+        if (!relative || !patterns.some((pattern) => pattern.test(relative))) {
           throw Object.assign(new Error(`${binding.pluginId} rejects path ${candidate}`), {
             code: "plugin_capability_tool_policy",
           });
         }
       }
     }
-    if (NESTED_TOOL_ENTRIES.has(baseName) && policies.length > 0) {
-      // 嵌套入口（codemode 等）不受工具名约束，无法证明策略适用：直接拒绝。
+    if (NESTED_TOOL_ENTRIES.has(baseName)) {
+      // 嵌套入口（codemode / node_repl / 子代理）不受工具名约束，无法证明策略适用：直接拒绝。
       throw Object.assign(new Error("Nested tool entries are blocked while a tool policy is active"), {
         code: "plugin_capability_tool_policy",
       });
+    }
+    // 别的 MCP server 的工具同样能读写文件：只放行本插件自己声明的工具名。
+    if (toolName.startsWith("mcp__")) {
+      const owned = policies.some(({ policy }) => policy.tools.includes(baseName));
+      if (!owned) {
+        throw Object.assign(
+          new Error("MCP tools from other servers are blocked while a tool policy is active"),
+          { code: "plugin_capability_tool_policy" },
+        );
+      }
     }
   }
 
@@ -282,31 +361,59 @@ export class NativePluginCapabilityHost {
     return active;
   }
 
-  private register(binding: NativePluginCapabilityBinding, tap: McpConnectionTap): void {
-    const detach = (): void => undefined;
-    this.detachers.push(detach);
-    if (binding.capabilities.includes("ask")) {
-      this.detachers.push(
-        tap.onRequest("picode/ask", async (params) => {
-          const port = this.input.ports?.ask;
-          if (!port) throw unsupported("ask port is unavailable");
-          return port({ pluginId: binding.pluginId, questions: isRecord(params) ? params.questions : params });
-        }),
+  /**
+   * 登记插件声明的反向请求/通知。处理器按“声明”注册，权限在每次调用时核对：
+   * 未授权返回 `plugin_capability_not_granted`，撤销后返回 `plugin_capability_revoked`，
+   * 而不是让插件把“没授权”误读成“没这个方法”。
+   */
+  private register(binding: NativePluginCapabilityBinding, tap: McpConnectionTap): () => void {
+    const declared = new Set(binding.contributions.map((contribution) => contribution.kind));
+    const unsubscribers: Array<() => void> = [];
+    const gate = async <T>(kind: PluginContributionKind, run: () => Promise<T> | T): Promise<T> => {
+      if (this.disposed) throw revoked("session closed");
+      const active = this.active.get(binding.pluginId);
+      if (!binding.capabilities.includes(kind) || (active && !active.has(kind))) {
+        throw notGranted(kind);
+      }
+      const verify = this.input.ports?.verify;
+      if (verify && !(await verify(binding))) {
+        this.revoke(binding.pluginId);
+        throw revoked(kind);
+      }
+      return run();
+    };
+    const gateNotification = (kind: PluginContributionKind): boolean => {
+      if (this.disposed) return false;
+      const active = this.active.get(binding.pluginId);
+      return binding.capabilities.includes(kind) && (!active || active.has(kind));
+    };
+    if (declared.has("ask")) {
+      unsubscribers.push(
+        tap.onRequest("picode/ask", async (params) =>
+          gate("ask", async () => {
+            const port = this.input.ports?.ask;
+            if (!port) throw unsupported("ask port is unavailable");
+            return port({
+              pluginId: binding.pluginId,
+              questions: isRecord(params) ? params.questions : params,
+            });
+          }),
+        ),
       );
     }
-    if (binding.capabilities.includes("status")) {
-      this.detachers.push(
+    if (declared.has("status")) {
+      unsubscribers.push(
         tap.onNotification("picode/status", (params) => {
-          if (!this.takeEvent()) return;
+          if (!this.takeEvent() || !gateNotification("status")) return;
           const key = isRecord(params) && typeof params.key === "string" ? params.key : "";
           const text = isRecord(params) && typeof params.text === "string" ? params.text : "";
           if (!key || !this.trackKey(this.statusKeys, key, MAX_STATUS_ENTRIES)) return;
           this.input.ports?.status?.({ key, pluginId: binding.pluginId, text: text.slice(0, 400) });
         }),
       );
-      this.detachers.push(
+      unsubscribers.push(
         tap.onNotification("picode/progress", (params) => {
-          if (!this.takeEvent()) return;
+          if (!this.takeEvent() || !gateNotification("status")) return;
           const record = isRecord(params) ? params : {};
           const id = typeof record.id === "string" ? record.id : "";
           if (!id || !this.trackKey(this.progressKeys, id, MAX_PROGRESS_ENTRIES)) return;
@@ -320,10 +427,10 @@ export class NativePluginCapabilityHost {
         }),
       );
     }
-    if (binding.capabilities.includes("backgroundWork")) {
-      this.detachers.push(
+    if (declared.has("backgroundWork")) {
+      unsubscribers.push(
         tap.onNotification("picode/backgroundWork/changed", (params) => {
-          if (!this.takeEvent()) return;
+          if (!this.takeEvent() || !gateNotification("backgroundWork")) return;
           const record = isRecord(params) ? params : {};
           const workId = typeof record.workId === "string" ? record.workId : "";
           const state = typeof record.state === "string" ? record.state : "";
@@ -340,40 +447,60 @@ export class NativePluginCapabilityHost {
         }),
       );
     }
-    if (binding.capabilities.includes("review")) {
-      this.detachers.push(
-        tap.onRequest("picode/review/open", async (params) => {
-          const port = this.input.ports?.review;
-          if (!port) throw unsupported("review port is unavailable");
-          const record = isRecord(params) ? params : {};
-          return port({
-            pluginId: binding.pluginId,
-            ...(typeof record.resourceUri === "string" ? { resourceUri: record.resourceUri } : {}),
-            title: typeof record.title === "string" ? record.title.slice(0, 200) : "",
-          });
-        }),
+    if (declared.has("review")) {
+      unsubscribers.push(
+        tap.onRequest("picode/review/open", async (params) =>
+          gate("review", async () => {
+            const port = this.input.ports?.review;
+            if (!port) throw unsupported("review port is unavailable");
+            const record = isRecord(params) ? params : {};
+            return port({
+              pluginId: binding.pluginId,
+              ...(typeof record.resourceUri === "string" ? { resourceUri: record.resourceUri } : {}),
+              title: typeof record.title === "string" ? record.title.slice(0, 200) : "",
+            });
+          }),
+        ),
       );
     }
-    if (binding.capabilities.includes("turnSignal")) {
-      this.detachers.push(
-        tap.onRequest("picode/continue", async (params) => {
-          const port = this.input.ports?.continuation;
-          if (!port) throw unsupported("continuation port is unavailable");
-          const contribution = binding.contributions.find((entry) => entry.kind === "turnSignal");
-          const max = contribution && "maxContinuations" in contribution
-            ? contribution.maxContinuations
-            : 0;
-          const used = this.continuationBudget.get(binding.pluginId) ?? 0;
-          if (used >= max) return { accepted: false };
-          this.continuationBudget.set(binding.pluginId, used + 1);
-          const accepted = await port({
-            pluginId: binding.pluginId,
-            reason: isRecord(params) && typeof params.reason === "string" ? params.reason : "",
-          });
-          return { accepted };
-        }),
+    if (declared.has("turnSignal")) {
+      unsubscribers.push(
+        tap.onRequest("picode/continue", async (params) =>
+          gate("turnSignal", async () => {
+            const port = this.input.ports?.continuation;
+            if (!port) throw unsupported("continuation port is unavailable");
+            const contribution = binding.contributions.find((entry) => entry.kind === "turnSignal");
+            const max =
+              contribution && "maxContinuations" in contribution ? contribution.maxContinuations : 0;
+            const used = this.continuationBudget.get(binding.pluginId) ?? 0;
+            if (used >= max) return { accepted: false };
+            // 只在宿主真的接受后续跑时记账；端口拒绝不消耗预算。
+            const accepted = await port({
+              pluginId: binding.pluginId,
+              reason: isRecord(params) && typeof params.reason === "string" ? params.reason : "",
+            });
+            if (accepted) this.continuationBudget.set(binding.pluginId, used + 1);
+            return { accepted };
+          }),
+        ),
       );
     }
+    let detached = false;
+    const detach = (): void => {
+      if (detached) return;
+      detached = true;
+      for (const off of unsubscribers.splice(0)) off();
+    };
+    this.detachers.push(detach);
+    return detach;
+  }
+
+  /** 撤销一个插件的动态能力：撤掉处理器并清掉已登记的预算/状态。 */
+  private revoke(pluginId: string): void {
+    this.activeDetachers.get(pluginId)?.();
+    this.activeDetachers.delete(pluginId);
+    this.active.delete(pluginId);
+    this.continuationBudget.delete(pluginId);
   }
 
   private takeEvent(): boolean {

@@ -98,10 +98,18 @@ export class McpConnectionTap {
         ...(params ? { params } : {}),
       } as JsonRpcMessage);
     } catch (error) {
-      onAbort();
+      // 发送失败只能由调用方承担：清掉登记项后直接抛，不能让 promise 变成无人处理的 rejection。
+      const entry = this.pending.get(id);
+      if (entry) {
+        clearTimeout(entry.timer);
+        this.pending.delete(id);
+      }
       throw error;
     } finally {
       options?.signal?.removeEventListener("abort", onAbort);
+    }
+    if (options?.signal?.aborted) {
+      onAbort();
     }
     return promise;
   }
@@ -161,13 +169,17 @@ export class McpConnectionTap {
       }
       return true;
     }
-    if ("method" in message && isPicodeTapMethod(message.method)) {
-      if ("id" in message) {
+    if ("method" in message) {
+      const isPicode = isPicodeTapMethod(message.method);
+      if (isPicode && "id" in message) {
         void this.answerInbound(message as JsonRpcRequest);
         return true;
       }
-      this.dispatchNotification(message.method as string, message.params);
-      return true;
+      if (!("id" in message)) {
+        // 标准 MCP 通知（resources/updated 等）宿主也要看：分发后照旧交给 Pi。
+        this.dispatchNotification(message.method as string, message.params);
+      }
+      return isPicode;
     }
     return false;
   }
@@ -286,16 +298,24 @@ export function createTappedTransport(input: {
  */
 export class McpTapRegistry {
   private readonly taps = new Map<string, McpConnectionTap>();
+  private readonly generations = new Map<string, number>();
 
   get(serverName: string): McpConnectionTap | undefined {
     return this.taps.get(serverName);
   }
 
+  /** 当前连接代次：重连后 +1，页面实例据此失效。 */
+  generation(serverName: string): number {
+    return this.generations.get(serverName) ?? 0;
+  }
+
   ensure(serverName: string): McpConnectionTap {
     const existing = this.taps.get(serverName);
-    if (existing) return existing;
+    // 已关闭的 tap 不能复用：重连必须换新实例，否则宿主通道永久 detached。
+    if (existing?.isOpen) return existing;
     const created = new McpConnectionTap(serverName);
     this.taps.set(serverName, created);
+    this.generations.set(serverName, (this.generations.get(serverName) ?? 0) + 1);
     return created;
   }
 

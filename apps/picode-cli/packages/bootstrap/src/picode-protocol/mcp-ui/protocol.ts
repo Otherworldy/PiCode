@@ -36,6 +36,10 @@ import {
   mcpUiConnectionSnapshot,
   onMcpUiConnectionInvalidated,
 } from "./sessionAccess.js";
+import {
+  releaseHostedSubscriptions,
+  watchHostedResourceNotifications,
+} from "./hostedAccess.js";
 
 /** `mcp/readResource`：插件 UI 的 `ui://` 资源读取，走 session 自己的 mcpPort。 */
 export async function readMcpUiResource(
@@ -263,10 +267,39 @@ export async function openMcpUiInstance(
   const off = onMcpUiConnectionInvalidated(record, params.serverName, () =>
     mcpUiInstances.close(lease),
   );
+  // Pi 会话没有 adapter 通知转发：宿主在会话自己的连接上监听资源更新。
+  const stopNotifications = record.hosted
+    ? watchHostedResourceNotifications({
+        instanceToken: lease.token,
+        onEvent: (event) => {
+          context.v4Gateway?.ingest(params.sessionId, {
+            id: createEventId(),
+            sessionId: params.sessionId as never,
+            type:
+              event.kind === "updated"
+                ? SessionEventType.PluginUiResourceUpdated
+                : SessionEventType.PluginUiResourceListChanged,
+            timestamp: new Date(),
+            traceId: String(record.traceContext.traceId) as never,
+            sequenceNumber: 0,
+            payload: {
+              pluginId: params.pluginId,
+              serverName: params.serverName,
+              subscribers: [{ scopeId: lease.token, generation: lease.generation, instance: lease }],
+              ...(event.uri ? { uri: event.uri } : {}),
+            },
+          } as never);
+        },
+        serverName: params.serverName,
+        session: record.hosted,
+      })
+    : () => undefined;
   active.cancel.signal.addEventListener(
     "abort",
     () => {
       off();
+      stopNotifications();
+      releaseHostedSubscriptions(lease.token);
       clearMcpUiInstanceCalls(params.sessionId, lease.token);
       getMcpUiAppToolRegistry(context).unregister(params.sessionId, {
         scopeId: lease.token,

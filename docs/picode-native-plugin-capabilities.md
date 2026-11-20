@@ -56,18 +56,18 @@ PiCode 插件可以只写清单和 MCP 服务，就接入宿主的问卷、状�
 }
 ```
 
-| `kind`               | 宿主版本 | 说明                                                                     |
-| -------------------- | -------- | ------------------------------------------------------------------------ |
-| `command` / `prompt` | 1        | 命令与提示模板。当前只进入授权列表，尚未出现在 Pi 斜杠菜单。             |
-| `skill`              | 1        | 相对插件根目录的技能根；授权且摘要一致时加入会话技能路径。               |
-| `ask`                | 1        | 原生问卷/确认，走宿主的待答交互，可跨端继续。                            |
-| `status`             | 1        | 命名空间内的状态与有限进度。                                             |
-| `mode`               | 1        | 会话模式；`exclusive` 与其它独占模式互斥。                               |
-| `toolPolicy`         | 1        | 只收紧：工具名单 + 规范路径白名单 + 禁 Shell。                           |
-| `turnSignal`         | 1        | 续跑预算，`maxContinuations` 0–3。                                       |
-| `backgroundWork`     | 1        | 后台工作项；`stop` 走同一连接。列表/日志/唤醒尚未接宿主投影。            |
-| `review`             | 1        | 审查交接。宿主端口尚未接线，调用会返回 `plugin_capability_unsupported`。 |
-| `modelCatalog`       | 1        | 模型目录候选。宿主目录写入端口尚未接线。                                 |
+| `kind`               | 宿主版本 | 说明                                                          |
+| -------------------- | -------- | ------------------------------------------------------------- |
+| `command` / `prompt` | 1        | 命令与提示模板。宿主尚未兑现：状态显示为不支持。              |
+| `skill`              | 1        | 相对插件根目录的技能根；授权且摘要一致时加入会话技能路径。    |
+| `ask`                | 1        | 原生问卷/确认，走宿主的待答交互，可跨端继续。                 |
+| `status`             | 1        | 命名空间内的状态与有限进度。                                  |
+| `mode`               | 1        | 会话模式；宿主尚未兑现（状态为不支持）。                      |
+| `toolPolicy`         | 1        | 只收紧：工具名单 + 规范路径白名单 + 禁 Shell。                |
+| `turnSignal`         | 1        | 续跑预算，`maxContinuations` 0–3。                            |
+| `backgroundWork`     | 1        | 后台工作项；`stop` 走同一连接。列表/日志/唤醒尚未接宿主投影。 |
+| `review`             | 1        | 审查交接。宿主端口尚未接线，状态为不支持。                    |
+| `modelCatalog`       | 1        | 模型目录候选。宿主目录写入端口尚未接线，状态为不支持。        |
 
 校验失败逐条降级：`schemaVersion` 不认识整体拒绝；`version` 高于宿主时按 `required` 记 error 或 warning 并跳过；`id` 重复、`server` 未在 `mcpServers` 声明都会丢弃该条，其它条目照常生效。
 
@@ -76,7 +76,7 @@ PiCode 插件可以只写清单和 MCP 服务，就接入宿主的问卷、状�
 - 安装、启用、能力授权是三件事。安装不会自动获得任何能力。
 - 可申请的来源：宿主校验过 sha256 的 HTTPS 发布 ZIP，或宿主随包内置的官方插件。摘要只证明完整性，不证明发布者身份。
 - 授权绑定安装树摘要。升级、降级、重装或目录被改后状态变 `stale_digest`，需要重新确认。
-- 撤销后旧连接立刻失效：新请求被拒，未决请求以 `plugin_capability_detached` 结算。
+- 撤销在会话内立即生效：新请求得到 `plugin_capability_revoked`，未决请求以 `plugin_capability_detached` 结算。
 - 授权不是沙箱：MCP 服务仍以你的用户身份运行。
 
 ## 同一条连接上的扩展方法
@@ -88,6 +88,8 @@ PiCode 插件可以只写清单和 MCP 服务，就接入宿主的问卷、状�
 - 插件 → 宿主（通知）：`picode/status`、`picode/progress`、`picode/backgroundWork/changed`、`picode/result`。
 
 `handshake` 里带宿主推导的 `pluginId`、`sessionId`、`workspaceIdentity`、`epoch` 与已授予能力。插件传回的 id 不作为身份凭据。其它 MCP 方法（工具、资源、订阅、OAuth）行为不变。
+
+`handshake` 应答里的 `capabilities` 是插件实际支持的能力：宿主只启用双方都支持的集合；插件报更高版本时该连接没有动态能力。未授予的能力回答 `plugin_capability_not_granted`。
 
 限制：状态 64 条、进度 32 条、事件每秒 20 条、后台工作 64 个；超限丢弃，不无界投影。
 

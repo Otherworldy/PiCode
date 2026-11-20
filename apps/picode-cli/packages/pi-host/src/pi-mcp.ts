@@ -225,7 +225,9 @@ export function registerableMcpServers(
 ): Array<{ name: string; config: McpServerConfig }> {
   const registered: Array<{ name: string; config: McpServerConfig }> = [];
   for (const server of servers) {
-    if (!/^[A-Za-z0-9_-]+$/.test(server.name)) continue;
+    // 插件 server 用 `plugin:<name>:<server>` 命名空间，Pi 会把工具名里的 `:` 归一成 `_`。
+    // 早先只放行 `[A-Za-z0-9_-]`，插件的 MCP 服务因此从未进入 Pi 会话。
+    if (!/^[A-Za-z0-9_.:-]+$/.test(server.name)) continue;
     const config = toPiStoredMcpServer(server.config);
     if (!config || config.enabled === false) continue;
     if (typeof config.command !== "string" && typeof config.url !== "string") continue;
