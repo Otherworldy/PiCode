@@ -1,4 +1,4 @@
-import type { PluginDiagnostic, PluginUiSurfaceDefinition } from "@picode/contracts";
+import { pluginMcpServerName, type PluginDiagnostic, type PluginUiSurfaceDefinition } from "@picode/contracts";
 import {
   MCP_APPS_RESOURCE_URI_MAX_CHARS,
   MCP_APPS_UI_RESOURCE_SCHEME,
@@ -9,7 +9,7 @@ import type { LoadedPlugin } from "./types.js";
 /**
  * 清单 `ui.surfaces[]` 解析。
  * 逐项校验：非法项丢弃并记 `plugin_manifest_invalid` 诊断，不影响其余面板与插件其它组件。
- * server 必须是清单 `mcpServers` 里声明的键，运行时名用 `plugin:${name}:${server}`（与 mcp.ts 同规则）。
+ * server 必须是清单 `mcpServers` 里声明的键，运行时名用 `pluginMcpServerName`（与 mcp.ts 同规则）。
  */
 const SURFACE_TITLE_MAX_CHARS = 200;
 const SURFACE_ICON_MAX_CHARS = 2048;
@@ -54,7 +54,7 @@ export function parsePluginUiSurfaces(input: {
       return;
     }
     seen.add(surface.id);
-    const server = `plugin:${input.loaded.manifest.name}:${surface.declaredServer}`;
+    const server = pluginMcpServerName(input.loaded.manifest.name, surface.declaredServer);
     if (input.ownedServerNames && !input.ownedServerNames.has(server)) return;
     surfaces.push({ ...surface, server });
   });

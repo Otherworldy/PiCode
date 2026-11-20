@@ -493,7 +493,11 @@ export function createSdkSessionFactory(
                     config: (typeof mcpRuntime)[number]["config"],
                   ): void;
                 }) => {
-                  for (const server of mcpRuntime) pi.registerMcpServer(server.name, server.config);
+                  for (const server of mcpRuntime) {
+                    // 先把归属钉在 tap 上：连接名不含来源，晚到的绑定不能改写归属。
+                    taps.ensure(server.name, server.owner);
+                    pi.registerMcpServer(server.name, server.config);
+                  }
                 },
                 codingForMcp.createCodemodeExtension(),
                 codingForMcp.createToolSearchExtension(),

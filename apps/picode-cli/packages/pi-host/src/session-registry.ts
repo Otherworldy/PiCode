@@ -1111,6 +1111,14 @@ export class HostSessionRegistry {
     const bindings = await load(hosted.cwd).catch(() => []);
     if (bindings.length === 0) return;
     const pluginUi = createHostExtensionUi(hosted.ui, () => hosted.publishUi());
+    // ask 的待答项按插件记账：撤销时要能找到并结算它们。
+    const pendingAsks = new Map<string, Set<string>>();
+    const forgetAsk = (pluginId: string, id: string) => {
+      const ids = pendingAsks.get(pluginId);
+      if (!ids) return;
+      ids.delete(id);
+      if (ids.size === 0) pendingAsks.delete(pluginId);
+    };
     const host = await attachNativePluginCapabilities({
       bindings,
       ports: {
@@ -1119,9 +1127,12 @@ export class HostSessionRegistry {
           ? { verify: this.options.capabilities.verifyCapabilityBinding }
           : {}),
         // 问答走与 pi-ask-me 相同的桥：PendingInteraction → V4 resolveInteraction，天然可跨端。
-        ask: async ({ questions }) => {
+        ask: async ({ pluginId, questions }) => {
           const id = randomUUID();
           const waiting = hosted.ui.wait(id);
+          const ids = pendingAsks.get(pluginId) ?? new Set<string>();
+          ids.add(id);
+          pendingAsks.set(pluginId, ids);
           hosted.ui.handle({
             id,
             method: "ask",
@@ -1129,9 +1140,21 @@ export class HostSessionRegistry {
             type: "extension_ui_request",
           });
           hosted.publishUi();
-          const response = await waiting;
-          if ("cancelled" in response) return { cancelled: true };
-          return "content" in response ? { answers: response.content } : { cancelled: true };
+          try {
+            const response = await waiting;
+            if ("cancelled" in response) return { cancelled: true };
+            return "content" in response ? { answers: response.content } : { cancelled: true };
+          } finally {
+            forgetAsk(pluginId, id);
+          }
+        },
+        // 撤销后插件拿不到回执（宿主会在结果回传前再核对授权），留在界面上的问题只会卡住重载。
+        settleAsks: (pluginId) => {
+          const ids = pendingAsks.get(pluginId);
+          if (!ids) return;
+          for (const id of [...ids]) hosted.ui.respond({ cancelled: true, id });
+          pendingAsks.delete(pluginId);
+          hosted.publishUi();
         },
         status: ({ key, pluginId, text }) => {
           pluginUi.setStatus(`plugin:${pluginId}:${key}`, text);

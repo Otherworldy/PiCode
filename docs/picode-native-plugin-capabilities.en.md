@@ -76,7 +76,7 @@ Validation degrades per entry: an unknown `schemaVersion` rejects the whole bloc
 - Installing, enabling and granting are three separate things. Installing grants nothing.
 - Eligible sources: an HTTPS published ZIP whose sha256 the host verified, or a host-shipped official plugin. A digest proves integrity, not publisher identity.
 - A grant is bound to the installed-tree digest. Upgrading, downgrading, reinstalling or editing the directory turns the state into `stale_digest` and needs a fresh confirmation.
-- Revoking takes effect inside the running session: new requests get `plugin_capability_revoked`, in-flight ones settle with `plugin_capability_detached`.
+- Revoking takes effect inside the running session: new requests get `plugin_capability_revoked` (also in `error.data.code`), pending questions of that plugin are settled, and a reconnected channel still answers revoked instead of `Method not found`.
 - A grant is not a sandbox: the MCP server still runs as your user.
 
 ## Extension methods on the same connection
@@ -92,6 +92,8 @@ The host reuses the MCP connection Pi already opened; it never starts a second s
 The `capabilities` array in the `handshake` reply is what the plugin actually supports: the host enables only the intersection, and a newer protocol version leaves that connection without dynamic capabilities. Ungranted capabilities answer `plugin_capability_not_granted`.
 
 Limits: 64 status keys, 32 progress entries, 20 events per second, 64 work items. Excess data is dropped rather than projected without bound.
+
+Server names are generated as `plugin_<name>_<server>_<hash>`: Pi's `registerMcpServer` only accepts `[A-Za-z0-9_-]`, so the earlier `plugin:<name>:<server>` form was rejected at the SDK boundary. Connection names carry no source, so only one plugin of a given name gets a connection, and its owner (`pluginId`) is pinned to that connection across reconnects; a later binding that does not match is simply not attached.
 
 ## Sample package
 

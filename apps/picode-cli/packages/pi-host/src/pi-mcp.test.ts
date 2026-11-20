@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ensurePiMcpFiles, toPiStoredMcpServer } from "@picode/shared/node";
+import { pluginMcpServerName } from "@picode/contracts";
 import {
   isLazyChromeDevtoolsConfig,
   loadLazyChromeDevtoolsServers,
@@ -38,14 +39,17 @@ test("directTools becomes Pi direct exposure and SSE is dropped", () => {
 });
 
 test("plugin namespaced servers are registerable in a Pi session", () => {
-  // 插件的 MCP server 叫 plugin:<name>:<server>；Pi 会把工具名里的 `:` 归一成 `_`。
-  // 早先只放行 [A-Za-z0-9_-]，插件工具因此从未进入 Pi 会话。
+  // 连接名由 `pluginMcpServerName` 生成，只含 [A-Za-z0-9_]；Pi 的 SERVER_NAME 直接拒绝
+  // 旧格式 `plugin:<name>:<server>`，那种名字连注册都过不去。
+  const name = pluginMcpServerName("sample", "app");
+  assert.equal(/^[A-Za-z0-9_-]+$/.test(name), true);
   assert.deepEqual(
     registerableMcpServers([
+      { name, config: { command: "node", args: ["server.mjs"] }, owner: "sample@remote" },
+      { name: "plugin_sample_bad_00000000", config: { type: "sse", url: "https://example.test/sse" } },
       { name: "plugin:sample:app", config: { command: "node", args: ["server.mjs"] } },
-      { name: "plugin:other:app", config: { type: "sse", url: "https://example.test/sse" } },
-    ]).map((server) => server.name),
-    ["plugin:sample:app"],
+    ]).map((server) => [server.name, server.owner]),
+    [[name, "sample@remote"]],
   );
 });
 

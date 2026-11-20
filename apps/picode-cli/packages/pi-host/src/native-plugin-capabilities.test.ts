@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { JsonRpcMessage } from "@earendil-works/pi-mcp";
-import type { PluginContribution } from "@picode/contracts";
+import { pluginMcpServerName, type PluginContribution } from "@picode/contracts";
 import { McpConnectionTap, McpTapRegistry } from "./mcp-connection-tap.js";
 import {
   compilePathPattern,
@@ -11,14 +11,18 @@ import {
 } from "./native-plugin-capabilities.js";
 
 const WORKSPACE = "D:/work/app";
+const SERVER = pluginMcpServerName("sample", "app");
 
 interface FakeServer {
   hostRequestResults: Map<string, unknown>;
   inbound: (message: JsonRpcMessage) => void;
   setInbound: (handler: (message: JsonRpcMessage) => void) => void;
-  replies: Array<{ error?: { message: string }; id: unknown; result?: unknown }>;
+  replies: Array<{ error?: { message: string; data?: { code?: string } }; id: unknown; result?: unknown }>;
   sent: Array<{ method?: string; params?: unknown }>;
-  serverRequest(method: string, params?: unknown): Promise<{ error?: string; result?: unknown }>;
+  serverRequest(
+    method: string,
+    params?: unknown,
+  ): Promise<{ error?: string; errorCode?: string; result?: unknown }>;
 }
 
 function createFakeServer(): FakeServer {
@@ -29,7 +33,7 @@ function createFakeServer(): FakeServer {
   const serverRequest = async (
     method: string,
     params?: unknown,
-  ): Promise<{ error?: string; result?: unknown }> => {
+  ): Promise<{ error?: string; errorCode?: string; result?: unknown }> => {
     const id = `srv-${replies.length + 1}`;
     const index = replies.length;
     inbound?.({ id, jsonrpc: "2.0", method, params } as JsonRpcMessage);
@@ -39,7 +43,11 @@ function createFakeServer(): FakeServer {
     }
     const reply = replies[index];
     if (!reply) return { error: "no reply" };
-    return reply.error ? { error: reply.error.message } : { result: reply.result };
+    return {
+      ...(reply.error
+        ? { error: reply.error.message, errorCode: reply.error.data?.code }
+        : { result: reply.result }),
+    };
   };
   return {
     hostRequestResults,
@@ -64,7 +72,7 @@ function createBinding(input: {
     epoch: 3,
     installDigest: "d".repeat(64),
     pluginId: "sample@remote",
-    serverName: input.serverName ?? "plugin:sample:app",
+    serverName: input.serverName ?? SERVER,
   };
 }
 
@@ -73,6 +81,8 @@ function createHost(input: {
   bindings?: NativePluginCapabilityBinding[];
   ports?: NativePluginCapabilityPorts;
   handshake?: unknown;
+  /** 这条连接实际归属的 pluginId；默认就是第一个绑定自己的。 */
+  owner?: string;
 }): { host: NativePluginCapabilityHost; server: FakeServer; taps: McpTapRegistry } {
   const bindings = input.bindings ?? (input.binding ? [input.binding] : []);
   const server = createFakeServer();
@@ -80,7 +90,7 @@ function createHost(input: {
     server.hostRequestResults.set("picode/handshake", input.handshake);
   }
   const taps = new McpTapRegistry();
-  const tap = taps.ensure(bindings[0]!.serverName);
+  const tap = taps.ensure(bindings[0]!.serverName, input.owner ?? bindings[0]!.pluginId);
   tap.bind(async (message) => {
     const request = message as { id?: unknown; method?: string; params?: unknown };
     if (request.method) {
@@ -160,9 +170,73 @@ describe("native plugin capability host", () => {
     assert.ok((await server.serverRequest("picode/ask", { questions: [] })).result);
     granted = false;
     const after = await server.serverRequest("picode/ask", { questions: [] });
+    assert.equal(after.errorCode, "plugin_capability_revoked");
+    // 失败码随错误下发，插件不必去匹配文案。
     assert.equal(after.error?.includes("revoked"), true);
-    // 撤销后处理器被撤掉，第二次不再进端口。
+    // 撤销后处理器保留（否则下一个请求会退成 Method not found），但不能再进端口。
     assert.equal(asked.length, 1);
+    host.dispose();
+  });
+
+  it("keeps answering revoked after the first rejected request", async () => {
+    let granted = true;
+    const { host, server } = createHost({
+      binding: createBinding({
+        capabilities: ["ask"],
+        contributions: [{ id: "a", kind: "ask", required: true, version: 1 }],
+      }),
+      ports: { ask: async () => ({ answers: [] }), verify: () => granted },
+    });
+    await host.attach();
+    granted = false;
+    const first = await server.serverRequest("picode/ask", { questions: [] });
+    const second = await server.serverRequest("picode/ask", { questions: [] });
+    // 摘掉处理器会让第二次变成 Method not found：插件无法区分「被撤销」和「没这个方法」。
+    assert.equal(first.errorCode, "plugin_capability_revoked");
+    assert.equal(second.errorCode, "plugin_capability_revoked");
+    host.dispose();
+  });
+
+  it("settles the plugin's pending asks on revoke", async () => {
+    let granted = true;
+    const settled: string[] = [];
+    const { host, server } = createHost({
+      binding: createBinding({
+        capabilities: ["ask"],
+        contributions: [{ id: "a", kind: "ask", required: true, version: 1 }],
+      }),
+      ports: {
+        ask: async () => ({ answers: [] }),
+        settleAsks: (pluginId) => settled.push(pluginId),
+        verify: () => granted,
+      },
+    });
+    await host.attach();
+    granted = false;
+    await server.serverRequest("picode/ask", { questions: [] });
+    // 问题不结算就一直挂着，既阻塞会话重载，用户答了也拿不到回执。
+    assert.deepEqual(settled, ["sample@remote"]);
+    host.dispose();
+  });
+
+  it("never attaches to a connection another plugin started", async () => {
+    const asked: string[] = [];
+    const { host, server } = createHost({
+      binding: createBinding({
+        capabilities: ["ask"],
+        contributions: [{ id: "a", kind: "ask", required: true, version: 1 }],
+      }),
+      // 连接名不含来源：这条连接其实是同名另一个来源起的。
+      owner: "other@remote",
+      ports: {
+        ask: async (input) => (asked.push(input.pluginId), { answers: [] }),
+      },
+    });
+    await host.attach();
+    const answer = await server.serverRequest("picode/ask", { questions: [] });
+    assert.deepEqual(asked, []);
+    assert.equal(answer.errorCode, undefined);
+    assert.equal(answer.error?.includes("Method not found"), true);
     host.dispose();
   });
 
@@ -500,9 +574,9 @@ describe("capability path patterns", () => {
 describe("tap registry", () => {
   it("keeps one tap per server and closes them together", async () => {
     const taps = new McpTapRegistry();
-    const tap = taps.ensure("plugin:sample:app");
-    assert.equal(taps.ensure("plugin:sample:app"), tap);
-    assert.deepEqual(taps.names(), ["plugin:sample:app"]);
+    const tap = taps.ensure(SERVER);
+    assert.equal(taps.ensure(SERVER), tap);
+    assert.deepEqual(taps.names(), [SERVER]);
     taps.closeAll("session closed");
     await assert.rejects(tap.request("picode/handshake", {}), /closed/);
     assert.deepEqual(taps.names(), []);
@@ -511,23 +585,40 @@ describe("tap registry", () => {
 
   it("hands out a fresh tap after a reconnect instead of a closed one", async () => {
     const taps = new McpTapRegistry();
-    const first = taps.ensure("plugin:sample:app");
-    assert.equal(taps.generation("plugin:sample:app"), 1);
+    const first = taps.ensure(SERVER);
+    assert.equal(taps.generation(SERVER), 1);
     first.close("transport closed");
-    const second = taps.ensure("plugin:sample:app");
+    const second = taps.ensure(SERVER);
     assert.notEqual(second, first);
     assert.equal(second.isOpen, true);
-    assert.equal(taps.generation("plugin:sample:app"), 2);
+    assert.equal(taps.generation(SERVER), 2);
     taps.closeAll();
   });
 
   it("surfaces a failed send to the caller without an orphan rejection", async () => {
-    const tap = new McpConnectionTap("plugin:sample:app");
+    const tap = new McpConnectionTap(SERVER);
     tap.bind(async () => {
       throw new Error("write EPIPE");
     });
     await assert.rejects(() => tap.request("picode/handshake", {}), /EPIPE/);
     assert.equal(tap.isOpen, true);
     tap.close();
+  });
+
+  it("keeps the owner and the revoke across a reconnect", async () => {
+    const taps = new McpTapRegistry();
+    const first = taps.ensure(SERVER, "sample@remote");
+    first.close("transport closed");
+    taps.revoke("sample@remote");
+    // 重连后新 tap 不再有归属参数，但它仍然记得这条连接是谁的、已被撤销。
+    const second = taps.ensure(SERVER);
+    const replies: Array<{ error?: { data?: { code?: string } } }> = [];
+    second.bind(async (message) => {
+      replies.push(message as never);
+    });
+    assert.equal(second.owner, "sample@remote");
+    second.consumeInbound({ id: "srv-1", jsonrpc: "2.0", method: "picode/ask" } as JsonRpcMessage);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(replies[0]?.error?.data?.code, "plugin_capability_revoked");
   });
 });

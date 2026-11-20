@@ -45,6 +45,7 @@ export class McpConnectionTap {
   private sendRaw: ((message: JsonRpcMessage) => Promise<void>) | undefined;
   private nextId = 1;
   private closed = false;
+  private revokedOwner: string | undefined;
   private readonly pending = new Map<string, PendingEntry>();
   private readonly requestHandlers = new Map<string, McpConnectionTapRequestHandler>();
   private readonly notificationHandlers = new Map<
@@ -53,10 +54,23 @@ export class McpConnectionTap {
   >();
   private readonly closeListeners = new Set<() => void>();
 
-  constructor(readonly serverName: string) {}
+  constructor(
+    readonly serverName: string,
+    /** 连接归属的 `pluginId`（由 registry 在登记时固定）。用户自己的 server 没有。 */
+    readonly owner?: string,
+  ) {}
 
   get isOpen(): boolean {
     return !this.closed;
+  }
+
+  /** 宿主撤销后的连接：没有处理器时也要回答 `plugin_capability_revoked`，不说「没这个方法」。 */
+  get revokedBy(): string | undefined {
+    return this.revokedOwner;
+  }
+
+  markRevoked(pluginId: string): void {
+    this.revokedOwner = pluginId;
   }
 
   /** 由 transport 包装器在建立时注入；同一连接上复用 Pi 的发送路径。 */
@@ -222,7 +236,13 @@ export class McpConnectionTap {
     const controller = new AbortController();
     if (!handler) {
       await this.reply({
-        error: { code: -32601, message: `Method not found: ${message.method}` },
+        error: this.revokedOwner
+          ? {
+              code: -32000,
+              message: `Capability channel of ${this.revokedOwner} was revoked`,
+              data: { code: "plugin_capability_revoked" },
+            }
+          : { code: -32601, message: `Method not found: ${message.method}` },
         id: message.id,
       });
       return;
@@ -231,8 +251,14 @@ export class McpConnectionTap {
       const result = await handler(message.params, { signal: controller.signal });
       await this.reply({ id: message.id, result: result ?? {} });
     } catch (error) {
+      // 失败码必须随错误一起下发：只给文案的话插件无法按 `plugin_capability_*` 分支。
+      const code = (error as { code?: unknown } | null)?.code;
       await this.reply({
-        error: { code: -32000, message: error instanceof Error ? error.message : String(error) },
+        error: {
+          code: -32000,
+          message: error instanceof Error ? error.message : String(error),
+          ...(typeof code === "string" ? { data: { code } } : {}),
+        },
         id: message.id,
       });
     }
@@ -299,6 +325,10 @@ export function createTappedTransport(input: {
 export class McpTapRegistry {
   private readonly taps = new Map<string, McpConnectionTap>();
   private readonly generations = new Map<string, number>();
+  /** 连接名 → 归属 `pluginId`。跨重建连接保留：归属不随一次断线改变。 */
+  private readonly owners = new Map<string, string>();
+  /** 已撤销的 `pluginId`：重连后的新连接也要继续回答 revoked，不能退成「没这个方法」。 */
+  private readonly revoked = new Set<string>();
 
   get(serverName: string): McpConnectionTap | undefined {
     return this.taps.get(serverName);
@@ -309,14 +339,26 @@ export class McpTapRegistry {
     return this.generations.get(serverName) ?? 0;
   }
 
-  ensure(serverName: string): McpConnectionTap {
+  ensure(serverName: string, owner?: string): McpConnectionTap {
     const existing = this.taps.get(serverName);
     // 已关闭的 tap 不能复用：重连必须换新实例，否则宿主通道永久 detached。
     if (existing?.isOpen) return existing;
-    const created = new McpConnectionTap(serverName);
+    // 归属只认第一次登记：后来的绑定不能改写已建立的连接归属。
+    const resolvedOwner = this.owners.get(serverName) ?? owner;
+    if (resolvedOwner) this.owners.set(serverName, resolvedOwner);
+    const created = new McpConnectionTap(serverName, resolvedOwner);
+    if (resolvedOwner && this.revoked.has(resolvedOwner)) created.markRevoked(resolvedOwner);
     this.taps.set(serverName, created);
     this.generations.set(serverName, (this.generations.get(serverName) ?? 0) + 1);
     return created;
+  }
+
+  /** 撤销一个插件的动态能力：当前 tap 与后续重建的 tap 都记住该归属已撤销。 */
+  revoke(pluginId: string): void {
+    this.revoked.add(pluginId);
+    for (const tap of this.taps.values()) {
+      if (tap.owner === pluginId) tap.markRevoked(pluginId);
+    }
   }
 
   names(): string[] {

@@ -9,7 +9,7 @@ import type {
   PluginManifest,
   PluginOptionValues,
 } from "@picode/contracts";
-import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE } from "@picode/contracts";
+import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE, pluginMcpServerName } from "@picode/contracts";
 import { ZCODE_PLUGIN_ID_ENV_KEY } from "@picode/shared";
 import type { LoadedPlugin } from "./types.js";
 import { isNotFoundError, isPluginOptionValue, isRecord, resolveInside } from "./helpers.js";
@@ -43,7 +43,19 @@ export function resolvePluginMcpServers(input: {
 
   for (const [name, server] of Object.entries(merged)) {
     try {
-      result[toNamespacedServerName(input.loaded, name)] = resolveMcpServerConfig(server, context, {
+      const serverName = toNamespacedServerName(input.loaded, name);
+      if (serverName in result) {
+        // 折叠后同名时结果对象只能放一个，静默覆盖会让插件以为自己声明生效了。
+        input.diagnostics.push({
+          code: "plugin_mcp_server_name_conflict",
+          message: `MCP server "${name}" collides with another server of this plugin on "${serverName}"`,
+          path: input.loaded.manifestPath,
+          pluginId: input.loaded.id,
+          severity: "error",
+        });
+        continue;
+      }
+      result[serverName] = resolveMcpServerConfig(server, context, {
         mcpKey: name,
         pluginId: input.loaded.id,
       });
@@ -65,7 +77,8 @@ export function resolvePluginMcpServers(input: {
 }
 
 function toNamespacedServerName(loaded: LoadedPlugin, serverName: string): string {
-  return `plugin:${loaded.manifest.name}:${serverName}`;
+  // Pi 只接受 [A-Za-z0-9_-]；带冒号的旧格式在 SDK 注册层直接被拒。
+  return pluginMcpServerName(loaded.manifest.name, serverName);
 }
 
 function loadMcpServersFromSpec(

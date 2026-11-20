@@ -8,7 +8,7 @@ import {
   listInstalledPluginRecords,
   readPluginCapabilityGrants,
 } from "@picode/adapters/plugins";
-import { contributionKinds, type PluginContributionKind } from "@picode/contracts";
+import { contributionKinds, pluginMcpServerName, type PluginContributionKind } from "@picode/contracts";
 import { resolveZCodePlugins } from "../plugins.js";
 import { normalizeAgentProfiles } from "@picode/core";
 import { type Logger, type McpServerConfig } from "@picode/contracts";
@@ -137,9 +137,15 @@ export async function piRuntimeMcpServers(
     ...pluginOutcome.mcpServers,
     ...(host ? { [HOST_BROWSER_SERVER]: host.server } : {}),
   };
+  // 连接名不带来源：归属必须随 server 一起交给宿主，否则能力绑定只能按名字猜。
+  const owners = pluginOutcome.mcpServerOwners;
   return Object.entries(servers)
     .filter(([, server]) => server.enabled !== false)
-    .map(([name, config]) => ({ name, config: { ...config } }));
+    .map(([name, config]) => ({
+      name,
+      config: { ...config },
+      ...(owners[name] ? { owner: owners[name] } : {}),
+    }));
 }
 
 /**
@@ -252,7 +258,9 @@ export function createPiCapabilityPorts(
         if (capabilities.length === 0) continue;
         const servers = new Set<string>();
         for (const contribution of contributions) {
-          if (contribution.server) servers.add(`plugin:${plugin.name}:${contribution.server}`);
+          if (contribution.server) {
+            servers.add(pluginMcpServerName(plugin.name, contribution.server));
+          }
         }
         for (const serverName of servers) {
           // 连接名不含来源：同名插件撞名时只给归属者装配，否则授权会挂到别人的进程上。

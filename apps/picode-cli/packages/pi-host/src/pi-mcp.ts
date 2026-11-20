@@ -19,6 +19,11 @@ const NODE_REPL = "node_repl";
 export interface PiMcpRuntimeServer {
   name: string;
   config: Record<string, unknown>;
+  /**
+   * 连接归属的 `pluginId`。连接名不含来源，同名插件会撞名；宿主拿到它才能确认
+   * 这条连接真的是这个插件起的，而不是把授权挂到别人的进程上。非插件 server 没有。
+   */
+  owner?: string;
 }
 
 export interface PiMcpCompat {
@@ -222,16 +227,20 @@ export function createZcodeMcpTransport(input: {
 
 export function registerableMcpServers(
   servers: readonly PiMcpRuntimeServer[],
-): Array<{ name: string; config: McpServerConfig }> {
-  const registered: Array<{ name: string; config: McpServerConfig }> = [];
+): Array<{ name: string; config: McpServerConfig; owner?: string }> {
+  const registered: Array<{ name: string; config: McpServerConfig; owner?: string }> = [];
   for (const server of servers) {
-    // 插件 server 用 `plugin:<name>:<server>` 命名空间，Pi 会把工具名里的 `:` 归一成 `_`。
-    // 早先只放行 `[A-Za-z0-9_-]`，插件的 MCP 服务因此从未进入 Pi 会话。
-    if (!/^[A-Za-z0-9_.:-]+$/.test(server.name)) continue;
+    // 与 Pi SDK 的 SERVER_NAME 一致：不合法的名字在 `registerMcpServer` 里会让整个
+    // extension factory 报错（连正常 server 也装不上），必须在进 Pi 前就滤掉。
+    if (!/^[A-Za-z0-9_-]+$/.test(server.name)) continue;
     const config = toPiStoredMcpServer(server.config);
     if (!config || config.enabled === false) continue;
     if (typeof config.command !== "string" && typeof config.url !== "string") continue;
-    registered.push({ name: server.name, config: config as unknown as McpServerConfig });
+    registered.push({
+      name: server.name,
+      config: config as unknown as McpServerConfig,
+      ...(server.owner ? { owner: server.owner } : {}),
+    });
   }
   return registered;
 }
