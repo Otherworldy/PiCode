@@ -49,8 +49,8 @@ export interface NativePluginCapabilityPorts {
     entries: readonly unknown[];
   }) => Promise<void>;
   continuation?: (input: { pluginId: string; reason: string }) => Promise<boolean>;
-  /** 每个请求重新核对授权（epoch/摘要/能力集合）。返回 false 视为已撤销。 */
-  verify?: (binding: NativePluginCapabilityBinding) => boolean | Promise<boolean>;
+  /** 每个请求重新核对授权（epoch/能力集合）。返回 false 视为已撤销。同步读授权文件。 */
+  verify?: (binding: NativePluginCapabilityBinding) => boolean;
 }
 
 export interface NativePluginCapabilityHostInput {
@@ -193,9 +193,14 @@ export class NativePluginCapabilityHost {
    * 未声明的连接能力不被启用；握手失败或版本不认识时该连接没有动态能力（静态声明不受影响）。
    */
   async attach(): Promise<void> {
+    const claimed = new Set<string>();
     for (const binding of this.input.bindings) {
       const tap = this.input.taps.get(binding.serverName);
       if (!tap) continue;
+      // 连接名只到插件名：同名来源冲突时 Host 已按归属过滤，这里再兜一层，
+      // 保证一条连接只有一个 pluginId 能注册处理器。
+      if (claimed.has(binding.serverName)) continue;
+      claimed.add(binding.serverName);
       const detach = this.register(binding, tap);
       // 默认按授权集合启用；插件明确列出的能力才做交集，没列则视为“未额外声明”。
       let active: PluginContributionKind[] = [...binding.capabilities];
@@ -375,17 +380,29 @@ export class NativePluginCapabilityHost {
       if (!binding.capabilities.includes(kind) || (active && !active.has(kind))) {
         throw notGranted(kind);
       }
-      const verify = this.input.ports?.verify;
-      if (verify && !(await verify(binding))) {
-        this.revoke(binding.pluginId);
-        throw revoked(kind);
-      }
-      return run();
+      assertAuthorized(binding, kind);
+      const result = await run();
+      // 等待期间可能被撤销：结果回给插件前再核对一次，旧代次拿不到成功回执。
+      assertAuthorized(binding, kind);
+      return result;
     };
     const gateNotification = (kind: PluginContributionKind): boolean => {
       if (this.disposed) return false;
       const active = this.active.get(binding.pluginId);
-      return binding.capabilities.includes(kind) && (!active || active.has(kind));
+      if (!binding.capabilities.includes(kind) || (active && !active.has(kind))) return false;
+      // 通知同样按当前授权复核：撤销后不再投影，不等会话重开。
+      const verify = this.input.ports?.verify;
+      if (verify && !verify(binding)) {
+        this.revoke(binding.pluginId);
+        return false;
+      }
+      return true;
+    };
+    const assertAuthorized = (target: NativePluginCapabilityBinding, kind: PluginContributionKind) => {
+      const verify = this.input.ports?.verify;
+      if (!verify || verify(target)) return;
+      this.revoke(target.pluginId);
+      throw revoked(kind);
     };
     if (declared.has("ask")) {
       unsubscribers.push(

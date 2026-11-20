@@ -29,6 +29,7 @@ export type PluginDiagnosticCode =
   | "plugin_mcp_read_failed"
   | "plugin_mcp_invalid"
   | "plugin_mcp_server_disabled"
+  | "plugin_mcp_namespace_conflict"
   | "plugin_hook_read_failed"
   | "plugin_hook_invalid"
   | "plugin_hook_unsupported_event"
@@ -274,6 +275,11 @@ export interface PluginLoadOutcome {
   diagnostics: PluginDiagnostic[];
   hooks: Partial<Record<HookEventName, HookMatcherConfig[]>>;
   mcpServers: Record<string, McpServerConfig>;
+  /**
+   * 连接名归属：namespaced MCP server 名 → `pluginId`。连接名不含来源，
+   * 同名插件冲突时只归先登记者；能力绑定据此只给归属者装配。
+   */
+  mcpServerOwners: Record<string, string>;
   /** 商店 listing 按完整 Plugin ID 关联，供 CLI/TUI 展示；不参与运行时身份判断。 */
   pluginListingsById?: Record<string, PluginStoreListing>;
   plugins: PluginMetadata[];
