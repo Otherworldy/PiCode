@@ -17,8 +17,8 @@ export interface NativePluginCapabilityBinding {
   serverName: string;
   epoch: number;
   installDigest: string;
-  /** 授权时的工作区路径；仅宿主内部复核用，不下发给插件。 */
-  workspacePath?: string;
+  /** 目标 Host 的授权库存；只用于宿主比对和路由撤销。 */
+  storageRoot?: string;
   /** 已授予且本次装配的能力。 */
   capabilities: PluginContributionKind[];
   contributions: PluginContribution[];
@@ -26,7 +26,7 @@ export interface NativePluginCapabilityBinding {
 
 export interface NativePluginCapabilityPorts {
   /** 原生问卷/确认。缺席时不提供 ask。 */
-  ask?: (input: { pluginId: string; questions: unknown }) => Promise<unknown>;
+  ask?: (input: { pluginId: string; questions: unknown; signal: AbortSignal }) => Promise<unknown>;
   status?: (input: { pluginId: string; key: string; text: string }) => void;
   progress?: (input: {
     pluginId: string;
@@ -177,14 +177,14 @@ function readPathArgs(args: unknown): string[] {
 
 export class NativePluginCapabilityHost {
   private disposed = false;
-  private readonly detachers: Array<() => void> = [];
+  private readonly detachers = new Set<() => void>();
+  private readonly revoked = new Set<string>();
+  private stopReady?: () => void;
   private readonly eventWindow: number[] = [];
   private readonly statusKeys = new Set<string>();
   private readonly progressKeys = new Set<string>();
   /** 每个回合的续跑预算（按插件），由宿主在用户发起新一轮时重置。 */
   private readonly continuationBudget = new Map<string, number>();
-  /** 握手协商后启用的动态能力。 */
-  private readonly active = new Map<string, Set<PluginContributionKind>>();
 
   constructor(private readonly input: NativePluginCapabilityHostInput) {}
 
@@ -192,51 +192,57 @@ export class NativePluginCapabilityHost {
     return this.input.bindings;
   }
 
-  /**
-   * 握手：把 Host 推导出的绑定下发给插件，只启用双方都支持的动态能力。
-   * 未声明的连接能力不被启用；握手失败或版本不认识时该连接没有动态能力（静态声明不受影响）。
-   */
   async attach(): Promise<void> {
-    const claimed = new Set<string>();
-    for (const binding of this.input.bindings) {
-      const tap = this.input.taps.get(binding.serverName);
-      if (!tap) continue;
-      // 连接名不含来源：只有确认这条连接真的是这个插件起的，才能把授权挂上去。
-      // 归属由发现阶段的 mcpServerOwners 决定，随 server 交给 Pi，再由 registry 固定在 tap 上。
-      if (tap.owner !== binding.pluginId) continue;
-      if (claimed.has(binding.serverName)) continue;
-      claimed.add(binding.serverName);
-      this.register(binding, tap);
-      // 默认按授权集合启用；插件明确列出的能力才做交集，没列则视为“未额外声明”。
-      let active: PluginContributionKind[] = [...binding.capabilities];
-      try {
-        const result = await tap.request("picode/handshake", {
-          capabilities: binding.capabilities,
-          epoch: binding.epoch,
-          pluginId: binding.pluginId,
-          sessionId: this.input.sessionId,
-          version: TAP_PROTOCOL_VERSION,
-          workspaceIdentity: this.input.workspaceIdentity,
-        });
-        const record = isRecord(result) ? result : {};
-        const version = typeof record.version === "number" ? record.version : TAP_PROTOCOL_VERSION;
-        const declared = Array.isArray(record.capabilities)
-          ? record.capabilities.filter((kind): kind is string => typeof kind === "string")
-          : undefined;
-        if (version > TAP_PROTOCOL_VERSION) {
-          active = [];
-        } else if (declared) {
-          // 只启用双方都支持的集合；应答里没提的能力一律不启用。
-          active = binding.capabilities.filter((kind) => declared.includes(kind));
-        }
-      } catch {
-        active = [];
+    if (this.disposed || this.stopReady) return;
+    this.stopReady = this.input.taps.onReady((tap) => void this.attachTap(tap));
+    await Promise.all(
+      this.input.taps.names().map(async (name) => {
+        const tap = this.input.taps.get(name);
+        if (tap?.isReady) await this.attachTap(tap);
+      }),
+    );
+  }
+
+  private async attachTap(tap: McpConnectionTap): Promise<void> {
+    const binding = this.bindings.find(
+      (entry) => entry.serverName === tap.serverName && entry.pluginId === tap.owner,
+    );
+    if (!binding || this.disposed) return;
+    if (this.revoked.has(binding.pluginId) || this.input.ports?.verify?.(binding) === false) {
+      this.revoke(binding.pluginId);
+      return;
+    }
+    this.input.taps.allow(binding.pluginId);
+    // 协商结果属于这一代连接。协商中、失败或被替换时都不启用动态能力。
+    const active = new Set<PluginContributionKind>();
+    const detach = this.register(binding, tap, active);
+    const offClose = tap.onClose(() => {
+      detach();
+      this.detachers.delete(stop);
+    });
+    const stop = () => {
+      offClose();
+      detach();
+    };
+    this.detachers.add(stop);
+    try {
+      const result = await tap.request("picode/handshake", {
+        capabilities: binding.capabilities,
+        epoch: binding.epoch,
+        pluginId: binding.pluginId,
+        sessionId: this.input.sessionId,
+        version: TAP_PROTOCOL_VERSION,
+        workspaceIdentity: this.input.workspaceIdentity,
+      });
+      if (this.disposed || !tap.isOpen || this.revoked.has(binding.pluginId)) return;
+      const record = isRecord(result) ? result : {};
+      if (typeof record.version === "number" && record.version > TAP_PROTOCOL_VERSION) return;
+      const advertised = Array.isArray(record.capabilities) ? record.capabilities : undefined;
+      for (const kind of binding.capabilities) {
+        if (!advertised || advertised.includes(kind)) active.add(kind);
       }
-      this.active.set(binding.pluginId, new Set(active));
-      if (active.length === 0) {
-        // 没有动态能力：处理器保留，但一律回答 not_granted。
-        // 撤掉处理器会让插件把「版本不认识」误读成「没这个方法」。
-      }
+    } catch {
+      // 握手失败时保留处理器，已声明的方法仍能返回明确的授权状态。
     }
   }
 
@@ -248,11 +254,13 @@ export class NativePluginCapabilityHost {
   dispose(reason = "session closed"): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const detach of this.detachers.splice(0)) detach();
+    this.stopReady?.();
+    for (const detach of this.detachers) detach();
+    this.detachers.clear();
+    for (const { pluginId } of this.bindings) this.input.ports?.settleAsks?.(pluginId);
     this.statusKeys.clear();
     this.progressKeys.clear();
     this.continuationBudget.clear();
-    this.active.clear();
     void reason;
   }
 
@@ -373,38 +381,35 @@ export class NativePluginCapabilityHost {
    * 未授权返回 `plugin_capability_not_granted`，撤销后返回 `plugin_capability_revoked`，
    * 而不是让插件把“没授权”误读成“没这个方法”。
    */
-  private register(binding: NativePluginCapabilityBinding, tap: McpConnectionTap): () => void {
+  private register(
+    binding: NativePluginCapabilityBinding,
+    tap: McpConnectionTap,
+    active: ReadonlySet<PluginContributionKind>,
+  ): () => void {
     const declared = new Set(binding.contributions.map((contribution) => contribution.kind));
     const unsubscribers: Array<() => void> = [];
-    const gate = async <T>(kind: PluginContributionKind, run: () => Promise<T> | T): Promise<T> => {
-      if (this.disposed) throw revoked("session closed");
-      const active = this.active.get(binding.pluginId);
-      if (!binding.capabilities.includes(kind) || (active && !active.has(kind))) {
-        throw notGranted(kind);
+    const assertAuthorized = (kind: PluginContributionKind) => {
+      if (this.disposed || !tap.isOpen) throw unsupported("plugin_capability_detached");
+      if (this.revoked.has(binding.pluginId) || this.input.ports?.verify?.(binding) === false) {
+        this.revoke(binding.pluginId);
+        throw revoked(kind);
       }
-      assertAuthorized(binding, kind);
+    };
+    const gate = async <T>(kind: PluginContributionKind, run: () => Promise<T> | T): Promise<T> => {
+      assertAuthorized(kind);
+      if (!active.has(kind)) throw notGranted(kind);
       const result = await run();
-      // 等待期间可能被撤销：结果回给插件前再核对一次，旧代次拿不到成功回执。
-      assertAuthorized(binding, kind);
+      // 等待期间可能撤销授权或关闭连接，旧代次拿不到成功回执。
+      assertAuthorized(kind);
       return result;
     };
     const gateNotification = (kind: PluginContributionKind): boolean => {
-      if (this.disposed) return false;
-      const active = this.active.get(binding.pluginId);
-      if (!binding.capabilities.includes(kind) || (active && !active.has(kind))) return false;
-      // 通知同样按当前授权复核：撤销后不再投影，不等会话重开。
-      const verify = this.input.ports?.verify;
-      if (verify && !verify(binding)) {
+      if (this.disposed || !tap.isOpen || !active.has(kind)) return false;
+      if (this.revoked.has(binding.pluginId) || this.input.ports?.verify?.(binding) === false) {
         this.revoke(binding.pluginId);
         return false;
       }
       return true;
-    };
-    const assertAuthorized = (target: NativePluginCapabilityBinding, kind: PluginContributionKind) => {
-      const verify = this.input.ports?.verify;
-      if (!verify || verify(target)) return;
-      this.revoke(target.pluginId);
-      throw revoked(kind);
     };
     if (declared.has("ask")) {
       unsubscribers.push(
@@ -415,6 +420,7 @@ export class NativePluginCapabilityHost {
             return port({
               pluginId: binding.pluginId,
               questions: isRecord(params) ? params.questions : params,
+              signal: tap.signal,
             });
           }),
         ),
@@ -504,24 +510,15 @@ export class NativePluginCapabilityHost {
         ),
       );
     }
-    let detached = false;
-    const detach = (): void => {
-      if (detached) return;
-      detached = true;
+    return () => {
       for (const off of unsubscribers.splice(0)) off();
     };
-    this.detachers.push(detach);
-    return detach;
   }
 
-  /** 撤销一个插件的动态能力：清掉已登记的预算/状态。
-   *
-   * 处理器刻意保留：摘掉它们，插件下一个请求就只能拿到 `Method not found`，
-   * 与「撤销后回答 `plugin_capability_revoked`」的契约相反。保留后 `gate()` 的
-   * `assertAuthorized` 每请求都会拦住，同时把该连接标记为已撤销，重连也照样回答 revoked。
-   */
-  private revoke(pluginId: string): void {
-    this.active.delete(pluginId);
+  /** 保留已撤销的连接以返回稳定错误码，并立即结算它打开的问卷。 */
+  revoke(pluginId: string): void {
+    if (this.disposed || this.revoked.has(pluginId)) return;
+    this.revoked.add(pluginId);
     this.continuationBudget.delete(pluginId);
     this.input.taps.revoke(pluginId);
     this.input.ports?.settleAsks?.(pluginId);

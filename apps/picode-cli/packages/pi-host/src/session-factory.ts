@@ -4,6 +4,7 @@ import { readWorkspaceMemoryEnabled } from "@picode/shared/node";
 import type {
   CreateAgentSessionOptions,
   CreateAgentSessionResult,
+  ExtensionAPI,
   ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
 import { createGoalSessionAdapter } from "./goal-session-adapter.js";
@@ -73,6 +74,7 @@ import {
 import { McpTapRegistry } from "./mcp-connection-tap.js";
 import {
   createZcodeMcpTransport,
+  PLUGIN_MCP_FACTORY,
   loadLazyChromeDevtoolsServers,
   loadZcodeMcpConfig,
   registerableMcpServers,
@@ -487,17 +489,12 @@ export function createSdkSessionFactory(
           }),
           ...(usePiMcp && codingForMcp
             ? [
-                (pi: {
-                  registerMcpServer(
-                    name: string,
-                    config: (typeof mcpRuntime)[number]["config"],
-                  ): void;
-                }) => {
-                  for (const server of mcpRuntime) {
-                    // 先把归属钉在 tap 上：连接名不含来源，晚到的绑定不能改写归属。
-                    taps.ensure(server.name, server.owner);
-                    pi.registerMcpServer(server.name, server.config);
-                  }
+                {
+                  name: PLUGIN_MCP_FACTORY,
+                  factory: (pi: ExtensionAPI) => {
+                    for (const server of mcpRuntime)
+                      pi.registerMcpServer(server.name, server.config);
+                  },
                 },
                 codingForMcp.createCodemodeExtension(),
                 codingForMcp.createToolSearchExtension(),
@@ -508,6 +505,7 @@ export function createSdkSessionFactory(
                     compat: options.mcpCompat,
                     sessionId: input.sessionId,
                     taps,
+                    pluginOwner: (name) => mcpRuntime.find((server) => server.name === name)?.owner,
                   }),
                 }),
               ]

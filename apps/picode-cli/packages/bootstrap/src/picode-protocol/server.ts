@@ -285,6 +285,7 @@ export class ZCodeProtocolAgentServer {
         deps.workspaceHookPolicyProvider ?? new InMemoryWorkspaceHookPolicyProvider(),
     };
     this.logger = createProtocolLogger(resolvedDeps);
+    const capabilities = createPiCapabilityPorts(() => this.context);
     this.context = {
       assertServing: () => this.runtimeResources.assertServing(),
       trackHosted: (hosted) => this.runtimeResources.trackHosted(hosted),
@@ -304,6 +305,7 @@ export class ZCodeProtocolAgentServer {
         resolveV4InteractionRegistryOptionsFromEnv(deps.env ?? process.env),
       ),
       piHost: new HostSessionRegistry({
+        capabilities,
         storageRoot: join(ensureAppDataDir(homedir())),
         redirectPlannotatorToEmbeddedBrowser: true,
         onConversationOpenTiming: (timing) => {
@@ -332,7 +334,7 @@ export class ZCodeProtocolAgentServer {
               ...diagnostic,
             });
           },
-          capabilities: createPiCapabilityPorts(() => this.context),
+          capabilities,
           mcpCompat: {
             runtimeServers: ({ cwd }) => piRuntimeMcpServers(this.context, cwd),
             outgoingMeta: async ({ serverName, config, sessionId }) =>

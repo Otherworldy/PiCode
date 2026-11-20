@@ -26,10 +26,12 @@ export function hostedMcpUiSnapshot(
   session: HostedSession,
   serverName: string,
 ): { identity: string; generation: number } | null {
-  const tap = tapFor(session, serverName);
-  if (!tap) return null;
-  // generation 固定 1：重连会换成一个新的 tap，实例随之失效。
-  return { identity: `${session.sessionId}:${serverName}`, generation: 1 };
+  const taps = session.mcpTaps;
+  if (!taps || !tapFor(session, serverName)) return null;
+  return {
+    identity: `${session.sessionId}:${serverName}`,
+    generation: taps.generation(serverName),
+  };
 }
 
 export function onHostedMcpUiConnectionInvalidated(

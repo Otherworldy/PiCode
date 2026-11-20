@@ -25,7 +25,7 @@
   → 插件 MCP 服务连接（Pi 持有，宿主在 transport 上复用同一连接）
   → 宿主仲裁：模式 / 工具门禁 / 队列 / 预算
   → V4 投影：Desktop 连续推送；手机按位点恢复
-撤销 / 升级 / 卸载（同一把锁，epoch+1）→ 关闭绑定 → 结算未决 → 丢弃迟到结果
+正式撤销 → 持久化新 epoch → 目标 Host 结算活跃会话的旧绑定及问卷 → 返回管理回执
 ```
 
 - 授权与安装记录的写者只有 CLI 侧插件管理（`bootstrap/src/picode-protocol/plugins.ts` + `bootstrap/src/plugins.ts`），都在 `withPluginStorageLock` 内。Renderer 只发意图。
@@ -66,9 +66,9 @@ MCP 连接名不含来源（Pi 的 server 表是平铺的）：`pluginMcpServerN
 - 名字必须是 Pi 能接受的形式。Pi SDK 1.5.0 的 `validateMcpServerConfig` 只接受 `[A-Za-z0-9_-]`，早先的 `plugin:<name>:<server>` 在 `registerMcpServer` 就被拒，而该抛错会让整个 MCP extension factory 失败（连其它 server 也装不上）。生成时只保留 `[A-Za-z0-9_]`：Pi 的 `mcpNamespace()` 会把 `-` 折成 `_`，保留连字符等于多一个撞名来源。
 - `_` 既是分隔符又可能出现在插件名里，所以末尾补一段由原始身份推导的短哈希：`a_b`+`c` 与 `a`+`b_c` 折叠后拼写相同，仍分得开。
 - 授权记录按 `pluginId`（`<name>@<marketplace>`）存，连接名却不含来源，所以一个连接名只允许归一个安装实例：发现阶段按 `pluginId` 顺序登记。已被别的 `pluginId` 占用的连接名不合并进 `mcpServers`，并记 `plugin_mcp_namespace_conflict`（error）；该插件其余组件（技能、命令）照常。同一插件内两个 server 折叠到同名时记 `plugin_mcp_server_name_conflict`。
-- `PluginLoadOutcome.mcpServerOwners` 记录连接名到 `pluginId` 的归属；归属随 server 一起交给 Pi，由会话侧的 tap registry 固定在连接上，**跨重连保留**。能力绑定时要求 `tap.owner === binding.pluginId`：宿主每次装配都要重读安装记录，两次解析若在归属上漂移，绑定只会不装配（fail-closed），不会挂到别人的进程上。
+- `PluginLoadOutcome.mcpServerOwners` 记录连接名到 `pluginId` 的归属。每次创建 transport 时只从 Pi 选中的宿主扩展注册入口取归属，并写入该代 tap。`mcp.json` 覆盖项无插件身份。重载、重连后的新 tap 按当次实际入口确定归属，能力绑定要求 `tap.owner === binding.pluginId`。
 - 非归属者的 `ui.surfaces` 同时被丢弃：否则面板会打开别人的连接读到别人的数据。
-- 会话侧再兜一层：同一个连接名只让一个绑定注册处理器和握手。
+- `HostedSession` 暴露 SDK 会话的同一份 tap 注册表。Pi 完成 MCP 初始化后，同一代连接只握手一次。握手未完成时动态能力不可用。资源重载在既有队列锁内替换能力宿主，并使用新的绑定装配。旧连接的迟到响应失效，MCP Apps 页面实例按连接代次校验。
 
 ## 能力授权
 
@@ -105,11 +105,11 @@ type PluginCapabilityGrantRecord = {
 - 插件通知宿主：`picode/status`、`picode/progress`、`picode/backgroundWork/changed`、`picode/result`。
 - `picode/*` 方法在 Pi 客户端之前被 tap 消费，不下发给 Pi；非 `picode/*` 消息原样透传，Pi 的工具调用、资源读取与 OAuth 行为不变。
 - 版本协商：`handshake` 应答 `{ version, capabilities }`；宿主只启用双方都支持的集合，插件报了更高版本则该连接没有动态能力。未授予的能力回答 `plugin_capability_not_granted`，撤销后回答 `plugin_capability_revoked`（不是「方法不存在」）。失败码同时出现在 JSON-RPC 错误的 `data.code` 里，插件不需要匹配文案。
-- 连接关闭、会话重载、撤销后 tap 关闭，未决请求以 `plugin_capability_detached` 结算，迟到结果丢弃。
+- 连接关闭或会话重载使旧 tap 失效。该代连接上的问卷随之结算，迟到结果丢弃。撤销保留标准 MCP 连接。
 - 撤销在会话内立即生效：宿主每个请求前用目标 Host 的授权记录复核 `epoch` 与能力集合。复核同时覆盖通知（状态、进度、后台工作变更）：撤销后不再投影。
 - 撤销不摘处理器：摘掉后插件下一个请求只能拿到 `Method not found`，与这里的承诺相反。处理器保留，由每请求的授权复核拦住；连接同时被标记为已撤销，**重连后的新连接仍回答 `plugin_capability_revoked`**。
 - 撤销发生在插件等待答复期间时，结果回给插件前再核对一次授权：插件收到 `plugin_capability_revoked`，不会拿到成功回执。
-- 撤销会结算该插件已提出的待答项（界面上的问题随之下线并作为取消返回）：留在界面上的问题既会阻塞会话资源重载，用户答完也拿不到回执。
+- 管理面持久化新授权代次后，在回执前通知同一目标 Host 中绑定该授权记录的活跃会话。Host 通过 `ExtensionUiHost` 主动取消受影响的待答项，沿用 V4 投影送达 Desktop 连续流及手机远控恢复链路。插件即使没有发送后续消息，旧问卷也会结算，在途及后续请求收到 `plugin_capability_revoked`。
 - 限流：状态/进度按 key 合并，配额 64 条状态、32 条进度、每秒 20 次事件；超限丢弃并记一次诊断。工作项上限 64。
 
 ## 会话宿主行为
@@ -145,9 +145,9 @@ type PluginCapabilityGrantRecord = {
 | 管理协议版本与旧壳降级                                                          | `plugins-dispatch.test.ts`                                                                     | 单测                                                            |
 | 同名来源的连接名归属、能力不串                                                  | `adapters/src/plugins/mcp-namespace.test.ts`                                                   | 单测                                                            |
 | 连接名符合 Pi 的 server 名校验、折叠撞名分得开、CUA 常量不漂移                  | `adapters/src/plugins/mcp-server-name.test.ts`                                                 | 单测                                                            |
-| 归属不符的连接不装配、面板不留                                                  | `adapters/src/plugins/ui-surfaces.test.ts`、`pi-host/src/native-plugin-capabilities.test.ts`    | 单测                                                            |
+| 归属不符的连接不装配、面板不留                                                  | `adapters/src/plugins/ui-surfaces.test.ts`、`pi-host/src/native-plugin-capabilities.test.ts`   | 单测                                                            |
 | 撤销覆盖通知与在途结果、撤销后仍回答 revoked、重连保留撤销与归属                | `pi-host/src/native-plugin-capabilities.test.ts`                                               | 单测                                                            |
-| 撤销结算待答项                                                                  | `pi-host/src/session-registry.ts` `attachCapabilities`（`settleAsks` → `ExtensionUiHost.respond`） | 已接线；跨端实测未验证                                          |
+| 正式撤销回执前持久化并结算待答项，同名来源切换后重新握手与核对归属              | `bootstrap/src/picode-protocol/plugins-capabilities-lifecycle.test.ts`                         | 真实 Pi 会话和 stdio 样包集成测试。跨端实测未验证               |
 | 单连接复用（工具/资源/反向请求/通知/关闭）                                      | `pi-host/src/mcp-connection-tap.test.ts`                                                       | 单测（进程内夹具）                                              |
 | 会话能力仲裁（模式/策略/续跑/工作项/问答/目录）                                 | `pi-host/src/native-plugin-capabilities.test.ts`                                               | 单测                                                            |
 | 样包：问答→状态→模型目录→门禁（真实 stdio MCP 子进程 + Pi 客户端 + tap 同连接） | `pi-host/src/native-plugin-capabilities.integration.test.ts`                                   | 样包已验收                                                      |

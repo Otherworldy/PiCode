@@ -17,7 +17,11 @@ interface FakeServer {
   hostRequestResults: Map<string, unknown>;
   inbound: (message: JsonRpcMessage) => void;
   setInbound: (handler: (message: JsonRpcMessage) => void) => void;
-  replies: Array<{ error?: { message: string; data?: { code?: string } }; id: unknown; result?: unknown }>;
+  replies: Array<{
+    error?: { message: string; data?: { code?: string } };
+    id: unknown;
+    result?: unknown;
+  }>;
   sent: Array<{ method?: string; params?: unknown }>;
   serverRequest(
     method: string,
@@ -102,6 +106,7 @@ function createHost(input: {
     }
     server.replies.push(message as never);
   });
+  tap.markReady();
   const host = new NativePluginCapabilityHost({
     bindings,
     ports: input.ports,
@@ -130,6 +135,53 @@ describe("native plugin capability host", () => {
       ["status"],
     );
     assert.equal((handshake.params as { epoch: number }).epoch, 3);
+    host.dispose();
+  });
+
+  it("only activates a connection after its own handshake", async () => {
+    const binding = createBinding({
+      capabilities: ["ask"],
+      contributions: [{ id: "a", kind: "ask", required: true, version: 1 }],
+    });
+    const { host, taps, server } = createHost({ binding });
+    const initial = taps.get(binding.serverName)!;
+    await host.attach();
+    assert.equal(server.sent.filter(({ method }) => method === "picode/handshake").length, 1);
+
+    const first = taps.connect(binding.serverName, binding.pluginId);
+    const firstId = Promise.withResolvers<unknown>();
+    first.bind(async (message) => {
+      assert.ok("id" in message);
+      firstId.resolve(message.id);
+    });
+    first.markReady();
+    const staleId = await firstId.promise;
+
+    const next = taps.connect(binding.serverName, binding.pluginId);
+    const nextId = Promise.withResolvers<unknown>();
+    next.bind(async (message) => {
+      assert.ok("id" in message);
+      nextId.resolve(message.id);
+    });
+    next.markReady();
+    const currentId = await nextId.promise;
+    assert.equal(initial.isOpen, false);
+    assert.equal(first.isOpen, false);
+
+    first.consumeInbound({ id: staleId, jsonrpc: "2.0", result: {} } as JsonRpcMessage);
+    next.consumeInbound({
+      id: currentId,
+      jsonrpc: "2.0",
+      result: { capabilities: [] },
+    } as JsonRpcMessage);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const response = Promise.withResolvers<JsonRpcMessage>();
+    next.bind(async (message) => response.resolve(message));
+    next.consumeInbound({ id: "ask", jsonrpc: "2.0", method: "picode/ask" } as JsonRpcMessage);
+    // 已关闭连接的协商结果不会影响新代次。
+    const answer = await response.promise;
+    assert.ok("error" in answer);
+    assert.deepEqual(answer.error.data, { code: "plugin_capability_not_granted" });
     host.dispose();
   });
 
@@ -610,8 +662,8 @@ describe("tap registry", () => {
     const first = taps.ensure(SERVER, "sample@remote");
     first.close("transport closed");
     taps.revoke("sample@remote");
-    // 重连后新 tap 不再有归属参数，但它仍然记得这条连接是谁的、已被撤销。
-    const second = taps.ensure(SERVER);
+    // 新 tap 从本次 transport 取归属，同一插件重连仍记住撤销结果。
+    const second = taps.connect(SERVER, "sample@remote");
     const replies: Array<{ error?: { data?: { code?: string } } }> = [];
     second.bind(async (message) => {
       replies.push(message as never);

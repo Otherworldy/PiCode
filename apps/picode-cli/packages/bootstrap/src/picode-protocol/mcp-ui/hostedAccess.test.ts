@@ -77,6 +77,17 @@ describe("hosted MCP Apps access", () => {
     assert.equal(hostedMcpUiSnapshot(session, "plugin:other:app"), null);
   });
 
+  it("increments the connection generation on a same-name reconnect", () => {
+    const { session, taps } = createSession();
+    const before = hostedMcpUiSnapshot(session, SERVER);
+    assert.ok(before);
+    taps.connect(SERVER);
+    assert.deepEqual(hostedMcpUiSnapshot(session, SERVER), {
+      ...before,
+      generation: before.generation + 1,
+    });
+  });
+
   it("closes instances when the connection goes away", () => {
     const { session, taps } = createSession();
     let invalidated = 0;

@@ -12,7 +12,8 @@ export async function reloadHostedSessionResources(input: {
   pi: PiSessionPort;
   queue: HostQueue;
   hasBlockingWork(): boolean;
-  afterReload(): void;
+  beforeReload?(): void;
+  afterReload(): void | Promise<void>;
 }): Promise<void> {
   if (input.hasBlockingWork()) {
     throw reloadError(
@@ -34,8 +35,9 @@ export async function reloadHostedSessionResources(input: {
     );
   }
   try {
+    input.beforeReload?.();
     await input.pi.reloadResources();
-    input.afterReload();
+    await input.afterReload();
   } catch (error) {
     throw reloadError(
       "fault.command.sessionReloadFailed",
