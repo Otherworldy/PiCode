@@ -74,7 +74,7 @@ Validation degrades per entry: an unknown `schemaVersion` rejects the whole bloc
 ## Grants
 
 - Installing, enabling and granting are three separate things. Installing grants nothing.
-- Eligible sources: an HTTPS published ZIP whose sha256 the host verified, or a host-shipped official plugin. A digest proves integrity, not publisher identity.
+- Eligible sources include published ZIPs with host-verified SHA-256 digests, bundled official plugins, and snapshots created by importing a local ZIP or directory. Digests verify content integrity.
 - A grant is bound to the installed-tree digest. Upgrading, downgrading, reinstalling or editing the directory turns the state into `stale_digest` and needs a fresh confirmation.
 - Revoking takes effect inside the running session: new requests get `plugin_capability_revoked` (also in `error.data.code`), pending questions of that plugin are settled, and a reconnected channel still answers revoked instead of `Method not found`.
 - A grant is not a sandbox: the MCP server still runs as your user.

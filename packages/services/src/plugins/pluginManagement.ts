@@ -34,6 +34,7 @@ import type {
   ZCodeAgentCancelPluginOperationParams,
   ZCodeAgentDescribePluginParams,
   ZCodeAgentInstallPluginParams,
+  ZCodeAgentInstallLocalPluginParams,
   ZCodeAgentPluginReferenceCatalogParams,
   ZCodeAgentResolveSuggestedPluginReferenceParams,
   ZCodeAgentResetPluginConfigParams,
@@ -77,6 +78,10 @@ export interface IPluginManagementService {
     params: ZCodeAgentUpdatePluginMarketplaceParams,
   ): Promise<ZCodePluginsMarketplaceMutationResult>;
   installPlugin(params: ZCodeAgentInstallPluginParams): Promise<ZCodePluginsInstallResult>;
+  /** 本地导入：只接受本地 Host 的 ZIP / 目录路径，远端目标由 agent 服务拒绝。 */
+  installLocalPlugin(
+    params: ZCodeAgentInstallLocalPluginParams,
+  ): Promise<ZCodePluginsInstallResult>;
   cancelPluginOperation(
     params: ZCodeAgentCancelPluginOperationParams,
   ): Promise<ZCodePluginsCancelOperationResult>;

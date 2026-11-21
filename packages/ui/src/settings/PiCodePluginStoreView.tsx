@@ -6,6 +6,7 @@ import { useWorkspaceServicesResolution } from "@/hooks/useWorkspaceServices.js"
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import type { PluginStoreOpenTarget } from "@/lib/pluginStoreNavigation.js";
 import { AddMarketplaceSourceDialog } from "./AddMarketplaceSourceDialog.js";
+import { LocalPluginInstallMenu } from "./LocalPluginInstallMenu.js";
 import { PluginDetailDrawer } from "./PluginDetailDrawer.js";
 import { PluginInventoryView } from "./PluginInventoryView.js";
 import type { PluginStoreActions } from "./PluginStoreCard.js";
@@ -60,6 +61,7 @@ export function PiCodePluginStoreView({
     updateMarketplace,
     removeMarketplace,
     installPlugin,
+    installLocalPlugin,
     restoreBuiltin,
     updatePlugin,
     setEnabled,
@@ -214,6 +216,16 @@ export function PiCodePluginStoreView({
         onManageSources={ready ? () => setSourcesOpen(true) : undefined}
         onRefresh={ready ? () => refresh(null) : undefined}
         onRefreshSource={ready ? refresh : undefined}
+        installLocal={
+          // 本地导入的 path 由本机选择器给出，只对本地 Host 有意义：
+          // 远端目标（机机分离 / 手机复用本机 Host）不展示该入口。
+          ready && !resolution.isRemoteTarget ? (
+            <LocalPluginInstallMenu
+              disabled={Boolean(busy)}
+              onInstall={(path) => installLocalPlugin(path, pluginService)}
+            />
+          ) : undefined
+        }
       />
       <PluginDetailDrawer
         detailItem={detail}

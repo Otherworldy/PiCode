@@ -92,6 +92,7 @@ import {
   getPluginCapabilities,
   getPluginsOverview,
   grantPluginCapabilitiesCommand,
+  installLocalPlugin,
   installPlugin,
   listPlugins,
   removePluginMarketplace,
@@ -829,6 +830,8 @@ export class ZCodeProtocolAgentServer {
         return await updatePluginMarketplace(this.context, request.params);
       case zcodeProtocolMethods.pluginsInstall:
         return await installPlugin(this.context, request.params);
+      case zcodeProtocolMethods.pluginsInstallLocal:
+        return await installLocalPlugin(this.context, request.params);
       case zcodeProtocolMethods.pluginsUninstall:
         return await uninstallPlugin(this.context, request.params);
       case zcodeProtocolMethods.pluginsUpdate:

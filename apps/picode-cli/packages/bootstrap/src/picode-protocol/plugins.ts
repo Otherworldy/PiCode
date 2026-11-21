@@ -6,6 +6,7 @@ import {
   zcodePluginsRevokeCapabilitiesParamsSchema,
   zcodePluginsResetConfigParamsSchema,
   zcodePluginsInstallParamsSchema,
+  zcodePluginsInstallLocalParamsSchema,
   zcodePluginsMarketplaceAddParamsSchema,
   zcodePluginsMarketplaceRemoveParamsSchema,
   zcodePluginsMarketplaceUpdateParamsSchema,
@@ -44,6 +45,7 @@ import {
   configureZCodePlugin,
   describeZCodePlugin,
   getZCodePluginsOverview,
+  installZCodeLocalPlugin,
   installZCodeMarketplacePlugin,
   removeZCodePluginMarketplace,
   resolveZCodePlugins,
@@ -57,7 +59,6 @@ import {
 import { listInstalledPluginRecords } from "@picode/adapters/plugins";
 import {
   computePluginInstallDigest,
-  forgetPluginCapabilityGrants,
   grantPluginCapabilities,
   readPluginCapabilityGrants,
   resolveCapabilitySourceKind,
@@ -385,6 +386,30 @@ export async function installPlugin(
   };
 }
 
+/**
+ * `plugins/installLocal`：只由本地 Host 处理本机路径，与 `plugins/install` 共用
+ * 结果 schema 与 storage lock。客户端路径不得被当作远端路径传入其他 Host，
+ * 那道守卫在 Host attachment 层，不在这里。
+ */
+export async function installLocalPlugin(
+  context: ZCodeProtocolAgentServerContext,
+  rawParams: unknown,
+  abortSignal?: AbortSignal,
+): Promise<ZCodePluginsInstallResult> {
+  const params = parseParams(zcodePluginsInstallLocalParamsSchema, rawParams);
+  const result = await installZCodeLocalPlugin({
+    abortSignal,
+    logger: context.logger,
+    path: params.path,
+    workingDirectory: params.workspace.workspacePath,
+  });
+  return {
+    dependencyClosure: result.dependencyClosure,
+    installedPlugins: result.installedPlugins.map(toInstalledPluginSummary),
+    diagnostics: result.diagnostics.map(toPluginDiagnostic),
+  };
+}
+
 export async function uninstallPlugin(
   context: ZCodeProtocolAgentServerContext,
   rawParams: unknown,
@@ -398,13 +423,6 @@ export async function uninstallPlugin(
     removeCache: params.removeCache,
     workingDirectory: params.workspace.workspacePath,
   });
-  if (removed) {
-    const storageRoot = resolvePluginStorageRoot(params.workspace.workspacePath);
-    // 卸载后清掉授权：同 id 重装不能继承旧 epoch 与能力。
-    await withPluginStorageLock(storageRoot, () =>
-      forgetPluginCapabilityGrants({ pluginId: removed.id, storageRoot }),
-    );
-  }
   return {
     ...(removed ? { removedPlugin: toInstalledPluginSummary(removed) } : {}),
     diagnostics: removed

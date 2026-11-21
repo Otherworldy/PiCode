@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE_ID as official } from "@picode/shared";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
 import { ServiceProvider } from "../../src/hooks/useServices.js";
+import { PlatformProvider } from "../../src/hooks/usePlatform.js";
 import { ZCodeIntlProvider } from "../../src/i18n/IntlProvider.js";
 import type { PluginStoreOpenTarget } from "../../src/lib/pluginStoreNavigation.js";
 import { PluginsSection } from "../../src/settings/PluginsSection.js";
@@ -58,8 +59,22 @@ const scenario = {
   navigate: (_target: PluginStoreOpenTarget) => {},
   attach: (_attachment: "A" | "B" | null) => {},
   remoteReads: [] as Array<{ host: string; remoteSessionId?: string; workspaceIdentity?: string }>,
+  // 本地安装夹具：选择器返回的路径与调用记录，用于区分取消/成功/失败三种结果。
+  localSelection: { file: null as string | null, directory: null as string | null },
+  localPicks: [] as Array<"file" | "directory">,
 };
 Object.assign(window, { pluginScenario: scenario });
+const platform = {
+  canSelectFilePath: true,
+  selectFile: async () => {
+    scenario.localPicks.push("file");
+    return scenario.localSelection.file;
+  },
+  selectDirectory: async () => {
+    scenario.localPicks.push("directory");
+    return scenario.localSelection.directory;
+  },
+} as never;
 localStorage.setItem("zcode-locale-preference", search.get("locale") ?? "en-US");
 const pluginManagementService = {
   listPlugins: async () => ({
@@ -132,6 +147,28 @@ const pluginManagementService = {
   restoreBuiltinPlugin: async () => {
     calls.push("restore");
     restoreAvailable = false;
+    return { diagnostics: [] };
+  },
+  // 本地导入：与真实 Host 相同，成功记为 `<name>@picode-local`；路径里带 reject 的包模拟校验失败。
+  installLocalPlugin: async ({ path }: { path: string }) => {
+    calls.push("install-local");
+    if (path.includes("reject")) throw new Error("Local package has no plugin manifest");
+    const name =
+      path
+        .split(/[\\/]/)
+        .pop()
+        ?.replace(/\.zip$/i, "") || "local";
+    installed = [
+      ...installed,
+      {
+        id: `${name}@picode-local`,
+        name,
+        marketplace: "picode-local",
+        version: "1.0.0",
+        enabled: true,
+        scope: "user",
+      },
+    ];
     return { diagnostics: [] };
   },
   describePlugin: async () => ({ diagnostics: [], components: [] }),
@@ -213,9 +250,11 @@ createRoot(document.getElementById("root")!).render(
   <TooltipProvider>
     <TabStoreProvider>
       <ServiceProvider services={services as never}>
-        <ZCodeIntlProvider>
-          <Scenario />
-        </ZCodeIntlProvider>
+        <PlatformProvider platform={platform}>
+          <ZCodeIntlProvider>
+            <Scenario />
+          </ZCodeIntlProvider>
+        </PlatformProvider>
       </ServiceProvider>
     </TabStoreProvider>
   </TooltipProvider>,

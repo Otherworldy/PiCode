@@ -13,6 +13,7 @@ import type { InstalledPluginRecord } from "./marketplace.js";
 import { writeFileAtomically } from "./atomic-directory.js";
 import { readPluginSourceSha } from "./marketplace.js";
 import { computePluginInstallDigest } from "./install-digest.js";
+import { isLocalPluginSource, PICODE_LOCAL_PLUGIN_MARKETPLACE } from "./local-source.js";
 
 export const PLUGIN_CAPABILITY_GRANTS_FILE = "plugin_capability_grants.json";
 
@@ -69,7 +70,11 @@ export function readPluginCapabilityGrants(storageRoot: string): PluginCapabilit
 }
 
 function readSourceKind(value: unknown): PluginCapabilitySourceKind {
-  return value === "official" || value === "zip" || value === "inline" || value === "cache"
+  return value === "official" ||
+    value === "zip" ||
+    value === "inline" ||
+    value === "local" ||
+    value === "cache"
     ? value
     : "cache";
 }
@@ -90,14 +95,19 @@ export async function writePluginCapabilityGrants(
 }
 
 /**
- * 来源资格：官方 seed 缓存，或宿主校验过 sha256 的 HTTPS zip。
- * ZIP 摘要只证明完整性，不证明发布者身份。
+ * 来源资格：官方 seed 缓存、宿主校验过 sha256 的 HTTPS zip，以及本机导入的受管快照。
+ * ZIP 摘要只证明完整性，不证明发布者身份；本地导入同理，授权仍要用户单独确认，
+ * 且继续绑定 Host 计算的安装树摘要。
  */
 export function resolveCapabilitySourceKind(
   record: InstalledPluginRecord,
   officialMarketplace: string,
 ): PluginCapabilitySourceKind {
   if (record.marketplace === officialMarketplace) return "official";
+  if (record.marketplace === PICODE_LOCAL_PLUGIN_MARKETPLACE) {
+    // 保留 id 不等于本地来源：没有本地来源标记的同 id 记录（伪造市场/配置）仍按不可授权处理。
+    return isLocalPluginSource(record.source) ? "local" : "cache";
+  }
   const source = record.source;
   if (isRecord(source) && source.source === "url" && source.type === "zip") return "zip";
   if (isRecord(source) && typeof source.sha === "string") return "cache";

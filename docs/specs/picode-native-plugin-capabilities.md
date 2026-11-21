@@ -88,13 +88,13 @@ type PluginCapabilityGrantRecord = {
   capabilities: PluginContributionKind[]; // 已授予
   installDigest: string; // 授予时规范化安装树 sha256
   artifactDigest?: string; // 宿主核验过的下载摘要（zip）
-  sourceKind: "official" | "zip" | "cache" | "inline";
+  sourceKind: "official" | "zip" | "local" | "cache" | "inline";
   epoch: number; // 授予/撤销每次 +1
   grantedAt: string;
 };
 ```
 
-- **信任资格**：`sourceKind` 为 `zip`（`{source:"url", type:"zip", url: https, sha256}` 且宿主已完成摘要校验）或 `official`（宿主 seed 的官方缓存）。`git`/`directory`/`npm`/远程 MCP URL 不获得新增特权，仍按既有规则使用普通能力。ZIP 摘要只证明完整性，不证明发布者身份；UI 必须如实呈现。
+- **信任资格**：`zip` 是由宿主校验过发布摘要的 ZIP，`official` 是由宿主播种的官方缓存，`local` 是由用户选择并由本地 Host 导入的受管快照。三种来源都需要显式授予能力。市场目录、Git、npm 和 `plugins.dirs` 保留普通能力。ZIP 摘要用于核对内容完整性。详见[本地安装规约](picode-local-plugin-install.md)。
 - **授予**：Renderer 只提交 `pluginId + capabilities`；宿主重新解析安装记录与摘要，摘要与授予时不一致则拒绝（`plugin_capability_stale_install`）。成功后 `epoch+1`。
 - **撤销**：删除对应能力并 `epoch+1`；已执行外部副作用不回滚。撤销是提交边界：持久化完成才回执，之后旧 epoch 的请求一律 `plugin_capability_revoked`。
 - **升级/降级/重装**：安装树摘要变化 → 授权状态变 `stale_digest`，能力不装配，直到用户重新确认。扩权永远需要重新确认。

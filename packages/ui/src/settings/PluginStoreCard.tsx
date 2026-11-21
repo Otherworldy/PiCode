@@ -1,6 +1,7 @@
 import {
   Crown,
   Download,
+  FolderInput,
   Loader2,
   MoreHorizontal,
   Power,
@@ -20,6 +21,7 @@ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { PluginStoreAvatar } from "@/settings/PluginStoreAvatar.js";
 import {
   canUpdatePluginItem,
+  isLocalImportMarketplace,
   resolveItemDescription,
   resolveItemDisplayName,
   type StorePluginItem,
@@ -222,11 +224,36 @@ export function PluginStoreInstallButton({
   );
 }
 
+/**
+ * 本地导入角标：`picode-local` 快照来自用户本机选中的 ZIP/目录。
+ * 它既不是市场来源缺失，也不能按市场更新，所以单独标出「本地导入」。
+ */
+export function PluginStoreLocalImportBadge({
+  item,
+}: {
+  item: Pick<StorePluginItem, "id" | "marketplace">;
+}) {
+  const { intl } = useZCodeIntl();
+  if (!isLocalImportMarketplace(item.marketplace)) return null;
+  const label = intl.formatMessage({ id: "settings.plugins.store.localImport" });
+  return (
+    <span
+      data-testid="plugin-store-local-import-badge"
+      data-plugin-id={item.id}
+      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-surface px-1.5 py-0.5 text-ui-sm leading-none whitespace-nowrap text-foreground-subtle"
+      aria-label={label}
+    >
+      <FolderInput className="size-3" aria-hidden="true" />
+      {label}
+    </span>
+  );
+}
+
 /** 已安装条目的「可更新」角标：列表/卡片标题行直接标出哪个插件有更新，与详情页入口共用判定。 */
 export function PluginStoreUpdateBadge({
   item,
 }: {
-  item: Pick<StorePluginItem, "id" | "installedMeta" | "orphaned"> | null | undefined;
+  item: Pick<StorePluginItem, "id" | "marketplace" | "installedMeta" | "orphaned"> | null;
 }) {
   const { intl } = useZCodeIntl();
   if (!canUpdatePluginItem(item)) return null;
@@ -326,6 +353,7 @@ export function PluginStoreCard({
             {displayName}
           </span>
           <PluginStorePaidPlanBadge item={item} />
+          <PluginStoreLocalImportBadge item={item} />
           <PluginStoreUpdateBadge item={item} />
         </div>
         {item.orphaned ? (

@@ -2618,7 +2618,20 @@ export function createLocalServices(options: {
     .register(IPluginSyncService, pluginSyncService)
     .register(IPluginsService, createPluginsService({ isDesktopRuntime: true }))
     // 设置页插件管理薄服务——plugins/* 旧协议词的 host 侧唯一消费点。
-    .register(IPluginManagementService, createPluginManagementService({ zcodeAgentService }))
+    .register(
+      IPluginManagementService,
+      createPluginManagementService({
+        zcodeAgentService:
+          options.serviceAuthorityMode === "desktop-local"
+            ? zcodeAgentService
+            : {
+                ...zcodeAgentService,
+                async installLocalPlugin() {
+                  throw new Error("Local plugin installation is only available on the local Desktop Host");
+                },
+              },
+      }),
+    )
     .register(ISubagentsService, subagentsService)
     .register(ICommandsService, createCommandsService({ isDesktopRuntime: true }))
     .register(

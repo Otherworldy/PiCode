@@ -45,6 +45,14 @@ export interface ZCodeAgentInstallPluginParams extends ZCodeAgentWorkspaceTarget
   scope?: "user" | "workspace";
 }
 
+export interface ZCodeAgentInstallLocalPluginParams extends ZCodeAgentWorkspaceTarget {
+  /**
+   * 本机 ZIP 文件或插件目录的绝对路径。只有本地 Host 能解释该路径，
+   * 远端目标不得把它当成远端路径。
+   */
+  path: string;
+}
+
 export interface ZCodeAgentPluginCapabilitiesParams extends ZCodeAgentWorkspaceTarget {
   pluginId?: string;
   protocolVersion?: number;

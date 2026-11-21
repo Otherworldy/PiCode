@@ -6,6 +6,8 @@ import { createConfig, resolvePath } from "@picode/adapters/config";
 import {
   computePluginInstallDigest,
   listInstalledPluginRecords,
+  PICODE_LOCAL_PLUGIN_MARKETPLACE,
+  readLocalPluginInstallDigest,
   readPluginCapabilityGrants,
 } from "@picode/adapters/plugins";
 import { contributionKinds, pluginMcpServerName, type PluginContributionKind } from "@picode/contracts";
@@ -211,7 +213,17 @@ export function createPiCapabilityPorts(
       if (!binding.storageRoot) return false;
       const grant = readPluginCapabilityGrants(binding.storageRoot).plugins[binding.pluginId];
       if (!grant || grant.epoch !== binding.epoch) return false;
-      return binding.capabilities.every((kind) => grant.capabilities.includes(kind));
+      if (!binding.capabilities.every((kind) => grant.capabilities.includes(kind))) return false;
+      // 本机导入的重导入会沿用同一条记录与 epoch，只有本地来源标记里的摘要能区分内容；
+      // 不比对就会让旧绑定继续服务新落盘的内容（包括重启后的子进程）。
+      if (grant.sourceKind !== "local") return true;
+      const record = listInstalledPluginRecords(binding.storageRoot).find(
+        (installed) => installed.id === binding.pluginId,
+      );
+      return (
+        record?.marketplace === PICODE_LOCAL_PLUGIN_MARKETPLACE &&
+        readLocalPluginInstallDigest(record.source) === binding.installDigest
+      );
     },
     async capabilityBindings(cwd) {
       const context = getContext();
@@ -245,6 +257,14 @@ export function createPiCapabilityPorts(
           digest = undefined;
         }
         if (!digest || digest !== grant.installDigest) continue;
+        // 本机导入：staging 时写入的摘要必须等于当前安装树摘要，否则内容已被换掉。
+        const record = records.get(plugin.id);
+        if (
+          record?.marketplace === PICODE_LOCAL_PLUGIN_MARKETPLACE &&
+          readLocalPluginInstallDigest(record.source) !== digest
+        ) {
+          continue;
+        }
         const declared = new Set(contributionKinds(contributions));
         const capabilities: PluginContributionKind[] = grant.capabilities.filter((kind) =>
           declared.has(kind),

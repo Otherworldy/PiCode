@@ -174,6 +174,8 @@ try {
   await page.evaluate(() => window.pluginScenario.attach("B"));
   await card("plugin-B@market-B").waitFor();
   assert.equal(await hostA.count(), 0);
+  // 本地导入只面向本地 Host：远端目标不展示该入口。
+  assert.equal(await page.getByTestId("picode-plugin-install-local").count(), 0);
   const remoteReads = await page.evaluate(() => window.pluginScenario.remoteReads);
   assert.ok(
     remoteReads.some(
@@ -191,6 +193,69 @@ try {
   await page.getByText(/The source workspace is closed/).waitFor();
   await page.evaluate(() => window.pluginScenario.navigate(undefined));
   await card("notes@removed").waitFor();
+  // 本地导入：只在本地 Desktop Host 的已安装页出现；取消不提交，成功后台刷新同目标的库存，
+  // 导入条目显示本地来源角标且不提供市场更新。
+  const installLocalButton = page.getByTestId("picode-plugin-install-local");
+  const installLocalMenu = page.getByTestId("picode-plugin-install-local-menu");
+  const localCard = card("local-folder@picode-local");
+  const localCalls = () => page.evaluate(() => window.pluginScenario.calls);
+  const callsEqual = (expected) =>
+    page.waitForFunction(
+      (expectedJson) => JSON.stringify(window.pluginScenario.calls) === expectedJson,
+      JSON.stringify(expected),
+    );
+  await installLocalButton.waitFor();
+  // 页面已刷新，调用记录从头计；取消不能新增任何调用。
+  const baseCalls = await localCalls();
+  await page.evaluate(() => {
+    window.pluginScenario.localSelection.directory = null;
+  });
+  await installLocalButton.click();
+  await page.getByTestId("picode-plugin-install-local-directory").click();
+  await page.waitForFunction(() => window.pluginScenario.localPicks.length === 1);
+  await installLocalMenu.waitFor({ state: "hidden" });
+  assert.deepEqual(await localCalls(), baseCalls);
+  assert.equal(await localCard.count(), 0);
+  await page.evaluate(() => {
+    window.pluginScenario.localSelection.directory = "/fixture/local-folder";
+  });
+  await installLocalButton.click();
+  await page.getByTestId("picode-plugin-install-local-directory").click();
+  await localCard.waitFor();
+  await callsEqual([...baseCalls, "install-local"]);
+  assert.equal(
+    await page
+      .locator(
+        '[data-testid="plugin-store-local-import-badge"][data-plugin-id="local-folder@picode-local"]',
+      )
+      .count(),
+    1,
+  );
+  // 本地来源不是缺失的市场来源，也不出市场更新入口。
+  assert.equal(
+    await page
+      .locator(
+        '[data-testid="plugin-store-update-badge"][data-plugin-id="local-folder@picode-local"]',
+      )
+      .count(),
+    0,
+  );
+  assert.equal(
+    await page
+      .locator(
+        '[data-testid="plugin-store-source-degraded"][data-plugin-id="local-folder@picode-local"]',
+      )
+      .count(),
+    0,
+  );
+  // 失败：Host 拒绝的包只回错误，不留下安装记录。
+  await page.evaluate(() => {
+    window.pluginScenario.localSelection.file = "/fixture/reject.zip";
+  });
+  await installLocalButton.click();
+  await page.getByTestId("picode-plugin-install-local-file").click();
+  await page.getByTestId("picode-plugin-store-error").waitFor();
+  assert.equal(await card("reject@picode-local").count(), 0);
   assert.deepEqual(errors, []);
   console.log("Plugin page fixture passed");
 } finally {

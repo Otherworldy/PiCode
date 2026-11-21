@@ -17,6 +17,7 @@ test("stdio routes plugin management through strict handlers without starting a 
       zcodeProtocolMethods.pluginsMarketplaceRemove,
       zcodeProtocolMethods.pluginsMarketplaceUpdate,
       zcodeProtocolMethods.pluginsInstall,
+      zcodeProtocolMethods.pluginsInstallLocal,
       zcodeProtocolMethods.pluginsSetEnabled,
       zcodeProtocolMethods.pluginsDescribe,
       zcodeProtocolMethods.pluginsUpdate,

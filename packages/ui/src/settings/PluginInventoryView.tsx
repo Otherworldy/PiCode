@@ -62,6 +62,7 @@ export function PluginInventoryView({
   onManageSources,
   onRefresh,
   onRefreshSource,
+  installLocal,
 }: {
   view: PluginView;
   kind: PluginKind;
@@ -85,6 +86,8 @@ export function PluginInventoryView({
   onManageSources?: () => void;
   onRefresh?: () => void;
   onRefreshSource?: (id: string) => void;
+  /** 已安装页的「从本地安装」入口；仅当目标 Host 是本地 Desktop 时传入。 */
+  installLocal?: ReactNode;
 }) {
   const { intl, locale } = useZCodeIntl();
   const installed = view === "installed";
@@ -152,17 +155,20 @@ export function PluginInventoryView({
         {native ? (
           <>
             {installed ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                data-testid="picode-plugin-store-refresh"
-                disabled={!onRefresh || Boolean(actions.operationId)}
-                onClick={onRefresh}
-              >
-                <RefreshCw aria-hidden="true" />
-                {intl.formatMessage({ id: "settings.plugins.checkForUpdates" })}
-              </Button>
+              <>
+                {installLocal}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="picode-plugin-store-refresh"
+                  disabled={!onRefresh || Boolean(actions.operationId)}
+                  onClick={onRefresh}
+                >
+                  <RefreshCw aria-hidden="true" />
+                  {intl.formatMessage({ id: "settings.plugins.checkForUpdates" })}
+                </Button>
+              </>
             ) : (
               <>
                 <Button

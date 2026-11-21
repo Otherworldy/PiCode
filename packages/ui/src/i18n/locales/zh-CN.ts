@@ -2376,6 +2376,9 @@ const zhCN: Record<string, string> = {
   "settings.plugins.picode.viewLabel": "插件类型",
   "settings.plugins.picode.filterLabel": "插件状态",
   "settings.plugins.picode.addSource": "添加来源",
+  "settings.plugins.picode.installLocal": "从本地安装",
+  "settings.plugins.picode.installLocalFile": "ZIP 文件",
+  "settings.plugins.picode.installLocalDirectory": "插件目录",
   "settings.plugins.picode.sourcesTitle": "插件来源",
   "settings.plugins.picode.sourcePolicy":
     "管理官方市场与手动添加的插件来源。添加来源不会自动安装插件。",
@@ -3804,6 +3807,7 @@ const zhCN: Record<string, string> = {
   "settings.plugins.store.requiresPaidPlan": "这个插件搭配编程套餐可以更好地工作",
   "settings.plugins.store.tryNow": "立即试用",
   "settings.plugins.store.sourceMissing": "市场来源已缺失。插件仍可使用，但暂时无法更新。",
+  "settings.plugins.store.localImport": "本地导入",
   "settings.plugins.store.menu.label": "更多操作",
   "settings.plugins.store.menu.enable": "启用",
   "settings.plugins.store.menu.disable": "禁用",
