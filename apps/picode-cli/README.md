@@ -71,7 +71,9 @@ For local plugin development, put the plugin in any directory, then add it to th
 
 ### Plugin Manifest
 
-MCP config can live directly in `.zcode-plugin/plugin.json` through `mcpServers`. A plugin may provide both `.mcp.json` and manifest `mcpServers`; when the same server name appears in both places, `mcpServers` from the selected manifest wins.
+Use `.picode-plugin/plugin.json` at the package root. PiCode reads the compatibility path `.zcode-plugin/plugin.json` only if the canonical file is absent. If both exist, PiCode uses `.picode-plugin/plugin.json` alone without merging fields. The host reports an error if the canonical manifest is invalid.
+
+MCP config can live directly in the selected manifest through `mcpServers`. A plugin may provide both `.mcp.json` and manifest `mcpServers`; when the same server name appears in both places, `mcpServers` from the selected manifest wins.
 
 Supported fields in the current PiCode plugin surface:
 
@@ -81,7 +83,7 @@ Supported fields in the current PiCode plugin surface:
 - `mcpServers`: inline MCP server config, or a relative path to one
 - `userConfig`: option defaults used by `${user_config.key}` expansion
 
-Example `.zcode-plugin/plugin.json` with inline MCP config:
+The following `.picode-plugin/plugin.json` declares inline MCP config.
 
 ```json
 {
@@ -125,7 +127,7 @@ Only environment variables with the `ZCODE_` prefix are expanded. Missing variab
 
 ```txt
 my-plugin/
-  .zcode-plugin/plugin.json
+  .picode-plugin/plugin.json
   .mcp.json
   skills/
     my-skill/SKILL.md

@@ -24,9 +24,9 @@ import {
 } from "@picode/server/remote/picodeAgentWrapperDeploy.js";
 import {
   buildRemoteAgentOfficialPluginDir,
-  buildRemoteAgentOfficialPluginRequiredPaths,
   buildRemoteAgentOfficialPluginSourceRelativePath,
-  REMOTE_AGENT_OFFICIAL_PLUGIN_REQUIRED_RELATIVE_PATHS,
+  findMissingRemoteOfficialPluginAssetPaths,
+  REMOTE_AGENT_OFFICIAL_PLUGIN_REQUIREMENTS,
 } from "@picode/server/remote/picodeAgentOfficialPluginAssets.js";
 import { repairLegacyRemoteOfficialPluginDirectoryPermissions } from "@picode/server/remote/picodeAgentOfficialPluginPermissionRepair.js";
 import {
@@ -129,19 +129,6 @@ async function shouldSkipZCodeAgentDeploy(params: {
     `[zcode-agent-deploy] ${ZCODE_AGENT_PROVIDER}: 制品 SHA ${params.expectedArtifactSha256} 已部署，跳过`,
   );
   return true;
-}
-
-async function findMissingRemoteOfficialPluginAssetPaths(
-  backend: IRemoteBackend,
-  remoteProviderDir: string,
-): Promise<string[]> {
-  const missingPaths: string[] = [];
-  for (const remotePath of buildRemoteAgentOfficialPluginRequiredPaths(remoteProviderDir)) {
-    if (!(await backend.exists(remotePath))) {
-      missingPaths.push(remotePath);
-    }
-  }
-  return missingPaths;
 }
 
 /**
@@ -251,7 +238,7 @@ export async function deployZCodeAgentRuntime(
         platformArch: options.platformArch,
       }),
       remoteDir: remoteOfficialPluginDir,
-      requiredRelativePaths: [...REMOTE_AGENT_OFFICIAL_PLUGIN_REQUIRED_RELATIVE_PATHS],
+      requiredRelativePaths: REMOTE_AGENT_OFFICIAL_PLUGIN_REQUIREMENTS,
       forceRefresh: forceRefreshRuntimeAsset,
     });
 

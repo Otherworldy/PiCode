@@ -8,7 +8,7 @@ import {
   appendPluginSourceCleanupError,
   cleanupPluginSourceBestEffort,
   directoryExists,
-  fileExists,
+  findPluginManifestPath,
 } from "./helpers.js";
 
 const ZIP_DOWNLOAD_MAX_BYTES = 200 * 1024 * 1024;
@@ -307,7 +307,7 @@ function resolveZipRoot(input: {
     return requested;
   }
 
-  if (hasPluginManifest(extractRoot)) {
+  if (findPluginManifestPath(extractRoot)) {
     return extractRoot;
   }
 
@@ -323,14 +323,6 @@ function resolveZipRoot(input: {
     throw new Error("Plugin zip did not extract a plugin root directory");
   }
   return extractRoot;
-}
-
-function hasPluginManifest(rootPath: string): boolean {
-  return (
-    fileExists(join(rootPath, ".zcode-plugin", "plugin.json")) ||
-    fileExists(join(rootPath, ".claude-plugin", "plugin.json")) ||
-    fileExists(join(rootPath, ".codex-plugin", "plugin.json"))
-  );
 }
 
 function openZipFile(path: string): Promise<yauzl.ZipFile> {

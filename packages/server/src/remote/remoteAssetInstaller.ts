@@ -11,8 +11,11 @@ import {
   buildRemoteMoveCommand,
   createRemoteAssetPlaceholderError,
   fileExists,
+  findMissingRemoteAssetPaths,
+  mapRemoteAssetPathRequirement,
   type DeployLoggers,
   type RemoteAssetDeployOptions,
+  type RemoteAssetPathRequirement,
   waitForClose,
 } from "@picode/server/remote/deployShared.js";
 import { quotePosixPathArg, quotePosixShellArg } from "@picode/server/remote/posixShell.js";
@@ -60,7 +63,7 @@ export interface RemoteAssetInstaller {
     componentId: string;
     sourceRelativePath: string;
     remoteDir: string;
-    requiredRelativePaths?: string[];
+    requiredRelativePaths?: readonly RemoteAssetPathRequirement[];
     forceRefresh?: boolean;
   }): Promise<void>;
 }
@@ -257,7 +260,7 @@ export class LocalUploadAssetInstaller implements RemoteAssetInstaller {
   async tryResolveLocalPath(
     componentIds: string[],
     sourceRelativePath: string,
-    requiredReleasePaths?: string[],
+    requiredReleasePaths?: readonly RemoteAssetPathRequirement[],
     forceRefresh = false,
   ): Promise<string | null> {
     const releaseDir =
@@ -314,7 +317,7 @@ export class LocalUploadAssetInstaller implements RemoteAssetInstaller {
   async resolveLocalPath(
     componentIds: string[],
     sourceRelativePath: string,
-    requiredReleasePaths?: string[],
+    requiredReleasePaths?: readonly RemoteAssetPathRequirement[],
     forceRefresh = false,
   ): Promise<string> {
     const localPath = await this.tryResolveLocalPath(
@@ -417,7 +420,7 @@ export class LocalUploadAssetInstaller implements RemoteAssetInstaller {
     componentId: string;
     sourceRelativePath: string;
     remoteDir: string;
-    requiredRelativePaths?: string[];
+    requiredRelativePaths?: readonly RemoteAssetPathRequirement[];
     forceRefresh?: boolean;
   }): Promise<void> {
     throwIfRemoteAssetInstallAborted(this.options.signal);
@@ -513,7 +516,7 @@ export class LocalUploadAssetInstaller implements RemoteAssetInstaller {
 
   private async tryResolveCdnReleaseDir(
     componentIds: string[],
-    requiredReleasePaths?: string[],
+    requiredReleasePaths?: readonly RemoteAssetPathRequirement[],
     forceRefresh = false,
   ): Promise<string | null> {
     const platformArch = this.options.platformArch?.trim();
@@ -564,35 +567,37 @@ export class LocalUploadAssetInstaller implements RemoteAssetInstaller {
 
 function buildRequiredReleasePaths(
   sourceRelativePath: string,
-  requiredRelativePaths: readonly string[] | undefined,
-): string[] {
+  requiredRelativePaths: readonly RemoteAssetPathRequirement[] | undefined,
+  includeSourceDirectory = true,
+): RemoteAssetPathRequirement[] {
   const sourcePath = sourceRelativePath.replace(/^\/+|\/+$/gu, "");
   if (!sourcePath) {
     return [];
   }
 
-  const paths = [sourcePath];
-  for (const requiredRelativePath of requiredRelativePaths ?? []) {
-    const normalizedRequiredPath = requiredRelativePath.replace(/^\/+|\/+$/gu, "");
-    if (normalizedRequiredPath) {
-      paths.push(posix.join(sourcePath, normalizedRequiredPath));
+  const paths: RemoteAssetPathRequirement[] = includeSourceDirectory ? [sourcePath] : [];
+  for (const requirement of requiredRelativePaths ?? []) {
+    if (typeof requirement === "string" && !requirement.replace(/^\/+|\/+$/gu, "")) {
+      continue;
     }
+    paths.push(
+      mapRemoteAssetPathRequirement(requirement, (path) =>
+        posix.join(sourcePath, path.replace(/^\/+|\/+$/gu, "")),
+      ),
+    );
   }
   return paths;
 }
 
-async function findMissingLocalRequiredReleasePaths(
+function findMissingLocalRequiredReleasePaths(
   releaseDir: string,
-  requiredReleasePaths: readonly string[] | undefined,
+  requiredReleasePaths: readonly RemoteAssetPathRequirement[] | undefined,
 ): Promise<string[]> {
-  const missingPaths: string[] = [];
-  for (const requiredReleasePath of requiredReleasePaths ?? []) {
-    const absolutePath = join(releaseDir, requiredReleasePath);
-    if (!(await fileExists(absolutePath))) {
-      missingPaths.push(absolutePath);
-    }
-  }
-  return missingPaths;
+  return findMissingRemoteAssetPaths(
+    requiredReleasePaths ?? [],
+    (path) => join(releaseDir, path),
+    fileExists,
+  );
 }
 
 export type RemoteManifestRef = RemoteAssetManifestRef;
@@ -661,13 +666,14 @@ export class RemoteDownloadAssetInstaller implements RemoteAssetInstaller {
     componentId: string;
     sourceRelativePath: string;
     remoteDir: string;
-    requiredRelativePaths?: string[];
+    requiredRelativePaths?: readonly RemoteAssetPathRequirement[];
     forceRefresh?: boolean;
   }): Promise<void> {
     throwIfRemoteAssetInstallAborted(this.options.signal);
     const componentRef = await this.ensureComponent(
       params.componentId,
-      params.requiredRelativePaths,
+      // cache 检查相对于组件而非 packages；只传入子路径，因为 backend.exists 检查的是文件。
+      buildRequiredReleasePaths(params.sourceRelativePath, params.requiredRelativePaths, false),
       Boolean(params.forceRefresh),
     );
     throwIfRemoteAssetInstallAborted(this.options.signal);
@@ -675,10 +681,14 @@ export class RemoteDownloadAssetInstaller implements RemoteAssetInstaller {
     const stagingDir = `${params.remoteDir}.new-${Date.now()}-${randomUUID()}`;
     // 最终目录的 remove + move 由 deployServer 的 install-root transaction lock 串行化；
     // 这里的 UUID staging 负责隔离 owner，并让异常清理保持局部。
-    const requiredPathChecks = (params.requiredRelativePaths ?? []).map(
-      (relativePath) =>
-        `test -e ${quotePosixPathArg(`${params.remoteDir}/${relativePath.replace(/^\/+/u, "")}`)}`,
-    );
+    const requiredPathChecks = (params.requiredRelativePaths ?? []).map((requirement) => {
+      const checks = mapRemoteAssetPathRequirement(
+        requirement,
+        (path) =>
+          `test -e ${quotePosixPathArg(`${stagingDir}/${path.replace(/^\/+/u, "")}`)}`,
+      );
+      return typeof checks === "string" ? checks : checks.join(" || ");
+    });
     const stream = await this.backend.exec(
       [
         "set -eu",
@@ -689,9 +699,9 @@ export class RemoteDownloadAssetInstaller implements RemoteAssetInstaller {
         `rm -rf ${quotePosixPathArg(stagingDir)}`,
         `mkdir -p ${quotePosixPathArg(stagingDir)} ${quotePosixPathArg(posix.dirname(params.remoteDir))}`,
         `cp -R ${quotePosixPathArg(`${sourcePath}/.`)} ${quotePosixPathArg(stagingDir)}`,
+        ...requiredPathChecks,
         `rm -rf ${quotePosixPathArg(params.remoteDir)}`,
         buildRemoteMoveCommand(stagingDir, params.remoteDir),
-        ...requiredPathChecks,
         "cleanup_staging",
         "trap - EXIT HUP INT TERM",
       ].join("\n"),
@@ -715,7 +725,7 @@ export class RemoteDownloadAssetInstaller implements RemoteAssetInstaller {
 
   private async ensureComponent(
     componentId: string,
-    requiredRelativePaths: readonly string[] = [],
+    requiredReleasePaths: readonly RemoteAssetPathRequirement[] = [],
     forceRefresh = false,
   ): Promise<RemoteComponentRef> {
     // GLM bundle 与官方插件来自同一个 component，但会依次调用两次安装。
@@ -726,7 +736,7 @@ export class RemoteDownloadAssetInstaller implements RemoteAssetInstaller {
       : this.componentCache.get(componentId);
     if (existing) {
       const componentRef = await existing;
-      return this.ensureComponentHasRequiredPaths(componentRef, requiredRelativePaths);
+      return this.ensureComponentHasRequiredPaths(componentRef, requiredReleasePaths);
     }
     const task = this.ensureComponentInternal(componentId, forceRefresh);
     this.componentCache.set(componentId, task);
@@ -735,7 +745,7 @@ export class RemoteDownloadAssetInstaller implements RemoteAssetInstaller {
     }
     try {
       const componentRef = await task;
-      return this.ensureComponentHasRequiredPaths(componentRef, requiredRelativePaths);
+      return this.ensureComponentHasRequiredPaths(componentRef, requiredReleasePaths);
     } catch (error) {
       if (this.componentCache.get(componentId) === task) {
         this.componentCache.delete(componentId);
@@ -749,15 +759,16 @@ export class RemoteDownloadAssetInstaller implements RemoteAssetInstaller {
 
   private async ensureComponentHasRequiredPaths(
     componentRef: RemoteComponentRef,
-    requiredRelativePaths: readonly string[],
+    requiredReleasePaths: readonly RemoteAssetPathRequirement[],
   ): Promise<RemoteComponentRef> {
-    if (requiredRelativePaths.length === 0) {
+    if (requiredReleasePaths.length === 0) {
       return componentRef;
     }
 
-    const missingPaths = await this.findMissingComponentPaths(
-      componentRef.componentDir,
-      requiredRelativePaths,
+    const missingPaths = await findMissingRemoteAssetPaths(
+      requiredReleasePaths,
+      (path) => buildRemoteComponentSourcePath(componentRef, path),
+      (path) => this.backend.exists(path),
     );
     if (missingPaths.length === 0 || !componentRef.fromCache) {
       return componentRef;
@@ -773,20 +784,6 @@ export class RemoteDownloadAssetInstaller implements RemoteAssetInstaller {
     const task = this.ensureComponentInternal(componentRef.component.id);
     this.componentCache.set(componentRef.component.id, task);
     return await task;
-  }
-
-  private async findMissingComponentPaths(
-    componentDir: string,
-    requiredRelativePaths: readonly string[],
-  ): Promise<string[]> {
-    const missingPaths: string[] = [];
-    for (const relativePath of requiredRelativePaths) {
-      const remotePath = `${componentDir}/${relativePath.replace(/^\/+/u, "")}`;
-      if (!(await this.backend.exists(remotePath))) {
-        missingPaths.push(remotePath);
-      }
-    }
-    return missingPaths;
   }
 
   private async removeRemoteComponentCache(componentDir: string): Promise<void> {

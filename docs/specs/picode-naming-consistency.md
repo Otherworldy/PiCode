@@ -29,7 +29,8 @@ Linux 桌面 picode-desktop → 现有 Electron Main → window-scoped Host → 
 - `window.zcode`、IPC/RPC 服务名、MCP `com.zcode/*`、HTTP header 与 payload 字段保持 wire 值；仅移动其定义文件和 import 路径。
 - `ZCODE_*` 环境变量保持现有输入契约；不建立第二套环境配置。
 - 已有主题、草稿、待确认输入、数据库、缓存、安装所有权标记及原生 helper 身份不改名；Agent 已交付的 `zcode.cjs` / 原生兼容入口继续由当前 runtime descriptor 与构建链使用。现有 `.zcode`、`zcode.json`、`.zcodeignore` 迁移/回退保持。两个用户目录都存在时仍不合并数据。
-- `.zcode-plugin` 作为已支持的插件清单格式保留。内置 provider 下载/缓存格式、第三方产品/端点和上游 ZCode 致谢保留。发行元数据主页更新为当前 PiCode 仓库；不编造新的联系邮箱，删除不准确的旧联系人信息并保留有效作者字段。
+- 新的 PiCode 原生插件在包根目录使用 `.picode-plugin/plugin.json`。仅当该文件不存在时兼容 `.zcode-plugin/plugin.json`。两份都存在时只读取 `.picode-plugin/plugin.json`，不合并字段，主清单无效时报告其错误。现有插件 ID 和市场 ID 保持原值。
+- 内置 provider 下载/缓存格式、第三方产品/端点和上游 ZCode 致谢保留。发行元数据主页更新为当前 PiCode 仓库；不编造新的联系邮箱，删除不准确的旧联系人信息并保留有效作者字段。
 - 不修改历史 CHANGELOG、Git 历史、用户数据或工作区记忆。源码移动不恢复已移除模块。第三方 copied-components 输入随源码路径更新；已生成的声明与 inventory 必须由现有生成器同步刷新。若缺少上游材料导致生成失败，保留原始快照并报告门禁未通过，不能手工更新摘要冒充已生成。
 
 ## 失败与兼容

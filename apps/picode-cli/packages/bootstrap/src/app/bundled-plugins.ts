@@ -8,10 +8,14 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { writeBundledOfficialMarketplacePartitionSync } from "@picode/adapters";
 import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE, type Logger } from "@picode/contracts";
-import { isZCodeCuaInternalFeatureEnabled, ZCODE_CUA_OFFICIAL_PLUGIN_ID } from "@picode/shared";
+import {
+  isZCodeCuaInternalFeatureEnabled,
+  PICODE_PLUGIN_MANIFEST_PATH,
+  ZCODE_CUA_OFFICIAL_PLUGIN_ID,
+} from "@picode/shared";
 import {
   createOfficialPluginCacheRetryBudget,
   getOfficialPluginCacheRetryAttempts,
@@ -24,7 +28,13 @@ import {
   OFFICIAL_PLUGIN_DEFINITIONS,
   type OfficialPluginDefinition,
 } from "./official-plugin-definitions.js";
-import { writeOfficialPluginRuntimeManifest } from "./official-plugin-runtime.js";
+import {
+  findOfficialPluginManifestPath,
+  InvalidOfficialPluginManifestError,
+  OFFICIAL_PLUGIN_MANIFEST_PATHS,
+  readOfficialPluginManifest,
+  writeOfficialPluginRuntimeManifest,
+} from "./official-plugin-runtime.js";
 import {
   isOfficialPluginSeedLockTimeoutError,
   withOfficialPluginSeedLock,
@@ -38,7 +48,7 @@ const SEED_LOCK_TOTAL_BUDGET_MS = 15_000;
 
 const includedTopLevelPaths = new Set([
   ".mcp.json",
-  ".zcode-plugin",
+  ...OFFICIAL_PLUGIN_MANIFEST_PATHS.map((path) => dirname(path)),
   "README.md",
   // 官方内容插件新增 agents 后，filesystem seed 的顶层白名单未同步，目录被静默裁掉。
   "agents",
@@ -134,13 +144,15 @@ function seedBundledOfficialPlugins(input: {
           // 多进程会互删 target 并在 Windows rename 时触发 EPERM。拿锁后必须二次检查，
           // 让等待者直接复用首个进程已经提交的完整缓存。
           if (isSeedCurrent(targetRoot, plugin)) {
-            cleanupLegacySeedBackup(targetRoot, retryBudget);
             const manifestWritten = tryWriteOfficialPluginRuntimeManifest({
               pluginName: plugin.definition.name,
               retryBudget,
               rootPath: targetRoot,
             });
-            if (manifestWritten) return;
+            if (manifestWritten) {
+              cleanupLegacySeedBackup(targetRoot, retryBudget);
+              return;
+            }
           }
 
           const temporaryRoot = `${targetRoot}.tmp-${process.pid}-${Date.now()}`;
@@ -161,16 +173,18 @@ function seedBundledOfficialPlugins(input: {
               chmodSync(outputPath, modeForSeedFile(file.path, file.mode));
             }
 
+            // 清单解析或重写失败时不得移动旧缓存；MCP 参数仍需指向发布后的目录。
+            writeOfficialPluginRuntimeManifest({
+              pluginName: plugin.definition.name,
+              retryBudget,
+              rootPath: temporaryRoot,
+              runtimeRootPath: targetRoot,
+            });
             writeFileSync(
               join(temporaryRoot, SEED_MARKER_FILE),
               JSON.stringify(seedMarker(source, plugin), null, 2),
             );
             replaceSeedRoot(temporaryRoot, targetRoot, plugin, retryBudget);
-            writeOfficialPluginRuntimeManifest({
-              pluginName: plugin.definition.name,
-              retryBudget,
-              rootPath: targetRoot,
-            });
           } catch (error) {
             try {
               removeOfficialPluginCacheDirectory(temporaryRoot, retryBudget);
@@ -184,6 +198,7 @@ function seedBundledOfficialPlugins(input: {
       );
     } catch (error) {
       if (
+        error instanceof InvalidOfficialPluginManifestError ||
         isTransientOfficialPluginCacheFsError(error) ||
         // seed lock 等待超时只说明同版本缓存锁被别的进程持有或遗留（Windows 上
         // 删不掉的遗留锁 + PID 复用会让接管长期不触发）。seeding 只是刷新缓存，超时必须
@@ -293,15 +308,23 @@ function resolveSeaSeedSource(): OfficialPluginSeedSource | undefined {
 
 function resolveFilesystemSeedSource(): OfficialPluginSeedSource | undefined {
   const plugins = OFFICIAL_PLUGIN_DEFINITIONS.flatMap((definition) => {
-    const rootPath = resolveFilesystemPluginRoot(definition);
-    if (!rootPath) return [];
+    const root = resolveFilesystemPluginRoot(definition);
+    if (!root) return [];
+    const { rootPath, manifestPath } = root;
     const files = collectFilesystemPluginFiles(rootPath, definition);
+    const selectedManifestPath = toPosixPath(relative(rootPath, manifestPath));
+    // 采集只复制普通文件。首选清单若是目录或链接，不得以旧清单补齐种子。
+    const missingSeedPaths = findMissingOfficialPluginSeedPaths(
+      definition,
+      files,
+      selectedManifestPath,
+    );
     return [
       {
         definition,
         files,
         hash: hashSeedFiles(files),
-        missingSeedPaths: findMissingOfficialPluginSeedPaths(definition, files),
+        missingSeedPaths,
         rootPath,
       },
     ];
@@ -316,11 +339,18 @@ function resolveFilesystemSeedSource(): OfficialPluginSeedSource | undefined {
 function findMissingOfficialPluginSeedPaths(
   definition: Pick<OfficialPluginDefinition, "requiredSeedPaths">,
   files: ReadonlyArray<{ path: string }>,
+  selectedManifestPath?: string,
 ): string[] {
   const availablePaths = new Set(files.map((file) => file.path));
-  return (definition.requiredSeedPaths ?? []).filter(
+  const missing = (definition.requiredSeedPaths ?? []).filter(
     (requiredPath) => !availablePaths.has(requiredPath),
   );
+  const manifestPath =
+    selectedManifestPath ??
+    OFFICIAL_PLUGIN_MANIFEST_PATHS.find((path) => availablePaths.has(path)) ??
+    PICODE_PLUGIN_MANIFEST_PATH;
+  if (!availablePaths.has(manifestPath)) missing.push(manifestPath);
+  return missing;
 }
 
 function getSeaModule(): SeaModule | undefined {
@@ -342,11 +372,14 @@ function readSeaManifest(sea: SeaModule): SeaOfficialPluginManifest | undefined 
   }
 }
 
-function resolveFilesystemPluginRoot(definition: OfficialPluginDefinition): string | undefined {
+function resolveFilesystemPluginRoot(
+  definition: OfficialPluginDefinition,
+): { rootPath: string; manifestPath: string } | undefined {
   for (const baseDir of candidateBaseDirs()) {
     for (const relativePath of definition.rootCandidates) {
       const rootPath = resolve(baseDir, relativePath);
-      if (existsSync(join(rootPath, ".zcode-plugin", "plugin.json"))) return rootPath;
+      const manifestPath = findOfficialPluginManifestPath(rootPath);
+      if (manifestPath) return { rootPath, manifestPath };
     }
   }
   return undefined;
@@ -435,7 +468,12 @@ function readSeedPluginDescription(
   source: OfficialPluginSeedSource,
   plugin: OfficialPluginSeedPluginSource,
 ): string | undefined {
-  const manifestFile = plugin.files.find((file) => file.path === ".zcode-plugin/plugin.json");
+  if (OFFICIAL_PLUGIN_MANIFEST_PATHS.some((path) => plugin.missingSeedPaths.includes(path))) {
+    return undefined;
+  }
+  const manifestFile = OFFICIAL_PLUGIN_MANIFEST_PATHS.map((path) =>
+    plugin.files.find((file) => file.path === path),
+  ).find((file) => file !== undefined);
   if (!manifestFile) return undefined;
   try {
     const parsed = JSON.parse(readSeedFileBytes(source, plugin, manifestFile).toString("utf8")) as {
@@ -466,10 +504,7 @@ function isSeedCurrent(targetRoot: string, plugin: OfficialPluginSeedPluginSourc
  */
 function isSeedUsable(targetRoot: string, definition: OfficialPluginDefinition): boolean {
   try {
-    const manifest = JSON.parse(
-      readFileSync(join(targetRoot, ".zcode-plugin", "plugin.json"), "utf8"),
-    ) as { name?: unknown };
-    if (manifest.name !== definition.name) return false;
+    readOfficialPluginManifest(targetRoot, definition.name);
   } catch {
     return false;
   }
@@ -596,6 +631,9 @@ function warnCacheDegraded(
     attempts: getOfficialPluginCacheRetryAttempts(input.error),
     degraded: true,
     errorCode: input.error.code,
+    ...(input.error instanceof InvalidOfficialPluginManifestError
+      ? { errorMessage: input.error.message }
+      : {}),
     ...(input.missingSeedPaths ? { missingSeedPaths: input.missingSeedPaths } : {}),
     module: "bootstrap.official_plugin_cache",
     operation: input.operation,

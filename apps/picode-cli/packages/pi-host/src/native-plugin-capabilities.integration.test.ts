@@ -20,7 +20,7 @@ const FIXTURE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "test",
 const SERVER = pluginMcpServerName("native-capabilities-fixture", "app");
 
 function loadFixtureBinding(): NativePluginCapabilityBinding {
-  const manifest = JSON.parse(readFileSync(join(FIXTURE_ROOT, "plugin.json"), "utf8")) as {
+  const manifest = JSON.parse(readFileSync(join(FIXTURE_ROOT, ".picode-plugin", "plugin.json"), "utf8")) as {
     contributions: unknown;
   };
   const parsed = parsePluginContributions({

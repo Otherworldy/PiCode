@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- settings-sync 需要集中维护外部 skills/commands/plugins/MCP 扫描、去重和导入状态机，后续按资源类别拆分 */
+import { PLUGIN_MANIFEST_PATHS } from "@picode/shared";
 import {
   ensureAppDataDir,
   updateJsonConfigFile,
@@ -415,9 +416,6 @@ const SUPPORTED_MCP_AGENT_SOURCES: ExternalAgentMcpPathSource[] = [
   },
 ];
 
-const ZCODE_PLUGIN_MANIFEST_PATH = [".zcode-plugin", "plugin.json"] as const;
-const CLAUDE_PLUGIN_MANIFEST_PATH = [".claude-plugin", "plugin.json"] as const;
-const CODEX_PLUGIN_MANIFEST_PATH = [".codex-plugin", "plugin.json"] as const;
 const INLINE_PLUGIN_MARKETPLACE = "inline";
 
 function resolveUserHomeDir(): string {
@@ -782,17 +780,9 @@ async function collectCommandMarkdownPaths(rootPath: string): Promise<string[]> 
 }
 
 async function findPluginManifestPath(pluginPath: string): Promise<string | null> {
-  const zcodeManifestPath = join(pluginPath, ...ZCODE_PLUGIN_MANIFEST_PATH);
-  if (await pathExists(zcodeManifestPath)) {
-    return zcodeManifestPath;
-  }
-  const claudeManifestPath = join(pluginPath, ...CLAUDE_PLUGIN_MANIFEST_PATH);
-  if (await pathExists(claudeManifestPath)) {
-    return claudeManifestPath;
-  }
-  const codexManifestPath = join(pluginPath, ...CODEX_PLUGIN_MANIFEST_PATH);
-  if (await pathExists(codexManifestPath)) {
-    return codexManifestPath;
+  for (const relativePath of PLUGIN_MANIFEST_PATHS) {
+    const manifestPath = join(pluginPath, relativePath);
+    if (await pathExists(manifestPath)) return manifestPath;
   }
   return null;
 }

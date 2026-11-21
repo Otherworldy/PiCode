@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- skill 发现 + 校验 + 状态 + 通用目录管理在同一服务里聚合，分层后跳转成本更高 */
+import { PLUGIN_MANIFEST_PATHS } from "@picode/shared";
 import {
   ensureAppDataDir,
   updateJsonConfigFile,
@@ -61,9 +62,6 @@ const GIT_MARKER = ".git";
 const HOME_PREFIX = "~/";
 const ZCODE_OFFICIAL_PLUGIN_MARKETPLACE = "zcode-plugins-official";
 const ZCODE_INLINE_PLUGIN_MARKETPLACE = "inline";
-const ZCODE_PLUGIN_MANIFEST_PATH = join(".zcode-plugin", "plugin.json");
-const CLAUDE_PLUGIN_MANIFEST_PATH = join(".claude-plugin", "plugin.json");
-const CODEX_PLUGIN_MANIFEST_PATH = join(".codex-plugin", "plugin.json");
 
 /** 对齐 apps/picode-cli/packages/adapters/src/skills/index.ts:19 */
 const MAX_DESCRIPTION_LENGTH = 1024;
@@ -748,11 +746,8 @@ async function readPluginManifest(rootPath: string): Promise<PluginManifestSumma
 }
 
 async function findPluginManifestPath(rootPath: string): Promise<string | null> {
-  for (const manifestPath of [
-    join(rootPath, ZCODE_PLUGIN_MANIFEST_PATH),
-    join(rootPath, CLAUDE_PLUGIN_MANIFEST_PATH),
-    join(rootPath, CODEX_PLUGIN_MANIFEST_PATH),
-  ]) {
+  for (const relativePath of PLUGIN_MANIFEST_PATHS) {
+    const manifestPath = join(rootPath, relativePath);
     if (await exists(manifestPath)) {
       return manifestPath;
     }

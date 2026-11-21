@@ -1,8 +1,10 @@
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE, type Logger, type McpServerConfig, type PluginLoadOutcome } from "@picode/contracts";
 import { resolveOfficialPluginRoots } from "./bundled-plugins.js";
-import { createBundledMcpRuntimeConfig } from "./official-plugin-runtime.js";
+import {
+  createBundledMcpRuntimeConfig,
+  findOfficialPluginManifestPath,
+} from "./official-plugin-runtime.js";
 import {
   OFFICIAL_BROWSER_USE_PLUGIN_ID,
   OFFICIAL_CUA_PLUGIN_ID,
@@ -65,7 +67,7 @@ function seededRoot(storageRoot: string, name: string): string | undefined {
     definition.name,
     definition.version,
   );
-  return existsSync(join(root, ".zcode-plugin", "plugin.json")) ? root : undefined;
+  return findOfficialPluginManifestPath(root) ? root : undefined;
 }
 
 /** 浏览器是宿主能力。不看插件启用开关，只要打包产物在就连 node_repl。 */

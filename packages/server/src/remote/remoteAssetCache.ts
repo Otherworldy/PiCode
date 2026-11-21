@@ -22,7 +22,12 @@ import { dirname, join, resolve, sep } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileExists } from "@picode/server/remote/deployShared.js";
+import {
+  fileExists,
+  findMissingRemoteAssetPaths,
+  mapRemoteAssetPathRequirement,
+  type RemoteAssetPathRequirement,
+} from "@picode/server/remote/deployShared.js";
 import { extractTarGzArchive } from "@picode/server/remote/localTarGz.js";
 import {
   assertRemoteCdnBaseVersionMatches,
@@ -130,7 +135,7 @@ export interface EnsureRemoteReleaseDirOptions {
   version: string;
   platformArch: string;
   componentIds?: string[];
-  requiredReleasePaths?: string[];
+  requiredReleasePaths?: readonly RemoteAssetPathRequirement[];
   /**
    * 将身份决策与实际物化绑定到同一份 manifest 快照。
    * null 表示本次 transaction 已确认 manifest 缺失，不得再次请求。
@@ -321,7 +326,7 @@ async function ensureRemoteReleaseDirFromCdnInternal(
     version: string;
     platformArch: string;
     requestedComponentIds: Set<string> | null;
-    requiredReleasePaths: string[];
+    requiredReleasePaths: readonly RemoteAssetPathRequirement[];
     manifestRef?: RemoteAssetManifestRef | null;
     forceRefresh?: boolean;
     manifestRequestTimeoutMs?: number;
@@ -581,7 +586,7 @@ async function ensureRemoteReleaseDirFromManifest(
     platformArch: string;
     releaseBaseCandidatesForComponents: string[];
     requestedComponentIds: Set<string> | null;
-    requiredReleasePaths: string[];
+    requiredReleasePaths: readonly RemoteAssetPathRequirement[];
     forceRefresh?: boolean;
     remoteAssetNetwork?: RemoteAssetNetworkPort;
   },
@@ -698,18 +703,16 @@ function normalizeRequestedComponentIds(componentIds: string[] | undefined): Set
   return new Set(normalizedIds);
 }
 
-function normalizeRequiredReleasePaths(requiredReleasePaths: string[] | undefined): string[] {
-  if (!requiredReleasePaths) {
-    return [];
-  }
-
+function normalizeRequiredReleasePaths(
+  requiredReleasePaths: readonly RemoteAssetPathRequirement[] | undefined,
+): RemoteAssetPathRequirement[] {
   return Array.from(
     new Set(
-      requiredReleasePaths
-        .map((relativePath) =>
-          normalizeRemoteAssetRelativePath(relativePath, "requiredReleasePath"),
-        )
-        .filter(Boolean),
+      (requiredReleasePaths ?? []).map((requirement) =>
+        mapRemoteAssetPathRequirement(requirement, (path) =>
+          normalizeRemoteAssetRelativePath(path, "requiredReleasePath"),
+        ),
+      ),
     ),
   );
 }
@@ -787,7 +790,7 @@ async function ensureRemoteComponentDirFromCdn(
     remoteAssetNetwork?: RemoteAssetNetworkPort;
   },
   component: RemoteAssetManifestComponent,
-  requiredRelativePaths: readonly string[],
+  requiredRelativePaths: readonly RemoteAssetPathRequirement[],
   loggers: RemoteAssetCacheLoggers,
   forceRefresh = false,
 ): Promise<string> {
@@ -848,7 +851,7 @@ async function ensureRemoteComponentDirFromCdnInternal(
     remoteAssetNetwork?: RemoteAssetNetworkPort;
   },
   component: RemoteAssetManifestComponent,
-  requiredRelativePaths: readonly string[],
+  requiredRelativePaths: readonly RemoteAssetPathRequirement[],
   loggers: RemoteAssetCacheLoggers,
   forceRefresh = false,
 ): Promise<string> {
@@ -1415,20 +1418,17 @@ function resolveComponentCacheRootDir(
 
 function resolveRequiredComponentPaths(
   component: RemoteAssetManifestComponent,
-  requiredReleasePaths: readonly string[],
-): string[] {
-  if (requiredReleasePaths.length === 0) {
-    return [];
-  }
-
-  const mount = component.mount.replace(/\/+$/u, "");
-  const requiredComponentPaths: string[] = [];
-  for (const requiredReleasePath of requiredReleasePaths) {
-    if (requiredReleasePath === mount) {
-      continue;
-    }
-    if (requiredReleasePath.startsWith(`${mount}/`)) {
-      requiredComponentPaths.push(requiredReleasePath.slice(mount.length + 1));
+  requiredReleasePaths: readonly RemoteAssetPathRequirement[],
+): RemoteAssetPathRequirement[] {
+  const mountPrefix = `${component.mount.replace(/\/+$/u, "")}/`;
+  const requiredComponentPaths: RemoteAssetPathRequirement[] = [];
+  for (const requirement of requiredReleasePaths) {
+    // 备选路径只有都在同一挂载点时才能在该组件内判定；物化后还会校验 release 路径。
+    const paths = typeof requirement === "string" ? [requirement] : requirement;
+    if (paths.every((path) => path.startsWith(mountPrefix))) {
+      requiredComponentPaths.push(
+        mapRemoteAssetPathRequirement(requirement, (path) => path.slice(mountPrefix.length)),
+      );
     }
   }
   return requiredComponentPaths;
@@ -1574,7 +1574,7 @@ async function pathExists(path: string): Promise<boolean> {
 async function isReadyReleaseDirForRequestedPaths(
   releaseDir: string,
   platformArch: string,
-  requiredReleasePaths: readonly string[],
+  requiredReleasePaths: readonly RemoteAssetPathRequirement[],
 ): Promise<boolean> {
   if (!(await isReadyReleaseDir(releaseDir, platformArch))) {
     return false;
@@ -1585,7 +1585,7 @@ async function isReadyReleaseDirForRequestedPaths(
 
 async function isReadyComponentDirForRequiredPaths(
   componentDir: string,
-  requiredRelativePaths: readonly string[],
+  requiredRelativePaths: readonly RemoteAssetPathRequirement[],
 ): Promise<boolean> {
   const missingPaths = await findMissingReadyComponentPaths(componentDir, requiredRelativePaths);
   return missingPaths?.length === 0;
@@ -1593,7 +1593,7 @@ async function isReadyComponentDirForRequiredPaths(
 
 async function findMissingReadyComponentPaths(
   componentDir: string,
-  requiredRelativePaths: readonly string[],
+  requiredRelativePaths: readonly RemoteAssetPathRequirement[],
 ): Promise<string[] | null> {
   if (!(await isReadyComponentDir(componentDir))) {
     return null;
@@ -1602,22 +1602,15 @@ async function findMissingReadyComponentPaths(
   return findMissingLocalRelativePaths(componentDir, requiredRelativePaths);
 }
 
-async function findMissingLocalRelativePaths(
+function findMissingLocalRelativePaths(
   baseDir: string,
-  requiredRelativePaths: readonly string[],
+  requiredRelativePaths: readonly RemoteAssetPathRequirement[],
 ): Promise<string[]> {
-  const missingPaths: string[] = [];
-  for (const requiredRelativePath of requiredRelativePaths) {
-    const absolutePath = resolvePathWithinBase(
-      baseDir,
-      requiredRelativePath,
-      "required cache path",
-    );
-    if (!(await pathExists(absolutePath))) {
-      missingPaths.push(absolutePath);
-    }
-  }
-  return missingPaths;
+  return findMissingRemoteAssetPaths(
+    requiredRelativePaths,
+    (path) => resolvePathWithinBase(baseDir, path, "required cache path"),
+    pathExists,
+  );
 }
 
 async function writeResponseBodyToFile(

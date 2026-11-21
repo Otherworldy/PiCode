@@ -4,7 +4,7 @@
 
 ## 范围
 
-在既有 `.zcode-plugin/plugin.json`、市场安装链、PiCode 私有数据目录和 `UI_PLUGIN` 页面之上，增加**版本化、按能力授权**的宿主接口。插件作者不需要 Pi `ExtensionAPI`，也不需要在宿主进程内加载 `.cjs`。
+在 PiCode 插件清单 `.picode-plugin/plugin.json`、市场安装链、PiCode 私有数据目录和 `UI_PLUGIN` 页面之上，增加**版本化、按能力授权**的宿主接口。插件作者不需要 Pi `ExtensionAPI`，也不需要在宿主进程内加载 `.cjs`。
 
 非目标（V1 明确不给）：
 
@@ -33,6 +33,11 @@
 - 插件侧传入的 `pluginId`/`sessionId` 不作为身份凭据；宿主从连接绑定推导。
 
 ## 清单契约
+
+- 新的 PiCode 插件在安装包根目录使用 `.picode-plugin/plugin.json`。宿主的发现、校验、市场安装、ZIP 根目录识别和插件同步均支持此路径。内置插件和从市场条目合成的清单使用此路径。
+- `.zcode-plugin/plugin.json` 及各入口既有支持的第三方清单路径继续可用。两种 PiCode/ZCode 路径同时存在时选 `.picode-plugin`。主清单有误时，安装和会话加载报告其错误，禁止用旧清单掩盖错误或合并两份清单的字段。
+- 清单路径由共享插件契约定义，现有插件适配器负责安装与运行时发现。安装时在缓存落盘前核对所选清单的 `name` 与市场条目一致。插件 ID、缓存和授权记录继续按现有键使用，旧安装目录无需重写。插件主动重新发布为新清单路径时，安装树摘要照常重新计算。
+- 验收覆盖仅有新清单、仅有旧清单、两者并存及新清单有误的校验与会话发现，以及新格式 ZIP 安装后按同一清单加载。
 
 `plugin.json` 增加可选 `contributions: { schemaVersion: 1, entries: [...] }`。纯校验在 `contracts/src/plugins/contributions.ts`，IO 与诊断投影在 `adapters/src/plugins/contributions.ts`。
 

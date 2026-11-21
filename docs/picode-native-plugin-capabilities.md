@@ -1,4 +1,4 @@
-# 原生插件能力（作者说明）
+# PiCode 原生插件能力（作者说明）
 
 PiCode 插件可以只写清单和 MCP 服务，就接入宿主的问卷、状态、后台工作、模型目录、会话模式与工具限制。不需要 Pi `ExtensionAPI`，也不需要宿主进程内加载代码。
 
@@ -6,7 +6,7 @@ PiCode 插件可以只写清单和 MCP 服务，就接入宿主的问卷、状�
 
 ## 清单
 
-在 `.zcode-plugin/plugin.json` 里加 `contributions`：
+在插件包根目录的 `.picode-plugin/plugin.json` 中添加 `contributions`。仅当这个文件不存在时，PiCode 才读取兼容路径 `.zcode-plugin/plugin.json`。两份同时存在时，只使用 `.picode-plugin/plugin.json`，不合并字段。主清单无效时，宿主报告错误。
 
 ```json
 {

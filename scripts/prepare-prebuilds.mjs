@@ -7,6 +7,7 @@ import {
   cpSync,
   createWriteStream,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -73,6 +74,8 @@ export function nodeDistBase(env = process.env) {
   return (mirror || DEFAULT_NODE_DIST_BASE).replace(/\/+$/u, "");
 }
 const BROWSER_USE_PLUGIN_PACKAGE_NAME = "@picode/browser-use-plugin";
+const officialPluginManifestDirectory = ".picode-plugin";
+const officialPluginManifestPath = `${officialPluginManifestDirectory}/plugin.json`;
 // node_repl 宿主抽成独立包 @picode/node-repl-host 之后，browser-use
 // 不再产出 dist/mcp/server.js，CUA 资产也已归 @picode/picode-cua-plugin。这是**第三份**平行清单
 // （另两份：packages/desktop/scripts/prepare-agent-node-bundle.mjs 的生产打包、
@@ -152,7 +155,7 @@ const remoteOfficialPluginPackages = [
 ];
 const remoteOfficialPluginTopLevelPaths = new Set([
   ".mcp.json",
-  ".zcode-plugin",
+  officialPluginManifestDirectory,
   "README.md",
   // 生产远程预构建有独立顶层白名单，遗漏 agents 会在上传前永久裁掉子代理。
   "agents",
@@ -178,10 +181,10 @@ function shouldCopyOfficialPluginAsset(sourcePath) {
   return !excludedOfficialPluginAssetNames.has(name) && !name.endsWith(".pyc");
 }
 const remoteOfficialPluginRequiredPaths = [
-  "packages/browser-use-plugin/.zcode-plugin/plugin.json",
-  "packages/visualize-plugin/.zcode-plugin/plugin.json",
+  `packages/browser-use-plugin/${officialPluginManifestPath}`,
+  `packages/visualize-plugin/${officialPluginManifestPath}`,
   "packages/visualize-plugin/skills/visualize/SKILL.md",
-  "packages/node-repl-host/.zcode-plugin/plugin.json",
+  `packages/node-repl-host/${officialPluginManifestPath}`,
 ];
 
 function readZCodeAgentRuntimeVersion() {
@@ -490,8 +493,8 @@ function assertRemoteOfficialPluginRuntime(plugin) {
 function stageRemoteOfficialPlugins(glmDir) {
   for (const plugin of remoteOfficialPluginPackages) {
     const sourceRoot = join(rootDir, plugin.relativePath);
-    const manifestPath = join(sourceRoot, ".zcode-plugin", "plugin.json");
-    if (!existsSync(manifestPath)) {
+    const manifestPath = join(sourceRoot, officialPluginManifestPath);
+    if (!lstatSync(manifestPath, { throwIfNoEntry: false })?.isFile()) {
       throw new Error(
         `[prepare-prebuilds] missing remote official plugin manifest: ${manifestPath}`,
       );

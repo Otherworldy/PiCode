@@ -11,7 +11,7 @@
 //
 // 远端（SSH/WSL/Docker）没有 Electron，仍走 prepare:remote-assets 的原生二进制，互不影响。
 
-import { cpSync, existsSync, mkdirSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -30,6 +30,8 @@ const pnpmRunEnv = {
   PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false",
 };
 const BROWSER_USE_PLUGIN_PACKAGE_NAME = "@picode/browser-use-plugin";
+const officialPluginManifestDirectory = ".picode-plugin";
+const officialPluginManifestPath = `${officialPluginManifestDirectory}/plugin.json`;
 
 // 平台目录命名：darwin/win32/linux + x64/arm64，
 // 支持 ZCODE_TARGET_OS / ZCODE_TARGET_ARCH 覆盖（交叉打包时由 CI 注入）。
@@ -147,7 +149,7 @@ const officialPluginPackages = [
 ];
 const includedOfficialPluginTopLevelPaths = new Set([
   ".mcp.json",
-  ".zcode-plugin",
+  officialPluginManifestDirectory,
   "README.md",
   // Electron 生产资源复制有独立白名单，遗漏 agents 会让首启 filesystem seed 永久缺少子代理。
   "agents",
@@ -256,8 +258,8 @@ function stageBundle() {
 function stageOfficialPlugins() {
   for (const plugin of officialPluginPackages) {
     const sourceRoot = resolve(repoRoot, plugin.relativePath);
-    const manifestPath = resolve(sourceRoot, ".zcode-plugin", "plugin.json");
-    if (!existsSync(manifestPath)) {
+    const manifestPath = resolve(sourceRoot, officialPluginManifestPath);
+    if (!lstatSync(manifestPath, { throwIfNoEntry: false })?.isFile()) {
       throw new Error(`[prepare:agent-bundle] missing official plugin manifest: ${manifestPath}`);
     }
 
@@ -271,7 +273,7 @@ function stageOfficialPlugins() {
         filter: shouldCopyOfficialPluginAsset,
       });
     }
-    for (const relativePath of plugin.requiredSeedPaths ?? []) {
+    for (const relativePath of [officialPluginManifestPath, ...(plugin.requiredSeedPaths ?? [])]) {
       const stagedAssetPath = resolve(targetRoot, ...relativePath.split("/"));
       if (!existsSync(stagedAssetPath)) {
         throw new Error(

@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 
 export const seaOfficialPluginAssetPrefix = "zcode-official-plugins/";
 export const seaOfficialPluginManifestAssetKey = `${seaOfficialPluginAssetPrefix}manifest.json`;
+const pluginManifestDirectory = ".picode-plugin";
 const browserUseRequiredRuntimePaths = [
   "scripts/browser-client.mjs",
   "docs/api.json",
@@ -94,7 +95,7 @@ export const collectSeaOfficialPluginAssets = async ({
 
   for (const plugin of officialSeaPlugins) {
     const pluginRoot = resolve(root, plugin.rootPath);
-    assertPluginRoot(pluginRoot, plugin);
+    await assertPluginRoot(pluginRoot, plugin);
     assertPluginRequiredSeedAssets(pluginRoot, plugin);
     // 只提供 skills 的内容型插件没有 MCP server，用 requiresRuntime:false 跳过校验；
     // 其余运行时插件仍要在此校验，避免发布缺失可执行入口的产物。
@@ -163,9 +164,20 @@ export const collectSeaOfficialPluginAssets = async ({
   };
 };
 
-function assertPluginRoot(pluginRoot, plugin) {
-  if (!existsSync(join(pluginRoot, ".zcode-plugin", "plugin.json"))) {
-    throw new Error(`Missing ${plugin.name} plugin manifest at ${pluginRoot}`);
+async function assertPluginRoot(pluginRoot, plugin) {
+  const manifestPath = join(pluginRoot, pluginManifestDirectory, "plugin.json");
+  if (!lstatSync(manifestPath, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`Missing ${plugin.name} plugin manifest at ${manifestPath}`);
+  }
+  const contents = await readFile(manifestPath, "utf8");
+  let manifest;
+  try {
+    manifest = JSON.parse(contents);
+  } catch {
+    throw new Error(`Official plugin manifest has invalid JSON: ${manifestPath}`);
+  }
+  if (manifest?.name !== plugin.name) {
+    throw new Error(`Official plugin manifest expected name "${plugin.name}": ${manifestPath}`);
   }
 }
 
@@ -218,7 +230,7 @@ const shouldSkipDirectory = (name) =>
 
 const includedTopLevelPaths = new Set([
   ".mcp.json",
-  ".zcode-plugin",
+  pluginManifestDirectory,
   "README.md",
   // SEA 资源采集曾只允许 skills/commands，导致 document-skills 的 judge 子代理未进入可执行文件。
   "agents",
