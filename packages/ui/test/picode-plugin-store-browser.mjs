@@ -156,6 +156,18 @@ try {
   await card("official-tool@zcode-plugins-official").waitFor();
   await page.getByTestId("plugin-store-source-chip").first().waitFor();
   assert.deepEqual(await page.evaluate(() => window.pluginScenario.calls), []);
+  const permissionDialog = page.getByTestId("picode-plugin-install-review-dialog");
+  const officialTool = card("official-tool@zcode-plugins-official");
+  await officialTool.getByTestId("plugin-store-install").click();
+  await permissionDialog.waitFor();
+  await permissionDialog.getByTestId("picode-plugin-install-review-cancel").click();
+  await permissionDialog.waitFor({ state: "hidden" });
+  await officialTool.waitFor();
+  assert.deepEqual(await page.evaluate(() => window.pluginScenario.calls), []);
+  assert.deepEqual(await page.evaluate(() => window.pluginScenario.grantCalls), []);
+  // 同路径切换到远端 Host 时，尚未确认的本地权限审阅作废。
+  await officialTool.getByTestId("plugin-store-install").click();
+  await permissionDialog.waitFor();
   // 同路径的本地 Host 在场，断连也不能借用本地库存或保留旧附件的详情。
   await page.evaluate(() => {
     window.pluginScenario.attach("A");
@@ -165,6 +177,8 @@ try {
     });
   });
   const hostA = card("plugin-A@market-A");
+  await permissionDialog.waitFor({ state: "hidden" });
+  assert.deepEqual(await page.evaluate(() => window.pluginScenario.calls), []);
   await hostA.click();
   await page.getByTestId("plugin-detail-drawer").waitFor();
   await page.evaluate(() => window.pluginScenario.attach(null));
@@ -221,8 +235,13 @@ try {
   });
   await installLocalButton.click();
   await page.getByTestId("picode-plugin-install-local-directory").click();
+  await permissionDialog.waitFor();
+  assert.match(await permissionDialog.textContent(), /question|ask/i);
+  assert.deepEqual(await localCalls(), baseCalls);
+  await permissionDialog.getByTestId("picode-plugin-install-review-install-only").click();
   await localCard.waitFor();
   await callsEqual([...baseCalls, "install-local"]);
+  assert.deepEqual(await page.evaluate(() => window.pluginScenario.grantCalls), []);
   assert.equal(
     await page
       .locator(
@@ -248,6 +267,39 @@ try {
       .count(),
     0,
   );
+  // ZIP 可显式授权。详情直接显示当前权限，撤销无需打开高级信息。
+  const askId = "local-ask@picode-local";
+  await page.evaluate(() => {
+    window.pluginScenario.localSelection.file = "/fixture/local-ask.zip";
+  });
+  await installLocalButton.click();
+  await page.getByTestId("picode-plugin-install-local-file").click();
+  await permissionDialog
+    .locator('[data-capability-kind="prompt"]')
+    .getByText("Unsupported", { exact: true })
+    .waitFor();
+  await permissionDialog.getByTestId("picode-plugin-install-review-install-grant").click();
+  await card(askId).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.pluginScenario.grantCalls), [
+    { pluginId: askId, capabilities: ["ask"], expectedInstallDigest: "a".repeat(64) },
+  ]);
+  await card(askId).click();
+  await page.getByTestId("plugin-capability-revoke-ask").click();
+  await page.getByTestId("plugin-capability-grant-ask").waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByTestId("plugin-detail-drawer").waitFor({ state: "hidden" });
+  // 安装成功但授权失败时，保留库存中的包并显示单独的授权结果。
+  await page.evaluate(() => {
+    window.pluginScenario.localSelection.file = "/fixture/local-ask-fail.zip";
+  });
+  await installLocalButton.click();
+  await page.getByTestId("picode-plugin-install-local-file").click();
+  await permissionDialog.getByTestId("picode-plugin-install-review-install-grant").click();
+  await card("local-ask-fail@picode-local").waitFor();
+  await page
+    .getByTestId("picode-plugin-install-review-partial")
+    .getByText(/Fixture refused the grant/)
+    .waitFor();
   // 失败：Host 拒绝的包只回错误，不留下安装记录。
   await page.evaluate(() => {
     window.pluginScenario.localSelection.file = "/fixture/reject.zip";

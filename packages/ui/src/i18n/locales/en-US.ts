@@ -4209,7 +4209,7 @@ const enUS: Record<string, string> = {
   "settings.plugins.capability.state.untrusted": "Source not eligible",
   "settings.plugins.capability.state.unsupported": "Unsupported",
   "settings.plugins.capability.untrustedHint":
-    "Only published packages whose digest the host verified, or host-shipped official plugins, can request host capabilities.",
+    "Only digest-verified published packages, host-shipped official plugins, or plugins you imported from a local ZIP or folder can request host capabilities.",
   "settings.plugins.capability.unsupportedHint":
     "This host version does not support capability grants.",
   "settings.plugins.capability.grant": "Grant",
@@ -4217,16 +4217,49 @@ const enUS: Record<string, string> = {
   "settings.plugins.capability.working": "Working…",
   "settings.plugins.capability.epoch": "Grant epoch {epoch}",
   "settings.plugins.capability.kind.command": "Commands",
+  "settings.plugins.capability.kind.command.description":
+    "Run declared commands from the command palette with the text the plugin declared.",
   "settings.plugins.capability.kind.prompt": "Prompt templates",
+  "settings.plugins.capability.kind.prompt.description":
+    "Add prompt templates to the command catalog; the host decides whether they start a new turn.",
   "settings.plugins.capability.kind.skill": "Skills",
+  "settings.plugins.capability.kind.skill.description":
+    "Expose a skills root from the installed plugin package.",
   "settings.plugins.capability.kind.ask": "Native questions",
+  "settings.plugins.capability.kind.ask.description":
+    "Ask native questions and confirmations inside the session, answering across desktop and mobile.",
   "settings.plugins.capability.kind.status": "Status and progress",
+  "settings.plugins.capability.kind.status.description":
+    "Report namespaced status and limited progress into the session UI; arbitrary UI is not accepted.",
   "settings.plugins.capability.kind.mode": "Session modes",
+  "settings.plugins.capability.kind.mode.description":
+    "Provide a session mode with its own prompt section, arbitrated by the host.",
   "settings.plugins.capability.kind.toolPolicy": "Tool restrictions",
+  "settings.plugins.capability.kind.toolPolicy.description":
+    "Only tighten tool use: allow lists, workspace paths and shell denial. It cannot widen access.",
   "settings.plugins.capability.kind.turnSignal": "Turn signals",
+  "settings.plugins.capability.kind.turnSignal.description":
+    "Receive turn results and request a limited number of continuations.",
   "settings.plugins.capability.kind.backgroundWork": "Background work",
+  "settings.plugins.capability.kind.backgroundWork.description":
+    "Run background work items and stream their output through host queues.",
   "settings.plugins.capability.kind.review": "Review handoff",
+  "settings.plugins.capability.kind.review.description":
+    "Hand session artifacts to the host for review; closing a review is not an approval.",
   "settings.plugins.capability.kind.modelCatalog": "Model catalog",
+  "settings.plugins.capability.kind.modelCatalog.description":
+    "Contribute model catalog candidates; credentials and model requests stay with the host.",
+  "settings.plugins.installReview.title": "Review host capabilities for {name}",
+  "settings.plugins.installReview.description":
+    "Install only follows the usual enable settings, so ordinary plugin features may run. You can revoke each host permission in the plugin details.",
+  "settings.plugins.installReview.installOnly": "Install only",
+  "settings.plugins.installReview.installAndGrant": "Install & grant",
+  "settings.plugins.installReview.grantSummary":
+    "{count} capabilities will be granted after install",
+  "settings.plugins.installReview.notEligible":
+    "This source cannot be granted capabilities: install only.",
+  "settings.plugins.installReview.partialGrantFailure":
+    "Plugin installed, but granting capabilities failed: {error}",
   "settings.plugins.detail.rootPath": "Root path",
   "settings.plugins.detail.installPath": "Install path",
   "settings.plugins.detail.installedAt": "Installed at",

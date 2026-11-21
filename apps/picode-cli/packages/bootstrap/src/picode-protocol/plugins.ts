@@ -23,6 +23,7 @@ import {
   type ZCodePluginComponentGroup,
   type ZCodePluginDiagnostic,
   type ZCodePluginInfo,
+  type ZCodePluginInstallReview,
   type ZCodePluginMarketplaceSummary,
   type ZCodePluginsConfigureResult,
   type ZCodePluginsDescribeResult,
@@ -375,6 +376,7 @@ export async function installPlugin(
       logger: context.logger,
       marketplace: params.marketplace,
       pluginName: params.pluginName,
+      ...(params.review ? { review: toInstallReviewParam(params.review) } : {}),
       scope: params.scope,
       workingDirectory: params.workspace.workspacePath,
     }),
@@ -383,14 +385,10 @@ export async function installPlugin(
     dependencyClosure: result.dependencyClosure,
     installedPlugins: result.installedPlugins.map(toInstalledPluginSummary),
     diagnostics: result.diagnostics.map(toPluginDiagnostic),
+    ...(result.reviewedPlugins ? { reviewedPlugins: result.reviewedPlugins } : {}),
   };
 }
 
-/**
- * `plugins/installLocal`：只由本地 Host 处理本机路径，与 `plugins/install` 共用
- * 结果 schema 与 storage lock。客户端路径不得被当作远端路径传入其他 Host，
- * 那道守卫在 Host attachment 层，不在这里。
- */
 export async function installLocalPlugin(
   context: ZCodeProtocolAgentServerContext,
   rawParams: unknown,
@@ -401,13 +399,31 @@ export async function installLocalPlugin(
     abortSignal,
     logger: context.logger,
     path: params.path,
+    ...(params.review ? { review: toInstallReviewParam(params.review) } : {}),
     workingDirectory: params.workspace.workspacePath,
   });
   return {
     dependencyClosure: result.dependencyClosure,
     installedPlugins: result.installedPlugins.map(toInstalledPluginSummary),
     diagnostics: result.diagnostics.map(toPluginDiagnostic),
+    ...(result.reviewedPlugins ? { reviewedPlugins: result.reviewedPlugins } : {}),
   };
+}
+
+/**
+ * 协议层的预览摘要与适配器结构一致；显式投影而不是直接传递，避免两端字段漂移。
+ * `preview` 字面量原样下发：宿主只在此次调用里计算，不保存任何待提交状态。
+ */
+function toInstallReviewParam(
+  review: "preview" | ZCodePluginInstallReview[],
+): "preview" | ZCodePluginInstallReview[] {
+  if (review === "preview") return review;
+  return review.map((entry) => ({
+    canAuthorize: entry.canAuthorize,
+    capabilities: [...entry.capabilities],
+    installDigest: entry.installDigest,
+    pluginId: entry.pluginId,
+  }));
 }
 
 export async function uninstallPlugin(
@@ -788,42 +804,45 @@ export async function grantPluginCapabilitiesCommand(
   const capability = negotiatedCapability(params.protocolVersion);
   if (!capability.supported) return { capability, diagnostics: [] };
   abortSignal?.throwIfAborted();
-  const target = resolveCapabilityTarget(context, params.workspace.workspacePath, params.pluginId);
-  const plugin = target.plugins[0];
-  const record = target.records.get(params.pluginId);
-  if (!plugin || !record) {
-    throw new ProtocolRequestError(-32000, "Plugin is not installed", {
-      reasonCode: "plugin_not_found",
-      pluginId: params.pluginId,
-    });
-  }
+  const workspacePath = params.workspace.workspacePath;
+  const config = createPluginConfigView(context, workspacePath, undefined);
+  const storageRoot = getPluginStorageRoot(getCliStorageRoot(resolvePath(config.config.storage.dir)));
   try {
-    const result = await withPluginStorageLock(target.storageRoot, () =>
-      grantPluginCapabilities({
+    return await withPluginStorageLock(storageRoot, async () => {
+      abortSignal?.throwIfAborted();
+      // 安装可能在等待锁时发生，必须用锁内读取的记录核对用户审阅的摘要。
+      const target = resolveCapabilityTarget(context, workspacePath, params.pluginId);
+      const plugin = target.plugins[0];
+      const record = target.records.get(params.pluginId);
+      if (!plugin || !record || target.storageRoot !== storageRoot) {
+        throw new ProtocolRequestError(-32000, "Plugin is not installed", {
+          reasonCode: "plugin_not_found",
+          pluginId: params.pluginId,
+        });
+      }
+      const result = await grantPluginCapabilities({
         capabilities: params.capabilities,
-        ...(params.expectedInstallDigest
-          ? { expectedInstallDigest: params.expectedInstallDigest }
-          : {}),
-        storageRoot: target.storageRoot,
+        expectedInstallDigest: params.expectedInstallDigest,
+        storageRoot,
         target: {
           officialMarketplace: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
           record,
           rootPath: plugin.rootPath || record.installPath,
         },
-      }),
-    );
-    abortSignal?.throwIfAborted();
-    return {
-      capability,
-      state: toCapabilityState({
-        grant: result.record,
-        installDigest: result.record.installDigest,
-        plugin,
-        record,
-      }),
-      diagnostics: [],
-    };
+      });
+      return {
+        capability,
+        state: toCapabilityState({
+          grant: result.record,
+          installDigest: result.record.installDigest,
+          plugin,
+          record,
+        }),
+        diagnostics: [],
+      };
+    });
   } catch (error) {
+    if (error instanceof ProtocolRequestError || abortSignal?.aborted) throw error;
     const code = (error as { code?: string }).code;
     const reasonCode =
       code === "plugin_capability_stale_install"

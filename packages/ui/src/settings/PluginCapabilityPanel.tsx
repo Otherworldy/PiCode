@@ -4,12 +4,16 @@ import { Button } from "@/components/ui/button.js";
 import { Badge } from "@/components/ui/badge.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { logger } from "@/logger.js";
+import {
+  capabilityKindDescriptionId,
+  capabilityKindLabelId,
+} from "@/settings/pluginCapabilityKind.js";
 import { usePluginManagementStore } from "@/store/pluginManagementStore.js";
 
 /**
  * 原生能力授权面板。
- * 授权只由宿主解析安装记录与安装树摘要后写入：这里只提交 pluginId 与能力，
- * 不提交可信摘要，也不缓存可写的授权副本。
+ * 授权由宿主根据安装记录与安装树摘要写入。确认时附上面板读到的摘要，
+ * 防止用户查看详情后、点击授权前包内容发生变化。
  */
 export function PluginCapabilityPanel({ pluginId }: { pluginId: string }) {
   const { intl } = useZCodeIntl();
@@ -60,7 +64,9 @@ export function PluginCapabilityPanel({ pluginId }: { pluginId: string }) {
 
   const mutate = useCallback(
     async (kind: ZCodePluginCapabilityKind, action: "grant" | "revoke") => {
-      if (!pluginService || !workspacePath) return;
+      if (!pluginService || !workspacePath || (action === "grant" && !state?.installDigest)) {
+        return;
+      }
       setBusyKind(kind);
       setError(null);
       try {
@@ -71,7 +77,10 @@ export function PluginCapabilityPanel({ pluginId }: { pluginId: string }) {
         };
         const result =
           action === "grant"
-            ? await pluginService.grantPluginCapabilities(params)
+            ? await pluginService.grantPluginCapabilities({
+                ...params,
+                expectedInstallDigest: state?.installDigest,
+              })
             : await pluginService.revokePluginCapabilities(params);
         setSupported(result.capability.supported);
         if (result.state) setState(result.state);
@@ -81,7 +90,7 @@ export function PluginCapabilityPanel({ pluginId }: { pluginId: string }) {
         setBusyKind(null);
       }
     },
-    [pluginId, pluginService, target, workspacePath],
+    [pluginId, pluginService, state?.installDigest, target, workspacePath],
   );
 
   if (state && state.capabilities.length === 0) return null;
@@ -137,12 +146,19 @@ export function PluginCapabilityPanel({ pluginId }: { pluginId: string }) {
               <div className="min-w-0 space-y-1">
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span className="text-ui-base text-foreground">
-                    {intl.formatMessage({ id: `settings.plugins.capability.kind.${entry.kind}` })}
+                    {intl.formatMessage({ id: capabilityKindLabelId(entry.kind) })}
                   </span>
                   <Badge variant={granted ? "secondary" : "outline"} className="rounded-md">
                     {intl.formatMessage({ id: stateLabelId })}
                   </Badge>
                 </div>
+                {/* 能力名称不足以说明插件能做什么，详情同样给出人读描述。 */}
+                <p
+                  data-testid={`plugin-capability-description-${entry.kind}`}
+                  className="text-ui-xs text-foreground-subtle"
+                >
+                  {intl.formatMessage({ id: capabilityKindDescriptionId(entry.kind) })}
+                </p>
                 {eligibilityBlocked ? (
                   <p className="text-ui-xs text-foreground-subtle">
                     {intl.formatMessage({ id: "settings.plugins.capability.untrustedHint" })}
@@ -155,7 +171,9 @@ export function PluginCapabilityPanel({ pluginId }: { pluginId: string }) {
                   variant={granted ? "outline" : "secondary"}
                   size="sm"
                   data-testid={`plugin-capability-${granted ? "revoke" : "grant"}-${entry.kind}`}
-                  disabled={busyKind !== null || (!needsConfirmation && !granted)}
+                  disabled={
+                    busyKind !== null || (!granted && (!needsConfirmation || !state?.installDigest))
+                  }
                   onClick={() => void mutate(entry.kind, granted ? "revoke" : "grant")}
                 >
                   {busyKind === entry.kind

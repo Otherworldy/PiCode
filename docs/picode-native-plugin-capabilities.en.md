@@ -73,7 +73,7 @@ Validation degrades per entry: an unknown `schemaVersion` rejects the whole bloc
 
 ## Grants
 
-- Installing, enabling and granting are three separate things. Installing grants nothing.
+- When you install a PiCode plugin in Settings, review the host capabilities requested by the package and its dependencies. Choose **Install and grant** or **Install only**. You can revoke grants later in the installed plugin's details.
 - Eligible sources include published ZIPs with host-verified SHA-256 digests, bundled official plugins, and snapshots created by importing a local ZIP or directory. Digests verify content integrity.
 - A grant is bound to the installed-tree digest. Upgrading, downgrading, reinstalling or editing the directory turns the state into `stale_digest` and needs a fresh confirmation.
 - Revoking takes effect inside the running session: new requests get `plugin_capability_revoked` (also in `error.data.code`), pending questions of that plugin are settled, and a reconnected channel still answers revoked instead of `Method not found`.

@@ -16,6 +16,7 @@ import {
 } from "@picode/adapters/config";
 import {
   addMarketplace,
+  assertPluginInstallReviewsMatch,
   comparePluginUpdate,
   describeMarketplacePlugin,
   ensureDefaultPluginMarketplaces,
@@ -31,6 +32,9 @@ import {
   loadMarketplaceManifestSync,
   parseMarketplaceSourceInput,
   parseEntryStoreListing,
+  PLUGIN_INSTALL_REVIEW_MISMATCH_CODE,
+  previewLocalPluginInstall,
+  previewMarketplacePluginInstall,
   readPluginSourceIdentityPin,
   removeMarketplace,
   uninstallMarketplacePlugin,
@@ -42,6 +46,7 @@ import {
   type InstalledPluginRecord,
   type KnownMarketplaceRecord,
   type MarketplaceSource,
+  type PluginInstallReview,
   type PluginMarketplaceEntry,
 } from "@picode/adapters/plugins";
 import type {
@@ -171,6 +176,8 @@ export interface InstallZCodeMarketplacePluginOptions extends ResolveZCodePlugin
   dryRun?: boolean;
   marketplace: string;
   pluginName: string;
+  /** 安装权限确认：`preview` 只返回预览，摘要列表则在提交前核对。 */
+  review?: "preview" | readonly PluginInstallReview[];
   scope?: "user" | "workspace";
 }
 
@@ -178,6 +185,8 @@ export interface InstallZCodeLocalPluginOptions extends ResolveZCodePluginsOptio
   abortSignal?: AbortSignal;
   /** 本机 ZIP 文件或插件目录路径；只由本地 Host 解析，不经远端传输。 */
   path: string;
+  /** 安装权限确认：`preview` 只返回预览，摘要列表则在提交前核对。 */
+  review?: "preview" | readonly PluginInstallReview[];
 }
 
 export interface UninstallZCodeMarketplacePluginOptions extends ResolveZCodePluginsOptions {
@@ -235,6 +244,8 @@ export interface ZCodePluginInstallData {
   dependencyClosure: string[];
   installedPlugins: ZCodeInstalledPluginData[];
   diagnostics: PluginLoadOutcome["diagnostics"];
+  /** 预览结果：覆盖依赖闭包内每个成员（含没有能力声明的成员）。 */
+  reviewedPlugins?: PluginInstallReview[];
 }
 
 /**
@@ -596,11 +607,64 @@ export async function updateZCodePluginMarketplace(
   };
 }
 
+/**
+ * 安装权限确认的预览入口：先像正式安装一样把声明式 Marketplace 物化（读穿缓存），
+ * 再在候选安装树上生成闭包内每个成员的摘要与能力声明。不写安装记录/启用/授权。
+ */
+async function previewZCodeMarketplacePluginInstall(input: {
+  abortSignal?: AbortSignal;
+  configResult: ConfigResult;
+  marketplace: string;
+  pluginName: string;
+  pluginStorageRoot: string;
+  workingDirectory: string;
+}): Promise<ZCodePluginInstallData> {
+  const pluginId = `${input.pluginName}@${input.marketplace}`;
+  try {
+    await materializeDeclaredMarketplaceForExplicitAction({
+      abortSignal: input.abortSignal,
+      configResult: input.configResult,
+      marketplaceId: input.marketplace,
+      pluginStorageRoot: input.pluginStorageRoot,
+      workingDirectory: input.workingDirectory,
+    });
+    const reviewedPlugins = await previewMarketplacePluginInstall({
+      marketplace: input.marketplace,
+      name: input.pluginName,
+      ...(input.abortSignal ? { signal: input.abortSignal } : {}),
+      storageRoot: input.pluginStorageRoot,
+    });
+    return {
+      dependencyClosure: reviewedPlugins.map((review) => review.pluginId),
+      installedPlugins: [],
+      diagnostics: [],
+      reviewedPlugins,
+    };
+  } catch (error) {
+    return {
+      dependencyClosure: [],
+      installedPlugins: [],
+      diagnostics: [toMarketplaceInstallDiagnostic(error, pluginId)],
+    };
+  }
+}
+
 export async function installZCodeMarketplacePlugin(
   options: InstallZCodeMarketplacePluginOptions,
 ): Promise<ZCodePluginInstallData> {
   const { configResult, pluginStorageRoot, workingDirectory } = resolvePluginContext(options);
   ensureDefaultPluginMarketplaces(pluginStorageRoot);
+  const review = options.review;
+  if (review === "preview") {
+    return previewZCodeMarketplacePluginInstall({
+      abortSignal: options.abortSignal,
+      configResult,
+      marketplace: options.marketplace,
+      pluginName: options.pluginName,
+      pluginStorageRoot,
+      workingDirectory,
+    });
+  }
   if (options.dryRun === true) {
     const declarationSource = resolveDeclaredMarketplaceSources({
       configResult,
@@ -660,6 +724,24 @@ export async function installZCodeMarketplacePlugin(
     // 否则卸载/更新会把内置资产误判成用户安装并破坏恢复语义。
     // 当前调用由协议层的 storage lock 保护；这里必须调用不再加锁的核心，
     // 否则同一 storageRoot 的 promise-chain lock 会等待自身而永久阻塞。
+    // 确认过的恢复也要先核对同一份预览：内容或闭包变了就不写配置文件。
+    if (review) {
+      try {
+        const prepared = await previewMarketplacePluginInstall({
+          marketplace: options.marketplace,
+          name: options.pluginName,
+          ...(options.abortSignal ? { signal: options.abortSignal } : {}),
+          storageRoot: pluginStorageRoot,
+        });
+        assertPluginInstallReviewsMatch({ actual: prepared, expected: review });
+      } catch (error) {
+        return {
+          dependencyClosure: [],
+          installedPlugins: [],
+          diagnostics: [toMarketplaceInstallDiagnostic(error, pluginId)],
+        };
+      }
+    }
     await restoreBuiltinPluginCore({ ...options, configResult, pluginId });
     const fresh = resolvePluginContext({ ...options, configResult: undefined });
     const outcome = resolveZCodePlugins({
@@ -714,6 +796,7 @@ export async function installZCodeMarketplacePlugin(
       workingDirectory,
     });
     installed = await installMarketplacePlugin({
+      ...(review ? { expectedReview: review } : {}),
       signal: options.abortSignal,
       marketplace: options.marketplace,
       name: options.pluginName,
@@ -768,10 +851,33 @@ export async function installZCodeLocalPlugin(
   options: InstallZCodeLocalPluginOptions,
 ): Promise<ZCodePluginInstallData> {
   const { configResult, pluginStorageRoot, workingDirectory } = resolvePluginContext(options);
+  if (options.review === "preview") {
+    return withPluginStorageLock(pluginStorageRoot, async () => {
+      try {
+        const reviewedPlugins = await previewLocalPluginInstall({
+          path: resolve(workingDirectory, options.path),
+          ...(options.abortSignal ? { signal: options.abortSignal } : {}),
+        });
+        return {
+          dependencyClosure: reviewedPlugins.map((review) => review.pluginId),
+          installedPlugins: [],
+          diagnostics: [],
+          reviewedPlugins,
+        };
+      } catch (error) {
+        return {
+          dependencyClosure: [],
+          installedPlugins: [],
+          diagnostics: [toLocalInstallDiagnostic(error)],
+        };
+      }
+    });
+  }
   return withPluginStorageLock(pluginStorageRoot, async () => {
     let installed: Awaited<ReturnType<typeof installLocalPlugin>>;
     try {
       installed = await installLocalPlugin({
+        ...(Array.isArray(options.review) ? { expectedReview: options.review } : {}),
         path: resolve(workingDirectory, options.path),
         signal: options.abortSignal,
         storageRoot: pluginStorageRoot,
@@ -1429,6 +1535,13 @@ function toPluginDiagnostic(diagnostic: {
  */
 function toLocalInstallDiagnostic(error: unknown): PluginLoadOutcome["diagnostics"][number] {
   const message = error instanceof Error ? error.message : String(error);
+  if (isInstallReviewMismatchError(error)) {
+    return toPluginDiagnostic({
+      code: PLUGIN_INSTALL_REVIEW_MISMATCH_CODE,
+      message,
+      severity: "error",
+    });
+  }
   const sourceCode = getPluginSourceDiagnosticCode(error);
   if (sourceCode) {
     return toPluginDiagnostic({ code: sourceCode, message, severity: "error" });
@@ -1452,6 +1565,14 @@ function toMarketplaceInstallDiagnostic(
   pluginId: string,
 ): PluginLoadOutcome["diagnostics"][number] {
   const message = error instanceof Error ? error.message : String(error);
+  if (isInstallReviewMismatchError(error)) {
+    return toPluginDiagnostic({
+      code: PLUGIN_INSTALL_REVIEW_MISMATCH_CODE,
+      message,
+      pluginId,
+      severity: "error",
+    });
+  }
   if (error instanceof MarketplaceSourceRepointError) {
     return toPluginDiagnostic({
       code: "plugin_marketplace_invalid",
@@ -1518,6 +1639,16 @@ function toMarketplaceInstallDiagnostic(
     pluginId,
     severity: "error",
   });
+}
+
+/** 安装权限确认失效（内容或闭包变化）时沿用同一诊断码，让 UI 重新审阅。 */
+function isInstallReviewMismatchError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === PLUGIN_INSTALL_REVIEW_MISMATCH_CODE
+  );
 }
 
 function toMarketplaceRefreshDiagnostic(
