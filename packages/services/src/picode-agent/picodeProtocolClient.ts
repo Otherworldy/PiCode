@@ -1,4 +1,6 @@
+import { createServiceLogger } from "#src/logger/serviceLogger.js";
 import { ZCodeStorageStartupGate } from "#src/picode-agent/picodeStorageStartupGate.js";
+import { randomUUID } from "node:crypto";
 import { Emitter } from "@picode/rpc";
 import type { IDisposable } from "@picode/rpc";
 import type {
@@ -8,6 +10,7 @@ import type {
   ZCodeProtocolRequestId,
   ZCodeProtocolTrace,
 } from "@picode/shared";
+import { zcodeProtocolMethods } from "@picode/shared";
 import type { V4Method } from "@picode/shared/picode-protocol-v4";
 import type { z } from "zod";
 import type { ZCodeProtocolTransport } from "./picodeProtocolTransport.js";
@@ -35,6 +38,7 @@ interface PendingRequest<T> {
   reject: (error: Error) => void;
   resultSchema?: z.ZodType<T>;
   cleanupAbort?: () => void;
+  sentAt?: number;
 }
 
 interface ZCodeProtocolClientRequestOptions {
@@ -46,6 +50,17 @@ interface ZCodeProtocolClientRequestOptions {
 }
 
 const DEFAULT_ZCODE_PROTOCOL_REQUEST_TIMEOUT_MS = 3 * 60_000;
+const DIRECTORY_REQUEST_ID_PREFIX = "subagent-directory-";
+const logger = createServiceLogger("zcode-protocol-client");
+
+function logDirectoryStage(requestId: string, stage: string, startedAt?: number): void {
+  logger.info(undefined, "PiCode Protocol subagent directory client", {
+    event: "zcode_protocol.subagent_directory.client",
+    requestId,
+    stage,
+    ...(startedAt === undefined ? {} : { durationMs: Math.round(performance.now() - startedAt) }),
+  });
+}
 
 class ZCodeProtocolClientError extends Error {
   constructor(
@@ -147,14 +162,27 @@ export class ZCodeProtocolClient implements IDisposable {
     options?: ZCodeProtocolClientRequestOptions,
   ): Promise<T> {
     this.assertNotDisposed();
-    // 不先创建请求/启动 watchdog；只在真实 COMMIT 后进入原有协议请求生命周期。
-    if (this.storageStartup.isWaiting) await this.storageStartup.wait(options?.signal);
-    this.assertNotDisposed();
-    options?.signal?.throwIfAborted();
-    const id = this.nextRequestId++;
+    const directoryId =
+      method === zcodeProtocolMethods.sessionSubagents
+        ? `${DIRECTORY_REQUEST_ID_PREFIX}${randomUUID()}`
+        : undefined;
+    // 目录观测先分配关联 ID，但仍在真实 COMMIT 后才登记 pending 请求、启动原超时计时器。
+    const readinessStartedAt = directoryId ? performance.now() : undefined;
+    if (directoryId) logDirectoryStage(directoryId, "waiting_for_readiness", readinessStartedAt);
+    try {
+      if (this.storageStartup.isWaiting) await this.storageStartup.wait(options?.signal);
+      this.assertNotDisposed();
+      options?.signal?.throwIfAborted();
+      if (directoryId) logDirectoryStage(directoryId, "ready", readinessStartedAt);
+    } catch (error) {
+      if (directoryId) logDirectoryStage(directoryId, "not_ready", readinessStartedAt);
+      throw error;
+    }
+    const id = directoryId ?? this.nextRequestId++;
     const requestKey = String(id);
     const requestTimeoutMs = options?.timeoutMs ?? this.requestTimeoutMs;
     const observation = options?.lifecycle === "observation";
+    const sentAt = directoryId ? performance.now() : undefined;
 
     const resultPromise = new Promise<T>((resolve, reject) => {
       const expire = () => {
@@ -162,6 +190,7 @@ export class ZCodeProtocolClient implements IDisposable {
         pending?.cleanupAbort?.();
         this.deletePending(requestKey);
         const error = new ZCodeProtocolRequestTimeoutError(method, id, requestTimeoutMs);
+        if (directoryId) logDirectoryStage(directoryId, "timed_out", sentAt);
         // 子进程仍存活但协议 event loop 已无响应时，只让单次 request 超时是不够的：
         // process manager 仍复用这个 stale client，导致后续 plugins/list 等请求连续卡在超时窗口。
         // 超时事件把“连接已不可信”的事实上抛给 owner，由 owner 负责淘汰进程。
@@ -194,6 +223,7 @@ export class ZCodeProtocolClient implements IDisposable {
         resolve: resolve as (value: unknown) => void,
         reject,
         resultSchema,
+        sentAt,
         cleanupAbort: () => options?.signal?.removeEventListener("abort", abortHandler),
       };
       this.pending.set(requestKey, pending as PendingRequest<unknown>);
@@ -211,6 +241,7 @@ export class ZCodeProtocolClient implements IDisposable {
     }
 
     try {
+      if (directoryId) logDirectoryStage(directoryId, "sending", sentAt);
       await this.transport.send({
         id,
         method,
@@ -218,6 +249,7 @@ export class ZCodeProtocolClient implements IDisposable {
         ...(options?.trace ? { trace: options.trace } : {}),
       });
     } catch (error) {
+      if (directoryId) logDirectoryStage(directoryId, "send_failed", sentAt);
       const pending = this.pending.get(requestKey);
       if (pending) {
         clearTimeout(pending.timeout);
@@ -275,6 +307,18 @@ export class ZCodeProtocolClient implements IDisposable {
   private handleMessage(message: unknown): void {
     if (!message || typeof message !== "object") {
       return;
+    }
+
+    if ("id" in message && ("result" in message || "error" in message)) {
+      const id = message.id;
+      if (typeof id === "string" && id.startsWith(DIRECTORY_REQUEST_ID_PREFIX)) {
+        const pending = this.pending.get(id);
+        logDirectoryStage(
+          id,
+          pending ? ("error" in message ? "received_error" : "received") : "received_late",
+          pending?.sentAt,
+        );
+      }
     }
 
     if ("result" in message && "id" in message) {

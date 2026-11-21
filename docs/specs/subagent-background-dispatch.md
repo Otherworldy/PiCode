@@ -24,9 +24,7 @@ Pi 提供了后台派发的原语：`AgentSession.sendCustomMessage(message, { t
 
 - 它持有本会话在跑的后台子会话集合（`Map<token, { childSessionId?, abortRequested }>`）。
 - 它负责并发计数、占位、通知、取消。
-- `live-subagents.ts` 的 `running` 表**保持进程内全局**，不参与后台生命周期判定：那张表是
-  "谁还活着"，面板和 Stop 用它；它不是"哪个父会话派了谁"。因此不新增
-  `abortAllLiveSubagents()`——全局表做不到按会话隔离，多窗口会互相误杀。
+- 活表记录父会话身份和实例。面板直接从活表投影运行与控制句柄，不受文件落盘、历史扫描或分页影响。后台 runner 继续拥有后台派发与结算，它只取消本实例派发的子会话。
 
 `runZcodeSubagent` 只负责在子会话建立后回调真实 `childSessionId`（`onStarted`），不持有
 任何后台状态。

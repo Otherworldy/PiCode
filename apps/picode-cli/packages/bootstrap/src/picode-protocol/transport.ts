@@ -21,6 +21,12 @@ type ZCodeProtocolMessageHandler = (
 ) => Promise<ZCodeProtocolOutgoingMessage | undefined>;
 
 const PROTOCOL_EOF_DRAIN_MS = 100;
+const MAX_CONCURRENT_PI_SUBAGENT_DIRECTORY_READS = 4;
+
+interface DirectoryReadDiagnostic {
+  requestId: ZCodeProtocolRequestId;
+  receivedAt: number;
+}
 
 /**
  * 从一条已经 JSON.parse 成功、但 schema 校验失败的载荷里尽力取出请求 id。
@@ -87,6 +93,8 @@ interface ZCodeProtocolNdjsonConnectionOptions {
   clearPostResponseMessages?: () => void;
   handleMessage: ZCodeProtocolMessageHandler;
   input: NodeJS.ReadableStream;
+  /** 仅 Pi 接线；未提供时保留旧 runtime 的普通 FIFO。 */
+  isPiSubagentDirectoryReady?: () => boolean;
   logger?: Logger;
   onTransportClosed?: (error: Error) => void;
   output: NodeJS.WritableStream;
@@ -105,6 +113,7 @@ export class ZCodeProtocolNdjsonConnection {
   private readonly stdinDecoder = new StringDecoder("utf8");
   private processing: Promise<void> = Promise.resolve();
   private lastQueuedMessageStarted: Promise<void> = Promise.resolve();
+  private readonly subagentDirectoryReads = new Set<Promise<void>>();
   private readonly closedPromise: Promise<void>;
   private resolveClosed!: () => void;
   private rejectClosed!: (error: Error) => void;
@@ -135,10 +144,27 @@ export class ZCodeProtocolNdjsonConnection {
   }
 
   send(message: ZCodeProtocolOutgoingMessage): void {
+    this.writeMessage(message);
+  }
+
+  private writeMessage(
+    message: ZCodeProtocolOutgoingMessage,
+    diagnostic?: DirectoryReadDiagnostic,
+  ): void {
     if (this.terminal) return;
+    const writeStartedAt = performance.now();
     try {
-      this.options.output.write(`${JSON.stringify(message)}\n`);
+      const line = `${JSON.stringify(message)}\n`;
+      if (diagnostic) {
+        this.logDirectoryStage(diagnostic, "write_started", writeStartedAt);
+        this.options.output.write(line, (error?: Error | null) => {
+          this.logDirectoryStage(diagnostic, error ? "write_failed" : "written", writeStartedAt);
+        });
+      } else {
+        this.options.output.write(line);
+      }
     } catch (error) {
+      if (diagnostic) this.logDirectoryStage(diagnostic, "write_failed", writeStartedAt);
       this.onError(error instanceof Error ? error : new Error(String(error)));
     }
   }
@@ -180,7 +206,7 @@ export class ZCodeProtocolNdjsonConnection {
     this.notifyTransportClosed(new Error("PiCode Protocol client connection closed"));
     // EOF 保留短请求半关闭响应，但挂起 handler 不能让进程永久保活。
     this.drainTimer = setTimeout(() => this.finish(), PROTOCOL_EOF_DRAIN_MS);
-    void this.processing.then(
+    void Promise.all([this.processing, ...this.subagentDirectoryReads]).then(
       () => this.finish(),
       (error: Error) => this.fail(error),
     );
@@ -243,6 +269,20 @@ export class ZCodeProtocolNdjsonConnection {
       });
       return;
     }
+    const directoryRead =
+      "id" in message &&
+      "method" in message &&
+      message.method === zcodeProtocolMethods.sessionSubagents
+        ? { requestId: message.id, receivedAt: performance.now() }
+        : undefined;
+    if (directoryRead) {
+      this.logDirectoryStage(directoryRead, "received");
+      if (this.options.isPiSubagentDirectoryReady) {
+        this.dispatchPiSubagentDirectoryRead(message, directoryRead);
+        return;
+      }
+      this.logDirectoryStage(directoryRead, "queued_fifo");
+    }
     if (this.shouldBypassProcessingQueue(message)) {
       // 停止/取消控制必须等它前面的普通请求真正进入 handler、建立 abort
       // controller，再越过该请求的异步执行；只延后一轮微任务会让控制请求提前成为空操作。
@@ -260,7 +300,7 @@ export class ZCodeProtocolNdjsonConnection {
     this.lastQueuedMessageStarted = started;
     this.processing = this.processing
       .then(async () => {
-        const handling = this.handleMessage(message);
+        const handling = this.handleMessage(message, directoryRead);
         markStarted();
         await handling;
       })
@@ -268,6 +308,49 @@ export class ZCodeProtocolNdjsonConnection {
         markStarted();
         this.fail(error instanceof Error ? error : new Error(String(error)));
       });
+  }
+
+  private dispatchPiSubagentDirectoryRead(
+    message: ZCodeProtocolMessage,
+    diagnostic: DirectoryReadDiagnostic,
+  ): void {
+    const ready = this.options.isPiSubagentDirectoryReady?.();
+    if (!ready || this.subagentDirectoryReads.size >= MAX_CONCURRENT_PI_SUBAGENT_DIRECTORY_READS) {
+      this.logDirectoryStage(diagnostic, ready ? "at_capacity" : "not_ready");
+      this.writeMessage(
+        {
+          id: diagnostic.requestId,
+          error: {
+            code: -32000,
+            message: ready ? "Subagent directory is busy" : "Subagent directory is not ready",
+          },
+        },
+        diagnostic,
+      );
+      return;
+    }
+    // 目录只读已提交视图，不需要等待前序命令建立状态；限流时也不把查询塞回普通 FIFO。
+    this.logDirectoryStage(diagnostic, "queued_read_only");
+    const handling = Promise.resolve()
+      .then(() => this.handleMessage(message, diagnostic))
+      .catch((error: unknown) => {
+        this.fail(error instanceof Error ? error : new Error(String(error)));
+      })
+      .finally(() => this.subagentDirectoryReads.delete(handling));
+    this.subagentDirectoryReads.add(handling);
+  }
+
+  private logDirectoryStage(
+    diagnostic: DirectoryReadDiagnostic,
+    stage: string,
+    startedAt = diagnostic.receivedAt,
+  ): void {
+    this.options.logger?.info("PiCode Protocol subagent directory transport", {
+      event: "zcode_protocol.subagent_directory.transport",
+      requestId: diagnostic.requestId,
+      stage,
+      durationMs: Math.round(performance.now() - startedAt),
+    });
   }
 
   private decodeLine(line: string): ZCodeProtocolMessage | null {
@@ -315,9 +398,19 @@ export class ZCodeProtocolNdjsonConnection {
     );
   }
 
-  private async handleMessage(message: ZCodeProtocolMessage): Promise<void> {
+  private async handleMessage(
+    message: ZCodeProtocolMessage,
+    diagnostic?: DirectoryReadDiagnostic,
+  ): Promise<void> {
     if (this.terminal) return;
-    const response = await this.options.handleMessage(message);
+    const handlerStartedAt = performance.now();
+    if (diagnostic) this.logDirectoryStage(diagnostic, "handler_started");
+    let response;
+    try {
+      response = await this.options.handleMessage(message);
+    } finally {
+      if (diagnostic) this.logDirectoryStage(diagnostic, "handler_finished", handlerStartedAt);
+    }
     if (response) {
       // 确定性时序：先一次性 take 当前 request 的 outbox，再连续写 response
       // 与 notification。禁止 queueMicrotask/setTimeout 或依赖底层分包先后。
@@ -332,7 +425,7 @@ export class ZCodeProtocolNdjsonConnection {
       // 当时的 outbox，但迟到 handler 仍可能新建 request entry；这里先 take 精确释放，
       // terminal 时不再写 response/initial，避免 close 后引用泄漏或继续写坏流。
       if (this.terminal) return;
-      this.send(response);
+      this.writeMessage(response, diagnostic);
       for (const postResponseMessage of postResponseBatch.messages) {
         this.send(postResponseMessage);
       }

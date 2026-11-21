@@ -594,10 +594,18 @@ export class PiToV4Projector {
     return this.replaceBackgroundWorks(works, (work) => work.kind === "subagent");
   }
 
+  replaceSubagentState(
+    subagents: ConversationSnapshot["subagents"],
+    works: ConversationSnapshot["backgroundWorks"],
+  ): ConversationDelta[] {
+    return this.replaceBackgroundWorks(works, (work) => work.kind === "subagent", subagents);
+  }
+
   /** 按位替换一类后台任务。两路刷新若各自重排整表，停止按钮会在终端和子会话之间跳位。 */
   private replaceBackgroundWorks(
     works: ConversationSnapshot["backgroundWorks"],
     replaced: (work: ConversationSnapshot["backgroundWorks"][number]) => boolean,
+    subagents?: ConversationSnapshot["subagents"],
   ): ConversationDelta[] {
     const prev = this.snapshot.backgroundWorks;
     const incoming = new Map(works.map((work) => [work.workId, work]));
@@ -616,7 +624,11 @@ export class PiToV4Projector {
     for (const work of works) {
       if (!seen.has(work.workId)) next.push(work);
     }
-    if (JSON.stringify(prev) === JSON.stringify(next)) return [];
+    const unchanged = JSON.stringify(prev) === JSON.stringify(next);
+    if (subagents) {
+      return this.applyState({ subagents, ...(unchanged ? {} : { backgroundWorks: next }) });
+    }
+    if (unchanged) return [];
     return this.applyState({ backgroundWorks: next });
   }
 

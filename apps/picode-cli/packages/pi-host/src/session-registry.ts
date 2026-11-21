@@ -1,10 +1,14 @@
 import { execFile } from "node:child_process";
 import { copyFile, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
-import type { ConversationDelta, DeliveryProfileName } from "@picode/shared/picode-protocol-v4";
+import type {
+  ConversationDelta,
+  DeliveryProfileName,
+  SubagentProjectionState,
+} from "@picode/shared/picode-protocol-v4";
 import {
   WORKSPACE_MEMORY_DEFAULT_EXPIRY_DAYS,
   pruneExpiredWorkspaceMemories,
@@ -45,21 +49,19 @@ import { UI_DESIGN_STATUS_KEY, UI_DESIGN_STATUS_TEXT } from "./ui-design-mode.js
 import { ensurePlannotatorAgentToolEnabled } from "./plannotator-agent-tool.js";
 import {
   abortLiveSubagent,
-  getLiveSubagentModel,
-  getLiveSubagentUsage,
   hasLiveSubagent,
-  liveSubagentPanelStatus,
-  selectLiveSubagents,
+  listLiveSubagents,
+  type LiveSubagentOwner,
   setLiveSubagentModel,
   subagentControlWorks,
   subscribeLiveSubagents,
 } from "./live-subagents.js";
+import { listPiSubagentChildren, sessionIdFromPiJsonlName } from "./pi-subagent-index.js";
 import {
-  listPiSubagentChildren,
-  piSubagentRevision,
-  sessionIdFromPiJsonlName,
-  type PiSubagentChild,
-} from "./pi-subagent-index.js";
+  createSubagentHistory,
+  subagentHistoryView,
+  type SubagentHistoryView,
+} from "./subagent-history-view.js";
 import { mapThought } from "./model-delegate.js";
 import { PiToV4Projector } from "./projector.js";
 import { HostedGoalController } from "./goal-controller.js";
@@ -117,6 +119,10 @@ export interface HostedSession {
   /** Agent 实际 cwd。worktree 会话不是 workspacePath。 */
   readonly cwd: string;
   readonly sessionFile: string;
+  readSubagentDirectory(): Promise<{
+    view: SubagentHistoryView;
+    projection: SubagentProjectionState | undefined;
+  }>;
   readonly parentSessionId?: string;
   readonly workId?: string;
   /** 原生插件能力宿主：未授权不装配，撤销后拒绝新请求。 */
@@ -818,6 +824,39 @@ export class HostSessionRegistry {
     return ids;
   }
 
+  async readSubagentDirectory(sessionId: string, identity?: string) {
+    const hosted = this.get(sessionId);
+    if (hosted) {
+      if (identity && hosted.identity !== identity) return undefined;
+      return hosted.readSubagentDirectory();
+    }
+    const stored = identity
+      ? await this.findScopedSubagentParent(sessionId, identity)
+      : await this.find(sessionId);
+    if (!stored) return undefined;
+    const children = await listPiSubagentChildren({
+      parentSessionFile: stored.sessionFile,
+      parentSessionId: sessionId,
+    });
+    return {
+      view: subagentHistoryView(children.filter((child) => !hasLiveSubagent(child.childSessionId))),
+      projection: undefined,
+    };
+  }
+
+  private async findScopedSubagentParent(sessionId: string, identity: string) {
+    const key = encodeKey(identity);
+    const hosted = await this.readStored(
+      join(this.options.storageRoot, "pi-host-sessions", key, `${sessionId}.jsonl`),
+      sessionId,
+      key,
+      true,
+    );
+    if (hosted) return hosted;
+    const folder = nativeSessionDir(identity, nativeSessionsRoot(this.options.nativeSessionsRoot));
+    return await this.findJsonlInDir(folder, sessionId, basename(folder), false);
+  }
+
   async find(sessionId: string): Promise<PiStoredSession | null> {
     const hostedRoot = join(this.options.storageRoot, "pi-host-sessions");
     const hosted = await this.findInRoot(hostedRoot, sessionId, {
@@ -847,8 +886,13 @@ export class HostSessionRegistry {
     const live = this.sessions.get(input.sessionId);
     if (live) return live;
     const createStarted = performance.now();
+    const subagentOwner: LiveSubagentOwner = {
+      sessionId: input.sessionId,
+      identity: input.identity,
+    };
     const pi = await this.options.createSession({
       sessionId: input.sessionId,
+      subagentOwner,
       cwd: input.cwd ?? input.workspacePath,
       sessionFile: input.sessionFile,
       parentSessionId: input.parentSessionId,
@@ -874,6 +918,7 @@ export class HostSessionRegistry {
     });
     const createPiSessionMs = elapsedMs(createStarted);
     const hosted = this.wrap(pi, {
+      subagentOwner,
       sessionId: input.sessionId,
       identity: input.identity,
       workspacePath: input.workspacePath,
@@ -1194,6 +1239,7 @@ export class HostSessionRegistry {
   private wrap(
     pi: PiSessionPort,
     meta: {
+      subagentOwner: LiveSubagentOwner;
       sessionId: string;
       identity: string;
       workspacePath: string;
@@ -1495,70 +1541,70 @@ export class HostSessionRegistry {
         if (effect.kind === "title") emit(projector.setTitle(effect.title, "generated"));
       }
     };
+    let subagentUsageTimer: ReturnType<typeof setTimeout> | undefined;
     let subagentKey = "";
-    let subagentPublishGen = 0;
-    const cancelledSubagents = new Set<string>();
-    let subagentTimer: ReturnType<typeof setTimeout> | undefined;
-    const publishSubagents = async () => {
-      if (!meta.sessionFile) return;
-      const gen = ++subagentPublishGen;
-      const children = await listPiSubagentChildren({
-        parentSessionFile: meta.sessionFile,
-        parentSessionId: meta.sessionId,
-      }).catch(() => [] as PiSubagentChild[]);
-      if (gen !== subagentPublishGen) return;
-      for (const id of cancelledSubagents) {
-        // 进程里已经没有这个子会话，取消标记可以丢掉。还活着时不能丢，否则停止键会把它留在「正在运行」。
-        if (!hasLiveSubagent(id)) cancelledSubagents.delete(id);
-      }
-      const visibleRunning = selectLiveSubagents(children, hasLiveSubagent, cancelledSubagents);
+    const handoff = new Set<string>();
+    const history = createSubagentHistory(
+      async () => {
+        const settling = new Set(handoff);
+        // 读到旧转录后子会话可能已释放，交给结算触发的下一轮扫描确认终态。
+        const runningIds = new Set(
+          listLiveSubagents(meta.subagentOwner).map((child) => child.childSessionId),
+        );
+        const children = await listPiSubagentChildren({
+          parentSessionFile: pi.sessionFile ?? meta.sessionFile,
+          parentSessionId: meta.sessionId,
+        });
+        for (const child of listLiveSubagents(meta.subagentOwner))
+          runningIds.add(child.childSessionId);
+        for (const id of handoff) {
+          if (!settling.has(id)) runningIds.add(id);
+        }
+        for (const id of settling) handoff.delete(id);
+        return children.filter((child) => !runningIds.has(child.childSessionId));
+      },
+      () => publishSubagents(),
+    );
+    const publishSubagents = () => {
+      const live = listLiveSubagents(meta.subagentOwner);
+      const visible = live.filter((child) => !child.stopping);
       const next = {
-        revision: piSubagentRevision(children),
-        childSessionIds: children.map((child) => child.childSessionId),
-        running: visibleRunning.map((child) => {
-          const model = getLiveSubagentModel(child.childSessionId);
-          const usage = getLiveSubagentUsage(child.childSessionId);
+        revision: history.current.revision,
+        childSessionIds: [
+          ...new Set([
+            ...live.map((child) => child.childSessionId),
+            ...handoff,
+            ...history.current.ended.map((child) => child.childSessionId),
+          ]),
+        ],
+        running: visible.map((child) => {
+          const model = child.getModel();
+          const subagentType = child.agentName || "subagent";
           return {
             childSessionId: child.childSessionId,
-            subagentType: child.subagentType,
-            title: child.title,
-            status: liveSubagentPanelStatus(child.status),
-            ...(child.summary ? { summary: child.summary } : {}),
-            ...(child.startedAt ? { startedAt: child.startedAt } : {}),
-            ...(model
+            subagentType,
+            title: child.title || subagentType,
+            status: "running" as const,
+            startedAt: child.startedAt,
+            ...(model.provider && model.model
               ? {
                   modelProvider: model.provider,
                   modelId: model.model,
                   ...(model.thought ? { thought: model.thought } : {}),
                 }
               : {}),
-            // 用量跟着消息走，没有就叫 UI 别画 pill；这里不补零值。
-            ...(usage ? { usage } : {}),
+            ...(child.usage ? { usage: child.usage } : {}),
           };
         }),
-        endedTotal: children.length - visibleRunning.length,
+        endedTotal: history.current.ended.length,
+        ...(history.failed ? { historyReadFailed: true } : {}),
       };
       const key = JSON.stringify(next);
-      if (key !== subagentKey) {
-        subagentKey = key;
-        emit(projector.replaceSubagents(next));
-      }
-      // 目录没变也要刷新停止句柄：子会话已经 abort，文件看起来还在跑。
-      emit(projector.replaceSubagentWorks(subagentControlWorks(visibleRunning, hasLiveSubagent)));
+      if (key === subagentKey) return;
+      subagentKey = key;
+      const works = subagentControlWorks(next.running, hasLiveSubagent);
+      emit(projector.replaceSubagentState(next, works));
       goal.wake();
-    };
-    const scheduleSubagents = () => {
-      if (subagentTimer) clearTimeout(subagentTimer);
-      subagentTimer = setTimeout(() => {
-        subagentTimer = undefined;
-        void publishSubagents();
-      }, 400);
-    };
-    let subagentPoll: ReturnType<typeof setInterval> | undefined;
-    const stopSubagentPoll = () => {
-      if (!subagentPoll) return;
-      clearInterval(subagentPoll);
-      subagentPoll = undefined;
     };
     // 侧栏读的是子会话 jsonl，不是正在写它的那个 runtime。不重读的话工具停在打开瞬间，工时也被收成 1 秒。
     let historyWatch: ReturnType<typeof setInterval> | undefined;
@@ -1613,12 +1659,22 @@ export class HostSessionRegistry {
         })();
       }, 1000);
     };
-    const unsubscribeLiveSubagents = subscribeLiveSubagents(() => {
-      // 活表变动既有 spawn / release（低频），也有每次子会话 message_end 的用量累加。
-      // 后者每次都要重扫子会话目录与 jsonl，必须走去抖，否则多个子会话并发会把目录扫描放大成
-      // 「每次模型调用 × 每个会话」，与流式渲染抢同一个事件循环。
-      scheduleSubagents();
+    const unsubscribeLiveSubagents = subscribeLiveSubagents((event) => {
+      if (event.owner !== meta.subagentOwner) return;
+      if (event.kind === "updated") {
+        subagentUsageTimer ??= setTimeout(() => {
+          subagentUsageTimer = undefined;
+          publishSubagents();
+        }, 400);
+        return;
+      }
+      // 生命周期来自活表，不能被文件写入或高频用量更新拖住。
+      // 结算到历史提交之间保留 ID，否则侧栏会把仍存在的子会话标签关掉。
+      if (event.kind === "settled") handoff.add(event.childSessionId);
+      publishSubagents();
+      if (event.kind === "settled") void history.refresh();
     });
+    publishSubagents();
     const unsubscribeProcesses =
       pi.subscribeManagedProcesses?.((works) => {
         emit(projector.replaceManagedProcesses(works));
@@ -1705,13 +1761,6 @@ export class HostSessionRegistry {
         const usageWhen = contextUsagePublish(event);
         if (usageWhen === "now") publishContextNow();
         else if (usageWhen === "soon") publishContextSoon();
-        scheduleSubagents();
-        // picode_subagent 在工具里跑完才返回，这段时间父会话没有新事件，目录不会刷新。
-        if (event.type === "agent_start" && !subagentPoll) {
-          subagentPoll = setInterval(() => {
-            void publishSubagents();
-          }, 1000);
-        }
         const turnDone =
           event.type === "agent_settled" || (event.type === "agent_end" && !event.willRetry);
         // 手动压缩不发 agent_end。轮次里的自动压缩仍在 streaming，那时不能把队列提前 prompt。
@@ -1764,10 +1813,6 @@ export class HostSessionRegistry {
           });
         }
         if (turnDone || compactDone) {
-          if (turnDone) {
-            stopSubagentPoll();
-            void publishSubagents();
-          }
           // 记忆抽取只跟主轮次结束走一次；agent_settled 会紧随 agent_end 再发一次。
           if (event.type === "agent_end" && !event.willRetry) {
             memoryTurnsSinceExtraction += 1;
@@ -2004,7 +2049,7 @@ export class HostSessionRegistry {
             (work) => work.status === "running" || work.status === "resultPending",
           ),
           pendingInteraction: snapshot.pendingInteractions.length > 0,
-          runningSubagents: snapshot.subagents?.running.length ?? 0,
+          runningSubagents: listLiveSubagents(meta.subagentOwner).length,
         })
       );
     };
@@ -2015,6 +2060,10 @@ export class HostSessionRegistry {
       workspacePath: meta.workspacePath,
       cwd: meta.cwd,
       sessionFile: meta.sessionFile,
+      readSubagentDirectory: async () => ({
+        view: await history.read(),
+        projection: projector.getSnapshot().subagents,
+      }),
       parentSessionId: meta.parentSessionId,
       workId: meta.workId,
       memoryCapable: meta.memoryCapable,
@@ -2070,19 +2119,20 @@ export class HostSessionRegistry {
         const id = workId.startsWith("pi-process:") ? workId.slice("pi-process:".length) : "";
         if (id) return (await pi.killManagedProcess?.(id)) ? "killed" : "missing";
         // 子会话的 workId 就是子会话 id。停不到就交给注册表里的子会话，不要回落去停父会话。
-        if (abortLiveSubagent(workId)) {
-          cancelledSubagents.add(workId);
-          void publishSubagents();
-          return "killed";
-        }
+        if (abortLiveSubagent(workId, meta.subagentOwner)) return "killed";
+        if (hasLiveSubagent(workId)) return "missing";
         return "unrelated";
       },
       setRunningSubagentModel: (input) =>
-        setLiveSubagentModel(input.childSessionId, {
-          provider: input.provider,
-          model: input.model,
-          thought: input.thought,
-        }),
+        setLiveSubagentModel(
+          input.childSessionId,
+          {
+            provider: input.provider,
+            model: input.model,
+            thought: input.thought,
+          },
+          meta.subagentOwner,
+        ),
       readManagedProcessOutput: (workId) =>
         pi.readManagedProcessOutput?.(workId) ?? Promise.resolve({ kind: "unavailable", workId }),
       compact: () => pi.compact(),
@@ -2330,9 +2380,9 @@ export class HostSessionRegistry {
         flushPendingTitleName();
         titleGate.close();
         if (contextTimer) clearTimeout(contextTimer);
-        if (subagentTimer) clearTimeout(subagentTimer);
+        if (subagentUsageTimer !== undefined) clearTimeout(subagentUsageTimer);
+        history.dispose();
         stopHistoryWatch();
-        stopSubagentPoll();
         unsubscribeLiveSubagents();
         unsubscribeProcesses();
         unsubscribePersisted();
@@ -2358,7 +2408,7 @@ export class HostSessionRegistry {
         const replayMs = elapsedMs(replayStarted);
         emit(deltas);
         applyStoredTitle(parsed.summary);
-        void publishSubagents();
+        void history.refresh();
         if (live) startHistoryWatch();
         return { parseMs, replayMs, eventCount: parsed.events.length };
       },
@@ -2367,6 +2417,9 @@ export class HostSessionRegistry {
         lastHistory = content;
         const parsed = readPiJsonl(content, { settle: !live });
         emit(projector.reload(parsed.events));
+        subagentKey = "";
+        publishSubagents();
+        void history.refresh();
         applyStoredTitle(parsed.summary);
         if (live) startHistoryWatch();
       },

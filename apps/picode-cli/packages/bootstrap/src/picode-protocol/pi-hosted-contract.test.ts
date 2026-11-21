@@ -26,7 +26,7 @@ import {
 } from "./hosted-file-rewind.js";
 import { createSessionResidentPoolHost } from "./session-residency.js";
 import type { ZCodeProtocolAgentServerContext } from "./server-types.js";
-import { readSession } from "./server-operations.js";
+import { listSessionSubagents, readSession } from "./server-operations.js";
 import { ZCodeProtocolAgentServer } from "./server.js";
 import { interactionBackgroundHandlers } from "../picode-protocol-v4/commands/handlers/interaction-background.js";
 import { queueHandlers } from "../picode-protocol-v4/commands/handlers/queue.js";
@@ -154,6 +154,20 @@ test("Pi protocol records expose the actual hosted session without a legacy app"
     assert.equal(Reflect.get(f.record, "hosted"), f.hosted);
     assert.equal(Object.hasOwn(f.record, "app"), false);
     assert.equal(f.context.sessions.get(f.hosted.sessionId), f.record);
+  } finally {
+    await f.close();
+  }
+});
+
+test("the directory reads the bound Pi parent even when its stored cwd differs from the workspace", async () => {
+  const f = await fixture();
+  try {
+    f.record.workspace = buildWorkspaceRef({ workspacePath: join(f.root, "project-root") });
+    assert.notEqual(f.record.workspace.workspaceKey, f.hosted.identity);
+    const directory = await listSessionSubagents(f.context, { sessionId: f.hosted.sessionId });
+    assert.ok(directory.revision > 0);
+    assert.equal(directory.revision, f.hosted.projector.getSnapshot().subagents?.revision);
+    assert.deepEqual(directory.ended, { total: 0, items: [] });
   } finally {
     await f.close();
   }

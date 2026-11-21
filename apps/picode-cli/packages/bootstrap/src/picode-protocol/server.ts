@@ -415,6 +415,10 @@ export class ZCodeProtocolAgentServer {
     );
   }
 
+  get hasPiHost(): boolean {
+    return this.context.piHost !== undefined;
+  }
+
   /** 低频 sampler 兜底入口；正常收敛由每个协议 request 的 operation lease 释放触发。 */
   rebalanceResidentSessions(): void {
     this.context.sessionResidentPool?.rebalance();
@@ -565,13 +569,26 @@ export class ZCodeProtocolAgentServer {
     // request id 可在前一请求完成后复用；新请求不能继承未消费的旧 outbox。
     this.postResponseOutbox.delete(request.id);
     let releaseResidencyOperation: (() => void) | undefined;
+    const directoryRead = request.method === zcodeProtocolMethods.sessionSubagents;
+    const leaseStartedAt = directoryRead ? performance.now() : 0;
+    const logLease = (stage: string) => {
+      if (!directoryRead) return;
+      this.logger?.info("PiCode Protocol subagent directory lease", {
+        event: "zcode_protocol.subagent_directory.lease",
+        requestId: request.id,
+        stage,
+        durationMs: Math.round(performance.now() - leaseStartedAt),
+      });
+    };
     try {
       // subscribe hydration、workspace 配置与 resume 都可能跨 await。若只看
       // session 当前状态，sampler 会在 handler 持有旧 record 时把它关闭。进程级 lease
       // 覆盖整个 request；能识别的 sessionIds 额外用于冷恢复闸门与 LRU touch。
+      logLease("acquiring");
       releaseResidencyOperation = await this.context.sessionResidentPool?.acquireOperation(
         collectResidencySessionIds(request.params),
       );
+      logLease("acquired");
       const result = await this.dispatchRequest(request);
       return this.ok(request.id, result);
     } catch (error) {
@@ -580,6 +597,7 @@ export class ZCodeProtocolAgentServer {
       return this.fail(request.id, protocolError.code, protocolError.message, protocolError.data);
     } finally {
       releaseResidencyOperation?.();
+      logLease(releaseResidencyOperation ? "released" : "not_acquired");
     }
   }
 
@@ -681,8 +699,13 @@ export class ZCodeProtocolAgentServer {
         return await resumeSession(this.context, request.params);
       case zcodeProtocolMethods.sessionList:
         return await listSessions(this.context, request.params);
-      case zcodeProtocolMethods.sessionSubagents:
-        return await listSessionSubagents(this.context, request.params);
+      case zcodeProtocolMethods.sessionSubagents: {
+        const logger = this.context.logger?.child({ requestId: request.id });
+        return await listSessionSubagents(
+          logger ? { ...this.context, logger } : this.context,
+          request.params,
+        );
+      }
       case zcodeProtocolMethods.sessionRead:
         return await readSession(this.context, request.params);
       case zcodeProtocolMethods.sessionMessages:

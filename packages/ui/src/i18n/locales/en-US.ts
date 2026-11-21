@@ -607,6 +607,10 @@ const enUS: Record<string, string> = {
   "subagentDirectory.running": "Running",
   "subagentDirectory.runningEmpty": "No running subagents",
   "subagentDirectory.ended": "Ended",
+  "subagentDirectory.endedEmpty": "No ended subagents",
+  "subagentDirectory.loading": "Loading subagents…",
+  "subagentDirectory.connectionUnavailable":
+    "Remote connection unavailable. The directory will load when it reconnects.",
   "subagentDirectory.showMore": "Show 20 more",
   "subagentDirectory.loadFailed": "Unable to load subagents.",
   "subagentDirectory.status.running": "Running",

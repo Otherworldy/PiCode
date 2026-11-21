@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readPiJsonl } from "./jsonl-history.js";
 import { getLiveSubagentAgentName, hasLiveSubagent } from "./live-subagents.js";
 
@@ -25,7 +26,31 @@ export type PiSubagentChild = {
 };
 
 const WALK_DEPTH = 4;
-const WALK_LIMIT = 200;
+const READ_BATCH_SIZE = 16;
+
+function ignoreMissing(error: NodeJS.ErrnoException): undefined {
+  // 目录尚未创建，或文件在枚举后被移除，都是正常竞态；其他读取失败不能发布成空目录。
+  if (error.code !== "ENOENT") throw error;
+  return undefined;
+}
+
+function readText(file: string): Promise<string | undefined> {
+  return readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    // readFile 的部分错误（例如 EISDIR）不携带路径，给目录失败保留文件上下文和原始原因。
+    throw new Error(`Could not read subagent file ${file}: ${error.message}`, { cause: error });
+  });
+}
+
+async function* readInBatches<T, R>(items: readonly T[], read: (item: T) => Promise<R>) {
+  for (let offset = 0; offset < items.length; offset += READ_BATCH_SIZE) {
+    const batch = await Promise.allSettled(items.slice(offset, offset + READ_BATCH_SIZE).map(read));
+    for (const result of batch) {
+      if (result.status === "rejected") throw result.reason;
+      yield result.value;
+    }
+  }
+}
 
 function fileStem(file: string): string {
   return basename(file).replace(/\.jsonl$/u, "");
@@ -49,26 +74,23 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function mapRunState(state: unknown): PiSubagentPanelStatus {
+function mapRunState(state: unknown): PiSubagentPanelStatus | undefined {
   if (state === "running" || state === "queued" || state === "starting") return "running";
   if (state === "paused" || state === "waiting") return "waiting";
   if (state === "blocked" || state === "needs_attention") return "blocked";
   if (state === "failed" || state === "partial") return "failed";
   if (state === "stopped" || state === "cancelled") return "cancelled";
-  if (state === "complete" || state === "completed") return "success";
-  return "lost";
+  if (state === "complete" || state === "completed" || state === "success") return "success";
+  if (state === "lost") return "lost";
 }
 
 async function walkJsonl(dir: string, depth: number, out: string[]): Promise<void> {
-  if (depth < 0 || out.length >= WALK_LIMIT) return;
-  let entries;
-  try {
-    entries = await readdir(dir, { withFileTypes: true });
-  } catch {
-    return;
-  }
+  if (depth < 0) return;
+  const entries = await readdir(dir, { withFileTypes: true }).catch(ignoreMissing);
+  if (!entries) return;
+  entries.sort((left, right) => left.name.localeCompare(right.name));
   for (const entry of entries) {
-    if (out.length >= WALK_LIMIT || entry.name.startsWith(".")) continue;
+    if (entry.name.startsWith(".")) continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       await walkJsonl(full, depth - 1, out);
@@ -78,40 +100,46 @@ async function walkJsonl(dir: string, depth: number, out: string[]): Promise<voi
   }
 }
 
-async function readStatusFiles(parentSessionId: string, stemDir: string): Promise<Record<string, unknown>[]> {
-  const found: Record<string, unknown>[] = [];
-  let tempEntries;
-  try {
-    tempEntries = await readdir(tmpdir(), { withFileTypes: true });
-  } catch {
-    return found;
-  }
-  for (const entry of tempEntries) {
+function pathKey(file: string): string {
+  const path = resolve(file);
+  return process.platform === "win32" ? path.toLowerCase() : path;
+}
+
+function isWithinDirectory(dir: string, file: string): boolean {
+  const fromDir = relative(dir, file);
+  return fromDir !== ".." && !fromDir.startsWith(`..${sep}`) && !isAbsolute(fromDir);
+}
+
+async function* readStatusFiles(parentSessionId: string, parentDirs: readonly string[]) {
+  const temp = tmpdir();
+  const tempEntries = await readdir(temp, { withFileTypes: true }).catch(ignoreMissing);
+  const files: string[] = [];
+  for (const entry of tempEntries ?? []) {
     if (!entry.isDirectory() || !entry.name.startsWith("pi-subagents-")) continue;
-    const runsDir = join(tmpdir(), entry.name, "async-subagent-runs");
-    let runs;
+    const runsDir = join(temp, entry.name, "async-subagent-runs");
+    const runs = await readdir(runsDir, { withFileTypes: true }).catch(ignoreMissing);
+    for (const run of runs ?? []) {
+      if (run.isDirectory()) files.push(join(runsDir, run.name, "status.json"));
+    }
+  }
+  for await (const raw of readInBatches(files.sort(), readText)) {
+    if (!raw) continue;
+    let parsed;
     try {
-      runs = await readdir(runsDir, { withFileTypes: true });
+      parsed = asRecord(JSON.parse(raw));
     } catch {
+      // 旧插件可能还在写 status.json；解析失败不冒充读取权限或 I/O 错误。
       continue;
     }
-    for (const run of runs) {
-      if (!run.isDirectory()) continue;
-      const raw = await readFile(join(runsDir, run.name, "status.json"), "utf8").catch(() => "");
-      if (!raw) continue;
-      try {
-        const parsed = asRecord(JSON.parse(raw));
-        if (!parsed) continue;
-        const sessionId = typeof parsed.sessionId === "string" ? parsed.sessionId : "";
-        const sessionFile = typeof parsed.sessionFile === "string" ? parsed.sessionFile : "";
-        if (sessionId !== parentSessionId && !sessionFile.startsWith(stemDir)) continue;
-        found.push(parsed);
-      } catch {
-        // skip malformed status
-      }
+    if (!parsed) continue;
+    const sessionFile = typeof parsed.sessionFile === "string" ? parsed.sessionFile : "";
+    if (
+      parsed.sessionId === parentSessionId ||
+      (sessionFile && parentDirs.some((dir) => isWithinDirectory(dir, sessionFile)))
+    ) {
+      yield parsed;
     }
   }
-  return found;
 }
 
 function firstStep(status: Record<string, unknown>): Record<string, unknown> | undefined {
@@ -134,8 +162,8 @@ export function subagentRoleFromSessionText(content: string): string {
 }
 
 async function readRoleFile(sessionFile: string): Promise<string> {
-  const raw = await readFile(`${sessionFile}.role`, "utf8").catch(() => "");
-  return agentName(raw);
+  const raw = await readText(`${sessionFile}.role`);
+  return agentName(raw ?? "");
 }
 
 function roleFromSources(...values: readonly string[]): string {
@@ -164,11 +192,53 @@ export function sortPiSubagentChildrenNewestFirst(
 
 export function piSubagentRevision(children: readonly PiSubagentChild[]): number {
   if (children.length === 0) return 0;
-  let revision = 1;
+  const hash = createHash("sha256");
+  // 只计算有序目录的展示内容，不把模型、用量或磁盘路径混入版本。
   for (const child of children) {
-    revision = (revision * 33 + child.childSessionId.length + child.status.length) >>> 0;
+    hash.update(
+      JSON.stringify([
+        child.childSessionId,
+        child.subagentType,
+        child.title,
+        child.summary,
+        child.status,
+        child.startedAt,
+        child.endedAt,
+      ]),
+    );
   }
-  return Math.max(1, revision);
+  return hash.digest().readUIntBE(0, 6) || 1;
+}
+
+async function readChild(
+  file: string,
+): Promise<{ child: PiSubagentChild; settled: boolean } | undefined> {
+  const content = await readText(file);
+  if (!content) return;
+  const summary = readPiJsonl(content).summary;
+  if (!summary) return;
+  const childSessionId = summary.sessionId || fileStem(file);
+  const child: PiSubagentChild = {
+    childSessionId,
+    sessionFile: file,
+    subagentType: roleFromSources(
+      getLiveSubagentAgentName(childSessionId),
+      await readRoleFile(file),
+      subagentRoleFromSessionText(content),
+    ),
+    title: summary.title || fileStem(file),
+    ...(summary.lastAssistantPreview ? { summary: summary.lastAssistantPreview } : {}),
+    status:
+      summary.subagentSettlement?.status ?? (summary.lastAssistantPreview ? "success" : "running"),
+    startedAt: summary.createdAt,
+    // 活表会移除运行中的结束时间，其余记录不该在文件没变时因墙钟推进而换版本。
+    endedAt: summary.subagentSettlement?.endedAt ?? summary.lastActivityAt,
+  };
+  return { child, settled: summary.subagentSettlement !== undefined };
+}
+
+function isOpenStatus(status: PiSubagentPanelStatus): boolean {
+  return status === "running" || status === "waiting" || status === "blocked";
 }
 
 export async function listPiSubagentChildren(input: {
@@ -178,74 +248,103 @@ export async function listPiSubagentChildren(input: {
   const stem = fileStem(input.parentSessionFile);
   const parentDir = dirname(input.parentSessionFile);
   const stemDir = join(parentDir, stem);
+  const parentDirs = [stemDir];
   const files: string[] = [];
-  // 子会话目录名是父文件去掉 .jsonl。Pi 实际文件名和注册表预拼的文件名时间戳不同，
-  // 所以同一 session id 可能有一个没被用到的兄弟目录，两边都要扫。
-  const names = await readdir(parentDir).catch(() => [] as string[]);
-  for (const name of names) {
-    if (name !== stem && !name.endsWith(`_${input.parentSessionId}`)) continue;
-    const dir = join(parentDir, name);
-    const info = await stat(dir).catch(() => undefined);
+  // Pi 实际文件名和注册表预拼的文件名时间戳可能不同，两边都扫；同等的转录优先实际目录。
+  const names = await readdir(parentDir).catch(ignoreMissing);
+  const siblings = (names ?? []).filter(
+    (name) => name !== stem && name.endsWith(`_${input.parentSessionId}`),
+  );
+  for (const dir of [stemDir, ...siblings.sort().map((name) => join(parentDir, name))]) {
+    const info = await stat(dir).catch(ignoreMissing);
     if (!info?.isDirectory()) continue;
+    if (dir !== stemDir) parentDirs.push(dir);
     await walkJsonl(dir, WALK_DEPTH, files);
   }
-  const byFile = new Map<string, PiSubagentChild>();
-  for (const file of files) {
-    const content = await readFile(file, "utf8").catch(() => "");
-    const summary = readPiJsonl(content).summary;
-    if (!summary) continue;
-    const childSessionId = summary.sessionId || fileStem(file);
-    const fileStat = await stat(file).catch(() => undefined);
-    const fresh = fileStat ? Date.now() - fileStat.mtimeMs < 4000 && !summary.lastAssistantPreview : false;
-    byFile.set(file, {
-      childSessionId,
-      sessionFile: file,
-      subagentType: roleFromSources(
-        getLiveSubagentAgentName(childSessionId),
-        await readRoleFile(file),
-        subagentRoleFromSessionText(content),
-      ),
-      title: summary.title || fileStem(file),
-      ...(summary.lastAssistantPreview ? { summary: summary.lastAssistantPreview } : {}),
-      status: fresh ? "running" : summary.lastAssistantPreview ? "success" : "running",
-      startedAt: summary.createdAt,
-      ...(fresh ? {} : { endedAt: summary.lastActivityAt }),
-    });
+
+  const byId = new Map<string, PiSubagentChild>();
+  const settledIds = new Set<string>();
+  const idByFile = new Map<string, string>();
+  for await (const result of readInBatches(files, readChild)) {
+    if (!result?.child.sessionFile) continue;
+    const { child, settled } = result;
+    const id = child.childSessionId;
+    idByFile.set(pathKey(result.child.sessionFile), id);
+    const previous = byId.get(id);
+    const previouslySettled = settledIds.has(id);
+    // 明确结算优先于历史推断。兼容目录里的旧副本也可能只有任务，没有实际回复。
+    if (
+      !previous ||
+      (settled && !previouslySettled) ||
+      (settled === previouslySettled &&
+        ((child.summary && !previous.summary) ||
+          (Boolean(child.summary) === Boolean(previous.summary) &&
+            (child.endedAt ?? 0) > (previous.endedAt ?? 0))))
+    ) {
+      byId.set(id, child);
+      if (settled) settledIds.add(id);
+    }
   }
-  for (const status of await readStatusFiles(input.parentSessionId, stemDir)) {
+
+  const explicit = new Map<string, { child: PiSubagentChild; priority: number; at: number }>();
+  for await (const status of readStatusFiles(input.parentSessionId, parentDirs)) {
     const step = firstStep(status);
-    const sessionFile =
+    const reportedFile =
       (typeof step?.sessionFile === "string" && step.sessionFile) ||
       (typeof status.sessionFile === "string" ? status.sessionFile : "");
-    const existing = sessionFile ? byFile.get(sessionFile) : undefined;
     const runId = typeof status.runId === "string" ? status.runId : "";
+    const namedId = sessionIdFromPiJsonlName(reportedFile);
+    const childSessionId =
+      (reportedFile && idByFile.get(pathKey(reportedFile))) ||
+      (byId.has(runId) && runId) ||
+      (byId.has(namedId) && namedId) ||
+      runId ||
+      fileStem(reportedFile);
+    if (!childSessionId || settledIds.has(childSessionId)) continue;
+    const existing = byId.get(childSessionId);
+    const observed = mapRunState(step?.status) ?? mapRunState(status.state);
+    if (!observed && existing) continue;
+    const mapped = observed ?? "lost";
+    const open = isOpenStatus(mapped);
+    const priority = observed ? (open ? 1 : 2) : 0;
+    const recordedStart = typeof status.startedAt === "number" ? status.startedAt : undefined;
+    const recordedEnd = typeof status.endedAt === "number" ? status.endedAt : undefined;
+    const at = recordedEnd ?? recordedStart ?? 0;
+    const previous = explicit.get(childSessionId);
+    // 明确结算不被重复的运行记录或 JSONL 的历史推断覆盖。
+    if (
+      previous &&
+      (previous.priority > priority || (previous.priority === priority && previous.at >= at))
+    ) {
+      continue;
+    }
+    const sessionFile = existing?.sessionFile || reportedFile;
+    const startedAt = recordedStart ?? existing?.startedAt;
+    const endedAt = open ? undefined : (recordedEnd ?? existing?.endedAt);
     const description = typeof step?.description === "string" ? step.description : undefined;
-    const mapped = mapRunState(step?.status ?? status.state);
-    const startedAt = typeof status.startedAt === "number" ? status.startedAt : existing?.startedAt;
-    const endedAt = typeof status.endedAt === "number" ? status.endedAt : undefined;
-    const childSessionId = existing?.childSessionId || runId || fileStem(sessionFile);
     const subagentType = roleFromSources(
       typeof step?.agent === "string" ? step.agent : "",
       getLiveSubagentAgentName(childSessionId),
       existing?.subagentType ?? "",
     );
-    const next: PiSubagentChild = {
-      childSessionId,
-      ...(sessionFile ? { sessionFile } : {}),
-      subagentType,
-      title:
-        existing?.title && existing.title !== existing.childSessionId ? existing.title : subagentType,
-      ...(description ? { summary: description } : existing?.summary ? { summary: existing.summary } : {}),
-      status: mapped,
-      ...(startedAt ? { startedAt } : {}),
-      ...(mapped === "running" || mapped === "waiting" || mapped === "blocked"
-        ? {}
-        : { endedAt: endedAt ?? existing?.endedAt }),
-    };
-    if (!next.childSessionId) continue;
-    byFile.set(sessionFile || next.childSessionId, next);
+    const summary = description || existing?.summary;
+    explicit.set(childSessionId, {
+      priority,
+      at,
+      child: {
+        childSessionId,
+        ...(sessionFile ? { sessionFile } : {}),
+        subagentType,
+        title: existing?.title && existing.title !== childSessionId ? existing.title : subagentType,
+        ...(summary ? { summary } : {}),
+        status: mapped,
+        ...(startedAt !== undefined ? { startedAt } : {}),
+        ...(endedAt !== undefined ? { endedAt } : {}),
+      },
+    });
   }
-  return [...byFile.values()].map(applyLiveChild);
+  for (const [id, { child }] of explicit) byId.set(id, child);
+  return sortPiSubagentChildrenNewestFirst([...byId.values()].map(applyLiveChild));
 }
 
 /** 文件启发式会把没正文的记成在跑、把已有正文的记成完成。活表才是还在不在。 */
@@ -256,9 +355,7 @@ function applyLiveChild(child: PiSubagentChild): PiSubagentChild {
     const { endedAt: _endedAt, ...open } = child;
     return { ...open, status: "running" };
   }
-  if (child.status !== "running" && child.status !== "waiting" && child.status !== "blocked") {
-    return child;
-  }
+  if (!isOpenStatus(child.status)) return child;
   const endedAt = child.endedAt ?? child.startedAt;
   return { ...child, status: "success", ...(endedAt ? { endedAt } : {}) };
 }

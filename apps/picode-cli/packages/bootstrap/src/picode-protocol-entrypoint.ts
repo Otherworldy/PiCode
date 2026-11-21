@@ -329,6 +329,10 @@ export async function runZCodeProtocolAgent(
       clearPostResponseMessages: () => server.clearPostResponseMessages(),
       handleMessage: (message) => server.handleMessage(message),
       input,
+      // 到这里 SQLite 已提交、server 已构造、启动资源已就绪；不再依赖任何普通命令先入 handler。
+      ...(server.hasPiHost
+        ? { isPiSubagentDirectoryReady: () => !options.lifecycle?.signal.aborted }
+        : {}),
       logger,
       onTransportClosed: (error) => server.disconnectClient(error),
       output,

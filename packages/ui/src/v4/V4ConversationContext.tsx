@@ -29,6 +29,8 @@ import type { AttachmentUploadOptions } from "@/v4/attachmentUploadTransaction.j
 
 export interface V4ConversationContextValue {
   layer: SessionDataLayer;
+  /** V4 pane lease 实际使用的解析后目标。 */
+  paneScope?: PaneWorkspaceScope;
   sendCommand(envelope: CommandEnvelope): Promise<CommandAck>;
   fileChanges(params: V4ConversationFileChangesParams): Promise<V4ConversationFileChangesResult>;
   fileRewindPreview(
@@ -168,6 +170,7 @@ interface V4PaneConversationProviderProps {
   /** pane 绑定的 primary workspace（连接路由键）。 */
   scope: PaneWorkspaceScope;
   children: ReactNode;
+  endpointUnavailable?: ReactNode;
 }
 
 /**
@@ -181,7 +184,11 @@ interface V4PaneConversationProviderProps {
  * 另起独立 runtime（远控保护约束）。重连 ready 后 services 换新引用 → 注册表保持
  * 原 layer/transport 身份，并在 commit 阶段单向激活最新 proxy。
  */
-export function V4PaneConversationProvider({ scope, children }: V4PaneConversationProviderProps) {
+export function V4PaneConversationProvider({
+  scope,
+  children,
+  endpointUnavailable = null,
+}: V4PaneConversationProviderProps) {
   const targetResolution = useWorkspaceServicesResolution(
     scope.workspacePath,
     scope.remoteSessionId ?? null,
@@ -198,7 +205,7 @@ export function V4PaneConversationProvider({ scope, children }: V4PaneConversati
     [scope.workspaceIdentity, scope.workspacePath, targetResolution.remoteSessionId],
   );
   if (!targetResolution.rpcReady) {
-    return null;
+    return endpointUnavailable;
   }
 
   // 恢复中的远端 pane 可能只有 workspaceIdentity。resolver 已解析出真实
@@ -238,6 +245,7 @@ function ReadyV4PaneConversationProvider({
       lease,
       value: {
         layer: lease.layer,
+        paneScope: scope,
         sendCommand: (envelope: CommandEnvelope) => lease.transport.sendCommand(envelope),
         fileChanges: (params: V4ConversationFileChangesParams) =>
           lease.transport.fileChanges(params),

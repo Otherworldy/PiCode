@@ -142,6 +142,95 @@ describe("MCP App NDJSON admission", () => {
   });
 });
 
+describe("session/subagents NDJSON admission", () => {
+  it.each(["ready", "not ready", "legacy"] as const)(
+    "preserves the ordinary FIFO with a %s directory lane",
+    async (mode) => {
+      const input = new PassThrough();
+      const output = new PassThrough();
+      const release = Promise.withResolvers<void>();
+      const entered: Array<string | number> = [];
+      const responses: Array<{ id: number; error?: { message: string } }> = [];
+      output.on("data", (line: Buffer) => responses.push(JSON.parse(line.toString())));
+      const transport = new ZCodeProtocolNdjsonConnection({
+        input,
+        output,
+        ...(mode === "legacy" ? {} : { isPiSubagentDirectoryReady: () => mode === "ready" }),
+        async handleMessage(message) {
+          if (!("method" in message) || !("id" in message)) return;
+          entered.push(message.id);
+          if (message.id === 1) await release.promise;
+          return { id: message.id, result: {} };
+        },
+      });
+      transport.start();
+      try {
+        input.write(
+          '{"id":1,"method":"session/send"}\n{"id":2,"method":"session/read"}\n{"id":3,"method":"session/subagents","params":{"sessionId":"parent"}}\n',
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(entered).toEqual(mode === "ready" ? [1, 3] : [1]);
+        expect(responses.map(({ id }) => id)).toEqual(mode === "legacy" ? [] : [3]);
+        if (mode === "not ready") expect(responses[0]?.error?.message).toMatch(/not ready/i);
+      } finally {
+        release.resolve();
+        input.end();
+        await transport.waitForClose();
+      }
+      expect(responses.map(({ id }) => id)).toEqual(mode === "legacy" ? [1, 2, 3] : [3, 1, 2]);
+    },
+  );
+
+  it("bounds in-flight reads, reuses a released slot and suppresses late writes after abort", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const controller = new AbortController();
+    const reads = new Map<string | number, PromiseWithResolvers<void>>();
+    const responses: Array<{ id: number; error?: { message: string } }> = [];
+    const closed: Error[] = [];
+    output.on("data", (line: Buffer) => responses.push(JSON.parse(line.toString())));
+    const transport = new ZCodeProtocolNdjsonConnection({
+      input,
+      output,
+      signal: controller.signal,
+      isPiSubagentDirectoryReady: () => true,
+      onTransportClosed: (error) => closed.push(error),
+      async handleMessage(message) {
+        if (!("method" in message) || !("id" in message)) return;
+        const release = Promise.withResolvers<void>();
+        reads.set(message.id, release);
+        await release.promise;
+        return { id: message.id, result: {} };
+      },
+    });
+    const send = (id: number) =>
+      input.write(`${JSON.stringify({ id, method: "session/subagents" })}\n`);
+    const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+    transport.start();
+    try {
+      for (let id = 1; id <= 5; id += 1) send(id);
+      await flush();
+      expect([...reads.keys()]).toEqual([1, 2, 3, 4]);
+      expect(responses).toEqual([
+        { id: 5, error: expect.objectContaining({ message: expect.stringMatching(/busy/i) }) },
+      ]);
+      reads.get(1)?.resolve();
+      await flush();
+      send(6);
+      await flush();
+      expect([...reads.keys()]).toEqual([1, 2, 3, 4, 6]);
+    } finally {
+      controller.abort();
+      await transport.waitForClose();
+      for (const read of reads.values()) read.resolve();
+      input.end();
+      await flush();
+    }
+    expect(closed).toHaveLength(1);
+    expect(responses.map(({ id }) => id)).toEqual([5, 1]);
+  });
+});
+
 describe("NDJSON 字节边界", () => {
   it("中文被切在字节中间时不产生 U+FFFD", async () => {
     const input = new PassThrough();
