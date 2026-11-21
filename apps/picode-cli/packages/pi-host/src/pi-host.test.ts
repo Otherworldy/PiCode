@@ -63,6 +63,29 @@ test("finished ask_user_question clears the waiting interaction", () => {
   assert.equal(row?.kind === "toolCall" ? row.status : "", "success");
 });
 
+test("finishing one native ask leaves a concurrent question pending", () => {
+  const projector = new PiToV4Projector("s1", "e1");
+  projector.apply({ type: "agent_start" });
+  projector.replaceInteractions(["c1", "c2"].map((toolCallId) => ({
+    interactionId: `ask:${toolCallId}`,
+    kind: "userInput",
+    anchorRowId: null,
+    createdAt: 1,
+    payload: {
+      kind: "userInput",
+      prompt: "Choose",
+      freeText: false,
+      toolName: "AskUserQuestion",
+      toolCallId,
+    },
+  })));
+  projector.apply({ type: "tool_execution_end", toolCallId: "c1", toolName: "ask_user_question" });
+  assert.deepEqual(
+    projector.getSnapshot().pendingInteractions.map((item) => item.interactionId),
+    ["ask:c2"],
+  );
+});
+
 test("replaying an old ask does not clear a live question", () => {
   const projector = new PiToV4Projector("s1", "e1");
   projector.replaceInteractions([

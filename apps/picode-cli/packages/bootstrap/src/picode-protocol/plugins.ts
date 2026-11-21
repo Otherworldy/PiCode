@@ -718,8 +718,7 @@ function toCapabilityState(input: {
     const granted = input.grant?.capabilities.includes(kind) ?? false;
     let state: ZCodePluginCapabilityState["capabilities"][number]["state"];
     if (!PLUGIN_CONTRIBUTION_HOST_READY.has(kind)) {
-      // 宿主还不能兑现（命令/模板/模式/审查/模型目录）：明说 unsupported，不显示成已授权。
-      state = granted ? "unsupported" : "unsupported";
+      state = "unsupported";
     } else if (!granted) {
       state = eligible ? "pending" : "untrusted_source";
     } else if (!input.installDigest || input.installDigest !== input.grant?.installDigest) {
@@ -806,7 +805,9 @@ export async function grantPluginCapabilitiesCommand(
   abortSignal?.throwIfAborted();
   const workspacePath = params.workspace.workspacePath;
   const config = createPluginConfigView(context, workspacePath, undefined);
-  const storageRoot = getPluginStorageRoot(getCliStorageRoot(resolvePath(config.config.storage.dir)));
+  const storageRoot = getPluginStorageRoot(
+    getCliStorageRoot(resolvePath(config.config.storage.dir)),
+  );
   try {
     return await withPluginStorageLock(storageRoot, async () => {
       abortSignal?.throwIfAborted();
@@ -817,6 +818,17 @@ export async function grantPluginCapabilitiesCommand(
       if (!plugin || !record || target.storageRoot !== storageRoot) {
         throw new ProtocolRequestError(-32000, "Plugin is not installed", {
           reasonCode: "plugin_not_found",
+          pluginId: params.pluginId,
+        });
+      }
+      const requested = params.capabilities.find(
+        (kind) =>
+          !PLUGIN_CONTRIBUTION_HOST_READY.has(kind) ||
+          !plugin.contributions?.some((contribution) => contribution.kind === kind),
+      );
+      if (requested) {
+        throw new ProtocolRequestError(-32000, `Native capability is not supported: ${requested}`, {
+          reasonCode: "plugin_capability_unsupported",
           pluginId: params.pluginId,
         });
       }

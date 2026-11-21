@@ -267,12 +267,15 @@ function resolveDefaultModel<TModel>(input: {
 
 export interface PiCapabilityPorts {
   listSubagents(cwd: string): Promise<ZcodeSubagentProfile[]>;
-  /**
-   * 原生插件能力绑定：只有宿主已授予、且安装树摘要仍一致的插件才出现在这里。
-   * 未授权/摘要失效的插件不装配特权能力。
-   */
+  /** 声明式工具策略的已授权绑定；不依赖 MCP，也不装配原生执行端口。 */
   capabilityBindings?(cwd: string): Promise<NativePluginCapabilityBinding[]>;
-  /** 每个能力请求前复核授权（epoch/能力集合）。撤销后返回 false。 */
+  /** 原生执行仅接通 ask/status；其余动态能力没有生产端口。 */
+  nativePluginTools?(cwd: string): Promise<import("@picode/contracts").NativePluginToolBinding[]>;
+  verifyNativePluginTool?(binding: import("@picode/contracts").NativePluginToolBinding): boolean;
+  verifyNativePluginToolInstall?(
+    binding: import("@picode/contracts").NativePluginToolBinding,
+  ): Promise<boolean>;
+  /** 工具门禁求值前复核声明式策略授权。撤销后返回 false。 */
   verifyCapabilityBinding?(binding: NativePluginCapabilityBinding): boolean;
 }
 

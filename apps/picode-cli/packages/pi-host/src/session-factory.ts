@@ -1,3 +1,4 @@
+import type { NativePluginToolBinding } from "@picode/contracts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readWorkspaceMemoryEnabled } from "@picode/shared/node";
@@ -453,6 +454,8 @@ export function createSdkSessionFactory(
       omitHostExtensions: input.omitHostExtensions,
     });
     let mcpRuntime: ReturnType<typeof registerableMcpServers> = [];
+    let nativeTools: NativePluginToolBinding[] = [];
+    const runNativePluginTool = ssh ? undefined : input.runNativePluginTool;
     // 会话级 tap：宿主在 Pi 已建立的连接上复用同一个 MCP 客户端，不另起服务。
     const taps = new McpTapRegistry();
     const codingForMcp = usePiMcp ? piCoding() : undefined;
@@ -483,6 +486,33 @@ export function createSdkSessionFactory(
         settingsManager,
         extensionFactories: [
           createPermissionExtension(input.checkPermission),
+          ...(runNativePluginTool
+            ? [{
+                name: "picode-native-plugin-tools",
+                hidden: true,
+                factory: (pi: ExtensionAPI) => {
+                  pi.on("session_start", () => {
+                    const names = new Set(pi.getAllTools().map((tool) => tool.name));
+                    for (const binding of nativeTools) {
+                      const { name, description, inputSchema } = binding.tool;
+                      // Pi 在 session_start 前尚未绑定工具目录，不能在 factory 阶段查重。
+                      if (names.has(name)) continue;
+                      pi.registerTool({
+                        name,
+                        label: name,
+                        description,
+                        parameters: inputSchema as Parameters<ExtensionAPI["registerTool"]>[0]["parameters"],
+                        execute: async (callId, args, signal) => ({
+                          content: [{ type: "text", text: await runNativePluginTool(binding, args, callId, signal) }],
+                          details: {},
+                        }),
+                      });
+                      names.add(name);
+                    }
+                  });
+                },
+              }]
+            : []),
           uiDesign.extension,
           createPlanReviewSignalExtension((text) => {
             planDecisions.push(text);
@@ -547,6 +577,9 @@ export function createSdkSessionFactory(
           : {}),
       },
       async () => {
+        if (runNativePluginTool) {
+          nativeTools = await options.capabilities?.nativePluginTools?.(input.cwd) ?? [];
+        }
         // 创建时捕获的 MCP 快照不会随 SDK reload 更新；资源加载前重读，避免旧 server 和懒启动参数复活。
         if (usePiMcp) {
           mcpRuntime = registerableMcpServers(

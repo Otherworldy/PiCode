@@ -4,6 +4,10 @@ import { setCliProcessTitle } from "./process-name.js";
 import { applyCliRuntimeEnvSanitization } from "./env.js";
 import { ensureSeaRuntimeTools } from "./sea-runtime-tools.js";
 import { isPluginHostInvocation, runPluginHostCommand } from "./plugin-host-command.js";
+import {
+  isNativePluginHostInvocation,
+  runNativePluginHostCommand,
+} from "./native-plugin-host-command.js";
 import { scheduleCliExitWatchdog } from "./shutdown.js";
 import { installCliProcessErrorBoundary } from "./process-errors.js";
 import { installProtocolStderrBoundary } from "./protocol-stderr.js";
@@ -24,6 +28,7 @@ async function main(): Promise<void> {
     const { installProcessProxyFetch } = await import("@picode/adapters/network");
     installProcessProxyFetch(process.env);
   }
+  const isNativePluginHost = isNativePluginHostInvocation(argv);
   const isProtocol = isProtocolServerInvocation(argv);
   if (isProtocol) installProtocolStderrBoundary(process.stderr);
   const lifecycle =
@@ -34,9 +39,9 @@ async function main(): Promise<void> {
   // console.debug 等普通输出不能直接写入 stdout。必须在加载 run/bootstrap 之前将
   // 进程级 console 统一引导到 stderr，否则任意依赖的一行普通日志都会触发传输层 JSON 解析崩溃。
   // TUI 同样独占 stdout；AI SDK 的首条提示使用 console.info，不能绕过 stderr 捕获。
-  const restoreConsole = isProtocol
-    ? installStderrConsoleBoundary(process.stderr)
-    : undefined;
+  // 原生插件工具的 stdout 只承载插件 JSONL 帧，同样要把日志赶去 stderr。
+  const restoreConsole =
+    isProtocol || isNativePluginHost ? installStderrConsoleBoundary(process.stderr) : undefined;
   const runtimeWarnings = interceptKnownRuntimeWarnings(process.stderr);
   const stderr = process.stderr;
   const disposeProcessErrorBoundary = isProtocol
@@ -51,15 +56,21 @@ async function main(): Promise<void> {
     : undefined;
 
   try {
-    if (!argv.includes("--prepare-storage"))
-      Object.assign(process.env, await ensureSeaRuntimeTools());
-    lifecycle?.signal.throwIfAborted();
     const context = {
       argv,
       stderr,
       stdin: process.stdin,
       stdout: process.stdout,
     };
+    // 原生插件工具入口最先分流：加载 run/provider/Agent 模块或 SEA 运行时工具缓存
+    // 都会拖慢每次工具调用，并且可能往独占 JSONL 的 stdout 写东西。
+    if (isNativePluginHost) {
+      process.exitCode = await runNativePluginHostCommand(context, argv.slice(1));
+      return;
+    }
+    if (!argv.includes("--prepare-storage"))
+      Object.assign(process.env, await ensureSeaRuntimeTools());
+    lifecycle?.signal.throwIfAborted();
     // plugin-host 只承载插件；先导入 run 会求值 Agent、工具注册表和工作流模块，
     // 即使最终没有创建 AgentRuntime，也会让每个 MCP 子进程持有整套业务依赖。
     if (isPluginHostInvocation(argv)) {
@@ -99,8 +110,9 @@ async function main(): Promise<void> {
       disposeProcessErrorBoundary?.();
       // plugin-host 的 main() 在 MCP server.connect() 完成后会返回，但此时
       // stdio handle 正是服务的存活条件。一次性 CLI watchdog 不能把它误判为泄漏并强退。
+      // 原生插件子进程由 Host 回收，CLI 的退出看门狗不干预其等待过程。
       const exitCode = normalizeProcessExitCode(process.exitCode);
-      if (!isPluginHostInvocation(argv) || exitCode !== 0) {
+      if (!(isPluginHostInvocation(argv) || isNativePluginHost) || exitCode !== 0) {
         scheduleCliExitWatchdog({ exitCode });
       }
       restoreConsole?.();

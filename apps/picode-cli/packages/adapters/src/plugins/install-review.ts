@@ -1,16 +1,12 @@
-import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import {
   contributionKinds,
   parsePluginContributions,
   PLUGIN_CONTRIBUTION_HOST_READY,
   type PluginContributionKind,
-  type PluginDiagnostic,
-  type PluginManifest,
 } from "@picode/contracts";
 import { findPluginManifestPath, isRecord } from "./helpers.js";
 import { computePluginInstallDigestAsync } from "./install-digest.js";
-import { loadPluginMcpServerDefinitions } from "./mcp.js";
-import type { LoadedPlugin } from "./types.js";
 
 /**
  * 安装权限确认的预览摘要：宿主在提交安装前按候选安装树算出的身份。
@@ -48,7 +44,7 @@ export async function reviewPluginInstallTree(input: {
   rootPath: string;
 }): Promise<PluginInstallReview> {
   const installDigest = await computePluginInstallDigestAsync(input.rootPath);
-  const capabilities = readDeclaredCapabilityKinds(input.pluginId, input.rootPath);
+  const capabilities = await readDeclaredCapabilityKinds(input.rootPath);
   const unsupportedCapabilities = capabilities.filter(
     (kind) => !PLUGIN_CONTRIBUTION_HOST_READY.has(kind),
   );
@@ -61,42 +57,18 @@ export async function reviewPluginInstallTree(input: {
   };
 }
 
-function readDeclaredCapabilityKinds(pluginId: string, rootPath: string): PluginContributionKind[] {
+async function readDeclaredCapabilityKinds(rootPath: string): Promise<PluginContributionKind[]> {
   const manifestPath = findPluginManifestPath(rootPath);
   if (!manifestPath) return [];
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as unknown;
+    parsed = JSON.parse(await readFile(manifestPath, "utf8")) as unknown;
   } catch {
     // 预览不承担清单校验失败的报告职责：读不出来就按没有能力声明处理。
     return [];
   }
   if (!isRecord(parsed)) return [];
-  const name = typeof parsed.name === "string" ? parsed.name.trim() : "";
-  const marketplace = pluginId.slice(pluginId.lastIndexOf("@") + 1);
-  const loaded: LoadedPlugin = {
-    id: pluginId,
-    manifest: {
-      ...parsed,
-      name: name || pluginId.slice(0, Math.max(pluginId.lastIndexOf("@"), 0)),
-      version: typeof parsed.version === "string" ? parsed.version : "0.0.0",
-    } as PluginManifest,
-    manifestPath,
-    marketplace,
-    rootPath,
-    source: "cache",
-  };
-  // 动态 kind 要求 `server` 指向清单声明的连接，复用 loader 的声明解析。
-  const diagnostics: PluginDiagnostic[] = [];
-  const declaredMcpServerNames = Object.keys(
-    loadPluginMcpServerDefinitions({ diagnostics, loaded }),
-  );
-  return contributionKinds(
-    parsePluginContributions({
-      declaredMcpServerNames,
-      raw: loaded.manifest.contributions,
-    }).contributions,
-  );
+  return contributionKinds(parsePluginContributions({ raw: parsed.contributions }).contributions);
 }
 
 /** 提交前的依赖闭包核对：成员集合必须与预览一致，缺失/新增都算漂移。 */

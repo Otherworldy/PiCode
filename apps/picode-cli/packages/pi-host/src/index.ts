@@ -101,12 +101,10 @@ export {
   createTappedTransport,
 } from "./mcp-connection-tap.js";
 export {
-  attachNativePluginCapabilities,
   NativePluginCapabilityHost,
   compilePathPattern,
   type NativePluginCapabilityBinding,
   type NativePluginCapabilityHostInput,
-  type NativePluginCapabilityPorts,
 } from "./native-plugin-capabilities.js";
 export type {
   CreatePiSession,

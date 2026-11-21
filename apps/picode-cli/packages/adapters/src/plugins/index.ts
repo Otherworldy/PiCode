@@ -112,7 +112,7 @@ export {
   type PluginCapabilityGrantTarget,
 } from "./capability-grants.js";
 
-export { computePluginInstallDigest } from "./install-digest.js";
+export { computePluginInstallDigest, computePluginInstallDigestAsync } from "./install-digest.js";
 
 export {
   installLocalPlugin,

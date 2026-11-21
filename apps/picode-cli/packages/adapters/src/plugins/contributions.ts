@@ -8,13 +8,11 @@ import type { LoadedPlugin } from "./types.js";
  */
 export function parsePluginContributionsForPlugin(input: {
   loaded: LoadedPlugin;
-  declaredMcpServerNames: readonly string[];
+  /** @deprecated MCP 声明不参与原生贡献校验。 */
+  declaredMcpServerNames?: readonly string[];
   diagnostics: PluginDiagnostic[];
 }): PluginContribution[] {
-  const parsed = parsePluginContributions({
-    raw: input.loaded.manifest.contributions,
-    declaredMcpServerNames: input.declaredMcpServerNames,
-  });
+  const parsed = parsePluginContributions({ raw: input.loaded.manifest.contributions });
   for (const issue of parsed.issues) {
     input.diagnostics.push({
       code: issue.code,

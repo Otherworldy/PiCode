@@ -12,6 +12,14 @@ export const ZCODE_OFFICIAL_PLUGIN_MARKETPLACE = "zcode-plugins-official";
 export const ZCODE_INLINE_PLUGIN_MARKETPLACE = "inline";
 export const ZCODE_PLUGIN_HOST_COMMAND = "__zcode-plugin-host";
 
+/**
+ * 原生插件入口宿主命令：SEA 里没有独立的 `node`，插件 `ask`/`status` v2 入口由当前可执行文件
+ * 加载并调用入口导出的 `main()`。与 `__zcode-plugin-host` 严格分开：后者只跑官方 CUA
+ * MCP server，会在 import 前恢复 broker 凭据；这条命令不恢复任何宿主凭据，
+ * stdout 也只承载插件 JSONL 帧。
+ */
+export const ZCODE_NATIVE_PLUGIN_HOST_COMMAND = "__zcode-native-plugin-host";
+
 export function isOfficialMarketplaceId(id: string): boolean {
   return id === ZCODE_OFFICIAL_PLUGIN_MARKETPLACE;
 }
