@@ -2,6 +2,7 @@
 // Node Skill Adapter
 // ============================================================
 
+import { PICODE_PLUGIN_MANIFEST_PATH, PLUGIN_MANIFEST_PATHS } from "@picode/shared";
 import { realpathSync } from "node:fs";
 import { open, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -28,9 +29,7 @@ const SAFE_FRONTMATTER_KEYS = new Set([
 const DEFAULT_MAX_SKILL_BYTES = 100_000;
 const MAX_PLUGIN_MANIFEST_SEARCH_DEPTH = 5;
 const PLUGIN_MANIFEST_RELATIVE_PATHS = [
-  ".zcode-plugin/plugin.json",
-  ".claude-plugin/plugin.json",
-  ".codex-plugin/plugin.json",
+  ...PLUGIN_MANIFEST_PATHS,
   ".cursor-plugin/plugin.json",
 ] as const;
 
@@ -426,6 +425,7 @@ async function readPluginNameForSkillRoot(skillRootPath: string): Promise<string
     for (const relativePath of PLUGIN_MANIFEST_RELATIVE_PATHS) {
       const pluginName = await readPluginNameFromManifest(join(current, relativePath));
       if (pluginName) return pluginName;
+      if (pluginName === null && relativePath === PICODE_PLUGIN_MANIFEST_PATH) return undefined;
     }
 
     const parent = dirname(current);
@@ -435,15 +435,15 @@ async function readPluginNameForSkillRoot(skillRootPath: string): Promise<string
   return undefined;
 }
 
-async function readPluginNameFromManifest(manifestPath: string): Promise<string | undefined> {
+// undefined 表示没有文件，null 表示发现了清单但无法读取名称。
+async function readPluginNameFromManifest(manifestPath: string): Promise<string | null | undefined> {
   try {
     const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as { name?: unknown };
     return typeof manifest.name === "string" && manifest.name.trim().length > 0
       ? manifest.name.trim()
-      : undefined;
+      : null;
   } catch (error) {
-    if (isNotFoundError(error)) return undefined;
-    return undefined;
+    return isNotFoundError(error) ? undefined : null;
   }
 }
 

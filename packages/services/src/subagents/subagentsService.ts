@@ -1,4 +1,9 @@
 /* eslint-disable max-lines */
+import {
+  PICODE_PLUGIN_MANIFEST_PATH,
+  PLUGIN_MANIFEST_PATHS,
+  PLUGIN_NAME_PATTERN,
+} from "@picode/shared";
 import { ensureAppDataDir } from "@picode/shared/node";
 import { access, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -89,11 +94,6 @@ interface PluginAgentDiscovery {
 }
 
 const BUILT_IN_AGENT_NAMES = new Set<string>(BUILT_IN_SUBAGENT_NAMES);
-const PLUGIN_MANIFEST_PATHS = [
-  join(".zcode-plugin", "plugin.json"),
-  join(".claude-plugin", "plugin.json"),
-  join(".codex-plugin", "plugin.json"),
-] as const;
 
 function createBuiltInAgents(
   modelSelectionOverrides: BuiltInSubagentModelSelectionOverrides = {},
@@ -483,22 +483,40 @@ function isInstalledPluginRecord(value: unknown): value is InstalledPluginRecord
 
 async function collectPluginAgentMarkdownPaths(rootPath: string): Promise<string[]> {
   const manifest = await readPluginManifest(rootPath);
+  if (manifest === null) return [];
   const roots = collectPluginAgentRoots(rootPath, manifest?.agents);
   const paths = await Promise.all(roots.map((root) => collectAgentMarkdownPaths(root)));
   return paths.flat().sort((left, right) => left.localeCompare(right));
 }
 
-async function readPluginManifest(rootPath: string): Promise<Record<string, unknown> | null> {
+// null 表示明确拒绝主清单，undefined 保留没有清单时的旧目录发现规则。
+async function readPluginManifest(
+  rootPath: string,
+): Promise<Record<string, unknown> | null | undefined> {
   for (const relativePath of PLUGIN_MANIFEST_PATHS) {
+    let raw: string;
     try {
-      const raw = await readFile(join(rootPath, relativePath), "utf-8");
-      const parsed = JSON.parse(raw) as unknown;
-      if (isRecord(parsed)) return parsed;
-    } catch {
-      // Try the next supported manifest path.
+      raw = await readFile(join(rootPath, relativePath), "utf-8");
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (relativePath === PICODE_PLUGIN_MANIFEST_PATH && code !== "ENOENT" && code !== "ENOTDIR") {
+        return null;
+      }
+      continue;
     }
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (isRecord(parsed)) {
+        if (relativePath !== PICODE_PLUGIN_MANIFEST_PATH) return parsed;
+        const name = typeof parsed.name === "string" ? parsed.name.trim() : "";
+        return PLUGIN_NAME_PATTERN.test(name) ? { ...parsed, name } : null;
+      }
+    } catch {
+      // 老格式允许继续尝试下一个兼容路径。
+    }
+    if (relativePath === PICODE_PLUGIN_MANIFEST_PATH) return null;
   }
-  return null;
+  return undefined;
 }
 
 function collectPluginAgentRoots(rootPath: string, manifestAgents: unknown): string[] {

@@ -19,15 +19,18 @@ import {
 import {
   REMOTE_BASE,
   fileExists,
+  findMissingRemoteAssetPaths,
   formatOptionalValue,
   formatOptionalValues,
+  mapRemoteAssetPathRequirement,
+  type RemoteAssetPathRequirement,
   type DeployLoggers,
   type RemoteAssetDeployOptions,
 } from "@picode/server/remote/deployShared.js";
 import { quotePosixPathArg } from "@picode/server/remote/posixShell.js";
 import { checkServerBundleRequiredMarkers } from "@picode/server/remote/serverBundleDeployCheck.js";
 import { deployRuntimeTools } from "@picode/server/remote/runtimeToolDeploy.js";
-import { REMOTE_AGENT_OFFICIAL_PLUGIN_REQUIRED_RELATIVE_PATHS } from "@picode/server/remote/picodeAgentOfficialPluginAssets.js";
+import { REMOTE_AGENT_OFFICIAL_PLUGIN_REQUIREMENTS } from "@picode/server/remote/picodeAgentOfficialPluginAssets.js";
 import {
   ensureRemoteReleaseDirFromCdn,
   selectRemoteAssetManifestComponents,
@@ -695,24 +698,22 @@ async function findMissingMockReleasePaths(
   platformArch: string,
   componentIds: string[] | undefined,
 ): Promise<string[]> {
-  const missingPaths: string[] = [];
-  for (const relativePath of resolveRequiredMockReleasePaths(platformArch, componentIds)) {
-    if (!(await fileExists(releaseDir, ...relativePath.split("/")))) {
-      missingPaths.push(relativePath);
-    }
-  }
-  return missingPaths;
+  return findMissingRemoteAssetPaths(
+    resolveRequiredMockReleasePaths(platformArch, componentIds),
+    (relativePath) => relativePath,
+    (relativePath) => fileExists(releaseDir, ...relativePath.split("/")),
+  );
 }
 
 function resolveRequiredMockReleasePaths(
   platformArch: string,
   componentIds: string[] | undefined,
-): string[] {
+): RemoteAssetPathRequirement[] {
   const ids =
     componentIds && componentIds.length > 0
       ? componentIds
       : [SERVER_BUNDLE_COMPONENT_ID, "node-runtime"];
-  const requiredPaths = new Set<string>();
+  const requiredPaths = new Set<RemoteAssetPathRequirement>();
 
   for (const componentId of ids) {
     switch (componentId) {
@@ -730,8 +731,13 @@ function resolveRequiredMockReleasePaths(
         break;
       case "glm":
         requiredPaths.add(`glm/${platformArch}/zcode.cjs`);
-        for (const relativePath of REMOTE_AGENT_OFFICIAL_PLUGIN_REQUIRED_RELATIVE_PATHS) {
-          requiredPaths.add(`glm/${platformArch}/packages/${relativePath}`);
+        for (const requirement of REMOTE_AGENT_OFFICIAL_PLUGIN_REQUIREMENTS) {
+          requiredPaths.add(
+            mapRemoteAssetPathRequirement(
+              requirement,
+              (path) => `glm/${platformArch}/packages/${path}`,
+            ),
+          );
         }
         break;
       case "bfs":

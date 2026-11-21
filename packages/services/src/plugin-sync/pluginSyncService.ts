@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- plugin 同步需要集中维护候选扫描、归档安全、远端判重和配置写入，拆分会增加远端同步回归面。 */
+import { PICODE_PLUGIN_MANIFEST_PATH, PLUGIN_MANIFEST_PATHS } from "@picode/shared";
 import {
   ensureAppDataDir,
   updateJsonConfigFile,
@@ -78,11 +79,6 @@ const DEFAULT_MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
 
 const MARKETPLACE_SOURCE_ROOT_DIRECTORY = "marketplace-sources";
 const MIRRORED_MARKETPLACE_PLUGIN_ROOT = "plugins";
-const PLUGIN_MANIFEST_RELATIVE_PATHS = [
-  [".zcode-plugin", "plugin.json"],
-  [".claude-plugin", "plugin.json"],
-  [".codex-plugin", "plugin.json"],
-] as const;
 
 export function createPluginSyncService(options?: {
   maxArchiveBytes?: number;
@@ -944,12 +940,16 @@ async function addPluginDirToUserConfig(
 }
 
 async function readPluginManifestInfo(pluginRoot: string): Promise<PluginManifestInfo | null> {
-  for (const segments of PLUGIN_MANIFEST_RELATIVE_PATHS) {
-    const manifestPath = join(pluginRoot, ...segments);
+  for (const relativePath of PLUGIN_MANIFEST_PATHS) {
+    const manifestPath = join(pluginRoot, relativePath);
     let raw: string;
     try {
       raw = await readFile(manifestPath, "utf-8");
-    } catch {
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (relativePath === PICODE_PLUGIN_MANIFEST_PATH && code !== "ENOENT" && code !== "ENOTDIR") {
+        return null;
+      }
       continue;
     }
     let parsed: unknown;

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -87,5 +87,41 @@ test("unknown built-in role names are rejected instead of written as dead keys",
         tools: ["read"],
       }),
     /无效内置 Subagent 身份/,
+  );
+});
+
+test("an invalid PiCode manifest suppresses installed plugin agents", async (t) => {
+  const homeDir = await mkdtemp(join(tmpdir(), "subagents-service-"));
+  t.after(() => rm(homeDir, { recursive: true, force: true }));
+  const cliRoot = join(homeDir, ".PiCode", "cli");
+  const pluginStorage = join(cliRoot, "plugins");
+  const installPath = join(pluginStorage, "test-plugin");
+  const id = "test-plugin@test-market";
+  for (const directory of [".picode-plugin", ".zcode-plugin", "agents"]) {
+    await mkdir(join(installPath, directory), { recursive: true });
+  }
+  await writeFile(
+    join(cliRoot, "config.json"),
+    JSON.stringify({ plugins: { enabledPlugins: { [id]: true } } }),
+  );
+  await writeFile(
+    join(pluginStorage, "installed_plugins.json"),
+    JSON.stringify({
+      plugins: [{ id, installPath, name: "test-plugin", scope: "user" }],
+    }),
+  );
+  await writeFile(join(installPath, ".zcode-plugin", "plugin.json"), '{"name":"test-plugin"}');
+  await writeFile(
+    join(installPath, "agents", "example.md"),
+    "---\nname: example\ndescription: Example agent\n---\nAnswer helpfully.\n",
+  );
+  const service = createSubagentsService({ homeDir, isDesktopRuntime: true });
+  const list = () => service.list({ workspacePath: "", mode: "settingsUserOnly" });
+  assert.ok((await list()).pluginAgents?.some((agent) => agent.pluginId === id));
+
+  await writeFile(join(installPath, ".picode-plugin", "plugin.json"), "{");
+  assert.equal(
+    (await list()).pluginAgents?.some((agent) => agent.pluginId === id),
+    false,
   );
 });

@@ -6,13 +6,19 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { PluginDiagnostic, PluginManifest, PluginStoreListing } from "@picode/contracts";
 import { isOfficialMarketplaceId, ZCODE_OFFICIAL_PLUGIN_MARKETPLACE } from "@picode/contracts";
-import { DEFAULT_PLUGIN_MARKETPLACES, sanitizeZCodeRuntimeEnv } from "@picode/shared";
+import {
+  DEFAULT_PLUGIN_MARKETPLACES,
+  PICODE_PLUGIN_MANIFEST_PATH,
+  PLUGIN_NAME_PATTERN,
+  sanitizeZCodeRuntimeEnv,
+} from "@picode/shared";
 import { loadPluginMcpServerDefinitions, resolvePluginMcpServers } from "./mcp.js";
 import {
   appendPluginSourceCleanupError,
   cleanupPluginSourceBestEffort,
   directoryExists,
   fileExists,
+  findPluginManifestPath,
   isRecord,
   resolveInside,
   sanitizePluginId,
@@ -51,15 +57,11 @@ const MARKETPLACE_JSON_MAX_BYTES = 10 * 1024 * 1024;
 const MARKETPLACE_JSON_MAX_REDIRECTS = 5;
 const MARKETPLACE_JSON_TIMEOUT_MS = 180_000;
 const CLAUDE_MARKETPLACE_FILE = join(".claude-plugin", "marketplace.json");
-const ZCODE_MANIFEST_PATH = join(".zcode-plugin", "plugin.json");
-const CLAUDE_MANIFEST_PATH = join(".claude-plugin", "plugin.json");
-const CODEX_MANIFEST_PATH = join(".codex-plugin", "plugin.json");
 const DEFAULT_VERSION = "0.0.0";
 const GIT_CLONE_MAX_ATTEMPTS = 3;
 const GIT_COMMAND_TIMEOUT_MS = 90_000;
 const GIT_CLONE_RETRY_DELAY_MS = 1_000;
 const MARKETPLACE_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/;
-const PLUGIN_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const SOURCE_SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const UNSUPPORTED_MANIFEST_FIELDS = ["channels", "lspServers", "outputStyles", "settings"] as const;
 
@@ -1121,11 +1123,10 @@ async function cacheMarketplacePlugin(input: {
   let target: string;
   let activation: AtomicDirectoryActivation | undefined;
   try {
-    // 多顶层 ZIP 未显式 path 时 resolver 会回退到 extract root，
-    // 原安装流程未在删除旧 cache 前校验 manifest，仍会写 installed record 并默认启用，最终 runtime
-    // 无法 discover。ZIP 源必须先确认根目录可形成合法插件；strict:false 继续复用 synthetic manifest。
-    if (isZipPluginUrlSource(input.entry.source)) {
-      assertZipPluginInstallRoot(sourceRoot.path, input.entry, input.marketplace);
+    // 缓存落盘前校验选中的清单名，确保市场记录与运行时使用同一身份。
+    // ZIP 根目录也必须经过此检查，无原生清单的 strict:false 条目仍可合成清单。
+    if (isZipPluginUrlSource(input.entry.source) || findPluginManifestPath(sourceRoot.path)) {
+      assertPluginInstallManifest(sourceRoot.path, input.entry, input.marketplace);
     }
     // 缓存目录的版本段与安装记录的 version 不能取自 marketplace 条目的
     // version 字段：git/url 源插件的条目通常不带 version，取了也只会兜底成
@@ -1452,15 +1453,12 @@ async function ensureMarketplaceEntryManifest(input: {
 }): Promise<void> {
   if (findPluginManifestPath(input.target)) return;
   if (input.entry.strict !== false) return;
-  const manifestDir = join(input.target, ".claude-plugin");
-  await mkdir(manifestDir, { recursive: true });
-  await writeJsonFile(
-    join(manifestDir, "plugin.json"),
-    createManifestFromMarketplaceEntry(input.entry),
-  );
+  const manifestPath = join(input.target, PICODE_PLUGIN_MANIFEST_PATH);
+  await mkdir(dirname(manifestPath), { recursive: true });
+  await writeJsonFile(manifestPath, createManifestFromMarketplaceEntry(input.entry));
 }
 
-function assertZipPluginInstallRoot(
+function assertPluginInstallManifest(
   rootPath: string,
   entry: PluginMarketplaceEntry,
   marketplace: string,
@@ -2142,14 +2140,6 @@ function findMarketplaceManifestPath(rootPath: string, explicitPath?: string): s
   for (const candidate of candidates) {
     const path = resolveInside(rootPath, candidate);
     if (path && fileExists(path)) return path;
-  }
-  return null;
-}
-
-function findPluginManifestPath(rootPath: string): string | null {
-  for (const candidate of [ZCODE_MANIFEST_PATH, CLAUDE_MANIFEST_PATH, CODEX_MANIFEST_PATH]) {
-    const path = join(rootPath, candidate);
-    if (fileExists(path)) return path;
   }
   return null;
 }

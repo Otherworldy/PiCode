@@ -187,7 +187,7 @@ Implementation and page examples: [Gen UI contract](packages/ui/src/gen-ui/CONTR
 
 ## Development and Debugging
 
-### Install a Built ZCode Plugin
+### Install a Built PiCode Plugin
 
 1. Open **Settings → Plugins → PiCode Plugins → Available**, then choose **Add Source**.
 2. Enter the absolute path to `dist/local-marketplace`, a compatible Git/GitHub marketplace source, or an HTTP(S) marketplace JSON URL. A local path must be visible to the selected host. The catalogue must reference built, runnable packages. An HTTP(S) catalogue must reference independently downloadable packages, such as a Git repository or a ZIP with its SHA-256 digest. A GitHub webpage or a `ui-plugins/<name>` source directory is not an installable package.
@@ -293,7 +293,11 @@ Select UI Plugin even when only changing that plugin's docs or skills, or when a
 
 ## Adding a UI to Your Plugin
 
-Use the ordinary plugin installation directory and marketplace entry. Source packages that need compilation declare their own `build` script; use an optional `stage` script for additional resources. Here is a minimal page example for the installable manifest, `.zcode-plugin/plugin.json`:
+Use the ordinary plugin installation directory and marketplace entry. Source packages that need compilation declare their own `build` script. Use an optional `stage` script for additional resources.
+
+Use `.picode-plugin/plugin.json` at the package root. PiCode reads the compatibility path `.zcode-plugin/plugin.json` only if the canonical file is absent. If both exist, PiCode uses `.picode-plugin/plugin.json` alone without merging fields. The host reports an error if the canonical manifest is invalid.
+
+The following manifest declares a minimal page.
 
 ```json
 {

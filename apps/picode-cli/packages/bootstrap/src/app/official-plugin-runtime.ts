@@ -1,11 +1,15 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
   ZCODE_PLUGIN_HOST_COMMAND,
   type McpServerConfig,
 } from "@picode/contracts";
-import { ZCODE_PLUGIN_ID_ENV_KEY } from "@picode/shared";
+import {
+  PICODE_PLUGIN_MANIFEST_PATH,
+  ZCODE_PLUGIN_ID_ENV_KEY,
+  ZCODE_PLUGIN_MANIFEST_PATH,
+} from "@picode/shared";
 import {
   createOfficialPluginCacheRetryBudget,
   type OfficialPluginCacheRetryBudget,
@@ -15,6 +19,19 @@ import {
 type SeaModule = typeof import("node:sea");
 
 const MCP_SERVER_RELATIVE_PATH = ["dist", "mcp", "server.js"] as const;
+export const OFFICIAL_PLUGIN_MANIFEST_PATHS = [
+  PICODE_PLUGIN_MANIFEST_PATH,
+  ZCODE_PLUGIN_MANIFEST_PATH,
+] as const;
+
+export function findOfficialPluginManifestPath(rootPath: string): string | undefined {
+  // 只有新版清单不存在时才尝试旧位置，避免无效的新清单被旧清单掩盖。
+  for (const relativePath of OFFICIAL_PLUGIN_MANIFEST_PATHS) {
+    const manifestPath = join(rootPath, relativePath);
+    if (lstatSync(manifestPath, { throwIfNoEntry: false })) return manifestPath;
+  }
+  return undefined;
+}
 
 export function createBundledMcpRuntimeConfig(input: {
   cwd: string;
@@ -46,27 +63,62 @@ interface OfficialRuntimeManifestInput {
   pluginName: string;
   retryBudget?: OfficialPluginCacheRetryBudget;
   rootPath: string;
+  runtimeRootPath?: string;
+}
+
+export class InvalidOfficialPluginManifestError extends Error {
+  readonly code = "ZCODE_PLUGIN_SEED_INVALID_MANIFEST";
+}
+
+export function readOfficialPluginManifest(rootPath: string, pluginName: string) {
+  const manifestPath = findOfficialPluginManifestPath(rootPath);
+  if (!manifestPath) {
+    throw new InvalidOfficialPluginManifestError(
+      `Missing ${pluginName} plugin manifest in ${rootPath}`,
+    );
+  }
+  const currentContents = readFileSync(manifestPath, "utf8");
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(currentContents);
+  } catch {
+    throw new InvalidOfficialPluginManifestError(
+      `Official plugin manifest has invalid JSON: ${manifestPath}`,
+    );
+  }
+  if (!isRecord(manifest) || manifest.name !== pluginName) {
+    throw new InvalidOfficialPluginManifestError(
+      `Official plugin manifest must be an object with name "${pluginName}": ${manifestPath}`,
+    );
+  }
+  const mcpServers = manifest.mcpServers;
+  if (mcpServers !== undefined && !isMcpServerMap(mcpServers)) {
+    throw new InvalidOfficialPluginManifestError(
+      `Official plugin manifest has invalid mcpServers: ${manifestPath}`,
+    );
+  }
+  return { currentContents, manifest, manifestPath, mcpServers };
 }
 
 export function writeOfficialPluginRuntimeManifest(input: OfficialRuntimeManifestInput): void {
-  const manifestPath = join(input.rootPath, ".zcode-plugin", "plugin.json");
-  const currentContents = readFileSync(manifestPath, "utf8");
-  const manifest = JSON.parse(currentContents) as Record<string, unknown>;
+  const { currentContents, manifest, manifestPath, mcpServers } = readOfficialPluginManifest(
+    input.rootPath,
+    input.pluginName,
+  );
   // skill-only / command-only 类型的 official plugin 不带 mcpServers，直接跳过 rewrite。
-  // 之前这里无脑 asRecord(manifest.mcpServers) 会对 undefined 抛错，
-  // 把 seed 流程整个阻断，连带 listZCodeSkills 拉不出 plugin skill。
-  if (manifest.mcpServers === undefined) return;
-  const mcpServers = asRecord(manifest.mcpServers);
+  if (mcpServers === undefined) return;
   const hostPrefixArgs = officialPluginHostPrefixArgs();
   if (!hostPrefixArgs) return;
 
   // 保留对其他历史 official plugin MCP 的通用重写；zcode-cua 当前是 skill/SDK-only，
   // 不会进入这个分支，也不会生成独立的 CUA MCP server。
-  for (const [serverKey, serverRaw] of Object.entries(mcpServers)) {
-    const mcpServer = asRecord(serverRaw);
+  for (const mcpServer of Object.values(mcpServers)) {
     const mcpServerEnv = isRecord(mcpServer.env) ? mcpServer.env : {};
     mcpServer.command = process.execPath;
-    mcpServer.args = [...hostPrefixArgs, join(input.rootPath, ...MCP_SERVER_RELATIVE_PATH)];
+    mcpServer.args = [
+      ...hostPrefixArgs,
+      join(input.runtimeRootPath ?? input.rootPath, ...MCP_SERVER_RELATIVE_PATH),
+    ];
     mcpServer.env = {
       ...mcpServerEnv,
       // 桌面打包态的 process.execPath 是 PiCode Helper。
@@ -77,9 +129,7 @@ export function writeOfficialPluginRuntimeManifest(input: OfficialRuntimeManifes
       // node_repl 的可信配置注入，不再写入独立 server。
       [ZCODE_PLUGIN_ID_ENV_KEY]: `${input.pluginName}@${ZCODE_OFFICIAL_PLUGIN_MARKETPLACE}`,
     };
-    mcpServers[serverKey] = mcpServer;
   }
-  manifest.mcpServers = mcpServers;
 
   const nextContents = `${JSON.stringify(manifest, null, 2)}\n`;
   // 启动时无条件 rename 同内容的 plugin.json 会放大 Windows 杀毒/索引器
@@ -110,11 +160,8 @@ function isSeaRuntime(): boolean {
   }
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
-  if (isRecord(value)) {
-    return value as Record<string, unknown>;
-  }
-  throw new Error("Official plugin manifest has invalid mcpServers.");
+function isMcpServerMap(value: unknown): value is Record<string, Record<string, unknown>> {
+  return isRecord(value) && Object.values(value).every(isRecord);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

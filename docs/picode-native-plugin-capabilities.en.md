@@ -1,4 +1,4 @@
-# Native plugin capabilities (author guide)
+# PiCode native plugin capabilities (author guide)
 
 A PiCode plugin can reach host questions, status, background work, model catalog, session modes and tool restrictions with only a manifest and an MCP server. No Pi `ExtensionAPI`, and no in-process code loading.
 
@@ -6,7 +6,7 @@ The behavior contract, state owners and failure semantics live in [`docs/specs/p
 
 ## Manifest
 
-Add `contributions` to `.zcode-plugin/plugin.json`:
+Add `contributions` to `.picode-plugin/plugin.json` at the package root. PiCode reads the compatibility path `.zcode-plugin/plugin.json` only if the canonical file is absent. If both exist, PiCode uses `.picode-plugin/plugin.json` alone without merging fields. The host reports an error if the canonical manifest is invalid.
 
 ```json
 {

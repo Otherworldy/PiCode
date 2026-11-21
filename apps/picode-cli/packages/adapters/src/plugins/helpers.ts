@@ -1,5 +1,6 @@
 import { statSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { PICODE_PLUGIN_MANIFEST_PATH, PLUGIN_MANIFEST_PATHS } from "@picode/shared";
 
 const PLUGIN_SOURCE_CLEANUP_RETRY_DELAYS_MS = [0, 25, 100] as const;
 
@@ -57,6 +58,18 @@ export function fileExists(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function findPluginManifestPath(rootPath: string): string | null {
+  // 新清单所在路径有误时也交给读取器报告，避免误选旧清单。
+  const preferredPath = join(rootPath, PICODE_PLUGIN_MANIFEST_PATH);
+  if (!isMissingPath(preferredPath)) return preferredPath;
+  for (const relativePath of PLUGIN_MANIFEST_PATHS) {
+    if (relativePath === PICODE_PLUGIN_MANIFEST_PATH) continue;
+    const manifestPath = join(rootPath, relativePath);
+    if (fileExists(manifestPath)) return manifestPath;
+  }
+  return null;
 }
 
 export function isNotFoundError(error: unknown): boolean {

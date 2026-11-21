@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- commandsService 需要集中处理目录来源优先级、读写和命令解析，拆分会削弱读取顺序的一致性 */
+import { PLUGIN_MANIFEST_PATHS } from "@picode/shared";
 import { updateJsonConfigFile, userCliConfigFilePath } from "@picode/shared/node";
 import { access, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -47,9 +48,6 @@ const ENABLE_OVERRIDE_KEY = "enable";
 const HOME_PREFIX = "~/";
 const ZCODE_OFFICIAL_PLUGIN_MARKETPLACE = "zcode-plugins-official";
 const ZCODE_INLINE_PLUGIN_MARKETPLACE = "inline";
-const ZCODE_PLUGIN_MANIFEST_PATH = join(".zcode-plugin", "plugin.json");
-const CLAUDE_PLUGIN_MANIFEST_PATH = join(".claude-plugin", "plugin.json");
-const CODEX_PLUGIN_MANIFEST_PATH = join(".codex-plugin", "plugin.json");
 const ZCODE_COMMAND_DESCRIPTOR: CommandAgentSourceDescriptor = {
   agentSource: "zcodeAgent",
   directorySource: "zcode",
@@ -313,11 +311,8 @@ async function readPluginManifest(rootPath: string): Promise<PluginManifestSumma
 }
 
 async function findPluginManifestPath(rootPath: string): Promise<string | null> {
-  for (const manifestPath of [
-    join(rootPath, ZCODE_PLUGIN_MANIFEST_PATH),
-    join(rootPath, CLAUDE_PLUGIN_MANIFEST_PATH),
-    join(rootPath, CODEX_PLUGIN_MANIFEST_PATH),
-  ]) {
+  for (const relativePath of PLUGIN_MANIFEST_PATHS) {
+    const manifestPath = join(rootPath, relativePath);
     if (existsSync(manifestPath)) {
       return manifestPath;
     }

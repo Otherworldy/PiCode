@@ -1,7 +1,11 @@
 /* eslint-disable max-lines -- 开发态 agent 部署包含本地打包、远端 owner staging 与 wrapper 安装，后续独立拆分上传事务。 */
-import { ZCODE_AGENT_PROVIDER, resolveZCodeRuntimeEnv } from "@picode/shared";
+import {
+  PICODE_PLUGIN_MANIFEST_PATH,
+  ZCODE_AGENT_PROVIDER,
+  resolveZCodeRuntimeEnv,
+} from "@picode/shared";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -32,11 +36,12 @@ import {
   REMOTE_AGENT_OFFICIAL_PLUGIN_PACKAGE_NAMES,
   REMOTE_AGENT_OFFICIAL_PLUGIN_REQUIRED_RELATIVE_PATHS,
   buildRemoteAgentOfficialPluginDir,
-  buildRemoteAgentOfficialPluginRequiredPaths,
+  findMissingRemoteOfficialPluginAssetPaths,
 } from "@picode/server/remote/picodeAgentOfficialPluginAssets.js";
 import { repairLegacyRemoteOfficialPluginDirectoryPermissions } from "@picode/server/remote/picodeAgentOfficialPluginPermissionRepair.js";
 
-const DEV_AGENT_BUNDLE_RELATIVE_PATH = "apps/picode-cli/packages/cli/dist/zcode.cjs";
+const DEV_AGENT_PACKAGES_RELATIVE_PATH = "apps/picode-cli/packages";
+const DEV_AGENT_BUNDLE_RELATIVE_PATH = `${DEV_AGENT_PACKAGES_RELATIVE_PATH}/cli/dist/zcode.cjs`;
 const DEV_AGENT_BUNDLE_ENV = "ZCODE_REMOTE_DEV_AGENT_BUNDLE";
 const REMOTE_DEV_AGENT_BUNDLE_NAME = REMOTE_AGENT_BUNDLE_NAME;
 const REMOTE_DEV_AGENT_VERSION_FILE_NAME = ".dev-version";
@@ -101,7 +106,7 @@ async function computeDevelopmentAgentAssetsSha256(params: {
   hash.update("bundle:zcode.cjs\n");
   hash.update(await readFile(params.localBundlePath));
   for (const packageName of REMOTE_AGENT_OFFICIAL_PLUGIN_PACKAGE_NAMES) {
-    const packageRoot = join(params.repoRoot, "apps", "zcode-cli", "packages", packageName);
+    const packageRoot = join(params.repoRoot, DEV_AGENT_PACKAGES_RELATIVE_PATH, packageName);
     hash.update(`plugin:${packageName}\n`);
     await hashDevelopmentOfficialPluginPackage(hash, packageRoot, packageName);
   }
@@ -113,10 +118,6 @@ async function hashDevelopmentOfficialPluginPackage(
   packageRoot: string,
   packageName: string,
 ): Promise<void> {
-  const manifestPath = join(packageRoot, ".zcode-plugin", "plugin.json");
-  if (!existsSync(manifestPath)) {
-    throw new Error(`[zcode-agent-deploy] missing official plugin manifest: ${manifestPath}`);
-  }
   assertDevelopmentOfficialPluginRequiredAssets(packageRoot, packageName);
 
   for (const topLevelPath of REMOTE_AGENT_OFFICIAL_PLUGIN_INCLUDED_TOP_LEVEL_PATHS) {
@@ -166,25 +167,16 @@ function assertDevelopmentOfficialPluginRequiredAssets(
     if (!requiredRelativePath.startsWith(packagePrefix)) continue;
     const localRelativePath = requiredRelativePath.slice(packagePrefix.length);
     const requiredPath = join(packageRoot, ...localRelativePath.split("/"));
-    if (!existsSync(requiredPath)) {
+    const hasRequiredAsset =
+      localRelativePath === PICODE_PLUGIN_MANIFEST_PATH
+        ? lstatSync(requiredPath, { throwIfNoEntry: false })?.isFile()
+        : existsSync(requiredPath);
+    if (!hasRequiredAsset) {
       throw new Error(
         `[zcode-agent-deploy] missing official plugin required asset: ${requiredPath}`,
       );
     }
   }
-}
-
-async function findMissingRemoteOfficialPluginAssetPaths(params: {
-  backend: IRemoteBackend;
-  remoteProviderDir: string;
-}): Promise<string[]> {
-  const missingPaths: string[] = [];
-  for (const remotePath of buildRemoteAgentOfficialPluginRequiredPaths(params.remoteProviderDir)) {
-    if (!(await params.backend.exists(remotePath))) {
-      missingPaths.push(remotePath);
-    }
-  }
-  return missingPaths;
 }
 
 async function shouldSkipDevelopmentZCodeAgentDeploy(params: {
@@ -250,11 +242,7 @@ async function stageDevelopmentOfficialPluginPackages(params: {
 }): Promise<void> {
   await mkdir(params.packagesDir, { recursive: true });
   for (const packageName of REMOTE_AGENT_OFFICIAL_PLUGIN_PACKAGE_NAMES) {
-    const sourceRoot = join(params.repoRoot, "apps", "zcode-cli", "packages", packageName);
-    const manifestPath = join(sourceRoot, ".zcode-plugin", "plugin.json");
-    if (!existsSync(manifestPath)) {
-      throw new Error(`[zcode-agent-deploy] missing official plugin manifest: ${manifestPath}`);
-    }
+    const sourceRoot = join(params.repoRoot, DEV_AGENT_PACKAGES_RELATIVE_PATH, packageName);
     assertDevelopmentOfficialPluginRequiredAssets(sourceRoot, packageName);
 
     const targetRoot = join(params.packagesDir, packageName);
@@ -361,10 +349,10 @@ export async function deployDevelopmentZCodeAgentRuntime(
     localBundlePath: developmentBundle.localBundlePath,
     repoRoot: developmentBundle.repoRoot,
   });
-  const missingOfficialPluginAssetPaths = await findMissingRemoteOfficialPluginAssetPaths({
+  const missingOfficialPluginAssetPaths = await findMissingRemoteOfficialPluginAssetPaths(
     backend,
-    remoteProviderDir: params.remoteProviderDir,
-  });
+    params.remoteProviderDir,
+  );
 
   if (
     await shouldSkipDevelopmentZCodeAgentDeploy({

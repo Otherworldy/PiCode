@@ -1,5 +1,5 @@
 /**
- * 原生插件能力清单（`.zcode-plugin/plugin.json` 的 `contributions`）。
+ * PiCode 原生插件清单（标准路径 `.picode-plugin/plugin.json`）的 `contributions` 字段。
  * 纯校验：不读文件、不写诊断，由 adapters 投影成 PluginDiagnostic。
  * 版本是宿主能力版本，不是插件包版本，也不复用旧 `extension.apiVersion`。
  */

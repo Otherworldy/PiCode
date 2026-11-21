@@ -37,6 +37,35 @@ export async function fileExists(...pathParts: string[]): Promise<boolean> {
   }
 }
 
+// 每条要求必须满足；同一资产的旧路径只在标准路径缺席时补位。
+export type RemoteAssetPathRequirement = string | readonly [preferred: string, fallback: string];
+
+export function mapRemoteAssetPathRequirement(
+  requirement: RemoteAssetPathRequirement,
+  mapPath: (path: string) => string,
+): RemoteAssetPathRequirement {
+  return typeof requirement === "string"
+    ? mapPath(requirement)
+    : [mapPath(requirement[0]), mapPath(requirement[1])];
+}
+
+export async function findMissingRemoteAssetPaths(
+  requirements: readonly RemoteAssetPathRequirement[],
+  resolvePath: (path: string) => string,
+  exists: (path: string) => Promise<boolean>,
+): Promise<string[]> {
+  const missingPaths: string[] = [];
+  for (const requirement of requirements) {
+    const paths = mapRemoteAssetPathRequirement(requirement, resolvePath);
+    if (typeof paths === "string") {
+      if (!(await exists(paths))) missingPaths.push(paths);
+    } else if (!(await exists(paths[0])) && !(await exists(paths[1]))) {
+      missingPaths.push(paths.join(" or "));
+    }
+  }
+  return missingPaths;
+}
+
 export async function resolveFirstExistingPath(candidates: string[]): Promise<string | null> {
   for (const candidate of candidates) {
     if (await fileExists(candidate)) {

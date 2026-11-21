@@ -151,7 +151,8 @@ function createPluginZip(version: string, surfaceTitle: string): Buffer {
     version,
   };
   const files: Record<string, string> = {
-    ".zcode-plugin/plugin.json": JSON.stringify(manifest, null, 2),
+    [version === VERSION_ONE ? ".zcode-plugin/plugin.json" : ".picode-plugin/plugin.json"]:
+      JSON.stringify(manifest, null, 2),
     "dist/server.mjs": `export const fixtureVersion = "${version}";\n`,
     "ui/index.html": `<title>Canvas ${surfaceTitle} ${version}</title>\n`,
   };
@@ -375,6 +376,7 @@ describe("Host marketplace lifecycle for built UI plugin packages", () => {
     const installedAfter = records[0]!;
     assert.equal(installedAfter.version, VERSION_TWO);
     assert.equal(installedAfter.installPath, cacheDir(storageRoot, VERSION_TWO));
+    assert.ok(existsSync(join(installedAfter.installPath, ".picode-plugin", "plugin.json")));
     // 更新复用同一条安装记录：安装时间与 scope 不被刷新覆盖。
     assert.equal(installedAfter.installedAt, installedBefore.installedAt);
     assert.equal(installedAfter.scope, installedBefore.scope);
@@ -401,7 +403,7 @@ describe("Host marketplace lifecycle for built UI plugin packages", () => {
       db.exec("CREATE TABLE documents (id TEXT PRIMARY KEY)");
       await assert.rejects(uninstall(), { code: /^(EBUSY|EPERM)$/u });
       assert.deepEqual(listInstalledPluginRecords(lockStorage), [installed]);
-      assert.ok(existsSync(join(installed.installPath, ".zcode-plugin", "plugin.json")));
+      assert.ok(existsSync(join(installed.installPath, ".picode-plugin", "plugin.json")));
     } finally {
       db.close();
     }

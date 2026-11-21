@@ -1,4 +1,10 @@
 import { posix } from "node:path";
+import { PICODE_PLUGIN_MANIFEST_PATH, ZCODE_PLUGIN_MANIFEST_PATH } from "@picode/shared";
+import type { IRemoteBackend } from "@picode/server/remote/backend.js";
+import {
+  findMissingRemoteAssetPaths,
+  type RemoteAssetPathRequirement,
+} from "@picode/server/remote/deployShared.js";
 
 export const REMOTE_AGENT_OFFICIAL_PLUGIN_DIR_NAME = "packages";
 
@@ -9,7 +15,7 @@ export const REMOTE_AGENT_OFFICIAL_PLUGIN_PACKAGE_NAMES = [
 
 export const REMOTE_AGENT_OFFICIAL_PLUGIN_INCLUDED_TOP_LEVEL_PATHS = [
   ".mcp.json",
-  ".zcode-plugin",
+  posix.dirname(PICODE_PLUGIN_MANIFEST_PATH),
   "README.md",
   // 开发态远程插件复制使用独立白名单，遗漏 agents 会只在远端丢失子代理。
   "agents",
@@ -26,12 +32,8 @@ export const REMOTE_AGENT_OFFICIAL_PLUGIN_INCLUDED_TOP_LEVEL_PATHS = [
   "templates",
 ] as const;
 
-export const REMOTE_AGENT_OFFICIAL_PLUGIN_REQUIRED_RELATIVE_PATHS = [
-  ...REMOTE_AGENT_OFFICIAL_PLUGIN_PACKAGE_NAMES.map(
-    (packageName) => `${packageName}/.zcode-plugin/plugin.json`,
-  ),
-  // 只校验 Browser Use manifest 会把“有插件壳”的残缺目录
-  // 误判为可复用。生产 remote、开发态 remote 与 release source 校验共用这份必需资产合同。
+const REQUIRED_NON_MANIFEST_PATHS = [
+  // 只校验 manifest 会把“有插件壳”的残缺目录误判为可复用。
   //
   // 这里只能列 browser-use **自己产出**的资产。node_repl 宿主抽成 @picode/node-repl-host 后
   // browser-use 不再产出 dist/mcp/server.js；
@@ -75,6 +77,25 @@ export const REMOTE_AGENT_OFFICIAL_PLUGIN_REQUIRED_RELATIVE_PATHS = [
   // 仅校验 manifest 无法发现文档插件缺少技能正文或视觉评审 Agent。
 ] as const;
 
+// 当前源码只产出标准清单；读取已部署目录和已发布制品时，每个包可独立使用旧清单。
+export const REMOTE_AGENT_OFFICIAL_PLUGIN_REQUIRED_RELATIVE_PATHS = [
+  ...REMOTE_AGENT_OFFICIAL_PLUGIN_PACKAGE_NAMES.map(
+    (packageName) => `${packageName}/${PICODE_PLUGIN_MANIFEST_PATH}`,
+  ),
+  ...REQUIRED_NON_MANIFEST_PATHS,
+] as const;
+
+export const REMOTE_AGENT_OFFICIAL_PLUGIN_REQUIREMENTS: readonly RemoteAssetPathRequirement[] = [
+  ...REMOTE_AGENT_OFFICIAL_PLUGIN_PACKAGE_NAMES.map(
+    (packageName) =>
+      [
+        `${packageName}/${PICODE_PLUGIN_MANIFEST_PATH}`,
+        `${packageName}/${ZCODE_PLUGIN_MANIFEST_PATH}`,
+      ] as const,
+  ),
+  ...REQUIRED_NON_MANIFEST_PATHS,
+];
+
 export function buildRemoteAgentOfficialPluginDir(remoteProviderDir: string): string {
   return posix.join(remoteProviderDir, REMOTE_AGENT_OFFICIAL_PLUGIN_DIR_NAME);
 }
@@ -90,9 +111,14 @@ export function buildRemoteAgentOfficialPluginSourceRelativePath(params: {
   );
 }
 
-export function buildRemoteAgentOfficialPluginRequiredPaths(remoteProviderDir: string): string[] {
+export function findMissingRemoteOfficialPluginAssetPaths(
+  backend: IRemoteBackend,
+  remoteProviderDir: string,
+): Promise<string[]> {
   const remoteOfficialPluginDir = buildRemoteAgentOfficialPluginDir(remoteProviderDir);
-  return REMOTE_AGENT_OFFICIAL_PLUGIN_REQUIRED_RELATIVE_PATHS.map((relativePath) =>
-    posix.join(remoteOfficialPluginDir, relativePath),
+  return findMissingRemoteAssetPaths(
+    REMOTE_AGENT_OFFICIAL_PLUGIN_REQUIREMENTS,
+    (relativePath) => posix.join(remoteOfficialPluginDir, relativePath),
+    (path) => backend.exists(path),
   );
 }

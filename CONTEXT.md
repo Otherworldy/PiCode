@@ -35,7 +35,7 @@ _Avoid_: 刷新、检查更新（口语可用，文档统一"手动刷新"）
 两种插件各自的二级视图。已安装用于管理现有安装；可安装用于浏览目录、登记来源和安装。PiCode 的来源筛选以同一可安装视图内的 chips 呈现，不另开商店。
 
 **UI Plugin（UI 插件）**：
-使用 `.zcode-plugin/plugin.json` 和 MCP Apps 为 PiCode 提供交互页面的包。有效 `ui.surfaces` 提供侧栏面板；工具可通过 `_meta.ui.resourceUri` 提供附页，不要求声明侧栏。UI 是能力，不是独立的安装分类或安装门槛。
+通过插件清单和 MCP Apps 为 PiCode 提供交互页面的包。有效 `ui.surfaces` 提供侧栏面板；工具可通过 `_meta.ui.resourceUri` 提供附页，不要求声明侧栏。UI 是能力，不是独立的安装分类或安装门槛。
 
 ### 元数据
 
@@ -44,7 +44,7 @@ _Avoid_: 刷新、检查更新（口语可用，文档统一"手动刷新"）
 _Avoid_: 插件元数据（含糊，可能指 manifest）
 
 **Plugin Manifest（插件清单）**:
-插件包内 `plugin.json` 的功能性定义（commands/agents/skills/hooks/mcpServers/userConfig…）。描述"插件是什么、做什么"。
+插件包内 `plugin.json` 的功能性定义（commands/agents/skills/hooks/mcpServers/userConfig…），描述插件是什么、做什么。PiCode 原生插件的标准路径是包根目录下的 `.picode-plugin/plugin.json`。仅当该文件不存在时读取兼容路径 `.zcode-plugin/plugin.json`。两份同时存在时只使用标准路径的清单，不合并字段。
 _Avoid_: marketplace.json（那是目录，不是清单）
 
 **Example Prompt（示例提示词）**:

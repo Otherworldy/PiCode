@@ -24,9 +24,11 @@ import {
   ZCODE_INLINE_PLUGIN_MARKETPLACE,
   ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
 } from "@picode/contracts";
+import { PLUGIN_NAME_PATTERN } from "@picode/shared";
 import {
   directoryExists,
   fileExists,
+  findPluginManifestPath,
   isMissingPath,
   isNotFoundError,
   isRecord,
@@ -118,13 +120,9 @@ export {
   type PluginUpdateStatus,
 } from "./version-compare.js";
 
-const ZCODE_MANIFEST_PATH = join(".zcode-plugin", "plugin.json");
-const CLAUDE_MANIFEST_PATH = join(".claude-plugin", "plugin.json");
-const CODEX_MANIFEST_PATH = join(".codex-plugin", "plugin.json");
 const DEFAULT_VERSION = "0.0.0";
 const FIRST_PLUGIN_PRIORITY = 1_000;
 const PRIORITY_STEP = 10;
-const PLUGIN_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const UNSUPPORTED_COMPONENT_KEYS = ["channels", "lspServers", "outputStyles", "settings"] as const;
 const SUPPORTED_HOOK_EVENTS = new Set<string>(Object.values(HookEventNameValue));
 
@@ -950,7 +948,7 @@ function loadPlugin(
     return null;
   }
 
-  const manifestPath = findManifest(candidate.rootPath);
+  const manifestPath = findPluginManifestPath(candidate.rootPath);
   if (!manifestPath) {
     diagnostics.push({
       code: "plugin_manifest_not_found",
@@ -971,21 +969,6 @@ function loadPlugin(
     rootPath: candidate.rootPath,
     source: candidate.source,
   };
-}
-
-function findManifest(rootPath: string): string | null {
-  const zcodePath = join(rootPath, ZCODE_MANIFEST_PATH);
-  if (fileExists(zcodePath)) {
-    return zcodePath;
-  }
-
-  // 兼容不同 manifest 目录约定，发现阶段按稳定优先级回退。
-  const claudePath = join(rootPath, CLAUDE_MANIFEST_PATH);
-  if (fileExists(claudePath)) {
-    return claudePath;
-  }
-  const codexPath = join(rootPath, CODEX_MANIFEST_PATH);
-  return fileExists(codexPath) ? codexPath : null;
 }
 
 function readManifest(path: string, diagnostics: PluginDiagnostic[]): PluginManifest | null {

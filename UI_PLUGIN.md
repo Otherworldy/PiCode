@@ -187,7 +187,7 @@ flowchart LR
 
 ## 开发与调试
 
-### 安装已构建的 ZCode 插件
+### 安装已构建的 PiCode 插件
 
 1. 在 **设置 → 插件 → PiCode 插件 → 可安装** 选择 **添加来源**。
 2. 输入 `dist/local-marketplace` 的绝对路径，或输入兼容的 Git/GitHub 市场来源、HTTP(S) 市场 JSON 地址。本地路径必须对目标 Host 可见。市场须引用已构建、可运行的包；网络目录须引用可独立下载的产物，例如 Git 仓库或带 SHA-256 的 ZIP。不接受把 GitHub 网页或 `ui-plugins/<name>` 源码目录当作安装包。
@@ -293,7 +293,11 @@ stdio MCP 服务的 stdout 只输出协议消息，调试日志写 stderr。定�
 
 ## 给自己的插件接入 UI
 
-沿用普通插件的安装目录与市场条目；需要编译的源码包声明自己的 `build`，额外资源使用可选 `stage`。下面是安装清单 `.zcode-plugin/plugin.json` 的最小页面示例：
+沿用普通插件的安装目录与市场条目。需要编译的源码包声明自己的 `build`，额外资源使用可选 `stage`。
+
+在插件包根目录使用 `.picode-plugin/plugin.json`。仅当这个文件不存在时，PiCode 才读取兼容路径 `.zcode-plugin/plugin.json`。两份同时存在时，只使用 `.picode-plugin/plugin.json`，不合并字段。主清单无效时，宿主报告错误。
+
+下面是最小页面清单示例。
 
 ```json
 {
