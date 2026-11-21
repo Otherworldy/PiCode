@@ -1,205 +1,207 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { ZCodeSessionEndedSubagent, ZCodeSessionSubagentsResult } from "@picode/shared";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import type { ZCodeSessionSubagentsResult } from "@picode/shared";
 import { useServices } from "@/hooks/useServices.js";
 import { logger } from "@/logger.js";
+import type { PaneWorkspaceScope } from "@/v4/paneLayoutStore.js";
+import type { SessionLease } from "@/v4/sessionDataLayer.js";
 
 const PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
+type Operation = "refresh" | "more";
+type DirectoryPage = Pick<ZCodeSessionSubagentsResult, "revision" | "ended">;
 
-interface SessionSubagentsViewState {
-  revision: number;
-  ended: ZCodeSessionSubagentsResult["ended"];
+interface DirectoryState {
+  page: DirectoryPage | null;
   error: string | null;
   loading: boolean;
 }
 
-function emptyState(): SessionSubagentsViewState {
-  return {
-    revision: 0,
-    ended: { total: 0, items: [] },
-    error: null,
-    loading: false,
-  };
+const EMPTY_ENDED: DirectoryPage["ended"] = { total: 0, items: [] };
+const INITIAL_STATE: DirectoryState = { page: null, error: null, loading: true };
+
+interface RequestChain {
+  state: DirectoryState;
+  inFlight: boolean;
+  refreshPending: boolean;
+  retry: Operation;
 }
 
-function mergeEndedSubagentPages(
-  current: readonly ZCodeSessionEndedSubagent[],
-  incoming: readonly ZCodeSessionEndedSubagent[],
-): ZCodeSessionEndedSubagent[] {
-  const currentIds = new Set(current.map((item) => item.childSessionId));
-  return [...current, ...incoming.filter((item) => !currentIds.has(item.childSessionId))];
-}
-
-function resolveEndedSubagentRefreshTargetCount(options: {
-  loadedItemCount: number;
-  nextTotal: number;
-  previousTotal: number;
-  requestedCount: number;
-}): number {
-  if (options.loadedItemCount === 0) return options.requestedCount;
-  return options.requestedCount + Math.max(0, options.nextTotal - options.previousTotal);
-}
-
-export function useSessionSubagents(options: {
-  enabled?: boolean;
-  refreshKey?: string | number | null;
-  remoteSessionId?: string;
-  sessionId?: string | null;
-  workspaceIdentity?: string;
-  workspacePath: string;
+export function useSessionSubagents({
+  endpoint,
+  lease,
+  subscriptionId,
+  refreshKey,
+}: {
+  endpoint: PaneWorkspaceScope | undefined;
+  lease: SessionLease | null;
+  /** 仅当前父会话已有可读投影时传入。 */
+  subscriptionId: string | null;
+  refreshKey: number | undefined;
 }) {
-  const services = useServices();
-  const zcodeAgentService = services.zcodeAgentService;
-  const [state, setState] = useState<SessionSubagentsViewState>(emptyState);
-  const requestVersionRef = useRef(0);
-  const requestInFlightRef = useRef(false);
-  const loadedEndedCountRef = useRef(PAGE_SIZE);
-  const stateRef = useRef(state);
-  stateRef.current = state;
-  const enabled = options.enabled !== false && Boolean(options.sessionId);
+  const { zcodeAgentService } = useServices();
+  const workspacePath = endpoint?.workspacePath;
+  const workspaceIdentity = endpoint?.workspaceIdentity?.trim() || undefined;
+  const remoteSessionId = endpoint?.remoteSessionId;
+  const scope = useMemo(() => {
+    if (!workspacePath || !lease || !subscriptionId) return null;
+    return {
+      lease,
+      subscriptionId,
+      target: {
+        workspacePath,
+        ...(workspaceIdentity ? { workspaceIdentity } : {}),
+        ...(remoteSessionId ? { remoteSessionId } : {}),
+        sessionId: lease.sessionId,
+      },
+      service: zcodeAgentService,
+      chain: null as RequestChain | null,
+    };
+  }, [lease, subscriptionId, workspacePath, workspaceIdentity, remoteSessionId, zcodeAgentService]);
+  const [view, setView] = useState<{ chain: RequestChain; state: DirectoryState } | null>(null);
 
-  const requestPage = useCallback(
-    (endedLimit: number, endedCursor?: string): Promise<ZCodeSessionSubagentsResult> => {
-      if (!options.sessionId) return Promise.reject(new Error("session_id_missing"));
-      if (typeof zcodeAgentService?.listSessionSubagents !== "function") {
-        return Promise.resolve({
-          revision: 0,
-          childSessionIds: [],
-          running: [],
-          ended: { total: 0, items: [] },
-        });
+  useLayoutEffect(() => {
+    if (!scope) return;
+    const chain: RequestChain = {
+      state: INITIAL_STATE,
+      inFlight: false,
+      refreshPending: false,
+      retry: "refresh",
+    };
+    scope.chain = chain;
+    return () => {
+      scope.chain = null;
+    };
+  }, [scope]);
+
+  const run = useCallback(
+    async (requested: Operation | "retry") => {
+      const chain = scope?.chain;
+      if (!scope || !chain) return;
+      const isCurrent = () => {
+        const projection = scope.lease.store.getState();
+        return (
+          scope.chain === chain &&
+          projection.status === "live" &&
+          projection.subscriptionId === scope.subscriptionId &&
+          projection.snapshot !== null
+        );
+      };
+      if (!isCurrent()) return;
+      let operation = requested === "retry" ? chain.retry : requested;
+      if (chain.inFlight) {
+        if (operation === "refresh") chain.refreshPending = true;
+        return;
       }
-      return zcodeAgentService.listSessionSubagents({
-        workspacePath: options.workspacePath,
-        ...(options.workspaceIdentity ? { workspaceIdentity: options.workspaceIdentity } : {}),
-        ...(options.remoteSessionId ? { remoteSessionId: options.remoteSessionId } : {}),
-        sessionId: options.sessionId,
-        endedLimit,
-        ...(endedCursor ? { endedCursor } : {}),
+      const previous = chain.state.page;
+      if (operation === "more" && !previous?.ended.nextCursor) return;
+
+      const publish = (state: DirectoryState) => {
+        chain.state = state;
+        setView({ chain, state });
+      };
+      const request = (endedLimit: number, endedCursor?: string) =>
+        scope.service.listSessionSubagents({
+          ...scope.target,
+          endedLimit,
+          ...(endedCursor ? { endedCursor } : {}),
+        });
+      const append = (page: DirectoryPage, next: DirectoryPage): DirectoryPage => ({
+        revision: page.revision,
+        ended: { ...next.ended, items: [...page.ended.items, ...next.ended.items] },
       });
+
+      chain.inFlight = true;
+      publish({ ...chain.state, loading: true, error: null });
+      // 翻页遇到新版本时保留这次「再显示」的数量，再从首屏重建窗口。
+      let requestedCount = Math.max(PAGE_SIZE, previous?.ended.items.length ?? 0);
+      if (operation === "more") requestedCount += PAGE_SIZE;
+      try {
+        while (isCurrent()) {
+          chain.refreshPending = false;
+          try {
+            let result: DirectoryPage;
+            if (operation === "more" && previous) {
+              const next = await request(PAGE_SIZE, previous.ended.nextCursor);
+              if (!isCurrent()) return;
+              if (next.revision !== previous.revision) {
+                operation = "refresh";
+                continue;
+              }
+              result = append(previous, next);
+            } else {
+              let page: DirectoryPage | null = await request(
+                Math.min(requestedCount, MAX_PAGE_SIZE),
+              );
+              if (!isCurrent()) return;
+              // 新记录插入列表顶部时，扩展窗口，保留用户已加载的旧行和滚动锚点。
+              const growth = previous?.ended.items.length
+                ? Math.max(0, page.ended.total - previous.ended.total)
+                : 0;
+              const targetCount = requestedCount + growth;
+              while (
+                page &&
+                !chain.refreshPending &&
+                page.ended.items.length < targetCount &&
+                page.ended.nextCursor
+              ) {
+                const next = await request(
+                  Math.min(PAGE_SIZE, targetCount - page.ended.items.length),
+                  page.ended.nextCursor,
+                );
+                if (!isCurrent()) return;
+                page = next.revision === page.revision ? append(page, next) : null;
+              }
+              if (!page) continue;
+              result = page;
+            }
+            // 在途失效已知时先不发布旧窗口（尤其是旧空页），合并后按原窗口补查。
+            if (chain.refreshPending) {
+              operation = "refresh";
+              continue;
+            }
+            publish({
+              page: { revision: result.revision, ended: result.ended },
+              loading: false,
+              error: null,
+            });
+            return;
+          } catch (error) {
+            if (!isCurrent()) return;
+            if (chain.refreshPending) {
+              operation = "refresh";
+              continue;
+            }
+            const message = error instanceof Error ? error.message : String(error);
+            chain.retry = requested === "retry" ? chain.retry : requested;
+            logger.warn("[subagent-directory] 读取子智能体目录失败", {
+              error: message,
+              sessionId: scope.target.sessionId,
+              workspaceKey: scope.target.workspaceIdentity || scope.target.workspacePath,
+            });
+            publish({ ...chain.state, error: message, loading: false });
+            return;
+          }
+        }
+      } finally {
+        // 旧请求只清理自己的一条链，不能解锁新连接的请求。
+        chain.inFlight = false;
+      }
     },
-    [
-      options.remoteSessionId,
-      options.sessionId,
-      options.workspaceIdentity,
-      options.workspacePath,
-      zcodeAgentService,
-    ],
+    [scope],
   );
 
-  const refresh = useCallback(async () => {
-    if (!enabled) {
-      setState(emptyState());
-      return;
-    }
-    if (requestInFlightRef.current) return;
-    requestInFlightRef.current = true;
-    const requestVersion = ++requestVersionRef.current;
-    setState((current) => ({ ...current, loading: current.revision === 0, error: null }));
-    try {
-      const requestedCount = Math.max(PAGE_SIZE, loadedEndedCountRef.current);
-      let response = await requestPage(Math.min(requestedCount, MAX_PAGE_SIZE));
-      const previous = stateRef.current;
-      // 新完成项会插入 ended 顶部。多取同样数量的旧项，避免刷新时把用户已经
-      // 加载到目录底部的项目挤出当前内存页；浏览器滚动锚点可继续保持可见行。
-      const targetCount = resolveEndedSubagentRefreshTargetCount({
-        loadedItemCount: previous.ended.items.length,
-        nextTotal: response.ended.total,
-        previousTotal: previous.ended.total,
-        requestedCount,
-      });
-      let items = response.ended.items;
-      let cursor = response.ended.nextCursor;
-      while (items.length < targetCount && cursor) {
-        const page = await requestPage(Math.min(PAGE_SIZE, targetCount - items.length), cursor);
-        items = mergeEndedSubagentPages(items, page.ended.items);
-        cursor = page.ended.nextCursor;
-        response = page;
-      }
-      if (requestVersion !== requestVersionRef.current) return;
-      loadedEndedCountRef.current = Math.max(PAGE_SIZE, items.length);
-      setState({
-        revision: response.revision,
-        ended: {
-          total: response.ended.total,
-          items,
-          ...(cursor ? { nextCursor: cursor } : {}),
-        },
-        error: null,
-        loading: false,
-      });
-    } catch (error) {
-      if (requestVersion !== requestVersionRef.current) return;
-      const message = error instanceof Error ? error.message : String(error);
-      logger.warn("[subagent-directory] 读取子智能体目录失败", {
-        error: message,
-        sessionId: options.sessionId,
-        workspaceKey: options.workspaceIdentity?.trim() || options.workspacePath,
-      });
-      setState((current) => ({ ...current, error: message, loading: false }));
-    } finally {
-      requestInFlightRef.current = false;
-    }
-  }, [
-    enabled,
-    options.remoteSessionId,
-    options.sessionId,
-    options.workspaceIdentity,
-    options.workspacePath,
-    requestPage,
-  ]);
-
-  const loadMore = useCallback(async () => {
-    const current = stateRef.current;
-    if (!enabled || current.loading || requestInFlightRef.current || !current.ended.nextCursor) {
-      return;
-    }
-    requestInFlightRef.current = true;
-    const requestVersion = ++requestVersionRef.current;
-    setState((value) => ({ ...value, loading: true, error: null }));
-    try {
-      const response = await requestPage(PAGE_SIZE, current.ended.nextCursor);
-      if (requestVersion !== requestVersionRef.current) return;
-      const items = mergeEndedSubagentPages(current.ended.items, response.ended.items);
-      loadedEndedCountRef.current = Math.max(PAGE_SIZE, items.length);
-      setState({
-        revision: response.revision,
-        ended: {
-          total: response.ended.total,
-          items,
-          ...(response.ended.nextCursor ? { nextCursor: response.ended.nextCursor } : {}),
-        },
-        error: null,
-        loading: false,
-      });
-    } catch (error) {
-      if (requestVersion !== requestVersionRef.current) return;
-      setState((value) => ({
-        ...value,
-        error: error instanceof Error ? error.message : String(error),
-        loading: false,
-      }));
-    } finally {
-      requestInFlightRef.current = false;
-    }
-  }, [enabled, requestPage]);
-
   useEffect(() => {
-    loadedEndedCountRef.current = PAGE_SIZE;
-    setState(emptyState());
-    return () => {
-      requestVersionRef.current += 1;
-    };
-  }, [
-    options.remoteSessionId,
-    options.sessionId,
-    options.workspaceIdentity,
-    options.workspacePath,
-  ]);
+    void run("refresh");
+  }, [refreshKey, run]);
 
-  useEffect(() => {
-    void refresh();
-  }, [options.refreshKey, refresh]);
-
-  return { ...state, loadMore, refresh };
+  const state = view && view.chain === scope?.chain ? view.state : INITIAL_STATE;
+  return {
+    ended: state.page?.ended ?? EMPTY_ENDED,
+    loaded: state.page !== null,
+    error: state.error,
+    loading: state.loading,
+    loadMore: () => run("more"),
+    refresh: () => run("refresh"),
+    retry: () => run("retry"),
+  };
 }

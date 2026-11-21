@@ -2,8 +2,15 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { CreateAgentSessionOptions } from "@earendil-works/pi-coding-agent";
 import { createImageIngestionExtension, type SessionImageDiagnostic } from "./image-ingestion.js";
-import { createRequestDiagnosticsExtension, type RequestDiagnostic } from "./request-diagnostics.js";
-import { noteLiveSubagentUsage, trackLiveSubagent } from "./live-subagents.js";
+import {
+  createRequestDiagnosticsExtension,
+  type RequestDiagnostic,
+} from "./request-diagnostics.js";
+import {
+  noteLiveSubagentUsage,
+  trackLiveSubagent,
+  type LiveSubagentOwner,
+} from "./live-subagents.js";
 import { mapThought } from "./model-delegate.js";
 import { listPiAgentExtensions } from "./pi-agent-tools.js";
 import { ensurePiSdk, piCoding } from "./pi-sdk.js";
@@ -403,6 +410,7 @@ function piRequestedToolTargets(tools: readonly string[] | undefined): string[] 
 export async function runZcodeSubagent(input: {
   cwd: string;
   parentSessionFile: string;
+  owner?: LiveSubagentOwner;
   profile: ZcodeSubagentProfile;
   task: string;
   signal?: AbortSignal;
@@ -556,8 +564,11 @@ export async function runZcodeSubagent(input: {
     if (!sessionFile || !agentName) return;
     await writeFile(`${sessionFile}.role`, `${agentName}\n`, "utf8").catch(() => undefined);
   };
-  await writeRole();
+  const title = input.task.trim().split(/\r?\n/u, 1)[0]?.slice(0, 180) || agentName;
   const release = trackLiveSubagent(session.sessionId, {
+    owner: input.owner,
+    title,
+    startedAt: Date.now(),
     abort: stopChild,
     agentName,
     getModel: readModel,
@@ -626,19 +637,37 @@ export async function runZcodeSubagent(input: {
     childRequestStartedAt = undefined;
     childFirstTokenAt = undefined;
   });
+  let outcome: "success" | "failed" | "cancelled" = "cancelled";
   try {
     // abort 可能落在 prompt 之前（后台派发在子会话建好、首轮还没起时就收到取消），
     // 而 session.abort() 在没有 activeRun 时是 no-op。不在这里拦一下，子代理会照常跑完整轮。
     if (cancelled || input.signal?.aborted) return SUBAGENT_CANCELLED_TEXT;
+    await writeRole();
+    if (cancelled || input.signal?.aborted) return SUBAGENT_CANCELLED_TEXT;
     await session.prompt(input.task);
     if (cancelled || input.signal?.aborted) return SUBAGENT_CANCELLED_TEXT;
+    const last = session.messages.at(-1);
+    outcome = last?.role === "assistant" && last.stopReason === "error" ? "failed" : "success";
     return (
       assistantText(session.messages as { role?: string; content?: unknown }[]) || "(no response)"
     );
   } catch (error) {
     if (cancelled || input.signal?.aborted) return SUBAGENT_CANCELLED_TEXT;
+    outcome = "failed";
     return `${SUBAGENT_FAILED_PREFIX} ${error instanceof Error ? error.message : String(error)}`;
   } finally {
+    // 目录必须在释放活表前拿到终态。中途取消也可能还没有对话消息。
+    try {
+      session.sessionManager.appendCustomEntry("picode-subagent-settlement", {
+        status: outcome,
+        title,
+      });
+      session.sessionManager.flush();
+    } catch (error) {
+      console.warn("pi-host could not persist subagent settlement", {
+        error: error instanceof Error ? error.name : "unknown",
+      });
+    }
     await writeRole();
     stopUsage();
     release();

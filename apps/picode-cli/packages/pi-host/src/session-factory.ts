@@ -585,6 +585,7 @@ export function createSdkSessionFactory(
         cwd: input.cwd,
         // Pi 落盘文件名带自己的时间戳，和注册表预先拼的路径不是同一个。
         parentSessionFile: live?.sessionFile || input.sessionFile,
+        owner: input.subagentOwner,
         profile,
         task,
         check: input.checkPermission,
@@ -603,6 +604,7 @@ export function createSdkSessionFactory(
     };
     // 后台派发的所有者是这个会话：并发上限、取消与结果投递都只在它这里。
     const backgroundSubagents = createBackgroundSubagents({
+      owner: input.subagentOwner,
       run: (profile, task, onStarted, launch) =>
         launchSubagent(profile, task, { onStarted, ...launch }),
       notify: (notification) => {

@@ -432,6 +432,7 @@ export const subagentProjectionStateSchema = z.object({
   childSessionIds: z.array(z.string()),
   running: z.array(runningSubagentSummarySchema),
   endedTotal: z.number().int().nonnegative(),
+  historyReadFailed: z.boolean().optional(),
 });
 export type SubagentProjectionState = z.infer<typeof subagentProjectionStateSchema>;
 

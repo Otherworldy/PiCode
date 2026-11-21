@@ -1,3 +1,4 @@
+import type { SubagentProjectionState } from "@picode/shared/picode-protocol-v4";
 import { createPiSessionRecord, restoreHostedProjection } from "./pi-session-record.js";
 import { sendHostedInput, isHostedExtensionCommand } from "./hosted-input.js";
 import { hostedProtocolSnapshot } from "./hosted-snapshot.js";
@@ -17,13 +18,7 @@ import { legacyApp, sessionIdOf } from "./session-owner.js";
 /* eslint-disable max-lines -- PiCode Protocol 的 session/workspace 方法共享同一个 server context 与 snapshot helpers，迁移期先集中维护。 */
 import {
   completePiPrompt,
-  hasLiveSubagent,
-  listPiSubagentChildren,
-  liveSubagentPanelStatus,
-  piSubagentRevision,
   queryPiSessionUsage,
-  selectLiveSubagents,
-  sortPiSubagentChildrenNewestFirst,
   workspaceKey,
   type PiSubagentChild,
 } from "@picode/pi-host";
@@ -1730,37 +1725,29 @@ export async function listSessions(context: ZCodeProtocolAgentServerContext, raw
 }
 
 function pagePiSubagentChildren(
-  children: readonly PiSubagentChild[],
+  ended: readonly PiSubagentChild[],
+  revision: number,
+  projection: SubagentProjectionState | undefined,
   cursor: string | undefined,
   limit: number,
-  isLive?: (id: string) => boolean,
 ) {
-  const running = isLive
-    ? selectLiveSubagents(children, isLive)
-    : children.filter(
-        (child) =>
-          child.status === "running" || child.status === "waiting" || child.status === "blocked",
-      );
-  const ended = sortPiSubagentChildrenNewestFirst(
-    children.filter((child) => !running.includes(child)),
-  );
   const offset = cursor && /^\d+$/u.test(cursor) ? Number(cursor) : 0;
   const items = ended.slice(offset, offset + limit);
   const next = offset + limit < ended.length ? String(offset + limit) : undefined;
   return {
-    revision: piSubagentRevision(children),
-    childSessionIds: children.map((child) => child.childSessionId),
-    running: running.map((child) => ({
-      childSessionId: child.childSessionId,
-      subagentType: child.subagentType,
-      title: child.title,
-      status: (isLive ? liveSubagentPanelStatus(child.status) : child.status) as
-        | "running"
-        | "waiting"
-        | "blocked",
-      ...(child.summary ? { summary: child.summary } : {}),
-      ...(child.startedAt ? { startedAt: child.startedAt } : {}),
-    })),
+    revision,
+    childSessionIds: projection?.childSessionIds ?? ended.map((child) => child.childSessionId),
+    running:
+      projection?.running.map(
+        ({ childSessionId, subagentType, title, status, summary, startedAt }) => ({
+          childSessionId,
+          subagentType,
+          title,
+          status,
+          summary,
+          startedAt,
+        }),
+      ) ?? [],
     ended: {
       total: ended.length,
       items: items.map((child) => ({
@@ -1788,14 +1775,33 @@ export async function listSessionSubagents(
 ) {
   const params = parseParams(zcodeSessionSubagentsParamsSchema, rawParams ?? {});
   if (context.piHost) {
-    const stored = await context.piHost.find(params.sessionId);
-    const children = stored
-      ? await listPiSubagentChildren({
-          parentSessionFile: stored.sessionFile,
-          parentSessionId: params.sessionId,
-        })
-      : [];
-    return pagePiSubagentChildren(children, params.endedCursor, params.endedLimit, hasLiveSubagent);
+    const lookupStarted = performance.now();
+    const record = context.sessions.get(params.sessionId);
+    // 协议记录已经绑定正确的父会话。旧转录从执行 cwd 恢复出的身份可能不同。
+    const directory = record?.hosted
+      ? await record.hosted.readSubagentDirectory()
+      : await context.piHost.readSubagentDirectory(
+          params.sessionId,
+          record?.workspace.workspaceKey,
+        );
+    if (!directory) {
+      throw new ProtocolRequestError(
+        zcodeProtocolErrorCodes.sessionUnavailable,
+        "Subagent directory parent is unavailable",
+      );
+    }
+    context.logger?.info("PiCode Protocol subagent directory read", {
+      event: "zcode_protocol.session_subagents.read",
+      durationMs: Math.round(performance.now() - lookupStarted),
+      endedCount: directory.view.ended.length,
+    });
+    return pagePiSubagentChildren(
+      directory.view.ended,
+      directory.view.revision,
+      directory.projection,
+      params.endedCursor,
+      params.endedLimit,
+    );
   }
   const store = context.deps.sessionStore;
   const liveParent = context.sessions.get(params.sessionId);

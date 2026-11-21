@@ -29,12 +29,11 @@ const EMPTY_RUNNING: readonly RunningSubagentSummary[] = [];
 
 function buildSubagentDirectoryOpenRequest(
   tab: SubagentDirectorySidePaneTab,
+  endpoint: PaneWorkspaceScope,
   item: DirectoryItem,
 ): OpenScopedSubagentSideTabRequest {
   return {
-    workspacePath: tab.workspacePath,
-    ...(tab.workspaceIdentity ? { workspaceIdentity: tab.workspaceIdentity } : {}),
-    ...(tab.remoteSessionId ? { remoteSessionId: tab.remoteSessionId } : {}),
+    ...endpoint,
     rootSessionId: tab.rootSessionId,
     parentSessionId: tab.parentSessionId,
     childSessionId: item.childSessionId,
@@ -112,18 +111,36 @@ export const SubagentDirectorySidePane = memo(function SubagentDirectorySidePane
   tab: SubagentDirectorySidePaneTab;
   onOpenSubagentSession: (request: OpenScopedSubagentSideTabRequest) => void;
 }) {
+  const { intl } = useZCodeIntl();
+  const workspaceIdentity = tab.workspaceIdentity?.trim();
   const scope = useMemo<PaneWorkspaceScope>(
     () => ({
       workspacePath: tab.workspacePath,
-      ...(tab.workspaceIdentity ? { workspaceIdentity: tab.workspaceIdentity } : {}),
+      ...(workspaceIdentity ? { workspaceIdentity } : {}),
       ...(tab.remoteSessionId ? { remoteSessionId: tab.remoteSessionId } : {}),
     }),
-    [tab.remoteSessionId, tab.workspaceIdentity, tab.workspacePath],
+    [tab.remoteSessionId, workspaceIdentity, tab.workspacePath],
   );
   return (
-    <V4PaneConversationProvider scope={scope}>
-      <SubagentDirectoryContents tab={tab} onOpenSubagentSession={onOpenSubagentSession} />
-    </V4PaneConversationProvider>
+    <div className="flex size-full min-h-0 flex-col bg-background">
+      <div className="border-b border-border px-4 py-3">
+        <h2 className="text-ui-base font-semibold text-foreground">
+          {intl.formatMessage({ id: "subagentDirectory.title" })}
+        </h2>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 py-3">
+        <V4PaneConversationProvider
+          scope={scope}
+          endpointUnavailable={
+            <p role="status" className="px-3 py-3 text-ui-base text-foreground-subtlest">
+              {intl.formatMessage({ id: "subagentDirectory.connectionUnavailable" })}
+            </p>
+          }
+        >
+          <SubagentDirectoryContents tab={tab} onOpenSubagentSession={onOpenSubagentSession} />
+        </V4PaneConversationProvider>
+      </div>
+    </div>
   );
 });
 
@@ -135,80 +152,97 @@ const SubagentDirectoryContents = memo(function SubagentDirectoryContents({
   onOpenSubagentSession: (request: OpenScopedSubagentSideTabRequest) => void;
 }) {
   const { intl } = useZCodeIntl();
-  const { layer } = useV4Conversation();
-  const [lease, setLease] = useState<SessionLease | null>(null);
+  const { layer, paneScope } = useV4Conversation();
+  const [acquired, setAcquired] = useState<{ layer: typeof layer; lease: SessionLease } | null>(
+    null,
+  );
+  // 切换时旧 lease 要到 effect cleanup 才释放，不能用它的快照开启新父会话的查询。
+  const lease =
+    acquired?.layer === layer && acquired.lease.sessionId === tab.parentSessionId
+      ? acquired.lease
+      : null;
   const projection = useConversationProjection(lease);
   const subagents = projection.snapshot?.subagents;
   useEffect(() => {
     const nextLease = layer.acquire(tab.parentSessionId);
-    setLease(nextLease);
+    setAcquired({ layer, lease: nextLease });
     return () => nextLease.release();
   }, [layer, tab.parentSessionId]);
   const directory = useSessionSubagents({
-    enabled: projection.snapshot !== null,
-    workspacePath: tab.workspacePath,
-    workspaceIdentity: tab.workspaceIdentity,
-    remoteSessionId: tab.remoteSessionId,
-    sessionId: tab.parentSessionId,
-    refreshKey: subagents?.revision ?? 0,
+    endpoint: paneScope,
+    lease,
+    subscriptionId:
+      projection.status === "live" && projection.snapshot ? projection.subscriptionId : null,
+    refreshKey: subagents?.revision,
   });
   const running = subagents?.running ?? EMPTY_RUNNING;
-  const endedTotal = subagents?.endedTotal ?? 0;
+  const projectionFailed = projection.status === "error";
+  const historyFailed = subagents?.historyReadFailed && !directory.loading;
+  const retry = () => {
+    if (projectionFailed) return lease?.store.retry();
+    return historyFailed ? directory.refresh() : directory.retry();
+  };
   const handleOpen = (item: DirectoryItem) => {
-    onOpenSubagentSession(buildSubagentDirectoryOpenRequest(tab, item));
+    if (paneScope) onOpenSubagentSession(buildSubagentDirectoryOpenRequest(tab, paneScope, item));
   };
 
   return (
-    <div className="flex size-full min-h-0 flex-col bg-background">
-      <div className="border-b border-border px-4 py-3">
-        <h2 className="text-ui-base font-semibold text-foreground">
-          {intl.formatMessage({ id: "subagentDirectory.title" })}
-        </h2>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 py-3">
-        <section>
-          <h3 className="px-3 pb-1.5 text-ui-sm font-medium text-foreground-subtlest">
-            {intl.formatMessage({ id: "subagentDirectory.running" })} · {running.length}
-          </h3>
-          {running.length > 0 ? (
-            running.map((item) => (
-              <DirectoryRow key={item.childSessionId} item={item} onOpen={handleOpen} />
-            ))
-          ) : (
-            <p className="px-3 py-3 text-ui-base text-foreground-subtlest">
-              {intl.formatMessage({ id: "subagentDirectory.runningEmpty" })}
-            </p>
-          )}
-        </section>
-
-        <section className="mt-5">
-          <h3 className="px-3 pb-1.5 text-ui-sm font-medium text-foreground-subtlest">
-            {intl.formatMessage({ id: "subagentDirectory.ended" })} · {endedTotal}
-          </h3>
-          {directory.ended.items.map((item) => (
+    <>
+      <section>
+        <h3 className="px-3 pb-1.5 text-ui-sm font-medium text-foreground-subtlest">
+          {intl.formatMessage({ id: "subagentDirectory.running" })} · {running.length}
+        </h3>
+        {running.length > 0 ? (
+          running.map((item) => (
             <DirectoryRow key={item.childSessionId} item={item} onOpen={handleOpen} />
-          ))}
-          {directory.ended.nextCursor ? (
-            <div className="px-3 pt-2">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={directory.loading}
-                onClick={() => void directory.loadMore()}
-              >
-                {intl.formatMessage({ id: "subagentDirectory.showMore" })}
-              </Button>
-            </div>
-          ) : null}
-        </section>
+          ))
+        ) : (
+          <p className="px-3 py-3 text-ui-base text-foreground-subtlest">
+            {intl.formatMessage({ id: "subagentDirectory.runningEmpty" })}
+          </p>
+        )}
+      </section>
 
-        {directory.error ? (
-          <p role="alert" className="mx-3 mt-4 text-ui-sm text-[var(--color-danger)]">
-            {intl.formatMessage({ id: "subagentDirectory.loadFailed" })}
+      <section className="mt-5">
+        <h3 className="px-3 pb-1.5 text-ui-sm font-medium text-foreground-subtlest">
+          {intl.formatMessage({ id: "subagentDirectory.ended" })}
+          {directory.loaded ? ` · ${directory.ended.total}` : null}
+        </h3>
+        {directory.ended.items.map((item) => (
+          <DirectoryRow key={item.childSessionId} item={item} onOpen={handleOpen} />
+        ))}
+        {directory.ended.nextCursor ? (
+          <div className="px-3 pt-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={directory.loading}
+              onClick={() => void directory.loadMore()}
+            >
+              {intl.formatMessage({ id: "subagentDirectory.showMore" })}
+            </Button>
+          </div>
+        ) : null}
+        {projectionFailed || historyFailed || directory.error !== null ? (
+          <div className="flex flex-wrap items-center gap-2 px-3 py-2">
+            <p role="alert" className="text-ui-sm text-[var(--color-danger)]">
+              {intl.formatMessage({ id: "subagentDirectory.loadFailed" })}
+            </p>
+            <Button type="button" variant="ghost" size="sm" onClick={() => void retry()}>
+              {intl.formatMessage({ id: "common.retry" })}
+            </Button>
+          </div>
+        ) : directory.loading ? (
+          <p role="status" className="px-3 py-3 text-ui-base text-foreground-subtlest">
+            {intl.formatMessage({ id: "subagentDirectory.loading" })}
+          </p>
+        ) : directory.loaded && directory.ended.total === 0 ? (
+          <p className="px-3 py-3 text-ui-base text-foreground-subtlest">
+            {intl.formatMessage({ id: "subagentDirectory.endedEmpty" })}
           </p>
         ) : null}
-      </div>
-    </div>
+      </section>
+    </>
   );
 });

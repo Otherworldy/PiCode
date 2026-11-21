@@ -9,6 +9,7 @@ export type PiJsonlSummary = {
   lastActivityAt: number;
   cwd?: string;
   lastAssistantPreview?: string;
+  subagentSettlement?: { status: "success" | "failed" | "cancelled"; endedAt: number };
   sessionId?: string;
   /** 分叉来源。Pi 写入的是父会话 jsonl 的绝对路径，旧数据也可能直接是会话 id。 */
   parentSession?: string;
@@ -210,6 +211,8 @@ export function readPiJsonl(
   let parentSession: string | undefined;
   let firstUser = "";
   let lastAssistant = "";
+  let subagentSettlement: PiJsonlSummary["subagentSettlement"];
+  let subagentTitle = "";
   const events: PiHostEvent[] = [];
   let inTurn = false;
   let turnLastAt = 0;
@@ -265,6 +268,18 @@ export function readPiJsonl(
           ...(typeof entry.tokensBefore === "number" ? { tokensBefore: entry.tokensBefore } : {}),
         },
       });
+      continue;
+    }
+    if (type === "custom" && entry.customType === "picode-subagent-settlement") {
+      const data = asRecord(entry.data);
+      const status = data?.status;
+      if (
+        (status === "success" || status === "failed" || status === "cancelled") &&
+        timestamp > 0
+      ) {
+        subagentSettlement = { status, endedAt: timestamp };
+        subagentTitle = typeof data?.title === "string" ? data.title.trim() : "";
+      }
       continue;
     }
     if (type === "custom" && entry.customType === "zcode-extension-output") {
@@ -420,8 +435,8 @@ export function readPiJsonl(
   // 冷列表只解析文件头正文；名称由完整的有界元数据扫描给出，null 表示当前分支没有有效名称。
   if (options?.sessionTitle !== undefined) namedTitle = options.sessionTitle ?? undefined;
   // 只有扩展命令输出、还没有用户消息时也要重放这些输出。没有标题不等于没有事件。
-  if (!firstUser && !namedTitle) return { summary: null, events };
-  const title = namedTitle ?? clipJsonlText(firstUser, 60);
+  if (!firstUser && !namedTitle && !subagentTitle) return { summary: null, events };
+  const title = namedTitle ?? clipJsonlText(firstUser || subagentTitle, 60);
   const createdAt = headerAt || firstAt || now;
   return {
     summary: {
@@ -433,6 +448,7 @@ export function readPiJsonl(
       ...(cwd ? { cwd } : {}),
       ...(sessionId ? { sessionId } : {}),
       ...(parentSession ? { parentSession } : {}),
+      ...(subagentSettlement ? { subagentSettlement } : {}),
       ...(lastAssistant ? { lastAssistantPreview: clipJsonlText(lastAssistant, 120) } : {}),
     },
     events,

@@ -5,7 +5,7 @@ import {
   type ZcodeSubagentProfile,
 } from "./host-capabilities.js";
 import type { SubagentSettlement } from "@picode/shared/picode-protocol-v4";
-import { abortLiveSubagent } from "./live-subagents.js";
+import { abortLiveSubagent, type LiveSubagentOwner } from "./live-subagents.js";
 
 /**
  * 后台派发的唯一所有者：一个实例对应一个父会话。
@@ -109,6 +109,7 @@ export function createBackgroundSubagents(input: {
   /** 把结算结果投回父会话。投递失败由调用方吞掉，不影响子代理结果。 */
   notify: (notification: BackgroundSubagentNotification) => void;
   maxConcurrent?: number;
+  owner?: LiveSubagentOwner;
 }) {
   const pending = new Map<string, PendingDispatch>();
   const maxConcurrent = input.maxConcurrent ?? MAX_BACKGROUND_SUBAGENTS;
@@ -155,7 +156,7 @@ export function createBackgroundSubagents(input: {
           (childSessionId) => {
             entry.childSessionId = childSessionId;
             // abortAll 早于 onStarted：真实 id 一到就补上取消。
-            if (entry.abortRequested) abortLiveSubagent(childSessionId);
+            if (entry.abortRequested) abortLiveSubagent(childSessionId, input.owner);
           },
           launch,
         )
@@ -176,7 +177,7 @@ export function createBackgroundSubagents(input: {
       closed = true;
       for (const entry of pending.values()) {
         entry.abortRequested = true;
-        if (entry.childSessionId) abortLiveSubagent(entry.childSessionId);
+        if (entry.childSessionId) abortLiveSubagent(entry.childSessionId, input.owner);
       }
     },
   };

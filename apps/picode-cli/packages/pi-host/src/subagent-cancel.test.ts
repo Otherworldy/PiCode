@@ -6,13 +6,61 @@ import {
   getLiveSubagentUsage,
   hasLiveSubagent,
   liveSubagentPanelStatus,
+  listLiveSubagents,
   noteLiveSubagentUsage,
   selectLiveSubagents,
   setLiveSubagentModel,
   subagentControlWorks,
+  subscribeLiveSubagents,
   trackLiveSubagent,
 } from "./live-subagents.js";
 import { PiToV4Projector } from "./projector.js";
+
+test("live registrations isolate parent instances, including stopped children until release", async () => {
+  const owner = { sessionId: "parent", identity: "remote:one:/project" };
+  const replacement = { ...owner };
+  const childId = "owned-child";
+  let stopped = 0;
+  const events: string[] = [];
+  const unsubscribe = subscribeLiveSubagents((event) => {
+    if (event.owner === owner) events.push(event.kind);
+  });
+  const release = trackLiveSubagent(childId, {
+    owner,
+    title: "Work before the session file exists",
+    abort: () => {
+      stopped += 1;
+    },
+    getModel: () => ({ provider: "acme", model: "small", thought: "low" }),
+    setModel: async () => true,
+  });
+  try {
+    assert.deepEqual(
+      listLiveSubagents(owner).map((child) => child.childSessionId),
+      [childId],
+    );
+    assert.deepEqual(listLiveSubagents(replacement), []);
+    assert.equal(abortLiveSubagent(childId, replacement), false);
+    assert.equal(abortLiveSubagent(childId, owner), true);
+    assert.equal(abortLiveSubagent(childId, owner), false);
+    assert.equal(stopped, 1);
+    assert.equal(listLiveSubagents(owner)[0]?.stopping, true);
+    assert.equal(
+      await setLiveSubagentModel(
+        childId,
+        { provider: "acme", model: "large", thought: "low" },
+        owner,
+      ),
+      false,
+    );
+    release();
+    assert.deepEqual(listLiveSubagents(owner), []);
+    assert.deepEqual(events, ["started", "stopping", "settled"]);
+  } finally {
+    release();
+    unsubscribe();
+  }
+});
 
 test("cancel aborts only the tracked subagent", async () => {
   const stopped: string[] = [];

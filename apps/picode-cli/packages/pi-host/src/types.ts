@@ -364,6 +364,7 @@ export interface PiSessionPort {
 
 export interface CreatePiSessionInput {
   sessionId: string;
+  subagentOwner?: import("./live-subagents.js").LiveSubagentOwner;
   cwd: string;
   sessionFile: string;
   parentSessionId?: string;

@@ -195,7 +195,7 @@ widget 文本的所有者是 Pi extension UI（`setWidget` → 快照 `extension
 - 子智能体工具卡摘要行（`ToolCallBlocks/renderers/subagent.tsx`）与 Agent 卡（`renderers/agent.tsx`）。
 - 状态面板运行列表（`v4/ConversationStatusPanel.tsx`）。
 - 后台结算卡（`v4/ConversationSubagentSettlementCard.tsx`）。
-- 子智能体目录（`app-shell/SubagentDirectorySidePane.tsx`）。
+- 子智能体目录（`app-shell/SubagentDirectorySidePane.tsx`）。运行区读取当前目标的 V4 活表投影，结束计数、条目和游标一起取自已成功加载的目录页。初次加载、失败（可重试）和成功空态有独立反馈，刷新保留现有条目。Host 后台扫描失败时，即使目录版本未变化也显示失败和重试。分页在途的失效信号合并为一次补查，版本不一致从首屏恢复已加载范围。lease 和查询共享解析后的 workspace identity、remoteSessionId、父会话及连接代次，切换目标或手机恢复订阅后拒绝旧请求的提交和清理操作。
 - 侧边面板 tab 标题与类型标签（`app-shell/SidePaneTabTrigger.tsx`、`app-shell/sidePaneTabPresentation.ts`）。
 - 设置页内置角色列表的名字与描述（`settings/SubagentsSection.tsx`）。
 - `/` 与 `@` 提及列表（`mentions/providers/subagentsMentionProvider.ts`）：标签走展示名，描述走展示描述。

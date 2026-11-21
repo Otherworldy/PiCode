@@ -3499,7 +3499,8 @@ export function createZCodeAgentService(
     },
 
     async listSessionSubagents(params: ZCodeAgentListSessionSubagentsParams) {
-      const client = await getReadOnlyClient(params);
+      // 目录跟随已有订阅的 Host；读失败不启动替代进程，也不参与原进程的健康判定。
+      const client = await getReadOnlyClient(params, "existing-only");
       return client.request(
         zcodeProtocolMethods.sessionSubagents,
         {
@@ -3508,6 +3509,7 @@ export function createZCodeAgentService(
           endedLimit: params.endedLimit ?? 20,
         },
         zcodeSessionSubagentsResultSchema,
+        { lifecycle: "observation" },
       );
     },
 

@@ -7,7 +7,13 @@ export type LiveSubagentModel = {
   thought: string;
 };
 
+export type LiveSubagentOwner = Readonly<{ sessionId: string; identity: string }>;
+
 type LiveSubagent = {
+  owner?: LiveSubagentOwner;
+  title?: string;
+  startedAt?: number;
+  stopping?: boolean;
   abort: () => void;
   getModel: () => LiveSubagentModel;
   setModel: (next: LiveSubagentModel) => Promise<boolean>;
@@ -19,24 +25,39 @@ type LiveSubagent = {
 
 // ponytail: 进程内一张表。子会话都活在这个 agent 进程里；拆成多进程再按宿主分表。
 const running = new Map<string, LiveSubagent>();
-const listeners = new Set<() => void>();
+type LiveSubagentEvent = {
+  owner?: LiveSubagentOwner;
+  childSessionId: string;
+  kind: "started" | "stopping" | "settled" | "updated";
+};
+const listeners = new Set<(event: LiveSubagentEvent) => void>();
 
-function notify(): void {
-  for (const listener of listeners) listener();
+function notify(
+  childSessionId: string,
+  owner: LiveSubagentOwner | undefined,
+  kind: LiveSubagentEvent["kind"],
+): void {
+  for (const listener of listeners) listener({ owner, childSessionId, kind });
+}
+
+export function listLiveSubagents(owner: LiveSubagentOwner) {
+  return Array.from(running, ([childSessionId, live]) => ({ childSessionId, ...live })).filter(
+    (live) => live.owner === owner,
+  );
 }
 
 export function trackLiveSubagent(id: string, live: LiveSubagent): () => void {
   if (!id) return () => undefined;
   running.set(id, live);
-  notify();
+  notify(id, live.owner, "started");
   return () => {
     if (running.get(id) !== live) return;
     running.delete(id);
-    notify();
+    notify(id, live.owner, "settled");
   };
 }
 
-export function subscribeLiveSubagents(listener: () => void): () => void {
+export function subscribeLiveSubagents(listener: (event: LiveSubagentEvent) => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
@@ -82,7 +103,7 @@ export function noteLiveSubagentUsage(id: string, usage: TurnUsage): void {
   const live = running.get(id);
   if (!live) return;
   live.usage = addTurnUsage(live.usage, usage);
-  notify();
+  notify(id, live.owner, "updated");
 }
 
 export function getLiveSubagentUsage(id: string): TurnUsage | undefined {
@@ -90,18 +111,24 @@ export function getLiveSubagentUsage(id: string): TurnUsage | undefined {
 }
 
 /** 只改这一次运行。调用方负责不写设置、不停父会话。 */
-export async function setLiveSubagentModel(id: string, next: LiveSubagentModel): Promise<boolean> {
+export async function setLiveSubagentModel(
+  id: string,
+  next: LiveSubagentModel,
+  owner?: LiveSubagentOwner,
+): Promise<boolean> {
   const live = running.get(id);
-  if (!live) return false;
+  if (!live || live.owner !== owner || live.stopping) return false;
   const ok = await live.setModel(next);
-  if (ok) notify();
+  if (ok && running.get(id) === live) notify(id, live.owner, "updated");
   return ok;
 }
 
 /** 只停这个子会话。父会话的 stop 不走这里。 */
-export function abortLiveSubagent(id: string): boolean {
+export function abortLiveSubagent(id: string, owner?: LiveSubagentOwner): boolean {
   const live = running.get(id);
-  if (!live) return false;
+  if (!live || live.owner !== owner || live.stopping) return false;
+  live.stopping = true;
+  notify(id, live.owner, "stopping");
   live.abort();
   return true;
 }
