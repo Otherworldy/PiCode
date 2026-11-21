@@ -8,6 +8,7 @@ import type { PluginStoreOpenTarget } from "@/lib/pluginStoreNavigation.js";
 import { AddMarketplaceSourceDialog } from "./AddMarketplaceSourceDialog.js";
 import { LocalPluginInstallMenu } from "./LocalPluginInstallMenu.js";
 import { PluginDetailDrawer } from "./PluginDetailDrawer.js";
+import { PluginInstallReviewDialog } from "./PluginInstallReviewDialog.js";
 import { PluginInventoryView } from "./PluginInventoryView.js";
 import type { PluginStoreActions } from "./PluginStoreCard.js";
 import { PluginStoreSourcesDialog } from "./PluginStoreSourcesDialog.js";
@@ -60,8 +61,10 @@ export function PiCodePluginStoreView({
     addMarketplace,
     updateMarketplace,
     removeMarketplace,
-    installPlugin,
-    installLocalPlugin,
+    previewPluginInstall,
+    previewLocalPluginInstall,
+    commitPluginInstallReview,
+    cancelPluginInstallReview,
     restoreBuiltin,
     updatePlugin,
     setEnabled,
@@ -166,8 +169,9 @@ export function PiCodePluginStoreView({
   });
   const handleInstall = (item: StorePluginItem) => {
     if (!ready) return;
+    // 市场／内置恢复：恢复内置插件不涉及新内容，不走权限预览；市场安装先预览权限与摘要。
     if (item.restorable) void restoreBuiltin(item.id, pluginService);
-    else void installPlugin(item.name, item.marketplace, pluginService, "user");
+    else void previewPluginInstall(item.name, item.marketplace, pluginService, "user");
   };
   const actions: PluginStoreActions = {
     onOpenDetail: setDetailId,
@@ -202,6 +206,18 @@ export function PiCodePluginStoreView({
 
   return (
     <div className="space-y-4" data-testid="picode-plugin-store" data-target-loaded={String(ready)}>
+      {ready && inventory.installReviewGrantFailure ? (
+        <p
+          role="status"
+          data-testid="picode-plugin-install-review-partial"
+          className="rounded-lg bg-warning/10 px-3 py-2 text-ui-sm text-warning"
+        >
+          {intl.formatMessage(
+            { id: "settings.plugins.installReview.partialGrantFailure" },
+            { error: inventory.installReviewGrantFailure },
+          )}
+        </p>
+      ) : null}
       <PluginInventoryView
         {...viewProps}
         actions={actions}
@@ -222,7 +238,7 @@ export function PiCodePluginStoreView({
           ready && !resolution.isRemoteTarget ? (
             <LocalPluginInstallMenu
               disabled={Boolean(busy)}
-              onInstall={(path) => installLocalPlugin(path, pluginService)}
+              onInstall={(path) => previewLocalPluginInstall(path, pluginService)}
             />
           ) : undefined
         }
@@ -248,6 +264,15 @@ export function PiCodePluginStoreView({
             });
         }}
         onClose={() => setDetailId(null)}
+      />
+      <PluginInstallReviewDialog
+        review={ready ? inventory.installReview : null}
+        committing={inventory.installReviewCommitting}
+        onCancel={cancelPluginInstallReview}
+        onChoice={(choice) => {
+          if (!ready) return;
+          void commitPluginInstallReview(choice, pluginService);
+        }}
       />
       <PluginUninstallConfirmDialog
         open={ready && uninstall.pendingPlugin !== null}

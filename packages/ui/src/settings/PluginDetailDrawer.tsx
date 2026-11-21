@@ -59,10 +59,15 @@ export function PluginDetailDrawer({
             describeEntry={describeEntry}
             onRetryDescribe={onRetryDescribe}
             onUsePrompt={onUsePrompt}
+            hostCapabilities={
+              // 宿主能力与逐项授权／撤销直接展示：授权不靠展开高级信息才发现。
+              detailItem.info ? (
+                <PluginCapabilityPanel pluginId={detailItem.id} />
+              ) : undefined
+            }
             advanced={
               detailItem.info ? (
                 <PluginStoreAdvancedSection>
-                  <PluginCapabilityPanel pluginId={detailItem.id} />
                   {detailWarnings.length > 0 ? (
                     <ul className="space-y-1 text-ui-sm text-warning">
                       {detailWarnings.map((warning) => (

@@ -5,6 +5,7 @@ import type {
   ZCodeInstalledPluginSummary,
   ZCodePluginDiagnostic,
   ZCodePluginInfo,
+  ZCodePluginInstallReview,
   ZCodePluginMarketplaceSummary,
   ZCodePluginScope,
   ZCodePluginsDescribeResult,
@@ -14,9 +15,16 @@ import { logger } from "@/logger.js";
 import {
   loadInto,
   runWorkspaceOperation,
+  throwForErrorDiagnostic,
   toWorkspaceTarget,
 } from "@/store/pluginManagementStoreLoading.js";
 import { setPluginEnabledOptimistically } from "@/store/pluginManagementStoreEnabled.js";
+import type { PendingPluginInstallReview } from "@/store/pluginInstallReview.js";
+import {
+  commitInstallReview,
+  discardInstallReview,
+  previewInstall,
+} from "@/store/pluginManagementStoreInstallReview.js";
 
 // 市场详情按需拉取的组件清单缓存：按 pluginId 记 loading/data/error，避免重复请求与切换闪烁。
 export interface PluginDescribeEntry {
@@ -60,6 +68,14 @@ export interface PluginManagementState {
   togglingPluginId: string | null;
   operationId: string | null;
   operationVersion: number;
+  /**
+   * 安装权限确认框的唯一投影：预览回执绑定发起时的目标 Host。
+   * 目标切换（含 A→B→A）时随 contextGeneration 一起清空，不跨 Host 复用。
+   */
+  installReview: PendingPluginInstallReview | null;
+  installReviewCommitting: boolean;
+  /** 安装已成功但后续授权失败的部分成功原因；不写进 error，避免被当成安装失败。 */
+  installReviewGrantFailure: string | null;
   describeCache: Record<string, PluginDescribeEntry>;
   initialize: (params: {
     workspacePath: string;
@@ -83,12 +99,36 @@ export interface PluginManagementState {
     marketplace: string,
     pluginService: IPluginManagementService,
     scope?: ZCodePluginScope,
-  ) => Promise<void>;
+    review?: ZCodePluginInstallReview[],
+  ) => Promise<boolean>;
   /**
    * 从本机 ZIP 文件或插件目录导入受管快照（Host 记为 `<name>@picode-local`）。
    * 路径由 Desktop 本机选择器给出；只应路由到本地 Host 的管理服务。
    */
-  installLocalPlugin: (path: string, pluginService: IPluginManagementService) => Promise<boolean>;
+  installLocalPlugin: (
+    path: string,
+    pluginService: IPluginManagementService,
+    review?: ZCodePluginInstallReview[],
+  ) => Promise<boolean>;
+  /** 预览市场条目的宿主权限；有权限时登记确认框，无权限时直接继续安装。 */
+  previewPluginInstall: (
+    pluginName: string,
+    marketplace: string,
+    pluginService: IPluginManagementService,
+    scope?: ZCodePluginScope,
+  ) => Promise<boolean>;
+  /** 预览本机 ZIP／目录的宿主权限，规则同市场条目。 */
+  previewLocalPluginInstall: (
+    path: string,
+    pluginService: IPluginManagementService,
+  ) => Promise<boolean>;
+  /** 提交确认框里的选择：仅安装，或安装后授予来源可授权的能力。 */
+  commitPluginInstallReview: (
+    choice: "install" | "install-and-grant",
+    pluginService: IPluginManagementService,
+  ) => Promise<boolean>;
+  /** 取消／关闭确认框：丢弃尚未提交的预览，提交进行中不生效。 */
+  cancelPluginInstallReview: () => void;
   uninstallPlugin: (
     pluginId: string,
     pluginService: IPluginManagementService,
@@ -129,13 +169,6 @@ function toMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function throwForErrorDiagnostic(diagnostics: ZCodePluginDiagnostic[]): void {
-  const blockingDiagnostic = diagnostics.find((diagnostic) => diagnostic.severity === "error");
-  if (blockingDiagnostic) {
-    throw new Error(blockingDiagnostic.message);
-  }
-}
-
 export const usePluginManagementStore = create<PluginManagementState>((set, get) => ({
   workspacePath: null,
   workspaceIdentity: null,
@@ -157,6 +190,9 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
   togglingPluginId: null,
   operationId: null,
   operationVersion: 0,
+  installReview: null,
+  installReviewCommitting: false,
+  installReviewGrantFailure: null,
   describeCache: {},
 
   async initialize({
@@ -202,6 +238,10 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
         togglingPluginId: null,
         operationId: null,
         operationVersion: current.operationVersion + 1,
+        // 目标／配置范围切换：旧 Host 的未提交预览与部分成功提示一并丢弃，A→B→A 也靠代数区分。
+        installReview: null,
+        installReviewCommitting: false,
+        installReviewGrantFailure: null,
         describeCache: {},
       });
     } else {
@@ -310,8 +350,8 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
     );
   },
 
-  async installPlugin(pluginName, marketplace, pluginService, scope = "user") {
-    await runWorkspaceOperation(
+  async installPlugin(pluginName, marketplace, pluginService, scope = "user", review) {
+    return runWorkspaceOperation(
       set,
       get,
       pluginService,
@@ -319,6 +359,7 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
       async (workspace) => {
         const result = await pluginService.installPlugin({
           ...workspace,
+          ...(review ? { review } : {}),
           pluginName,
           marketplace,
           scope,
@@ -331,7 +372,7 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
     );
   },
 
-  async installLocalPlugin(path, pluginService) {
+  async installLocalPlugin(path, pluginService, review) {
     // 复用 install 的诊断契约：Host 校验失败时以 diagnostics 回包，不能当成安装成功。
     // 成功后 runWorkspaceOperation 用调用时捕获的 workspace/service 重读库存，
     // 迟到回执不会写进另一个 Host 的列表。
@@ -341,10 +382,30 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
       pluginService,
       `plugin:install-local:${path}`,
       async (workspace) => {
-        const result = await pluginService.installLocalPlugin({ ...workspace, path });
+        const result = await pluginService.installLocalPlugin({
+          ...workspace,
+          ...(review ? { review } : {}),
+          path,
+        });
         throwForErrorDiagnostic(result.diagnostics);
       },
     );
+  },
+
+  async previewPluginInstall(pluginName, marketplace, pluginService, scope = "user") {
+    return previewInstall(set, get, pluginService, { kind: "marketplace", marketplace, pluginName, scope });
+  },
+
+  async previewLocalPluginInstall(path, pluginService) {
+    return previewInstall(set, get, pluginService, { kind: "local", path });
+  },
+
+  async commitPluginInstallReview(choice, pluginService) {
+    return commitInstallReview(set, get, pluginService, choice);
+  },
+
+  cancelPluginInstallReview() {
+    discardInstallReview(set, get);
   },
 
   async uninstallPlugin(pluginId, pluginService, removeCache = true) {

@@ -3104,6 +3104,36 @@ export type ZCodePluginsMarketplaceMutationResult = z.infer<
   typeof zcodePluginsMarketplaceMutationResultSchema
 >;
 
+// 原生插件能力 kind：定义提前到安装预览之前，安装权限确认的摘要要按这些 kind 投影声明。
+export const zcodePluginCapabilityKindSchema = z.enum([
+  "command",
+  "prompt",
+  "skill",
+  "ask",
+  "status",
+  "mode",
+  "toolPolicy",
+  "turnSignal",
+  "backgroundWork",
+  "review",
+  "modelCatalog",
+]);
+export type ZCodePluginCapabilityKind = z.infer<typeof zcodePluginCapabilityKindSchema>;
+
+// 安装权限确认的预览摘要：宿主按候选安装树算出，提交时只核对 pluginId + installDigest。
+export const zcodePluginInstallReviewSchema = z
+  .object({
+    pluginId: nonEmptyString,
+    // 规范化安装树 sha256，小写十六进制。
+    installDigest: z.string().regex(/^[a-f0-9]{64}$/u),
+    capabilities: z.array(zcodePluginCapabilityKindSchema),
+    unsupportedCapabilities: z.array(zcodePluginCapabilityKindSchema).optional(),
+    // 来源是否允许申请宿主能力；false 时仍可「仅安装」。
+    canAuthorize: z.boolean(),
+  })
+  .strict();
+export type ZCodePluginInstallReview = z.infer<typeof zcodePluginInstallReviewSchema>;
+
 export const zcodePluginsInstallParamsSchema = z
   .object({
     workspace: zcodeWorkspaceRefSchema,
@@ -3112,6 +3142,8 @@ export const zcodePluginsInstallParamsSchema = z
     scope: zcodePluginScopeSchema.optional(),
     dryRun: z.boolean().optional(),
     operationId: nonEmptyString.optional(),
+    // `preview` 只返回 reviewedPlugins；摘要列表表示用户在确认后提交，宿主提交前核对。
+    review: z.union([z.literal("preview"), z.array(zcodePluginInstallReviewSchema)]).optional(),
   })
   .strict();
 // 本地安装只面向 Desktop 本地 Host：path 是本机文件系统路径，远端传输不得把它当远端路径。
@@ -3119,6 +3151,7 @@ export const zcodePluginsInstallLocalParamsSchema = z
   .object({
     workspace: zcodeWorkspaceRefSchema,
     path: nonEmptyString,
+    review: z.union([z.literal("preview"), z.array(zcodePluginInstallReviewSchema)]).optional(),
   })
   .strict();
 export type ZCodePluginsInstallLocalParams = z.infer<typeof zcodePluginsInstallLocalParamsSchema>;
@@ -3154,6 +3187,8 @@ export const zcodePluginsInstallResultSchema = z
     installedPlugins: z.array(zcodeInstalledPluginSummarySchema),
     dependencyClosure: z.array(z.string()),
     diagnostics: z.array(zcodePluginDiagnosticSchema),
+    // 预览结果：覆盖依赖闭包内每个成员，包含没有能力声明的成员。
+    reviewedPlugins: z.array(zcodePluginInstallReviewSchema).optional(),
   })
   .strict();
 export type ZCodePluginsInstallResult = z.infer<typeof zcodePluginsInstallResultSchema>;
@@ -3247,21 +3282,6 @@ export type ZCodePluginsValidateResult = z.infer<typeof zcodePluginsValidateResu
 // ============================================================
 
 export const PLUGIN_CAPABILITY_PROTOCOL_VERSION = 1;
-
-export const zcodePluginCapabilityKindSchema = z.enum([
-  "command",
-  "prompt",
-  "skill",
-  "ask",
-  "status",
-  "mode",
-  "toolPolicy",
-  "turnSignal",
-  "backgroundWork",
-  "review",
-  "modelCatalog",
-]);
-export type ZCodePluginCapabilityKind = z.infer<typeof zcodePluginCapabilityKindSchema>;
 
 export const zcodePluginCapabilityTrustStateSchema = z.enum([
   "granted",

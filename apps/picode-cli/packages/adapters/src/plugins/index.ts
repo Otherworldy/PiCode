@@ -71,6 +71,7 @@ export {
   normalizeAuthorValue,
   parseEntryStoreListing,
   parseMarketplaceSourceInput,
+  previewMarketplacePluginInstall,
   readPluginSourceIdentityPin,
   readPluginSourceSha,
   removeMarketplace,
@@ -117,12 +118,23 @@ export {
   installLocalPlugin,
   isLocalPluginSource,
   PICODE_LOCAL_PLUGIN_MARKETPLACE,
+  previewLocalPluginInstall,
   readLocalPluginInstallDigest,
   type InstallLocalPluginInput,
   type InstallLocalPluginResult,
   type LocalPluginSource,
   type LocalPluginSourceKind,
 } from "./local-install.js";
+
+export {
+  assertPluginInstallReviewClosure,
+  assertPluginInstallReviewDigest,
+  assertPluginInstallReviewsMatch,
+  PLUGIN_INSTALL_REVIEW_MISMATCH_CODE,
+  PluginInstallReviewMismatchError,
+  reviewPluginInstallTree,
+  type PluginInstallReview,
+} from "./install-review.js";
 
 export { parsePluginContributionsForPlugin } from "./contributions.js";
 

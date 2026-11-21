@@ -89,6 +89,7 @@ export function PluginStoreDetailView({
   describeEntry,
   onRetryDescribe,
   onUsePrompt,
+  hostCapabilities,
   advanced,
 }: {
   item: StorePluginItem;
@@ -97,6 +98,8 @@ export function PluginStoreDetailView({
   onRetryDescribe: () => void;
   /** 试用：标准新建任务并预填 canonical Plugin 引用 + 示例提示词（不自动发送）；未安装时先引导安装。 */
   onUsePrompt: (item: StorePluginItem, prompt: string) => void;
+  /** 宿主能力区：直接可见，不折叠进高级信息，安装权限需要用户正面决策。 */
+  hostCapabilities?: ReactNode;
   /** 高级折叠区（rootPath/Hook 明细/配置项），仅已安装且有运行时信息时由父级注入。 */
   advanced?: ReactNode;
 }) {
@@ -237,6 +240,12 @@ export function PluginStoreDetailView({
 
       {/* 信息区：listing 优先，manifest（运行时/describe）回退；无值整行省略。 */}
       <InfoSection item={item} describeMetadata={describeMetadata} />
+
+      {hostCapabilities ? (
+        <section data-testid="plugin-store-host-capabilities" className="space-y-2">
+          {hostCapabilities}
+        </section>
+      ) : null}
 
       {advanced}
     </div>

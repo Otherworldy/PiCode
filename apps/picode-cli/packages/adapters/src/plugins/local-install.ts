@@ -1,5 +1,6 @@
-import { copyFile, lstat, mkdir, readdir, readFile, realpath } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { PLUGIN_NAME_PATTERN } from "@picode/shared";
 import { activateDirectoryAtomically } from "./atomic-directory.js";
 import {
@@ -18,6 +19,12 @@ import {
 } from "./marketplace.js";
 import { PICODE_LOCAL_PLUGIN_MARKETPLACE, type LocalPluginSourceKind } from "./local-source.js";
 import { computePluginInstallDigestAsync } from "./install-digest.js";
+import {
+  assertPluginInstallReviewClosure,
+  assertPluginInstallReviewDigest,
+  reviewPluginInstallTree,
+  type PluginInstallReview,
+} from "./install-review.js";
 import {
   extractLocalZipPluginSource,
   ZIP_EXTRACT_MAX_BYTES,
@@ -47,6 +54,8 @@ export interface InstallLocalPluginInput {
   path: string;
   signal?: AbortSignal;
   storageRoot: string;
+  /** 用户在安装权限确认里提交的预览摘要；缺失时保持既有直接安装语义。 */
+  expectedReview?: readonly PluginInstallReview[];
 }
 
 /** 与市场安装结果同形：调用方（协议/CLI）不需要区分安装入口。 */
@@ -75,28 +84,19 @@ export async function installLocalPlugin(
 ): Promise<InstallLocalPluginResult> {
   throwIfAborted(input);
   const sourcePath = resolve(input.path);
-  const sourceStat = await statOrNull(sourcePath);
-  if (!sourceStat) {
-    throw new Error(`Local plugin path does not exist: ${sourcePath}`);
-  }
-  if (sourceStat.isSymbolicLink()) {
-    throw new Error(`Local plugin source must not be a symbolic link: ${sourcePath}`);
-  }
-  const kind = resolveLocalSourceKind(sourcePath, sourceStat.isDirectory(), sourceStat.isFile());
   const installCacheRoot = join(input.storageRoot, "cache", PICODE_LOCAL_PLUGIN_MARKETPLACE);
   await assertSourceOutsideInstallCache({ installCacheRoot, sourcePath });
 
-  let zipSource: { cleanup: () => Promise<void>; path: string } | undefined;
+  const prepared = await prepareLocalPluginSource(input);
   try {
-    if (kind === "zip") {
-      zipSource = await extractLocalZipPluginSource({
-        archivePath: sourcePath,
-        signal: input.signal,
-      });
-    }
     // ZIP 已由解包链路做过条目校验；目录仍可能在扫描后变化，所以复制时按 lstat 逐个判定。
-    const contentRoot = zipSource?.path ?? sourcePath;
-    const pluginPackage = await readLocalPluginPackage(contentRoot);
+    const { contentRoot, pluginPackage } = prepared;
+    const pluginId = `${pluginPackage.name}@${PICODE_LOCAL_PLUGIN_MARKETPLACE}`;
+    const expectedReview = input.expectedReview;
+    if (expectedReview) {
+      // 本机导入的闭包只有包自身：多一个或少一个都说明确认已失效。
+      assertPluginInstallReviewClosure({ expected: expectedReview, pluginIds: [pluginId] });
+    }
     const targetPath = getPluginCacheDir(
       input.storageRoot,
       PICODE_LOCAL_PLUGIN_MARKETPLACE,
@@ -107,7 +107,7 @@ export async function installLocalPlugin(
     // 版本是缓存路径段：大小写不同的同版本重导入会覆盖上一份内容，只能拒绝。
     assertNoVersionPathAlias({
       existing: listInstalledPluginRecords(input.storageRoot).find(
-        (record) => record.id === `${pluginPackage.name}@${PICODE_LOCAL_PLUGIN_MARKETPLACE}`,
+        (record) => record.id === pluginId,
       ),
       marketplace: PICODE_LOCAL_PLUGIN_MARKETPLACE,
       name: pluginPackage.name,
@@ -128,6 +128,14 @@ export async function installLocalPlugin(
         await assertLocalPluginPackage(stagedPath, pluginPackage);
         // 摘要在 staging 目录上算：相对路径与内容与激活后一致，摘要因此对两者都成立。
         staged.installDigest = await computePluginInstallDigestAsync(stagedPath);
+        // 激活前逐包核对预览摘要：内容变化时拒绝旧确认，回滚后不提交安装记录。
+        if (expectedReview) {
+          assertPluginInstallReviewDigest({
+            expected: expectedReview,
+            installDigest: staged.installDigest,
+            pluginId,
+          });
+        }
       },
       signal: input.signal,
       targetPath,
@@ -148,7 +156,7 @@ export async function installLocalPlugin(
         marketplace: PICODE_LOCAL_PLUGIN_MARKETPLACE,
         name: pluginPackage.name,
         scope: "user",
-        source: { installDigest, kind, source: "local" },
+        source: { installDigest, kind: prepared.kind, source: "local" },
         updatedAt: now,
         version: pluginPackage.version,
       };
@@ -170,7 +178,7 @@ export async function installLocalPlugin(
     await activation.finalize();
     return { closure: [record.id], installed: [record] };
   } finally {
-    await cleanupPluginSourceBestEffort(zipSource?.cleanup);
+    await cleanupPluginSourceBestEffort(prepared.cleanup);
   }
 }
 
@@ -202,6 +210,91 @@ async function assertSourceOutsideInstallCache(input: {
 function isPathWithin(parentPath: string, candidatePath: string): boolean {
   const rel = relative(parentPath, candidatePath);
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+interface PreparedLocalPluginSource {
+  cleanup: () => Promise<void>;
+  contentRoot: string;
+  kind: LocalPluginSourceKind;
+  pluginPackage: LocalPluginPackage;
+}
+
+/**
+ * 解析本机来源（目录或 ZIP）并读出包身份。安装与预览共用同一份准备逻辑，
+ * 保证预览的安装树就是随后会被激活的那一份。
+ */
+async function prepareLocalPluginSource(input: {
+  path: string;
+  signal?: AbortSignal;
+}): Promise<PreparedLocalPluginSource> {
+  throwIfAborted(input);
+  const sourcePath = resolve(input.path);
+  const sourceStat = await statOrNull(sourcePath);
+  if (!sourceStat) {
+    throw new Error(`Local plugin path does not exist: ${sourcePath}`);
+  }
+  if (sourceStat.isSymbolicLink()) {
+    throw new Error(`Local plugin source must not be a symbolic link: ${sourcePath}`);
+  }
+  const kind = resolveLocalSourceKind(sourcePath, sourceStat.isDirectory(), sourceStat.isFile());
+  let zipSource: { cleanup: () => Promise<void>; path: string } | undefined;
+  try {
+    if (kind === "zip") {
+      zipSource = await extractLocalZipPluginSource({
+        archivePath: sourcePath,
+        signal: input.signal,
+      });
+    }
+    const contentRoot = zipSource?.path ?? sourcePath;
+    const pluginPackage = await readLocalPluginPackage(contentRoot);
+    return {
+      cleanup: async () => {
+        await cleanupPluginSourceBestEffort(zipSource?.cleanup);
+      },
+      contentRoot,
+      kind,
+      pluginPackage,
+    };
+  } catch (error) {
+    await cleanupPluginSourceBestEffort(zipSource?.cleanup);
+    throw error;
+  }
+}
+
+/**
+ * 安装权限确认的预览：把本机来源快照复制到临时目录后在候选树上算摘要与能力声明。
+ * 不写安装缓存、安装记录、启用状态或授权，也不执行包内代码。
+ */
+export async function previewLocalPluginInstall(input: {
+  path: string;
+  signal?: AbortSignal;
+}): Promise<PluginInstallReview[]> {
+  const prepared = await prepareLocalPluginSource(input);
+  const reviewRoot = await mkdtemp(join(tmpdir(), "picode-plugin-review-"));
+  try {
+    const contentRoot = join(reviewRoot, "content");
+    await copyLocalPluginTree({
+      budget: { bytes: 0, entries: 0 },
+      signal: input.signal,
+      sourcePath: prepared.contentRoot,
+      targetPath: contentRoot,
+    });
+    await assertLocalPluginPackage(contentRoot, prepared.pluginPackage);
+    const pluginId = `${prepared.pluginPackage.name}@${PICODE_LOCAL_PLUGIN_MARKETPLACE}`;
+    return [
+      await reviewPluginInstallTree({
+        // 本地导入是受管快照来源，按既有来源策略可申请宿主能力。
+        canAuthorize: true,
+        pluginId,
+        rootPath: contentRoot,
+      }),
+    ];
+  } finally {
+    await cleanupPluginSourceBestEffort(prepared.cleanup);
+    await cleanupPluginSourceBestEffort(async () => {
+      await rm(reviewRoot, { force: true, recursive: true });
+    });
+  }
 }
 
 async function readLocalPluginPackage(rootPath: string): Promise<LocalPluginPackage> {

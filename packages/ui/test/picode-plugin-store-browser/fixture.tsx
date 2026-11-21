@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE_ID as official } from "@picode/shared";
+import type { ZCodePluginInstallReview } from "@picode/shared";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
 import { ServiceProvider } from "../../src/hooks/useServices.js";
 import { PlatformProvider } from "../../src/hooks/usePlatform.js";
@@ -45,9 +46,48 @@ let restoreAvailable = true;
 let overviewFailing = search.get("overview") === "fail";
 let listFallback = overviewFailing;
 const calls: string[] = [];
+const reviews: string[] = [];
+const granted = new Set<string>();
+const installDigest = "a".repeat(64);
+const needsAsk = (id: string) =>
+  id === "local-folder@picode-local" ||
+  id === "local-ask@picode-local" ||
+  id === "local-ask-fail@picode-local" ||
+  id === `official-tool@${official}`;
+const review = (pluginId: string): ZCodePluginInstallReview => ({
+  pluginId,
+  installDigest,
+  capabilities:
+    pluginId === "local-ask@picode-local" ? ["ask", "prompt"] : needsAsk(pluginId) ? ["ask"] : [],
+  ...(pluginId === "local-ask@picode-local" ? { unsupportedCapabilities: ["prompt"] } : {}),
+  canAuthorize: true,
+});
+const capabilityState = (pluginId: string) => ({
+  pluginId,
+  epoch: granted.has(pluginId) ? 1 : 0,
+  sourceKind: pluginId.endsWith("@picode-local") ? "local" : "official",
+  installDigest,
+  capabilities: needsAsk(pluginId)
+    ? [
+        {
+          kind: "ask",
+          contributionIds: ["ask"],
+          required: false,
+          requestedVersion: 1,
+          state: granted.has(pluginId) ? "granted" : "pending",
+        },
+      ]
+    : [],
+});
 const sources = [official, personal].map((id) => ({ id, name: id, pluginCount: 1, source: {} }));
 const scenario = {
   calls,
+  reviews,
+  grantCalls: [] as Array<{
+    pluginId: string;
+    capabilities: string[];
+    expectedInstallDigest?: string;
+  }>,
   deferPiCheck: false,
   releasePiCheck: () => {},
   deferPiInstall: false,
@@ -78,19 +118,19 @@ const platform = {
 localStorage.setItem("zcode-locale-preference", search.get("locale") ?? "en-US");
 const pluginManagementService = {
   listPlugins: async () => ({
-    plugins: listFallback
-      ? installed.map(({ id, name, marketplace, enabled }) => ({
-          id,
-          name,
-          marketplace,
-          enabled,
-          source: "cache",
-          skillRootCount: 0,
-          commandRootCount: 0,
-          mcpServerNames: [],
-          rootPath: `${path}/${name}`,
-        }))
-      : [],
+    plugins: installed
+      .filter(({ id }) => listFallback || needsAsk(id))
+      .map(({ id, name, marketplace, enabled }) => ({
+        id,
+        name,
+        marketplace,
+        enabled,
+        source: "cache",
+        skillRootCount: 0,
+        commandRootCount: 0,
+        mcpServerNames: [],
+        rootPath: `${path}/${name}`,
+      })),
     diagnostics: [],
   }),
   getPluginsOverview: async () => {
@@ -121,23 +161,29 @@ const pluginManagementService = {
   installPlugin: async ({
     pluginName,
     marketplace,
+    review: requestedReview,
   }: {
     pluginName: string;
     marketplace: string;
+    review?: "preview" | ZCodePluginInstallReview[];
   }) => {
+    const pluginId = `${pluginName}@${marketplace}`;
+    if (requestedReview === "preview") {
+      reviews.push(pluginId);
+      return { diagnostics: [], installedPlugins: [], reviewedPlugins: [review(pluginId)] };
+    }
+    if (requestedReview?.[0]?.installDigest !== installDigest) throw new Error("Review required");
     calls.push("install");
-    installed = [
-      ...installed,
-      {
-        id: `${pluginName}@${marketplace}`,
-        name: pluginName,
-        marketplace,
-        version: "1.0.0",
-        enabled: true,
-        scope: "user",
-      },
-    ];
-    return { diagnostics: [] };
+    const record = {
+      id: pluginId,
+      name: pluginName,
+      marketplace,
+      version: "1.0.0",
+      enabled: true,
+      scope: "user",
+    };
+    installed = [...installed, record];
+    return { diagnostics: [], installedPlugins: [record], dependencyClosure: [pluginId] };
   },
   uninstallPlugin: async ({ pluginId }: { pluginId: string }) => {
     calls.push("uninstall");
@@ -150,26 +196,69 @@ const pluginManagementService = {
     return { diagnostics: [] };
   },
   // 本地导入：与真实 Host 相同，成功记为 `<name>@picode-local`；路径里带 reject 的包模拟校验失败。
-  installLocalPlugin: async ({ path }: { path: string }) => {
-    calls.push("install-local");
+  installLocalPlugin: async ({
+    path,
+    review: requestedReview,
+  }: {
+    path: string;
+    review?: "preview" | ZCodePluginInstallReview[];
+  }) => {
     if (path.includes("reject")) throw new Error("Local package has no plugin manifest");
     const name =
       path
         .split(/[\\/]/)
         .pop()
         ?.replace(/\.zip$/i, "") || "local";
-    installed = [
-      ...installed,
-      {
-        id: `${name}@picode-local`,
-        name,
-        marketplace: "picode-local",
-        version: "1.0.0",
-        enabled: true,
-        scope: "user",
-      },
-    ];
-    return { diagnostics: [] };
+    const pluginId = `${name}@picode-local`;
+    if (requestedReview === "preview") {
+      reviews.push(pluginId);
+      return { diagnostics: [], installedPlugins: [], reviewedPlugins: [review(pluginId)] };
+    }
+    if (requestedReview?.[0]?.installDigest !== installDigest) throw new Error("Review required");
+    calls.push("install-local");
+    const record = {
+      id: pluginId,
+      name,
+      marketplace: "picode-local",
+      version: "1.0.0",
+      enabled: true,
+      scope: "user",
+    };
+    installed = [...installed, record];
+    return { diagnostics: [], installedPlugins: [record], dependencyClosure: [pluginId] };
+  },
+  getPluginCapabilities: async ({ pluginId }: { pluginId: string }) => ({
+    capability: { supported: true, protocolVersion: 1 },
+    plugins: [capabilityState(pluginId)],
+  }),
+  grantPluginCapabilities: async ({
+    pluginId,
+    capabilities,
+    expectedInstallDigest,
+  }: {
+    pluginId: string;
+    capabilities: string[];
+    expectedInstallDigest?: string;
+  }) => {
+    if (!installed.some(({ id }) => id === pluginId) || expectedInstallDigest !== installDigest) {
+      throw new Error("Grant did not match an installed package");
+    }
+    scenario.grantCalls.push({ pluginId, capabilities, expectedInstallDigest });
+    if (pluginId === "local-ask-fail@picode-local") throw new Error("Fixture refused the grant");
+    granted.add(pluginId);
+    return {
+      capability: { supported: true, protocolVersion: 1 },
+      state: capabilityState(pluginId),
+      diagnostics: [],
+    };
+  },
+  revokePluginCapabilities: async ({ pluginId }: { pluginId: string }) => {
+    granted.delete(pluginId);
+    return {
+      capability: { supported: true, protocolVersion: 1 },
+      state: capabilityState(pluginId),
+      diagnostics: [],
+    };
   },
   describePlugin: async () => ({ diagnostics: [], components: [] }),
 };

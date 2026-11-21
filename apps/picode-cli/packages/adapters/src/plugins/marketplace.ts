@@ -1,11 +1,15 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { PluginDiagnostic, PluginManifest, PluginStoreListing } from "@picode/contracts";
-import { isOfficialMarketplaceId, ZCODE_OFFICIAL_PLUGIN_MARKETPLACE } from "@picode/contracts";
+import {
+  isCapabilitySourceEligible,
+  isOfficialMarketplaceId,
+  ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+} from "@picode/contracts";
 import {
   DEFAULT_PLUGIN_MARKETPLACES,
   PICODE_PLUGIN_MANIFEST_PATH,
@@ -49,6 +53,14 @@ import {
   isCommandUnavailableError,
 } from "./source-errors.js";
 import { PICODE_LOCAL_PLUGIN_MARKETPLACE } from "./local-source.js";
+import { computePluginInstallDigestAsync } from "./install-digest.js";
+import {
+  assertPluginInstallReviewClosure,
+  assertPluginInstallReviewDigest,
+  reviewPluginInstallTree,
+  type PluginInstallReview,
+} from "./install-review.js";
+import { resolveCapabilitySourceKind } from "./capability-grants.js";
 
 const execFileAsync = promisify(execFile);
 const KNOWN_MARKETPLACES_FILE = "known_marketplaces.json";
@@ -595,12 +607,14 @@ export function resolveInstalledPluginRoot(
 }
 
 export async function installMarketplacePlugin(input: {
+  allowCrossMarketplaces?: ReadonlySet<string>;
+  /** 用户在安装权限确认里提交的预览摘要；缺失时保持既有直接安装语义。 */
+  expectedReview?: readonly PluginInstallReview[];
   marketplace: string;
   name: string;
   signal?: AbortSignal;
   storageRoot: string;
   scope?: "user" | "workspace";
-  allowCrossMarketplaces?: ReadonlySet<string>;
 }): Promise<MarketplaceInstallResult> {
   await ensureMarketplaceManifestAvailable({
     marketplace: input.marketplace,
@@ -617,6 +631,10 @@ export async function installMarketplacePlugin(input: {
     name: input.name,
     storageRoot: input.storageRoot,
   });
+  // 先核闭包再碰安装树：成员集合变化（新增/减少依赖）一律拒绝旧确认。
+  if (input.expectedReview) {
+    assertPluginInstallReviewClosure({ expected: input.expectedReview, pluginIds: closure });
+  }
   const state = loadInstalledPluginsSync(input.storageRoot);
   const installed: InstalledPluginRecord[] = [];
   const activations: AtomicDirectoryActivation[] = [];
@@ -629,6 +647,7 @@ export async function installMarketplacePlugin(input: {
       if (!entry) throw new Error(`Plugin not found: ${pluginId}`);
       const cached = await cacheMarketplacePlugin({
         entry,
+        ...(input.expectedReview ? { expectedReview: input.expectedReview } : {}),
         marketplace,
         signal: input.signal,
         scope: input.scope ?? "user",
@@ -653,6 +672,102 @@ export async function installMarketplacePlugin(input: {
   }
   for (const activation of activations) await activation.finalize();
   return { closure, installed };
+}
+
+/**
+ * 安装权限确认的预览：解析依赖闭包并逐个在候选安装树上算摘要与能力声明。
+ *
+ * - 来源解析复用安装同一条链路（市场下载/检出），临时结果只在系统临时目录解包，
+ *   随后丢弃；市场 manifest 的读穿缓存属于既有行为。
+ * - 不改写 `installed_plugins.json`、启用配置或能力授权，也不执行插件代码。
+ * - 冻结结果必须覆盖闭包内每个成员，即使它没有任何能力声明。
+ */
+export async function previewMarketplacePluginInstall(input: {
+  marketplace: string;
+  name: string;
+  signal?: AbortSignal;
+  storageRoot: string;
+}): Promise<PluginInstallReview[]> {
+  await ensureMarketplaceManifestAvailable({
+    marketplace: input.marketplace,
+    signal: input.signal,
+    storageRoot: input.storageRoot,
+  });
+  throwIfPluginOperationAborted(input.signal);
+  const rootManifest = loadMarketplaceManifestSync(input.storageRoot, input.marketplace);
+  const closure = resolveDependencyClosure({
+    allowCrossMarketplaces: new Set(rootManifest?.allowCrossMarketplaceDependenciesOn ?? []),
+    marketplace: input.marketplace,
+    name: input.name,
+    storageRoot: input.storageRoot,
+  });
+  const reviews: PluginInstallReview[] = [];
+  for (const pluginId of closure) {
+    const { marketplace, name } = parsePluginId(pluginId);
+    const manifest = loadMarketplaceManifestSync(input.storageRoot, marketplace);
+    if (!manifest) throw new Error(`Marketplace not found: ${marketplace}`);
+    const entry = manifest.plugins.find((plugin) => plugin.name === name);
+    if (!entry) throw new Error(`Plugin not found: ${pluginId}`);
+    reviews.push(
+      await reviewMarketplacePluginEntry({
+        entry,
+        marketplace,
+        ...(input.signal ? { signal: input.signal } : {}),
+        storageRoot: input.storageRoot,
+      }),
+    );
+  }
+  return reviews;
+}
+
+async function reviewMarketplacePluginEntry(input: {
+  entry: PluginMarketplaceEntry;
+  marketplace: string;
+  signal?: AbortSignal;
+  storageRoot: string;
+}): Promise<PluginInstallReview> {
+  const pluginId = `${input.entry.name}@${input.marketplace}`;
+  const sourceRoot = await resolvePluginSourceRoot({
+    entry: input.entry,
+    marketplace: input.marketplace,
+    signal: input.signal,
+    storageRoot: input.storageRoot,
+  });
+  const reviewRoot = await mkdtemp(join(tmpdir(), "picode-plugin-review-"));
+  try {
+    // 与激活前的 staging 完全同形：先复制源树，再补合成清单。
+    if (isZipPluginUrlSource(input.entry.source) || findPluginManifestPath(sourceRoot.path)) {
+      assertPluginInstallManifest(sourceRoot.path, input.entry, input.marketplace);
+    }
+    const contentRoot = join(reviewRoot, "content");
+    await cp(sourceRoot.path, contentRoot, { force: true, recursive: true });
+    await ensureMarketplaceEntryManifest({ entry: input.entry, target: contentRoot });
+    return await reviewPluginInstallTree({
+      canAuthorize: isCapabilitySourceEligible(
+        resolveCapabilitySourceKind(
+          {
+            id: pluginId,
+            installPath: contentRoot,
+            installedAt: "",
+            marketplace: input.marketplace,
+            name: input.entry.name,
+            scope: "user",
+            ...(input.entry.source !== undefined ? { source: input.entry.source } : {}),
+            updatedAt: "",
+            version: input.entry.version ?? DEFAULT_VERSION,
+          },
+          ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+        ),
+      ),
+      pluginId,
+      rootPath: contentRoot,
+    });
+  } finally {
+    await cleanupPluginSourceBestEffort(sourceRoot.cleanup);
+    await cleanupPluginSourceBestEffort(async () => {
+      await rm(reviewRoot, { force: true, recursive: true });
+    });
+  }
 }
 
 export async function uninstallMarketplacePlugin(input: {
@@ -1114,6 +1229,7 @@ function resolveDependencyClosure(input: {
 
 async function cacheMarketplacePlugin(input: {
   entry: PluginMarketplaceEntry;
+  expectedReview?: readonly PluginInstallReview[];
   marketplace: string;
   signal?: AbortSignal;
   scope: "user" | "workspace";
@@ -1128,6 +1244,7 @@ async function cacheMarketplacePlugin(input: {
       `Cannot install from marketplace "${input.marketplace}": that id is reserved for local plugin imports.`,
     );
   }
+  const pluginId = `${input.entry.name}@${input.marketplace}`;
   const sourceRoot = await resolvePluginSourceRoot({
     entry: input.entry,
     marketplace: input.marketplace,
@@ -1166,6 +1283,14 @@ async function cacheMarketplacePlugin(input: {
         authorityPath: join(input.storageRoot, INSTALLED_PLUGINS_FILE),
         prepare: async (stagedPath) => {
           await ensureMarketplaceEntryManifest({ entry: input.entry, target: stagedPath });
+          // 激活前逐包核对预览摘要：staging 目录就是将被激活的内容。
+          if (input.expectedReview) {
+            assertPluginInstallReviewDigest({
+              expected: input.expectedReview,
+              installDigest: await computePluginInstallDigestAsync(stagedPath),
+              pluginId,
+            });
+          }
         },
         signal: input.signal,
         sourcePath: sourceRoot.path,
@@ -1174,6 +1299,14 @@ async function cacheMarketplacePlugin(input: {
     }
     if (resolve(sourceRoot.path) === resolve(target)) {
       await ensureMarketplaceEntryManifest({ entry: input.entry, target });
+      if (input.expectedReview) {
+        // 内置 filesystem/sea 条目直接使用已有缓存作为安装树，也必须核对同一份摘要。
+        assertPluginInstallReviewDigest({
+          expected: input.expectedReview,
+          installDigest: await computePluginInstallDigestAsync(target),
+          pluginId,
+        });
+      }
     }
   } finally {
     // cache 已复制成功后，临时目录 cleanup 失败不能阻断 installed record 落盘。
@@ -1397,15 +1530,18 @@ async function resolveGitPluginSource(input: {
   const cleanup = async (): Promise<void> => {
     await rm(dir, { force: true, recursive: true });
   };
-  if (!input.path) return { cleanup, path: dir };
-  throwIfPluginOperationAborted(input.signal);
-  const subdir = resolveInside(dir, input.path);
-  if (!subdir || !directoryExists(subdir)) {
-    const primaryError = new Error(`Plugin source subdirectory does not exist: ${input.path}`);
-    const cleanupError = await cleanupPluginSourceBestEffort(cleanup);
-    throw appendPluginSourceCleanupError(primaryError, cleanupError);
+  const selectedPath = input.path ? resolveInside(dir, input.path) : dir;
+  try {
+    throwIfPluginOperationAborted(input.signal);
+    if (!selectedPath || !directoryExists(selectedPath)) {
+      throw new Error(`Plugin source subdirectory does not exist: ${input.path}`);
+    }
+    // Git 索引与日志包含每次检出的本地信息。它们不属于安装内容，否则同一版本也会无法通过摘要核对。
+    if (selectedPath === dir) await rm(join(dir, ".git"), { force: true, recursive: true });
+    return { cleanup, path: selectedPath };
+  } catch (error) {
+    throw appendPluginSourceCleanupError(error, await cleanupPluginSourceBestEffort(cleanup));
   }
-  return { cleanup, path: subdir };
 }
 
 async function resolveRepositoryPluginSource(input: {

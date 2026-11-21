@@ -1,10 +1,21 @@
 import type { IPluginManagementService } from "@picode/services";
-import type { ZCodePluginScope } from "@picode/shared";
+import type { ZCodePluginDiagnostic, ZCodePluginScope } from "@picode/shared";
 import { logger } from "@/logger.js";
 import type { PluginManagementState } from "@/store/pluginManagementStore.js";
 
 function toMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * 插件安装／更新／卸载的失败契约：CLI 为了保留结构化诊断会回成功 envelope，
+ * 实际错误放在 diagnostics 里。带 error 诊断就抛，避免 UI 把失败当成无响应。
+ */
+export function throwForErrorDiagnostic(diagnostics: ZCodePluginDiagnostic[]): void {
+  const blockingDiagnostic = diagnostics.find((diagnostic) => diagnostic.severity === "error");
+  if (blockingDiagnostic) {
+    throw new Error(blockingDiagnostic.message);
+  }
 }
 
 function buildWorkspaceKey(workspacePath: string, workspaceIdentity: string | null): string {

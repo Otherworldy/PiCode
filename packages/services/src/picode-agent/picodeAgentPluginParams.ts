@@ -3,6 +3,7 @@ import type {
   ZCodeAgentMcpServer,
   ZCodeAutomationScheduleRule,
   ZCodeMcpListMode,
+  ZCodePluginInstallReview,
 } from "@picode/shared";
 import type { McpAppsAppToolCallResult, McpAppsAppToolDescriptor } from "@picode/shared/mcp-apps";
 
@@ -42,6 +43,7 @@ export interface ZCodeAgentInstallPluginParams extends ZCodeAgentWorkspaceTarget
   marketplace: string;
   operationId?: string;
   pluginName: string;
+  review?: "preview" | ZCodePluginInstallReview[];
   scope?: "user" | "workspace";
 }
 
@@ -51,6 +53,7 @@ export interface ZCodeAgentInstallLocalPluginParams extends ZCodeAgentWorkspaceT
    * 远端目标不得把它当成远端路径。
    */
   path: string;
+  review?: "preview" | ZCodePluginInstallReview[];
 }
 
 export interface ZCodeAgentPluginCapabilitiesParams extends ZCodeAgentWorkspaceTarget {
