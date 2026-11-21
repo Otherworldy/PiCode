@@ -4,6 +4,9 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
+import type { NativePluginToolBinding } from "@picode/contracts";
+import { isRemoteWorkspaceIdentity } from "@picode/shared";
+import { nativePluginRevoked, runHostNativePluginTool } from "./native-plugin-tool-host.js";
 import type {
   ConversationDelta,
   DeliveryProfileName,
@@ -71,7 +74,6 @@ import type { ToolPermissionCheck } from "./permission-gate.js";
 import { scheduleLiveSessionTitleSummary } from "./session-title-live.js";
 import { completePiPrompt } from "./session-factory.js";
 import type { PiCapabilityPorts } from "./host-capabilities.js";
-import type { HostAskQuestion } from "./types.js";
 import { NativePluginCapabilityHost } from "./native-plugin-capabilities.js";
 import { reloadHostedSessionResources } from "./session-resource-reload.js";
 import {
@@ -125,7 +127,7 @@ export interface HostedSession {
   }>;
   readonly parentSessionId?: string;
   readonly workId?: string;
-  /** 原生插件能力宿主：未授权不装配，撤销后拒绝新请求。 */
+  /** 已授权的声明式工具策略，与 MCP 连接无关。 */
   capabilities?: NativePluginCapabilityHost;
   /** 会话级 MCP tap：宿主复用 Pi 已建立的连接（MCP Apps bridge 也用它）。 */
   readonly mcpTaps?: import("./mcp-connection-tap.js").McpTapRegistry;
@@ -481,6 +483,7 @@ export class HostSessionRegistry {
   private readonly sessions = new Map<string, HostedSession>();
   private readonly children = new Map<string, Set<string>>();
   private readonly toolChecks = new Map<string, ToolPermissionCheck>();
+  private readonly nativeToolInvocations = new Map<AbortController, NativePluginToolBinding>();
 
   constructor(private readonly options: RegistryOptions) {
     if (options.redirectPlannotatorToEmbeddedBrowser) {
@@ -716,6 +719,15 @@ export class HostSessionRegistry {
   }
 
   revokePluginCapabilities(pluginId: string, storageRoot: string, epoch: number): void {
+    for (const [invocation, binding] of this.nativeToolInvocations) {
+      if (
+        binding.pluginId === pluginId &&
+        binding.storageRoot === storageRoot &&
+        binding.epoch < epoch
+      ) {
+        invocation.abort(nativePluginRevoked());
+      }
+    }
     for (const { capabilities: host } of this.sessions.values()) {
       if (
         host?.bindings.some(
@@ -890,8 +902,86 @@ export class HostSessionRegistry {
       sessionId: input.sessionId,
       identity: input.identity,
     };
+    const verifyNativeTool = this.options.capabilities?.verifyNativePluginTool;
+    const verifyNativeInstall = this.options.capabilities?.verifyNativePluginToolInstall;
+    const nativeTools = { lifetime: new AbortController() };
+    const initialPolicies = await this.loadToolPolicies(
+      input.workspacePath,
+      input.cwd ?? input.workspacePath,
+    );
+    let owner: HostedSession | undefined;
     const pi = await this.options.createSession({
       sessionId: input.sessionId,
+      ...(verifyNativeTool &&
+      verifyNativeInstall &&
+      !input.omitHostExtensions &&
+      !isRemoteWorkspaceIdentity(input.identity)
+        ? {
+            runNativePluginTool: async (binding, args, toolCallId, signal) => {
+              const hosted = owner;
+              const isCurrent = () => this.get(input.sessionId) === hosted;
+              if (!hosted || !isCurrent()) {
+                throw new Error("Native plugin session is unavailable");
+              }
+              const invocation = new AbortController();
+              const signals = [invocation.signal, nativeTools.lifetime.signal];
+              if (signal) signals.push(signal);
+              const invocationSignal = AbortSignal.any(signals);
+              const statusKeys = new Set<string>();
+              // 模型回传的 toolCallId 可能重复，状态清理必须只影响宿主的这一次调用。
+              const statusPrefix = `plugin:${binding.pluginId}:${randomUUID()}:`;
+              const setStatus = (statusKey: string, statusText?: string) =>
+                hosted.ui.handle({
+                  id: toolCallId,
+                  type: "extension_ui_request",
+                  method: "setStatus",
+                  statusKey,
+                  statusText,
+                });
+              const clearStatuses = () => {
+                if (statusKeys.size === 0) return;
+                for (const key of statusKeys) setStatus(key);
+                statusKeys.clear();
+                hosted.publishUi();
+              };
+              // 撤销回执先于异步工具收尾；必须同步移除旧调用的状态，避免迟到清理影响新调用。
+              invocationSignal.addEventListener("abort", clearStatuses, { once: true });
+              this.nativeToolInvocations.set(invocation, binding);
+              try {
+                const result = await runHostNativePluginTool({
+                  binding,
+                  args,
+                  toolCallId,
+                  ui: hosted.ui,
+                  publish: hosted.publishUi,
+                  verify: verifyNativeTool,
+                  verifyInstall: verifyNativeInstall,
+                  signal: invocationSignal,
+                  status: (key: string, text: string) => {
+                    if (
+                      invocationSignal.aborted ||
+                      !isCurrent() ||
+                      !this.nativeToolInvocations.has(invocation)
+                    ) {
+                      return;
+                    }
+                    const statusKey = `${statusPrefix}${key}`;
+                    statusKeys.add(statusKey);
+                    setStatus(statusKey, text);
+                    hosted.publishUi();
+                  },
+                });
+                invocationSignal.throwIfAborted();
+                if (!isCurrent()) throw new Error("Native plugin session is unavailable");
+                return result;
+              } finally {
+                this.nativeToolInvocations.delete(invocation);
+                invocationSignal.removeEventListener("abort", clearStatuses);
+                clearStatuses();
+              }
+            },
+          }
+        : {}),
       subagentOwner,
       cwd: input.cwd ?? input.workspacePath,
       sessionFile: input.sessionFile,
@@ -907,7 +997,7 @@ export class HostSessionRegistry {
           }
         : {}),
       checkPermission: async (request) => {
-        await this.get(input.sessionId)?.capabilities?.checkToolPolicy(
+        await (owner ? owner.capabilities : initialPolicies)?.checkToolPolicy(
           request.toolName,
           request.args,
         );
@@ -918,6 +1008,7 @@ export class HostSessionRegistry {
     });
     const createPiSessionMs = elapsedMs(createStarted);
     const hosted = this.wrap(pi, {
+      nativeTools,
       subagentOwner,
       sessionId: input.sessionId,
       identity: input.identity,
@@ -930,8 +1021,9 @@ export class HostSessionRegistry {
       memoryCapable: input.memoryEnabled === true,
       memoryEnabled: input.memoryEnabled === true && input.memoryEnabledAtCreation === true,
     });
+    hosted.capabilities = initialPolicies;
+    owner = hosted;
     const registered = await this.register(hosted, input.priorReadMs ?? 0);
-    await this.attachCapabilities(registered.hosted);
     this.options.onConversationOpenTiming?.({
       sessionId: registered.hosted.sessionId,
       readJsonlMs: registered.readJsonlMs,
@@ -1156,89 +1248,27 @@ export class HostSessionRegistry {
     };
   }
 
-  /**
-   * 装配原生插件能力：绑定只来自宿主推导（安装记录 + 授权 + 摘要复核）。
-   * 特权入口未授权就不装；工具门禁叠加在既有 permission check 之外，只收紧不放宽。
-   */
-  private async attachCapabilities(hosted: HostedSession): Promise<void> {
-    const taps = hosted.mcpTaps;
-    if (!taps) return;
+  private async loadToolPolicies(
+    workspacePath: string,
+    cwd: string,
+  ): Promise<NativePluginCapabilityHost | undefined> {
     const load = this.options.capabilities?.capabilityBindings;
-    if (!load) return;
-    const bindings = await load(hosted.cwd).catch(() => []);
-    if (bindings.length === 0 || this.get(hosted.sessionId) !== hosted) return;
-    const pluginUi = createHostExtensionUi(hosted.ui, () => hosted.publishUi());
-    // ask 的待答项按插件记账：撤销时要能找到并结算它们。
-    const pendingAsks = new Map<string, Set<string>>();
-    const forgetAsk = (pluginId: string, id: string) => {
-      const ids = pendingAsks.get(pluginId);
-      if (!ids) return;
-      ids.delete(id);
-      if (ids.size === 0) pendingAsks.delete(pluginId);
-    };
-    const host = new NativePluginCapabilityHost({
+    if (!load) return undefined;
+    const bindings = (await load(cwd)).filter((binding) =>
+      binding.capabilities.includes("toolPolicy"),
+    );
+    if (bindings.length === 0) return undefined;
+    return new NativePluginCapabilityHost({
       bindings,
-      ports: {
-        // 每个请求重新核对授权：撤销后同一会话立即失效，不等重开会话。
-        ...(this.options.capabilities?.verifyCapabilityBinding
-          ? { verify: this.options.capabilities.verifyCapabilityBinding }
-          : {}),
-        // 问答走与 pi-ask-me 相同的桥：PendingInteraction → V4 resolveInteraction，天然可跨端。
-        ask: async ({ pluginId, questions, signal }) => {
-          const id = randomUUID();
-          const waiting = hosted.ui.wait(id);
-          const ids = pendingAsks.get(pluginId) ?? new Set<string>();
-          ids.add(id);
-          pendingAsks.set(pluginId, ids);
-          hosted.ui.handle({
-            id,
-            method: "ask",
-            questions: (questions ?? []) as HostAskQuestion[],
-            type: "extension_ui_request",
-          });
-          const cancel = () => {
-            if (hosted.ui.cancel(id)) hosted.publishUi();
-          };
-          signal.addEventListener("abort", cancel, { once: true });
-          hosted.publishUi();
-          try {
-            const response = await waiting;
-            if ("cancelled" in response) return { cancelled: true };
-            return "content" in response ? { answers: response.content } : { cancelled: true };
-          } finally {
-            signal.removeEventListener("abort", cancel);
-            forgetAsk(pluginId, id);
-          }
-        },
-        // 撤销后插件拿不到回执（宿主会在结果回传前再核对授权），留在界面上的问题只会卡住重载。
-        settleAsks: (pluginId) => {
-          const ids = pendingAsks.get(pluginId);
-          if (!ids) return;
-          for (const id of ids) hosted.ui.cancel(id);
-          pendingAsks.delete(pluginId);
-          hosted.publishUi();
-        },
-        status: ({ key, pluginId, text }) => {
-          pluginUi.setStatus(`plugin:${pluginId}:${key}`, text);
-        },
-        progress: ({ current, id, label, pluginId, total }) => {
-          const suffix =
-            current !== undefined && total !== undefined ? ` ${current}/${total}` : "";
-          pluginUi.setStatus(`plugin:${pluginId}:${id}`, `${label ?? id}${suffix}`);
-        },
-      },
-      sessionId: hosted.sessionId,
-      taps,
-      workspaceIdentity: hosted.identity,
-      workspacePath: hosted.workspacePath,
+      verify: this.options.capabilities?.verifyCapabilityBinding,
+      workspacePath,
     });
-    hosted.capabilities = host;
-    await host.attach();
   }
 
   private wrap(
     pi: PiSessionPort,
     meta: {
+      nativeTools: { lifetime: AbortController };
       subagentOwner: LiveSubagentOwner;
       sessionId: string;
       identity: string;
@@ -1253,12 +1283,6 @@ export class HostSessionRegistry {
     },
   ): HostedSession {
     const queue = new HostQueue();
-    // 新用户输入 = 新回合：插件续跑预算按回合重算，不按会话固化。
-    const enqueueInput = queue.enqueue.bind(queue);
-    queue.enqueue = (item) => {
-      this.get(meta.sessionId)?.capabilities?.resetTurn();
-      return enqueueInput(item);
-    };
     const ui = new ExtensionUiHost();
     const projector = new PiToV4Projector(meta.sessionId, `epoch:${meta.sessionId}`, {
       profile: this.options.profile,
@@ -2088,10 +2112,14 @@ export class HostSessionRegistry {
           pi,
           queue,
           hasBlockingWork: hasResidencyBlockingWork,
-          beforeReload: () => hosted.capabilities?.dispose("resources reloaded"),
+          beforeReload: () => meta.nativeTools.lifetime.abort(),
           afterReload: async () => {
-            hosted.capabilities = undefined;
-            await this.attachCapabilities(hosted);
+            const nextPolicies = await this.loadToolPolicies(hosted.workspacePath, hosted.cwd);
+            if (this.get(meta.sessionId) !== hosted) return;
+            // 同一会话只在新策略已读取后切换；读取失败不撤掉旧门禁。
+            hosted.capabilities?.dispose();
+            hosted.capabilities = nextPolicies;
+            meta.nativeTools.lifetime = new AbortController();
             publishContext();
           },
         }),
@@ -2374,6 +2402,7 @@ export class HostSessionRegistry {
       },
       dispose: () => {
         if (disposing) return disposing;
+        meta.nativeTools.lifetime.abort();
         hosted.capabilities?.dispose();
         goal.dispose();
         memoryExtractionController?.abort();

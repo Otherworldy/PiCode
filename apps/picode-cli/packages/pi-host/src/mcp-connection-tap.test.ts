@@ -28,7 +28,8 @@ function createFakeServer(): FakeServer {
   const reverseReplies = new Map<unknown, (result: unknown) => void>();
   const count = { ask: 0, initialize: 0, readResource: 0, status: 0, toolCalls: 0 };
   const reply = (payload: Record<string, unknown>): void => {
-    for (const listener of [...toClient]) listener({ jsonrpc: "2.0", ...payload } as JsonRpcMessage);
+    for (const listener of [...toClient])
+      listener({ jsonrpc: "2.0", ...payload } as JsonRpcMessage);
   };
   const client: McpTransport = {
     start: async () => undefined,
@@ -40,7 +41,9 @@ function createFakeServer(): FakeServer {
         const resolve = reverseReplies.get(message.id);
         if (resolve) {
           reverseReplies.delete(message.id);
-          resolve("result" in message ? message.result : undefined);
+          resolve(
+            "result" in message ? message.result : "error" in message ? message.error : undefined,
+          );
         }
         return;
       }
@@ -66,7 +69,10 @@ function createFakeServer(): FakeServer {
             result: { content: [{ text: `called:${String(params.name)}`, type: "text" }] },
           });
           // 同一连接上再推一条宿主关心的通知。
-          reply({ method: "picode/status", params: { key: "job", text: "running" } });
+          reply({
+            method: "notifications/resources/updated",
+            params: { uri: "ui://sample/page.html" },
+          });
           return;
         case "resources/read":
           count.readResource += 1;
@@ -74,15 +80,6 @@ function createFakeServer(): FakeServer {
             id: message.id,
             result: { contents: [{ text: `<html>${String(params.uri)}</html>`, uri: params.uri }] },
           });
-          return;
-        case "picode/handshake":
-          reply({ id: message.id, result: { capabilities: ["ask", "status"], version: 1 } });
-          return;
-        case "picode/modelCatalog/refresh":
-          reply({ id: message.id, result: { entries: [] } });
-          return;
-        case "picode/backgroundWork/stop":
-          reply({ id: message.id, result: { stopped: true } });
           return;
         default:
           // 未实现的方法不应答：用例据此验证关闭结算。
@@ -151,19 +148,14 @@ describe("MCP single-connection tap", () => {
     assert.equal(server.count.toolCalls, 1);
     assert.equal((toolResult.content[0] as { text: string }).text, "called:do");
 
-    // 宿主在同一连接上读资源、握手、刷新目录、停止工作。
+    // 宿主在同一连接上读资源。
     const resource = (await tap.request("resources/read", { uri: "ui://sample/page.html" })) as {
       contents: Array<{ text: string }>;
     };
     assert.equal(server.count.readResource, 1);
     assert.match(resource.contents[0]?.text ?? "", /page\.html/);
-    assert.deepEqual(await tap.request("picode/handshake", {}), {
-      capabilities: ["ask", "status"],
-      version: 1,
-    });
-    assert.deepEqual(await tap.request("picode/modelCatalog/refresh", {}), { entries: [] });
-    assert.deepEqual(await tap.request("picode/backgroundWork/stop", { workId: "w1" }), {
-      stopped: true,
+    await assert.rejects(tap.request("picode/handshake"), {
+      code: "plugin_capability_unsupported",
     });
 
     // Pi 客户端没有收到宿主 id 的响应，也没有把宿主的通知当错误。
@@ -173,26 +165,18 @@ describe("MCP single-connection tap", () => {
     tap.close();
   });
 
-  it("answers a server reverse request and delivers notifications", async () => {
+  it("rejects retired native requests and delivers standard MCP notifications", async () => {
     const { client, errors, server, tap, transport } = createFixture();
     await client.connect(transport);
-    const statuses: unknown[] = [];
-    tap.onNotification("picode/status", (params) => statuses.push(params));
-    const off = tap.onRequest("picode/ask", (params) => ({
-      answers: [{ optionId: "a" }],
-      echoed: params,
-    }));
+    const updates: unknown[] = [];
+    tap.onNotification("notifications/resources/updated", (params) => updates.push(params));
 
-    const answer = (await server.sendReverseAsk()) as { answers: Array<{ optionId: string }> };
-    assert.equal(answer.answers[0]?.optionId, "a");
+    const response = (await server.sendReverseAsk()) as { code: number };
+    assert.equal(response.code, -32601);
     assert.equal(server.count.ask, 1);
-
     await client.callTool("do", {});
-    assert.deepEqual(statuses, [{ key: "job", text: "running" }]);
+    assert.deepEqual(updates, [{ uri: "ui://sample/page.html" }]);
     assert.deepEqual(errors, []);
-
-    off();
-    assert.equal(tap.isOpen, true);
     await client.close();
   });
 
@@ -200,7 +184,7 @@ describe("MCP single-connection tap", () => {
     const tap = new McpConnectionTap("sample");
     const sending = Promise.withResolvers<void>();
     tap.bind(() => sending.promise);
-    const pending = tap.request("picode/handshake");
+    const pending = tap.request("resources/list");
     try {
       tap.close("connection replaced");
       await assert.rejects(pending, { code: "plugin_capability_detached" });
@@ -213,11 +197,11 @@ describe("MCP single-connection tap", () => {
     const { client, errors, server, tap } = createFixture();
     await client.connect(server.client);
     // 服务器不认识的宿主方法永远不应答，关闭时必须结算掉。
-    const pending = tap.request("picode/unknown", {}, { timeoutMs: 5000 });
+    const pending = tap.request("resources/list", {}, { timeoutMs: 5000 });
     server.close();
     await assert.rejects(pending, /detached|closed/);
     tap.close();
-    await assert.rejects(tap.request("picode/handshake", {}), /closed/);
+    await assert.rejects(tap.request("resources/list", {}), /closed/);
     assert.deepEqual(errors, []);
     await client.close();
   });

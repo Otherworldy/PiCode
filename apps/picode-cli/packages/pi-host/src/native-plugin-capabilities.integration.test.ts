@@ -1,110 +1,185 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { describe, it } from "node:test";
-import { McpClient, StdioTransport } from "@earendil-works/pi-mcp";
-import { parsePluginContributions, pluginMcpServerName } from "@picode/contracts";
-import { McpTapRegistry, createTappedTransport } from "./mcp-connection-tap.js";
-import {
-  NativePluginCapabilityHost,
-  type NativePluginCapabilityBinding,
-} from "./native-plugin-capabilities.js";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { it } from "node:test";
+import type { NativePluginToolBinding } from "@picode/contracts";
+import { FakePiSession } from "./fake-session.js";
+import type { NativePluginCapabilityBinding } from "./native-plugin-capabilities.js";
+import { HostSessionRegistry, type HostedSession } from "./session-registry.js";
+import type { CreatePiSessionInput } from "./types.js";
 
-/**
- * 样包验收：真实的 stdio MCP 子进程 + Pi 自己的 McpClient + 宿主 tap。
- * 证明命令/问答/状态/模型目录/门禁走同一条连接；不是「另起一个服务」。
- */
-
-const FIXTURE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "test", "fixtures", "native-capabilities");
-const SERVER = pluginMcpServerName("native-capabilities-fixture", "app");
-
-function loadFixtureBinding(): NativePluginCapabilityBinding {
-  const manifest = JSON.parse(readFileSync(join(FIXTURE_ROOT, ".picode-plugin", "plugin.json"), "utf8")) as {
-    contributions: unknown;
-  };
-  const parsed = parsePluginContributions({
-    declaredMcpServerNames: ["app"],
-    raw: manifest.contributions,
-  });
-  assert.deepEqual(parsed.issues, []);
-  return {
-    capabilities: ["ask", "backgroundWork", "modelCatalog", "status", "toolPolicy"],
-    contributions: parsed.contributions,
+it("applies an authorized tool policy without MCP and removes it on revoke", async () => {
+  const root = await mkdtemp(join(tmpdir(), "picode-tool-policy-"));
+  const binding: NativePluginCapabilityBinding = {
+    capabilities: ["toolPolicy"],
+    contributions: [
+      {
+        denyShell: true,
+        id: "designs",
+        kind: "toolPolicy",
+        pathPatterns: ["designs/*.html"],
+        required: true,
+        tools: ["write"],
+        version: 1,
+      },
+    ],
     epoch: 7,
     installDigest: "f".repeat(64),
-    pluginId: "native-capabilities-fixture@remote",
-    serverName: SERVER,
+    pluginId: "declarative@local",
+    storageRoot: root,
   };
-}
+  let checkPermission: CreatePiSessionInput["checkPermission"];
+  let verified = true;
+  const registry = new HostSessionRegistry({
+    storageRoot: root,
+    nativeSessionsRoot: join(root, "sessions"),
+    capabilities: {
+      listSubagents: async () => [],
+      capabilityBindings: async () => [binding],
+      verifyCapabilityBinding: () => verified,
+    },
+    createSession: async (input) => {
+      checkPermission = input.checkPermission;
+      assert.ok(checkPermission);
+      await assert.rejects(checkPermission({ toolName: "bash", args: {} }), {
+        code: "plugin_capability_tool_policy",
+      });
+      return new FakePiSession(input.sessionId, input.sessionFile);
+    },
+  });
 
-describe("native capability sample package", () => {
-  it("serves ask, status, catalog and tool policy over one MCP connection", async () => {
-    const binding = loadFixtureBinding();
-    const taps = new McpTapRegistry();
-    const tap = taps.ensure(SERVER, "native-capabilities-fixture@remote");
-    const transport = createTappedTransport({
-      inner: new StdioTransport({
-        args: [join(FIXTURE_ROOT, "server.mjs")],
-        command: process.execPath,
-        cwd: FIXTURE_ROOT,
-        stderr: "pipe",
-      }),
-      stamp: (message) => message,
-      tap,
-    });
-    const client = new McpClient({ name: "pi", version: "0" });
-    const clientErrors: Error[] = [];
-    client.onError((error) => clientErrors.push(error));
-
-    const statuses: Array<{ key: string; text: string }> = [];
-    const catalog: Array<{ entries: readonly unknown[]; providerName: string }> = [];
-    const host = new NativePluginCapabilityHost({
-      bindings: [binding],
-      ports: {
-        ask: async () => ({ answers: [{ optionId: "yes" }] }),
-        modelCatalog: async (input) => {
-          catalog.push({ entries: input.entries, providerName: input.providerName });
-        },
-        status: (input) => statuses.push({ key: input.key, text: input.text }),
-      },
-      sessionId: "session-fixture",
-      taps,
-      workspaceIdentity: "D:/fixture",
-      workspacePath: "D:/fixture",
-    });
-
+  try {
+    const session = await registry.create({ workspacePath: root });
     try {
-      // Pi 的连接先建立：只有一次 initialize。
-      await client.connect(transport);
-      await host.attach();
-
-      // 模型工具调用触发插件反向提问，宿主端口答复后回到工具结果。
-      const toolResult = await client.callTool("ask_user", {});
-      const answerText = (toolResult.content[0] as { text: string }).text;
-      assert.deepEqual(JSON.parse(answerText), { answers: [{ optionId: "yes" }] });
-
-      // 同一条连接上的状态通知与目录刷新。
-      assert.deepEqual(statuses, [{ key: "fixture", text: "asking" }]);
-      await host.refreshModelCatalog(binding.pluginId);
-      assert.equal(catalog.length, 1);
-      assert.equal(catalog[0]?.providerName, "fixture-provider");
-      assert.equal((catalog[0]?.entries[0] as { id: string }).id, "fixture-small");
-
-      // 门禁：白名单路径放行，越界/Shell/嵌套入口拒绝。
-      await host.checkToolPolicy("write", { file_path: "D:/fixture/designs/page.html" });
-      await assert.rejects(
-        () => host.checkToolPolicy("write", { file_path: "D:/fixture/src/app.ts" }),
-        /rejects path/,
-      );
-      await assert.rejects(() => host.checkToolPolicy("bash", {}), /denies shell/);
-
-      // 工具可见性由插件自己的 `_meta.ui.visibility` 决定，宿主不猜。
-      assert.deepEqual(clientErrors, []);
+      assert.equal(session.mcpTaps, undefined);
+      assert.ok(checkPermission);
+      const allowed = { toolName: "write", args: { path: "designs/page.html" } };
+      const denied = { toolName: "write", args: { path: "src/app.ts" } };
+      assert.equal(await checkPermission(allowed), "allow");
+      registry.revokePluginCapabilities(binding.pluginId, join(root, "other-host"), 8);
+      registry.revokePluginCapabilities(binding.pluginId, root, binding.epoch);
+      await assert.rejects(checkPermission(denied), { code: "plugin_capability_tool_policy" });
+      verified = false;
+      assert.equal(await checkPermission(denied), "allow");
+      verified = true;
+      await assert.rejects(checkPermission(denied), { code: "plugin_capability_tool_policy" });
+      registry.revokePluginCapabilities(binding.pluginId, root, binding.epoch + 1);
+      assert.equal(await checkPermission(denied), "allow");
     } finally {
-      host.dispose();
-      await client.close();
-      taps.closeAll();
+      await session.dispose();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+for (const profile of ["desktop-continuous", "web-remote-replayable"] as const) {
+  it(`projects and clears native tool status on ${profile}`, { timeout: 15_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), "picode-tool-status-"));
+    const binding: NativePluginToolBinding = {
+      kind: "status",
+      entryPath: join(root, "tool.mjs"),
+      rootPath: root,
+      epoch: 1,
+      installDigest: "f".repeat(64),
+      pluginId: "status@local",
+      storageRoot: root,
+      tool: { name: "report_status", description: "Report status", inputSchema: {} },
+    };
+    let runTool: CreatePiSessionInput["runNativePluginTool"];
+    let revokedPlugin: string | undefined;
+    let session: HostedSession | undefined;
+    const registry = new HostSessionRegistry({
+      profile,
+      storageRoot: root,
+      nativeSessionsRoot: join(root, "sessions"),
+      capabilities: {
+        listSubagents: async () => [],
+        verifyNativePluginTool: (tool) => tool.pluginId !== revokedPlugin,
+        verifyNativePluginToolInstall: async () => true,
+      },
+      createSession: async (input) => {
+        runTool = input.runNativePluginTool;
+        return Object.assign(new FakePiSession(input.sessionId, input.sessionFile), {
+          reloadResources: async () => undefined,
+        });
+      },
+    });
+    try {
+      await writeFile(
+        binding.entryPath,
+        `
+        import { createInterface } from "node:readline";
+        const emit = (frame) => console.log(JSON.stringify(frame));
+        createInterface({ input: process.stdin }).once("line", (line) => {
+          const { args } = JSON.parse(line);
+          emit({ type: "status", key: "step", text: args.text });
+          if (args.finish) emit({ type: "result", text: "done" });
+        });
+      `,
+      );
+      const hosted = await registry.create({ workspacePath: root });
+      session = hosted;
+      assert.ok(runTool);
+      const invoke = runTool;
+      const statuses = () => hosted.projector.getSnapshot().extensionStatuses ?? [];
+      const changes: string[][] = [];
+      const published = new Map<string, () => void>();
+      hosted.onDeltas((deltas) => {
+        for (const delta of deltas) {
+          if (delta.op !== "state.updated" || delta.patch.extensionStatuses === undefined) continue;
+          const texts = delta.patch.extensionStatuses.map(({ text }) => text);
+          changes.push(texts);
+          for (const text of texts) published.get(text)?.();
+        }
+      });
+      const start = async (text: string, callId: string, tool = binding) => {
+        const ready = Promise.withResolvers<void>();
+        published.set(text, ready.resolve);
+        const stopped = invoke(tool, { text }, callId).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        await Promise.race([ready.promise, stopped]);
+        published.delete(text);
+        assert.ok(statuses().some((status) => status.text === text));
+        return { stopped };
+      };
+
+      const old = await start("before reload", "call-1");
+      const parallel = await start("parallel", "call-1");
+      assert.equal(new Set(statuses().map(({ key }) => key)).size, 2);
+      assert.equal(await invoke(binding, { text: "finishing", finish: true }, "call-1"), "done");
+      assert.ok(changes.some((texts) => texts.includes("finishing")));
+      assert.deepEqual(statuses().map(({ text }) => text).sort(), ["before reload", "parallel"]);
+      const reloaded = hosted.reloadResources();
+      assert.deepEqual(statuses(), []);
+      await reloaded;
+      assert.ok((await old.stopped) instanceof Error);
+      assert.ok((await parallel.stopped) instanceof Error);
+      assert.deepEqual(statuses(), []);
+
+      const revoked = await start("before revoke", "call-3");
+      const closing = await start("before close", "call-3", {
+        ...binding,
+        pluginId: "other@local",
+      });
+      revokedPlugin = binding.pluginId;
+      registry.revokePluginCapabilities(binding.pluginId, root, binding.epoch + 1);
+      assert.deepEqual(
+        statuses().map(({ text }) => text),
+        ["before close"],
+      );
+      assert.match(String(await revoked.stopped), /plugin_capability_revoked/);
+
+      await hosted.dispose();
+      assert.ok((await closing.stopped) instanceof Error);
+      assert.deepEqual(statuses(), []);
+    } finally {
+      await session?.dispose();
+      // Windows 终止子进程后，工作目录可能仍被短暂占用。
+      await rm(root, { recursive: true, force: true, maxRetries: 5 });
     }
   });
-});
+}

@@ -168,6 +168,8 @@ export type PiExtensionUiEvent = {
   options?: string[];
   /** ask-me 的结构化问卷。问题和选项分开，不把示意拼进 title。 */
   questions?: HostAskQuestion[];
+  /** Host-bound only; not accepted from the plugin process. */
+  toolCallId?: string;
   placeholder?: string;
   prefill?: string;
   timeout?: number;
@@ -381,6 +383,12 @@ export interface CreatePiSessionInput {
   /** 记忆开关所在的项目根目录，用于每轮重新读取 .pi/picode.json。 */
   memoryWorkspacePath?: string;
   checkPermission?: ToolPermissionCheck;
+  runNativePluginTool?: (
+    binding: import("@picode/contracts").NativePluginToolBinding,
+    args: unknown,
+    toolCallId: string,
+    signal?: AbortSignal,
+  ) => Promise<string>;
 }
 
 export type CreatePiSession = (input: CreatePiSessionInput) => Promise<PiSessionPort>;

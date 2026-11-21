@@ -1629,18 +1629,14 @@ export class PiToV4Projector {
     const remaining = this.snapshot.pendingInteractions.filter((item) => {
       const payload = item.payload;
       if (payload.kind !== "permission" && payload.kind !== "userInput") return true;
-      if (
-        payload.toolCallId &&
-        (payload.toolCallId === toolCallId || payload.toolCallId === rawToolCallId)
-      ) {
-        return false;
+      if (payload.toolCallId) {
+        return payload.toolCallId !== toolCallId && payload.toolCallId !== rawToolCallId;
       }
       if (!ask || payload.kind !== "userInput") return true;
       const name = payload.toolName?.trim().toLowerCase();
       if (name === "askuserquestion" || name === "ask_user_question") return false;
       // 旧问卷没有 toolName，也没有 select 的 options。只清这次询问留下的题目。
       return Boolean(
-        payload.toolCallId ||
         payload.toolName ||
         (payload.options?.length ?? 0) > 0 ||
         !payload.questions?.length,

@@ -1,19 +1,26 @@
 import { ensureAppDataDir } from "@picode/shared/node";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { createConfig, resolvePath } from "@picode/adapters/config";
 import {
   computePluginInstallDigest,
+  computePluginInstallDigestAsync,
   listInstalledPluginRecords,
   PICODE_LOCAL_PLUGIN_MARKETPLACE,
   readLocalPluginInstallDigest,
   readPluginCapabilityGrants,
 } from "@picode/adapters/plugins";
-import { contributionKinds, pluginMcpServerName, type PluginContributionKind } from "@picode/contracts";
+import {
+  isNativePluginToolContribution,
+  type NativePluginToolBinding,
+  type PluginMetadata,
+} from "@picode/contracts";
 import { resolveZCodePlugins } from "../plugins.js";
 import { normalizeAgentProfiles } from "@picode/core";
 import { type Logger, type McpServerConfig } from "@picode/contracts";
+import type { PluginCapabilityGrantRecord } from "@picode/contracts";
 import { toZcodeSubagentProfile, type PiCapabilityPorts } from "@picode/pi-host";
 import { resolveHostBrowserCapability } from "../app/built-in-node-repl.js";
 import { getCliStorageRoot, getPluginStorageRoot } from "../app/paths.js";
@@ -48,7 +55,9 @@ export function readBrowserHostEnabled(env: NodeJS.ProcessEnv | undefined): bool
     env?.USERPROFILE?.trim() ||
     homedir();
   try {
-    const raw = JSON.parse(readFileSync(join(ensureAppDataDir(home), "v2", "setting.json"), "utf8")) as {
+    const raw = JSON.parse(
+      readFileSync(join(ensureAppDataDir(home), "v2", "setting.json"), "utf8"),
+    ) as {
       browserHostEnabled?: unknown;
     };
     return raw.browserHostEnabled !== false;
@@ -139,7 +148,7 @@ export async function piRuntimeMcpServers(
     ...pluginOutcome.mcpServers,
     ...(host ? { [HOST_BROWSER_SERVER]: host.server } : {}),
   };
-  // 连接名不带来源：归属必须随 server 一起交给宿主，否则能力绑定只能按名字猜。
+  // 连接名不带来源；MCP Apps 资源与工具按注册时绑定的 owner 隔离。
   const owners = pluginOutcome.mcpServerOwners;
   return Object.entries(servers)
     .filter(([, server]) => server.enabled !== false)
@@ -188,6 +197,159 @@ export function nativePluginSkillPaths(
   return paths;
 }
 
+interface GrantedPluginEntry {
+  plugin: PluginMetadata;
+  grant: PluginCapabilityGrantRecord;
+  /** 当前安装树根：插件根或安装记录里的 installPath。 */
+  rootPath: string;
+  installDigest: string;
+}
+
+/**
+ * 启用、已授权且安装树摘要仍一致的插件。能力绑定与工具发现共用同一判定，
+ * 避免两条路径对「已授权」给出不同答案。
+ */
+function grantedPlugins(
+  context: ZCodeProtocolAgentServerContext,
+  cwd: string,
+): {
+  entries: GrantedPluginEntry[];
+  storageRoot: string;
+} {
+  const configResult = createConfig({ env: context.deps.env, workingDirectory: cwd });
+  const storageRoot = getPluginStorageRoot(
+    getCliStorageRoot(resolvePath(configResult.config.storage.dir)),
+  );
+  const outcome = resolveZCodePlugins({
+    configResult,
+    logger: context.logger,
+    workingDirectory: cwd,
+  });
+  const records = new Map(
+    listInstalledPluginRecords(storageRoot).map((record) => [record.id, record]),
+  );
+  const grants = readPluginCapabilityGrants(storageRoot);
+  const entries: GrantedPluginEntry[] = [];
+  for (const plugin of outcome.plugins) {
+    if (!plugin.enabled) continue;
+    const grant = grants.plugins[plugin.id];
+    if (!grant || (plugin.contributions ?? []).length === 0) continue;
+    const record = records.get(plugin.id);
+    const rootPath = plugin.rootPath || record?.installPath || "";
+    // 授权绑定安装内容：摘要不一致（升级/被改）时不装配，等用户重新确认。
+    let digest: string | undefined;
+    try {
+      digest = computePluginInstallDigest(rootPath);
+    } catch {
+      digest = undefined;
+    }
+    if (!digest || digest !== grant.installDigest) continue;
+    // 本机导入：staging 时写入的摘要必须等于当前安装树摘要，否则内容已被换掉。
+    if (
+      record?.marketplace === PICODE_LOCAL_PLUGIN_MARKETPLACE &&
+      readLocalPluginInstallDigest(record.source) !== digest
+    ) {
+      continue;
+    }
+    entries.push({ grant, installDigest: digest, plugin, rootPath });
+  }
+  return { entries, storageRoot };
+}
+
+function isPathInside(rootPath: string, targetPath: string): boolean {
+  const rel = relative(rootPath, targetPath);
+  return rel.length > 0 && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+/** 入口必须是插件根内、经 realpath 后仍成立的常规 `.mjs` 文件。 */
+async function resolvePluginToolEntry(input: {
+  entry: string;
+  rootPath: string;
+}): Promise<{ entryPath: string; rootPath: string } | undefined> {
+  if (!input.rootPath) return undefined;
+  try {
+    const rootPath = await realpath(input.rootPath);
+    const entryPath = await realpath(join(rootPath, input.entry));
+    if (!isPathInside(rootPath, entryPath)) return undefined;
+    return (await stat(entryPath)).isFile() ? { entryPath, rootPath } : undefined;
+  } catch {
+    // 入口缺失、链接越界或读到异常都按不可执行处理，不向调用方解释猜测。
+    return undefined;
+  }
+}
+
+/** 每个请求前的同步复核：入口在根外、被换成目录或消失都返回 false。 */
+function isPluginToolEntryUsable(binding: NativePluginToolBinding): boolean {
+  if (!binding.entryPath.toLowerCase().endsWith(".mjs")) return false;
+  try {
+    const rootPath = realpathSync(binding.rootPath);
+    const entryPath = realpathSync(binding.entryPath);
+    if (!isPathInside(rootPath, entryPath)) return false;
+    return statSync(entryPath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 发现时记录的根与入口必须仍是 realpath 后的同一对路径：
+ * 调用前换链接、换目录或越界都拒绝，剩下的才值得重算整树。
+ */
+async function isPluginToolEntryCanonical(binding: NativePluginToolBinding): Promise<boolean> {
+  if (!binding.entryPath.toLowerCase().endsWith(".mjs")) return false;
+  try {
+    const rootPath = await realpath(binding.rootPath);
+    const entryPath = await realpath(binding.entryPath);
+    if (rootPath !== binding.rootPath || entryPath !== binding.entryPath) return false;
+    if (!isPathInside(rootPath, entryPath)) return false;
+    return (await stat(entryPath)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** 授权与本地来源标记的同步快照，用于异步重算前后比对。 */
+interface NativeToolAuthority {
+  capabilities: string;
+  epoch: number;
+  installDigest: string;
+  localMarker?: string;
+}
+
+function readNativeToolAuthority(
+  binding: NativePluginToolBinding,
+): NativeToolAuthority | undefined {
+  if (!binding.storageRoot) return undefined;
+  const grant = readPluginCapabilityGrants(binding.storageRoot).plugins[binding.pluginId];
+  if (!grant || grant.epoch !== binding.epoch) return undefined;
+  if (!grant.capabilities.includes(binding.kind)) return undefined;
+  if (grant.installDigest !== binding.installDigest) return undefined;
+  let localMarker: string | undefined;
+  if (grant.sourceKind === "local") {
+    const record = listInstalledPluginRecords(binding.storageRoot).find(
+      (installed) => installed.id === binding.pluginId,
+    );
+    if (record?.marketplace !== PICODE_LOCAL_PLUGIN_MARKETPLACE) return undefined;
+    localMarker = readLocalPluginInstallDigest(record.source);
+    if (localMarker !== binding.installDigest) return undefined;
+  }
+  return {
+    capabilities: [...grant.capabilities].sort().join(","),
+    epoch: grant.epoch,
+    installDigest: grant.installDigest,
+    ...(localMarker ? { localMarker } : {}),
+  };
+}
+
+function sameNativeToolAuthority(a: NativeToolAuthority, b: NativeToolAuthority): boolean {
+  return (
+    a.epoch === b.epoch &&
+    a.installDigest === b.installDigest &&
+    a.capabilities === b.capabilities &&
+    a.localMarker === b.localMarker
+  );
+}
+
 export function createPiCapabilityPorts(
   getContext: () => ZCodeProtocolAgentServerContext,
 ): PiCapabilityPorts {
@@ -208,6 +370,53 @@ export function createPiCapabilityPorts(
         builtInToolOverrides: loaded.builtInToolOverrides,
       }).map(toZcodeSubagentProfile);
     },
+    async nativePluginTools(cwd) {
+      const context = getContext();
+      const { entries, storageRoot } = grantedPlugins(context, cwd);
+      const tools: NativePluginToolBinding[] = [];
+      for (const granted of entries) {
+        for (const contribution of granted.plugin.contributions ?? []) {
+          if (!isNativePluginToolContribution(contribution)) continue;
+          if (!granted.grant.capabilities.includes(contribution.kind)) continue;
+          const resolved = await resolvePluginToolEntry({
+            entry: contribution.entry,
+            rootPath: granted.rootPath,
+          });
+          if (!resolved) continue;
+          tools.push({
+            entryPath: resolved.entryPath,
+            epoch: granted.grant.epoch,
+            installDigest: granted.installDigest,
+            kind: contribution.kind,
+            pluginId: granted.plugin.id,
+            rootPath: resolved.rootPath,
+            storageRoot,
+            tool: contribution.tool,
+          });
+        }
+      }
+      return tools;
+    },
+    verifyNativePluginTool(binding) {
+      // 每请求的轻量复核：代次、授权摘要与入口形态；重算全树只在调用前做一次。
+      return !!readNativeToolAuthority(binding) && isPluginToolEntryUsable(binding);
+    },
+    async verifyNativePluginToolInstall(binding) {
+      // 发现只核对元数据：调用前必须重算安装树，才能挡住授权后原地改写的内容。
+      const before = readNativeToolAuthority(binding);
+      if (!before) return false;
+      if (!(await isPluginToolEntryCanonical(binding))) return false;
+      let digest: string;
+      try {
+        digest = await computePluginInstallDigestAsync(binding.rootPath);
+      } catch {
+        return false;
+      }
+      if (digest !== binding.installDigest) return false;
+      // 摘要期间授权被撤销或改成别的内容时，前后快照对不上，按失效处理。
+      const after = readNativeToolAuthority(binding);
+      return !!after && sameNativeToolAuthority(before, after);
+    },
     verifyCapabilityBinding(binding) {
       // 只核对授权代次与能力集合：安装树摘要已在会话装配时核验，避免每个请求重算全树哈希。
       if (!binding.storageRoot) return false;
@@ -226,71 +435,24 @@ export function createPiCapabilityPorts(
       );
     },
     async capabilityBindings(cwd) {
-      const context = getContext();
-      const configResult = createConfig({
-        env: context.deps.env,
-        workingDirectory: cwd,
-      });
-      const storageRoot = getPluginStorageRoot(
-        getCliStorageRoot(resolvePath(configResult.config.storage.dir)),
-      );
-      const outcome = resolveZCodePlugins({
-        configResult,
-        logger: context.logger,
-        workingDirectory: cwd,
-      });
-      const records = new Map(
-        listInstalledPluginRecords(storageRoot).map((record) => [record.id, record]),
-      );
-      const grants = readPluginCapabilityGrants(storageRoot);
-      const bindings = [];
-      for (const plugin of outcome.plugins) {
-        if (!plugin.enabled) continue;
-        const grant = grants.plugins[plugin.id];
-        const contributions = plugin.contributions ?? [];
-        if (!grant || contributions.length === 0) continue;
-        // 授权绑定安装内容：摘要不一致（升级/被改）时不装配，等用户重新确认。
-        let digest: string | undefined;
-        try {
-          digest = computePluginInstallDigest(plugin.rootPath || records.get(plugin.id)?.installPath || "");
-        } catch {
-          digest = undefined;
-        }
-        if (!digest || digest !== grant.installDigest) continue;
-        // 本机导入：staging 时写入的摘要必须等于当前安装树摘要，否则内容已被换掉。
-        const record = records.get(plugin.id);
-        if (
-          record?.marketplace === PICODE_LOCAL_PLUGIN_MARKETPLACE &&
-          readLocalPluginInstallDigest(record.source) !== digest
-        ) {
-          continue;
-        }
-        const declared = new Set(contributionKinds(contributions));
-        const capabilities: PluginContributionKind[] = grant.capabilities.filter((kind) =>
-          declared.has(kind),
+      const { entries, storageRoot } = grantedPlugins(getContext(), cwd);
+      return entries.flatMap(({ plugin, grant, installDigest }) => {
+        if (!grant.capabilities.includes("toolPolicy")) return [];
+        const contributions = (plugin.contributions ?? []).filter(
+          ({ kind }) => kind === "toolPolicy",
         );
-        if (capabilities.length === 0) continue;
-        const servers = new Set<string>();
-        for (const contribution of contributions) {
-          if (contribution.server) {
-            servers.add(pluginMcpServerName(plugin.name, contribution.server));
-          }
-        }
-        for (const serverName of servers) {
-          // 连接名不含来源：同名插件撞名时只给归属者装配，否则授权会挂到别人的进程上。
-          if (outcome.mcpServerOwners[serverName] !== plugin.id) continue;
-          bindings.push({
-            capabilities,
+        if (!contributions.length) return [];
+        return [
+          {
+            capabilities: ["toolPolicy"],
             contributions,
             epoch: grant.epoch,
-            installDigest: digest,
+            installDigest,
             pluginId: plugin.id,
-            serverName,
             storageRoot,
-          });
-        }
-      }
-      return bindings;
+          },
+        ];
+      });
     },
   };
 }

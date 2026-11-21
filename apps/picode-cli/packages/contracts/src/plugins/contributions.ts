@@ -23,14 +23,14 @@ export const PLUGIN_CONTRIBUTION_KINDS = [
 
 export type PluginContributionKind = (typeof PLUGIN_CONTRIBUTION_KINDS)[number];
 
-/** 宿主当前能兑现的版本。高于此值的条目按 required 处理。 */
+/** 清单可识别的最高能力版本。更高版本的条目按 required 处理。 */
 export const PLUGIN_CONTRIBUTION_HOST_VERSION: Readonly<Record<PluginContributionKind, number>> =
   Object.freeze({
     command: 1,
     prompt: 1,
     skill: 1,
-    ask: 1,
-    status: 1,
+    ask: 2,
+    status: 2,
     mode: 1,
     toolPolicy: 1,
     turnSignal: 1,
@@ -40,21 +40,11 @@ export const PLUGIN_CONTRIBUTION_HOST_VERSION: Readonly<Record<PluginContributio
   });
 
 /**
- * 宿主当前真的能兑现的 kind。未列出的能声明、能授权，但状态显示为 unsupported：
+ * 宿主当前能兑现的 kind。其它有效声明仍可解析，但状态显示为 unsupported：
  * 不允许「显示已授权、实际零行为」。
  */
-export const PLUGIN_CONTRIBUTION_HOST_READY: ReadonlySet<PluginContributionKind> = new Set<
-  PluginContributionKind
->(["skill", "ask", "status", "toolPolicy", "turnSignal", "backgroundWork"]);
-
-/** 需要与插件 MCP 服务建立动态通道的 kind。 */
-export const PLUGIN_DYNAMIC_CONTRIBUTION_KINDS: ReadonlySet<PluginContributionKind> = new Set([
-  "ask",
-  "status",
-  "backgroundWork",
-  "review",
-  "modelCatalog",
-]);
+export const PLUGIN_CONTRIBUTION_HOST_READY: ReadonlySet<PluginContributionKind> =
+  new Set<PluginContributionKind>(["skill", "ask", "status", "toolPolicy"]);
 
 export const PLUGIN_CONTRIBUTION_ISSUE_CODES = [
   "plugin_contribution_invalid",
@@ -78,8 +68,6 @@ export interface PluginContributionBase {
   kind: PluginContributionKind;
   version: number;
   required: boolean;
-  /** 动态 kind 的宿主通道所属 MCP server（清单 `mcpServers` 键）。 */
-  server?: string;
 }
 
 export interface PluginCommandContribution extends PluginContributionBase {
@@ -125,8 +113,35 @@ export interface PluginModelCatalogContribution extends PluginContributionBase {
   providerName: string;
 }
 
-export interface PluginChannelContribution extends PluginContributionBase {
-  kind: "ask" | "status" | "backgroundWork";
+/** ask/status v2 让模型看到的工具描述。执行由宿主绑定，插件不能自报身份。 */
+export interface PluginAskToolDescriptor {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export type NativePluginToolKind = "ask" | "status";
+
+/** 宿主直接运行插件根内的 `.mjs` 入口，不回退到 MCP。 */
+export interface NativePluginToolContribution extends PluginContributionBase {
+  kind: NativePluginToolKind;
+  entry: string;
+  tool: PluginAskToolDescriptor;
+}
+
+/**
+ * 宿主可执行的插件工具绑定：由已授予、安装树摘要一致的 ask/status v2 条目生成。
+ * 入口已解析为插件根内的常规文件，调用方不得按插件自报路径执行。
+ */
+export interface NativePluginToolBinding {
+  kind: NativePluginToolKind;
+  pluginId: string;
+  storageRoot: string;
+  epoch: number;
+  installDigest: string;
+  entryPath: string;
+  rootPath: string;
+  tool: PluginAskToolDescriptor;
 }
 
 export type PluginContribution =
@@ -137,7 +152,13 @@ export type PluginContribution =
   | PluginTurnSignalContribution
   | PluginReviewContribution
   | PluginModelCatalogContribution
-  | PluginChannelContribution;
+  | NativePluginToolContribution;
+
+export function isNativePluginToolContribution(
+  contribution: PluginContribution,
+): contribution is NativePluginToolContribution {
+  return contribution.kind === "ask" || contribution.kind === "status";
+}
 
 export interface PluginContributionsParseResult {
   contributions: PluginContribution[];
@@ -151,6 +172,7 @@ const PROMPT_SECTION_MAX_CHARS = 4000;
 const MAX_TOOL_NAMES = 24;
 const MAX_PATH_PATTERNS = 16;
 const MAX_PATH_PATTERN_CHARS = 200;
+const NATIVE_TOOL_DESCRIPTION_MAX_CHARS = 2000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -174,6 +196,22 @@ function asStringList(value: unknown, maxItems: number, maxChars: number): strin
   return items;
 }
 
+/** 原生工具入口：插件根内、只用 `/` 分隔的相对 `.mjs`，不接受盘符或 `..`。 */
+function isNativeToolEntry(value: string): boolean {
+  if (!value.toLowerCase().endsWith(".mjs")) return false;
+  if (value.startsWith("/") || /^[A-Za-z]:/.test(value)) return false;
+  return !value.includes("\\") && !value.includes("..");
+}
+
+function asNativeTool(value: unknown): PluginAskToolDescriptor | null {
+  if (!isRecord(value)) return null;
+  const name = typeof value.name === "string" ? value.name.trim() : "";
+  const description = asText(value.description, NATIVE_TOOL_DESCRIPTION_MAX_CHARS);
+  if (!ID_PATTERN.test(name) || !description) return null;
+  if (!isRecord(value.inputSchema)) return null;
+  return { name, description, inputSchema: value.inputSchema };
+}
+
 export function isPluginContributionKind(value: unknown): value is PluginContributionKind {
   return (
     typeof value === "string" && (PLUGIN_CONTRIBUTION_KINDS as readonly string[]).includes(value)
@@ -186,7 +224,8 @@ export function isPluginContributionKind(value: unknown): value is PluginContrib
  */
 export function parsePluginContributions(input: {
   raw: unknown;
-  declaredMcpServerNames: readonly string[];
+  /** @deprecated 保留供既有调用方迁移；MCP 声明不参与原生贡献校验。 */
+  declaredMcpServerNames?: readonly string[];
 }): PluginContributionsParseResult {
   const issues: PluginContributionIssue[] = [];
   if (input.raw === undefined) return { contributions: [], issues };
@@ -233,12 +272,7 @@ export function parsePluginContributions(input: {
     ): void => {
       issues.push({ code, message: `[${index}] ${message}`, severity, index });
     };
-    const contribution = parseEntry({
-      raw,
-      declaredMcpServerNames: input.declaredMcpServerNames,
-      push,
-      seenIds,
-    });
+    const contribution = parseEntry({ raw, push, seenIds });
     if (contribution) contributions.push(contribution);
   });
   return { contributions, issues };
@@ -246,7 +280,6 @@ export function parsePluginContributions(input: {
 
 function parseEntry(input: {
   raw: unknown;
-  declaredMcpServerNames: readonly string[];
   push: (code: PluginContributionIssueCode, message: string, severity: "warning" | "error") => void;
   seenIds: Set<string>;
 }): PluginContribution | null {
@@ -285,52 +318,24 @@ function parseEntry(input: {
     );
     return null;
   }
-  const server = resolveServer({ raw, kind, push, id, declared: input.declaredMcpServerNames });
-  if (server === false) return null;
-  const base = { id, kind, version, required, ...(server ? { server } : {}) };
+  // 旧版贡献即使省略 server 也不能被普通 MCP 声明或已有授权恢复。
+  if (version === 1 && (kind === "ask" || kind === "status" || kind === "backgroundWork")) {
+    push(
+      "plugin_contribution_unsupported_version",
+      `"${id}": ${kind} v${version} is retired`,
+      raw.required === true ? "error" : "warning",
+    );
+    return null;
+  }
+  if ("server" in raw) {
+    push("plugin_contribution_invalid", `"${id}": must not declare \`server\``, "error");
+    return null;
+  }
+  const base = { id, version, required };
   const contribution = parseKind({ kind, raw, base, push, id });
   if (!contribution) return null;
   seenIds.add(id);
   return contribution;
-}
-
-/** 返回 false 表示条目非法；undefined 表示不需要 server。 */
-function resolveServer(input: {
-  raw: Record<string, unknown>;
-  kind: PluginContributionKind;
-  declared: readonly string[];
-  push: (code: PluginContributionIssueCode, message: string, severity: "warning" | "error") => void;
-  id: string;
-}): string | undefined | false {
-  const declaredServer = typeof input.raw.server === "string" ? input.raw.server.trim() : "";
-  const needsChannel = PLUGIN_DYNAMIC_CONTRIBUTION_KINDS.has(input.kind);
-  if (!needsChannel) {
-    if (!declaredServer) return undefined;
-    return input.declared.includes(declaredServer)
-      ? declaredServer
-      : (input.push(
-          "plugin_contribution_invalid",
-          `"${input.id}": \`server\` must name a server declared in mcpServers`,
-          "error",
-        ),
-        false);
-  }
-  if (declaredServer) {
-    if (input.declared.includes(declaredServer)) return declaredServer;
-    input.push(
-      "plugin_contribution_invalid",
-      `"${input.id}": \`server\` must name a server declared in mcpServers`,
-      "error",
-    );
-    return false;
-  }
-  if (input.declared.length === 1) return input.declared[0];
-  input.push(
-    "plugin_contribution_invalid",
-    `"${input.id}": \`server\` is required when mcpServers declares more than one server`,
-    "error",
-  );
-  return false;
 }
 
 function parseKind(input: {
@@ -386,11 +391,17 @@ function parseKind(input: {
     }
     case "toolPolicy": {
       const tools = asStringList(raw.tools, MAX_TOOL_NAMES, 64);
-      const pathPatterns = asStringList(raw.pathPatterns, MAX_PATH_PATTERNS, MAX_PATH_PATTERN_CHARS);
+      const pathPatterns = asStringList(
+        raw.pathPatterns,
+        MAX_PATH_PATTERNS,
+        MAX_PATH_PATTERN_CHARS,
+      );
       const denyShell = raw.denyShell === true;
       if (!tools) return invalid("`tools` must be a non-empty string array");
       if (!pathPatterns && !denyShell) {
-        return invalid("`pathPatterns` or `denyShell` is required; a policy must tighten something");
+        return invalid(
+          "`pathPatterns` or `denyShell` is required; a policy must tighten something",
+        );
       }
       return {
         ...base,
@@ -424,9 +435,15 @@ function parseKind(input: {
       return { ...base, kind: "modelCatalog", providerName };
     }
     case "ask":
-    case "status":
-    case "backgroundWork":
-      return { ...base, kind: input.kind };
+    case "status": {
+      const entry = asText(raw.entry, MAX_PATH_PATTERN_CHARS);
+      if (!entry || !isNativeToolEntry(entry)) {
+        return invalid("`entry` must be a plugin-relative `.mjs` path without `..`");
+      }
+      const tool = asNativeTool(raw.tool);
+      if (!tool) return invalid("`tool` must be { name, description, inputSchema }");
+      return { ...base, kind: input.kind, entry, tool };
+    }
     default:
       return invalid("unsupported `kind`");
   }
