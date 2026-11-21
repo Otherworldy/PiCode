@@ -119,6 +119,7 @@ import type {
   ZCodeAgentPluginCapabilitiesParams,
   ZCodeAgentRevokePluginCapabilitiesParams,
   ZCodeAgentInstallPluginParams,
+  ZCodeAgentInstallLocalPluginParams,
   ZCodeAgentListMcpServerStatusesParams,
   ZCodeAgentPluginViewParams,
   ZCodeAgentPluginReferenceCatalogParams,
@@ -658,6 +659,13 @@ export interface IZCodeAgentService {
     params: ZCodeAgentUpdatePluginMarketplaceParams,
   ): Promise<ZCodePluginsMarketplaceMutationResult>;
   installPlugin(params: ZCodeAgentInstallPluginParams): Promise<ZCodePluginsInstallResult>;
+  /**
+   * 从本机 ZIP 或插件目录导入受管快照（`<name>@picode-local`）。
+   * path 只在本地 Desktop Host 有意义，服务侧拒绝远端目标。
+   */
+  installLocalPlugin(
+    params: ZCodeAgentInstallLocalPluginParams,
+  ): Promise<ZCodePluginsInstallResult>;
   cancelPluginOperation(
     params: ZCodeAgentCancelPluginOperationParams,
   ): Promise<ZCodePluginsCancelOperationResult>;

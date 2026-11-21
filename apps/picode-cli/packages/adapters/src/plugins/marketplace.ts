@@ -48,10 +48,11 @@ import {
   getPluginSourceDiagnosticCode,
   isCommandUnavailableError,
 } from "./source-errors.js";
+import { PICODE_LOCAL_PLUGIN_MARKETPLACE } from "./local-source.js";
 
 const execFileAsync = promisify(execFile);
 const KNOWN_MARKETPLACES_FILE = "known_marketplaces.json";
-const INSTALLED_PLUGINS_FILE = "installed_plugins.json";
+export const INSTALLED_PLUGINS_FILE = "installed_plugins.json";
 const MARKETPLACE_FILE = "marketplace.json";
 const MARKETPLACE_JSON_MAX_BYTES = 10 * 1024 * 1024;
 const MARKETPLACE_JSON_MAX_REDIRECTS = 5;
@@ -358,6 +359,13 @@ export async function addMarketplace(input: {
     if (isOfficialMarketplaceId(loaded.manifest.name) && loaded.manifest.name !== input.trustedId) {
       throw new Error(
         `Cannot add a marketplace named "${loaded.manifest.name}": that id is reserved for the official marketplace.`,
+      );
+    }
+    // picode-local 只由本机导入写入（没有 marketplace 目录，也没有已知来源）；
+    // 允许外部源声明同名市场就能伪造本地导入来源，进而拿到本地来源才有的授权路径。
+    if (loaded.manifest.name === PICODE_LOCAL_PLUGIN_MARKETPLACE) {
+      throw new Error(
+        `Cannot add a marketplace named "${loaded.manifest.name}": that id is reserved for local plugin imports.`,
       );
     }
     if (input.expectedId && loaded.manifest.name !== input.expectedId) {
@@ -1113,6 +1121,13 @@ async function cacheMarketplacePlugin(input: {
   storageRoot: string;
 }): Promise<CachedMarketplacePluginResult> {
   throwIfPluginOperationAborted(input.signal);
+  // `picode-local` 只由本机导入写入：市场安装（含闭包成员、旧缓存覆盖与更新）
+  // 一旦能落进同一 id 空间，外部来源就能拿到本地来源才有的授权路径。
+  if (input.marketplace === PICODE_LOCAL_PLUGIN_MARKETPLACE) {
+    throw new Error(
+      `Cannot install from marketplace "${input.marketplace}": that id is reserved for local plugin imports.`,
+    );
+  }
   const sourceRoot = await resolvePluginSourceRoot({
     entry: input.entry,
     marketplace: input.marketplace,
@@ -1135,6 +1150,14 @@ async function cacheMarketplacePlugin(input: {
     // 版本（详见 resolveInstalledPluginVersion），让缓存路径段与安装记录、UI 展示版本一致。
     version = resolveInstalledPluginVersion(sourceRoot.path, input.entry);
     target = getPluginCacheDir(input.storageRoot, input.marketplace, input.entry.name, version);
+    assertNoVersionPathAlias({
+      existing: input.state.plugins.find(
+        (plugin) => plugin.id === `${input.entry.name}@${input.marketplace}`,
+      ),
+      marketplace: input.marketplace,
+      name: input.entry.name,
+      version,
+    });
     // 内置 filesystem/sea 插件的 cachePath 即缓存目录本身，源根目录可能与 target 相同；
     // 此时无需（也不能）先 rm 再自我拷贝，否则会把源删掉。
     if (resolve(sourceRoot.path) !== resolve(target)) {
@@ -2615,7 +2638,30 @@ async function writeJsonFile(path: string, value: unknown): Promise<void> {
   await writeFileAtomically(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-function getPluginCacheDir(
+/**
+ * 缓存身份把版本当作目录段（`cache/<marketplace>/<name>/<version>`）。
+ * 大小写不同、或经 `sanitizePluginId` 折叠成同一段的不同版本字符串，在大小写不敏感的
+ * 文件系统上是同一份目录：激活会直接覆盖上一份内容，让旧安装记录的路径指向新内容。
+ * 现有路径身份无法区分这种别名，所以在写入前直接拒绝。
+ */
+export function assertNoVersionPathAlias(input: {
+  existing?: InstalledPluginRecord;
+  marketplace: string;
+  name: string;
+  version: string;
+}): void {
+  const existing = input.existing;
+  if (!existing || existing.version === input.version) return;
+  const previous = sanitizePluginId(existing.version);
+  const next = sanitizePluginId(input.version);
+  if (previous !== next && previous.toLowerCase() !== next.toLowerCase()) return;
+  throw new Error(
+    `Plugin version "${input.version}" of ${input.name}@${input.marketplace} collides with ` +
+      `the installed version "${existing.version}" on the install cache path`,
+  );
+}
+
+export function getPluginCacheDir(
   storageRoot: string,
   marketplace: string,
   name: string,
@@ -2628,6 +2674,30 @@ function getPluginCacheDir(
     sanitizePluginId(name),
     sanitizePluginId(version),
   );
+}
+
+/**
+ * 安装记录的唯一写入 helper。本地导入与市场安装共享同一份 installed_plugins.json，
+ * 重装时沿用入口记录的 installedAt，避免刷新安装时间。
+ */
+export async function upsertInstalledPluginRecord(input: {
+  record: InstalledPluginRecord;
+  storageRoot: string;
+}): Promise<void> {
+  const state = loadInstalledPluginsSync(input.storageRoot);
+  const index = state.plugins.findIndex((plugin) => plugin.id === input.record.id);
+  if (index >= 0) {
+    const { cacheTransactionId: _previousCacheTransactionId, ...previousRecord } =
+      state.plugins[index] ?? input.record;
+    state.plugins[index] = {
+      ...previousRecord,
+      ...input.record,
+      installedAt: previousRecord.installedAt ?? input.record.installedAt,
+    };
+  } else {
+    state.plugins.push(input.record);
+  }
+  await saveInstalledPlugins(input.storageRoot, state);
 }
 
 export function getPluginDataDir(storageRoot: string, pluginId: string): string {

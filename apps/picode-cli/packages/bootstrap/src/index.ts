@@ -35,6 +35,7 @@ export type { ProcessProviderRegistryRuntimeOptions } from "./app/process-provid
 export {
   addZCodePluginMarketplace,
   getZCodePluginsOverview,
+  installZCodeLocalPlugin,
   installZCodeMarketplacePlugin,
   listZCodePlugins,
   removeZCodePluginMarketplace,
@@ -47,6 +48,7 @@ export {
 } from "./plugins.js";
 export type {
   AddZCodeMarketplaceOptions,
+  InstallZCodeLocalPluginOptions,
   InstallZCodeMarketplacePluginOptions,
   ListZCodePluginsOptions,
   RemoveZCodeMarketplaceOptions,

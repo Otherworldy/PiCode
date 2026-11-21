@@ -3114,6 +3114,14 @@ export const zcodePluginsInstallParamsSchema = z
     operationId: nonEmptyString.optional(),
   })
   .strict();
+// 本地安装只面向 Desktop 本地 Host：path 是本机文件系统路径，远端传输不得把它当远端路径。
+export const zcodePluginsInstallLocalParamsSchema = z
+  .object({
+    workspace: zcodeWorkspaceRefSchema,
+    path: nonEmptyString,
+  })
+  .strict();
+export type ZCodePluginsInstallLocalParams = z.infer<typeof zcodePluginsInstallLocalParamsSchema>;
 export const zcodePluginsCancelOperationParamsSchema = z
   .object({
     operationId: nonEmptyString,
@@ -3264,7 +3272,14 @@ export const zcodePluginCapabilityTrustStateSchema = z.enum([
   "untrusted_source",
 ]);
 
-export const zcodePluginCapabilitySourceKindSchema = z.enum(["official", "zip", "cache", "inline"]);
+export const zcodePluginCapabilitySourceKindSchema = z.enum([
+  "official",
+  "zip",
+  // 用户在本机选择、由本地 Host 导入的受管快照；与市场/缓存来源分开授权。
+  "local",
+  "cache",
+  "inline",
+]);
 
 export const zcodePluginCapabilityEntrySchema = z
   .object({
@@ -3700,6 +3715,7 @@ export const zcodeProtocolMethods = {
   pluginsMarketplaceRemove: "plugins/marketplace/remove",
   pluginsMarketplaceUpdate: "plugins/marketplace/update",
   pluginsInstall: "plugins/install",
+  pluginsInstallLocal: "plugins/installLocal",
   pluginsUninstall: "plugins/uninstall",
   pluginsUpdate: "plugins/update",
   pluginsRestoreBuiltin: "plugins/restoreBuiltin",

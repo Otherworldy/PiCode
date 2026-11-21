@@ -30,6 +30,7 @@ import {
   type PluginsCommandDependencies,
   type PluginsCommandFlags,
 } from "./plugins-command-shared.js";
+import { runInstallLocalCommand } from "./plugins-local-install-command.js";
 import { runMarketplaceCommand } from "./plugins-marketplace-command.js";
 
 export type {
@@ -43,6 +44,8 @@ const PLUGINS_COMMAND_USAGE = `Usage: picode plugins <command> [options]
 Commands:
   list [--json] [--available]                  List installed plugins; --available also lists the marketplace catalog
   install <plugin>[@marketplace] [-s <scope>]  Install a plugin from a known marketplace
+  install-local <path>                         Install a plugin from a local ZIP file or plugin directory
+                                               (stored as <name>@picode-local; re-run to update)
   uninstall <plugin> [-s <scope>] [--keep-data] [--force]
                                                Uninstall a plugin (--keep-data keeps its data directory)
   enable <plugin> [-s <scope>]                 Enable a plugin
@@ -72,6 +75,8 @@ export async function runPluginsCommand(
         return await runPluginsListCommand(ctx, options, deps, flags);
       case "install":
         return await runPluginsInstallCommand(ctx, options, deps, flags, requireOne(rest));
+      case "install-local":
+        return await runInstallLocalCommand(ctx, options, deps, requireOne(rest));
       case "uninstall":
         return await runPluginsUninstallCommand(ctx, options, deps, flags, requireOne(rest));
       case "enable":

@@ -58,7 +58,9 @@ picode plugins enable restore-legacy-sessions
 picode plugins disable ios-simulator
 ```
 
-For local plugin development, put the plugin in any directory, then add it to the user config. Local plugin dirs default to enabled for that config.
+Install a local ZIP or plugin directory with `picode plugins install-local <path>`, or choose **Install from local** under **Settings → Plugins → PiCode Plugins → Installed** on the local desktop. PiCode copies the package into its managed inventory as `<name>@picode-local`. Select the package again to update it. Grant any requested native capabilities separately.
+
+For local plugin development with live source files, put the plugin in any directory, then add it to the user config. Local plugin dirs default to enabled for that config.
 
 ```json
 {

@@ -12,9 +12,9 @@ import {
 } from "./helpers.js";
 
 const ZIP_DOWNLOAD_MAX_BYTES = 200 * 1024 * 1024;
-const ZIP_EXTRACT_MAX_BYTES = 500 * 1024 * 1024;
-const ZIP_MAX_ENTRIES = 20_000;
-const ZIP_MAX_SINGLE_FILE_BYTES = 50 * 1024 * 1024;
+export const ZIP_EXTRACT_MAX_BYTES = 500 * 1024 * 1024;
+export const ZIP_MAX_ENTRIES = 20_000;
+export const ZIP_MAX_SINGLE_FILE_BYTES = 50 * 1024 * 1024;
 const ZIP_MAX_REDIRECTS = 5;
 const ZIP_DOWNLOAD_TIMEOUT_MS = 180_000;
 const ZIP_TEMP_PREFIX = "zcode-plugin-zip-";
@@ -124,6 +124,38 @@ export async function resolveHttpZipSource(
       path: input.path,
       requireSingleRoot: input.requireSingleRoot,
       stripRoot: input.stripRoot,
+      topLevelSegments: extracted.topLevelSegments,
+    });
+    return { cleanup, path: pluginRoot };
+  } catch (error) {
+    const cleanupError = await cleanupPluginSourceBestEffort(cleanup);
+    throw appendPluginSourceCleanupError(error, cleanupError);
+  }
+}
+
+/**
+ * 本机 ZIP 导入：与下载链路共用同一套解包限制（条目数/体积/符号链接/特殊文件）和根目录判定，
+ * 只把「取包」换成读本机文件，其余校验保持一致。
+ */
+export async function extractLocalZipPluginSource(input: {
+  archivePath: string;
+  signal?: AbortSignal;
+}): Promise<ResolvedZipPluginSourceRoot> {
+  const tempRoot = await mkdtemp(join(tmpdir(), ZIP_TEMP_PREFIX));
+  const extractRoot = join(tempRoot, "extract");
+  const cleanup = async (): Promise<void> => {
+    await rm(tempRoot, { force: true, recursive: true });
+  };
+
+  try {
+    throwIfAborted(input.signal);
+    const extracted = await extractZipArchive({
+      archivePath: input.archivePath,
+      signal: input.signal,
+      targetRoot: extractRoot,
+    });
+    const pluginRoot = resolveZipRoot({
+      extractRoot,
       topLevelSegments: extracted.topLevelSegments,
     });
     return { cleanup, path: pluginRoot };

@@ -17,6 +17,7 @@ interface PluginManagementServiceDependencies {
     | "removePluginMarketplace"
     | "updatePluginMarketplace"
     | "installPlugin"
+    | "installLocalPlugin"
     | "cancelPluginOperation"
     | "uninstallPlugin"
     | "updatePlugin"
@@ -47,6 +48,7 @@ export function createPluginManagementService(
     removePluginMarketplace: (params) => agent.removePluginMarketplace(params),
     updatePluginMarketplace: (params) => agent.updatePluginMarketplace(params),
     installPlugin: (params) => agent.installPlugin(params),
+    installLocalPlugin: (params) => agent.installLocalPlugin(params),
     cancelPluginOperation: (params) => agent.cancelPluginOperation(params),
     uninstallPlugin: (params) => agent.uninstallPlugin(params),
     updatePlugin: (params) => agent.updatePlugin(params),

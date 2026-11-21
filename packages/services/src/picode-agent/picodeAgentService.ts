@@ -150,6 +150,7 @@ import type {
   ZCodeAgentResetPluginConfigParams,
   ZCodeAgentCreateSessionParams,
   ZCodeAgentInstallPluginParams,
+  ZCodeAgentInstallLocalPluginParams,
   ZCodeAgentGenerateWorkspaceTextParams,
   ZCodeAgentTestModelConnectivityParams,
   ZCodeAgentGoalParams,
@@ -4260,6 +4261,22 @@ export function createZCodeAgentService(
     async installPlugin(params: ZCodeAgentInstallPluginParams) {
       return requestPluginManagement(
         zcodeProtocolMethods.pluginsInstall,
+        params,
+        zcodePluginsInstallResultSchema,
+      );
+    },
+
+    async installLocalPlugin(params: ZCodeAgentInstallLocalPluginParams) {
+      // 本地安装的 path 是发起端本机文件，只有本地 Host 能解释。远端目标是另一台机器，
+      // 把它当成远端路径会装错位置或越权读文件，因此在服务边界直接拒绝，不走传输。
+      if (
+        params.remoteSessionId?.trim() ||
+        (params.workspaceIdentity && isRemoteWorkspaceIdentity(params.workspaceIdentity))
+      ) {
+        throw new Error("Local plugin installation is only available on the local Desktop Host");
+      }
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsInstallLocal,
         params,
         zcodePluginsInstallResultSchema,
       );

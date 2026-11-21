@@ -50,6 +50,7 @@ import {
   resolveInstalledPluginRoot,
 } from "./marketplace.js";
 import { loadBundledOfficialPluginRootsSync } from "./official-marketplace.js";
+import { isLocalPluginSource, PICODE_LOCAL_PLUGIN_MARKETPLACE } from "./local-source.js";
 import type {
   LoadedPlugin,
   PluginAbortOptions,
@@ -111,6 +112,17 @@ export {
 } from "./capability-grants.js";
 
 export { computePluginInstallDigest } from "./install-digest.js";
+
+export {
+  installLocalPlugin,
+  isLocalPluginSource,
+  PICODE_LOCAL_PLUGIN_MARKETPLACE,
+  readLocalPluginInstallDigest,
+  type InstallLocalPluginInput,
+  type InstallLocalPluginResult,
+  type LocalPluginSource,
+  type LocalPluginSourceKind,
+} from "./local-install.js";
 
 export { parsePluginContributionsForPlugin } from "./contributions.js";
 
@@ -303,6 +315,23 @@ export class NodePluginAdapter implements PluginPort {
       })),
     );
     for (const installed of listInstalledPluginRecords(request.storageRoot)) {
+      // picode-local 只允许由本机导入写入。没有本地来源标记的同 id 记录来自伪造的
+      // marketplace/配置：既不发现它，也不能让它走到本地来源才有的授权路径。
+      if (
+        installed.marketplace === PICODE_LOCAL_PLUGIN_MARKETPLACE &&
+        !isLocalPluginSource(installed.source)
+      ) {
+        diagnostics.push({
+          code: "plugin_marketplace_declaration_reserved",
+          message:
+            `Installed plugin record "${installed.id}" claims the reserved local import id ` +
+            "without a local source marker and was ignored.",
+          path: installed.installPath,
+          pluginId: installed.id,
+          severity: "warning",
+        });
+        continue;
+      }
       candidates.push({
         defaultEnabled: false,
         marketplace: installed.marketplace,

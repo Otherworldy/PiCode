@@ -223,6 +223,7 @@ export interface ZCodeAgentConnectionScope {
 export function createZCodeAgentConnectionScope(
   base: IZCodeAgentService,
   context: ZCodeAgentV4ConnectionContext,
+  options: { allowLocalPluginInstall?: boolean } = {},
 ): ZCodeAgentConnectionScope {
   assertConnectionId(context.connectionId);
   const role = context.role ?? "terminal-client";
@@ -646,6 +647,13 @@ export function createZCodeAgentConnectionScope(
       });
 
   const overrides: Partial<IZCodeAgentService> = {
+    async installLocalPlugin(params) {
+      assertOpen();
+      if (!options.allowLocalPluginInstall) {
+        throw new Error("Local plugin installation is only available on the local Desktop Host");
+      }
+      return base.installLocalPlugin(params);
+    },
     async helloConversationV4() {
       assertOpen();
       helloIssued = true;

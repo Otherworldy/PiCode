@@ -21,8 +21,10 @@ import {
   ensureDefaultPluginMarketplaces,
   discoverNodePluginsSync,
   ensureMarketplaceManifestAvailable,
+  forgetPluginCapabilityGrants,
   getPluginSourceDiagnosticCode,
   getPluginDataDir,
+  installLocalPlugin,
   installMarketplacePlugin,
   listInstalledPluginRecords,
   loadKnownMarketplacesSync,
@@ -170,6 +172,12 @@ export interface InstallZCodeMarketplacePluginOptions extends ResolveZCodePlugin
   marketplace: string;
   pluginName: string;
   scope?: "user" | "workspace";
+}
+
+export interface InstallZCodeLocalPluginOptions extends ResolveZCodePluginsOptions {
+  abortSignal?: AbortSignal;
+  /** 本机 ZIP 文件或插件目录路径；只由本地 Host 解析，不经远端传输。 */
+  path: string;
 }
 
 export interface UninstallZCodeMarketplacePluginOptions extends ResolveZCodePluginsOptions {
@@ -751,6 +759,48 @@ export async function installZCodeMarketplacePlugin(
   };
 }
 
+/**
+ * `picode plugins install-local <path>` 与 Desktop 本地选择器共用的入口。
+ * 只读取本机文件，不经市场目录、HTTP 或公网；安装记录、缓存与失败回滚都由
+ * adapters 的本地导入完成，这里只负责把结果投影成插件列表并补上默认启用。
+ */
+export async function installZCodeLocalPlugin(
+  options: InstallZCodeLocalPluginOptions,
+): Promise<ZCodePluginInstallData> {
+  const { configResult, pluginStorageRoot, workingDirectory } = resolvePluginContext(options);
+  return withPluginStorageLock(pluginStorageRoot, async () => {
+    let installed: Awaited<ReturnType<typeof installLocalPlugin>>;
+    try {
+      installed = await installLocalPlugin({
+        path: resolve(workingDirectory, options.path),
+        signal: options.abortSignal,
+        storageRoot: pluginStorageRoot,
+      });
+    } catch (error) {
+      return {
+        dependencyClosure: [],
+        installedPlugins: [],
+        diagnostics: [toLocalInstallDiagnostic(error)],
+      };
+    }
+    // 重导入沿用显式启用设置，只有首装时为尚未配置的 ID 补默认值。
+    const { enabledIds } = await enablePluginsByDefaultInFileConfig(
+      configResult.sources.user.path,
+      installed.installed.map((record) => record.id),
+    );
+    const enabledIdSet = new Set(enabledIds);
+    const enabledById = (id: string): boolean =>
+      enabledIdSet.has(id) || (configResult.config.plugins.enabledPlugins[id] ?? false);
+    return {
+      dependencyClosure: installed.closure,
+      installedPlugins: installed.installed.map((record) =>
+        toInstalledPluginData(record, enabledById(record.id)),
+      ),
+      diagnostics: [],
+    };
+  });
+}
+
 export async function uninstallZCodeMarketplacePlugin(
   options: UninstallZCodeMarketplacePluginOptions,
 ): Promise<ZCodeInstalledPluginData | null> {
@@ -775,6 +825,8 @@ export async function uninstallZCodeMarketplacePlugin(
         storageRoot: pluginStorageRoot,
       });
       if (!removed) return null;
+      // CLI 和 Desktop 共用卸载入口，同 id 重装必须重新授权。
+      await forgetPluginCapabilityGrants({ pluginId: removed.id, storageRoot: pluginStorageRoot });
       await removePluginFromFileConfig(configResult.sources.user.path, removed.id);
       await removeSuppressedBuiltinInFileConfig(configResult.sources.user.path, removed.id);
       return toInstalledPluginData(removed, false);
@@ -799,6 +851,7 @@ export async function uninstallZCodeMarketplacePlugin(
         await rm(getPluginDataDir(pluginStorageRoot, pluginId), { force: true, recursive: true });
       }
       await addSuppressedBuiltinInFileConfig(configResult.sources.user.path, pluginId);
+      await forgetPluginCapabilityGrants({ pluginId, storageRoot: pluginStorageRoot });
       await removePluginFromFileConfig(configResult.sources.user.path, pluginId);
       const now = new Date().toISOString();
       return toInstalledPluginData(
@@ -1367,6 +1420,31 @@ function toPluginDiagnostic(diagnostic: {
     ...(diagnostic.pluginId ? { pluginId: diagnostic.pluginId } : {}),
     severity: diagnostic.severity,
   };
+}
+
+/**
+ * 本地导入的失败诊断。适配器只抛文案（无结构化 code），按最常见的几种归类：
+ * 路径不存在、清单缺失、其余（非法 ZIP/链接/特殊文件/清单损坏）都算清单不可用。
+ * 失败时适配器不会写入安装记录，之前的可用安装保持可用。
+ */
+function toLocalInstallDiagnostic(error: unknown): PluginLoadOutcome["diagnostics"][number] {
+  const message = error instanceof Error ? error.message : String(error);
+  const sourceCode = getPluginSourceDiagnosticCode(error);
+  if (sourceCode) {
+    return toPluginDiagnostic({ code: sourceCode, message, severity: "error" });
+  }
+  const missingPath =
+    (error as { code?: unknown } | null)?.code === "ENOENT" || message.includes("does not exist");
+  const missingManifest = message.startsWith("Plugin manifest not found:");
+  return toPluginDiagnostic({
+    code: missingPath
+      ? "plugin_root_not_found"
+      : missingManifest
+        ? "plugin_manifest_not_found"
+        : "plugin_manifest_invalid",
+    message,
+    severity: "error",
+  });
 }
 
 function toMarketplaceInstallDiagnostic(

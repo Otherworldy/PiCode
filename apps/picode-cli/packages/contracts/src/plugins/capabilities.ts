@@ -7,7 +7,7 @@ import type { PluginContributionKind } from "./contributions.js";
  */
 export const PLUGIN_CAPABILITY_GRANTS_VERSION = 1;
 
-export type PluginCapabilitySourceKind = "official" | "zip" | "cache" | "inline";
+export type PluginCapabilitySourceKind = "official" | "zip" | "local" | "cache" | "inline";
 
 export type PluginCapabilityTrustState =
   | "granted"
@@ -59,9 +59,9 @@ export function emptyPluginCapabilityGrants(): PluginCapabilityGrantsFile {
 }
 
 /**
- * 来源资格：只有宿主校验过摘要的 HTTPS zip 与宿主 seed 的官方缓存能申请新增特权。
- * 目录/可变 git/npm 仍按既有规则使用普通能力。
+ * 来源资格：只有宿主校验过摘要的 HTTPS zip、宿主 seed 的官方缓存，以及用户在本机选择、
+ * 由本地 Host 导入的受管快照能申请新增特权。目录/可变 git/npm 仍按既有规则使用普通能力。
  */
 export function isCapabilitySourceEligible(sourceKind: PluginCapabilitySourceKind): boolean {
-  return sourceKind === "official" || sourceKind === "zip";
+  return sourceKind === "official" || sourceKind === "zip" || sourceKind === "local";
 }

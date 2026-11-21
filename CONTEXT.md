@@ -22,6 +22,9 @@ _Avoid_: 网络插件、在线插件
 用户自行添加的一切插件来源：git/GitHub/URL/本地目录市场、inline 插件。
 _Avoid_: 无
 
+**Local Import（本地安装）**：
+用户从本机选择 ZIP 或插件目录，Host 校验并复制到受管库存。安装 ID 使用 `<name>@picode-local`，重新选择包可更新已安装快照。
+
 **Manual Refresh（手动刷新）**:
 在设置中的 PiCode 插件页手动刷新来源；作用于所选目标 Host 的目录，不等于安装或更新插件。
 _Avoid_: 刷新、检查更新（口语可用，文档统一"手动刷新"）

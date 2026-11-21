@@ -24,6 +24,16 @@ export {
   resolvePluginDisplayName,
 } from "@picode/shared";
 
+/**
+ * 本地导入保留的来源标识：Host 把用户选中的 ZIP/目录提交为 `<name>@picode-local` 的
+ * 受管快照。它不属于市场来源列表，因此既不是孤立安装，也不能按市场更新。
+ */
+export const PICODE_LOCAL_PLUGIN_MARKETPLACE_ID = "picode-local";
+
+export function isLocalImportMarketplace(marketplace: string): boolean {
+  return marketplace === PICODE_LOCAL_PLUGIN_MARKETPLACE_ID;
+}
+
 export { isTrustedImageUrl } from "@/lib/trustedImageUrl.js";
 export { isPublicStoreMarketplaceId };
 
@@ -80,9 +90,14 @@ export function isPluginUpdatePending(
  * 详情页会在菜单已禁用更新时仍显示更新按钮。更新能力必须同时满足“来源存在”和“有更新”。
  */
 export function canUpdatePluginItem(
-  item: Pick<StorePluginItem, "installedMeta" | "orphaned"> | null | undefined,
+  item: Pick<StorePluginItem, "installedMeta" | "orphaned" | "marketplace"> | null | undefined,
 ): boolean {
-  return Boolean(item && !item.orphaned && isPluginUpdatePending(item.installedMeta?.updateStatus));
+  return Boolean(
+    item &&
+    !item.orphaned &&
+    !isLocalImportMarketplace(item.marketplace) &&
+    isPluginUpdatePending(item.installedMeta?.updateStatus),
+  );
 }
 
 export function resolveLocalizedList(
@@ -283,10 +298,12 @@ export function buildStoreItems(input: {
       installed: true,
       restorable: false,
       // 目录条目缺失不等于 Marketplace Source 已删除，overview 失败时来源状态也未知。
-      // official/inline 插件不能由目录缺失推导成孤立安装。
+      // official/inline 插件不能由目录缺失推导成孤立安装，本地导入同理：
+      // `picode-local` 是保留标识，永远不会出现在市场来源列表里。
       orphaned:
         input.marketplaceAvailabilityKnown &&
         info.source === "cache" &&
+        !isLocalImportMarketplace(info.marketplace) &&
         !marketplaceIds.has(info.marketplace),
       info,
       ...(metaById.get(info.id) ? { installedMeta: metaById.get(info.id) } : {}),
@@ -303,7 +320,10 @@ export function buildStoreItems(input: {
       marketplace: record.marketplace,
       installed: true,
       restorable: false,
-      orphaned: input.marketplaceAvailabilityKnown && !marketplaceIds.has(record.marketplace),
+      orphaned:
+        input.marketplaceAvailabilityKnown &&
+        !isLocalImportMarketplace(record.marketplace) &&
+        !marketplaceIds.has(record.marketplace),
       listing: existing?.listing ?? record.listing,
       installedMeta: record,
     });

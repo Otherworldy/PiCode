@@ -2548,6 +2548,9 @@ const enUS: Record<string, string> = {
   "settings.plugins.picode.viewLabel": "Plugin type",
   "settings.plugins.picode.filterLabel": "Plugin status",
   "settings.plugins.picode.addSource": "Add source",
+  "settings.plugins.picode.installLocal": "Install from local",
+  "settings.plugins.picode.installLocalFile": "ZIP file",
+  "settings.plugins.picode.installLocalDirectory": "Plugin folder",
   "settings.plugins.picode.sourcesTitle": "Plugin sources",
   "settings.plugins.picode.sourcePolicy":
     "Manage the official marketplace and sources you add. Adding a source does not install plugins.",
@@ -4073,6 +4076,7 @@ const enUS: Record<string, string> = {
   "settings.plugins.store.tryNow": "Try now",
   "settings.plugins.store.sourceMissing":
     "Marketplace source is missing. This plugin remains usable, but updates are unavailable.",
+  "settings.plugins.store.localImport": "Local",
   "settings.plugins.store.menu.label": "More actions",
   "settings.plugins.store.menu.enable": "Enable",
   "settings.plugins.store.menu.disable": "Disable",

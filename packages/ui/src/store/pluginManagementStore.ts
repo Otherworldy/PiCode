@@ -84,6 +84,11 @@ export interface PluginManagementState {
     pluginService: IPluginManagementService,
     scope?: ZCodePluginScope,
   ) => Promise<void>;
+  /**
+   * 从本机 ZIP 文件或插件目录导入受管快照（Host 记为 `<name>@picode-local`）。
+   * 路径由 Desktop 本机选择器给出；只应路由到本地 Host 的管理服务。
+   */
+  installLocalPlugin: (path: string, pluginService: IPluginManagementService) => Promise<boolean>;
   uninstallPlugin: (
     pluginId: string,
     pluginService: IPluginManagementService,
@@ -321,6 +326,22 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
         // CLI 为了保留结构化诊断，安装失败会返回成功的 RPC envelope，
         // 并把实际错误放进 diagnostics。旧 UI 忽略返回值后继续刷新，看起来像按钮无响应，
         // 也没有错误和重试入口；这里将 error diagnostic 收敛到既有 operation 错误态。
+        throwForErrorDiagnostic(result.diagnostics);
+      },
+    );
+  },
+
+  async installLocalPlugin(path, pluginService) {
+    // 复用 install 的诊断契约：Host 校验失败时以 diagnostics 回包，不能当成安装成功。
+    // 成功后 runWorkspaceOperation 用调用时捕获的 workspace/service 重读库存，
+    // 迟到回执不会写进另一个 Host 的列表。
+    return runWorkspaceOperation(
+      set,
+      get,
+      pluginService,
+      `plugin:install-local:${path}`,
+      async (workspace) => {
+        const result = await pluginService.installLocalPlugin({ ...workspace, path });
         throwForErrorDiagnostic(result.diagnostics);
       },
     );

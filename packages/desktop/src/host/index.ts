@@ -53,6 +53,7 @@ import {
   ISettingService,
   IWindowControllerService,
   IConversationShareService,
+  IPluginManagementService,
   IZCodeAgentService,
   IZCodeTaskService,
   IZCodeSessionService,
@@ -2061,17 +2062,30 @@ function exposeServicesOnMessagePort(
   const rawServer = new ChannelServer(protocol, "host", 1000, deferInit);
   const server = new LoggingChannelServer(rawServer, logRpc);
   const agentService = services.getOptional(IZCodeAgentService);
+  const allowLocalPluginInstall =
+    attachmentScope.kind === "local" && clientMode === "desktop-continuous";
   const connectionScope = agentService
-    ? createZCodeAgentConnectionScope(agentService, {
-        connectionId: `host-rpc-${randomUUID()}`,
-        clientMode,
-      })
+    ? createZCodeAgentConnectionScope(
+        agentService,
+        { connectionId: `host-rpc-${randomUUID()}`, clientMode },
+        { allowLocalPluginInstall },
+      )
     : undefined;
   services.register(IWindowControllerService, windowHostControllerRuntime.service);
   const controllerAttachment = windowHostControllerRuntime.createAttachmentService();
   const overrides = new Map<string, unknown>([
     [IWindowControllerService.channelName, controllerAttachment],
   ]);
+  const pluginManagement = services.getOptional(IPluginManagementService);
+  if (pluginManagement && !allowLocalPluginInstall) {
+    // 手机复用本机 Host 的服务，安装路径仍只能由本机桌面连接提交。
+    overrides.set(IPluginManagementService.channelName, {
+      ...pluginManagement,
+      async installLocalPlugin() {
+        throw new Error("Local plugin installation is only available on the local Desktop Host");
+      },
+    } satisfies typeof pluginManagement);
+  }
   // 远端媒体必须按 attachment 的 clientMode 选择数据面：桌面使用 Host loopback Range，手机保持 inline。
   const remoteMediaPreviewProxy =
     attachmentScope.kind === "remote" && clientMode === "desktop-continuous"

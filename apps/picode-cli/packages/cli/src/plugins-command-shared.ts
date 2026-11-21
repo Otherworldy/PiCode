@@ -17,6 +17,7 @@ export type PluginScope = "user" | "workspace";
 export const BOOTSTRAP_EXPORTS = {
   addMarketplace: "addZCodePluginMarketplace",
   getPluginsOverview: "getZCodePluginsOverview",
+  installLocalPlugin: "installZCodeLocalPlugin",
   installPlugin: "installZCodeMarketplacePlugin",
   listPlugins: "listZCodePlugins",
   removeMarketplace: "removeZCodePluginMarketplace",
