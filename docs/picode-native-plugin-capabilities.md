@@ -102,6 +102,12 @@ PiCode 原生插件通过 **PiCode Host API** 使用宿主能力，不依赖 Pi 
 
 这个扩展点**只接受静态贡献**。声明 `runner` 的条目不会列出或打开。展示使用 `session.panel.view`，不会扩大读授权。静态入口已通过 Electron 与配对 Web 验收。见 [会话消息操作栏](specs/picode-native-plugin-session-message-actions.md)。
 
+## 工具附页
+
+工具附页使用 `session.tool.detail`，挂在真实工具行的共享摘要行尾。打开时客户端冻结手势那一刻的（消息身份，工具调用身份）两个选择器，Host 先复用消息操作栏的归属证明确认消息属于同一会话，再按工具内容读的同一份可见投影确认这次调用属于该消息；证明不了就拒绝，不降级成“不限工具”。插件侧没有这两个身份的入口，且工具附页**不交付**工具参数或结果：需要内容的插件另行获得 `session.tools.input` / `session.tools.result`。
+
+这个扩展点当前也只接受静态贡献：声明 `runner` 的条目不会列出或打开。目录声明仍为 `supported: false`，真实 Electron 与配对 Web 的 ZIP 验收完成后才能翻成可用。见 [工具附页规范](specs/picode-native-plugin-session-tool-detail.md)。
+
 ## 已安装插件详情
 
 已安装插件详情使用 `plugins.detail`、`scope: "workspace"`、`renderer: "native"`。它挂在「设置 → 插件 → 已安装」的详情抽屉里，目标只有一个：当前这条已安装插件。列举与打开都要带 `installedPluginId`，打开时贡献的插件 ID 必须等于它，因此抽屉不会渲染另一个已安装插件的区块；`list`、`open`、`invokeSection`、`close` 与资源读取都不接受该字段。
