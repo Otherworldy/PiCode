@@ -19,8 +19,8 @@
 ```text
 市场安装（adapters/marketplace，持 pluginStorageLock）
   → 安装记录 installed_plugins.json（唯一权威）
-  → 安装树摘要 installDigest（首次激活前核验）
-  → 能力授权 plugin_capability_grants.json（唯一权威，插件 id + 能力 + epoch）
+  → 安装树摘要 installDigest + 安装实例身份 installIdentity（授权时核验）
+  → 能力授权 plugin_capability_grants.json（唯一权威，插件 id + kind/能力 ID + epoch）
   → 会话创建：按授权 + 摘要复核装配能力（不匹配 → stale，不装配）
   → Host 加载声明，或调用已绑定的原生插件入口
   → 宿主仲裁：模式 / 工具门禁 / 队列 / 预算
@@ -37,6 +37,9 @@
 - 设置页从本地 ZIP、目录或市场安装 PiCode 插件时，Host 先预览包和依赖声明的宿主权限。预览期间不写入安装记录、启用状态或授权，也不运行插件。存在权限声明时，设置页列出权限并要求用户在「安装并授权」「仅安装」和「取消」中选择。来源不可授权或宿主尚未支持的权限仍然列出并标明原因。只有来源合格且宿主支持的权限可以授权。没有权限声明时直接继续安装。
 - Host 在提交前核对实际安装树与依赖闭包。包内容变化时拒绝旧确认，用户可以重新审阅。确认授权后，按包调用现有授权命令并附上预览摘要。安装完成后授权失败时保留安装并显示授权失败。仅安装不创建新授权，已有授权继续按摘要规则处理。
 - 已安装插件的详情直接展示「宿主能力」、权限状态和授权、撤销操作。关闭确认框或切换目标 Host 后，丢弃尚未提交的选择。
+- 详情把**安装、启用、授权、运行可用**四个维度分开显示：安装与启用来自库存投影，授权来自授权库存（逐项状态），可用来自公开能力目录的 `available`。未实现的能力仍可逐项批准，但永远标记为不可用，不以「已授权」冒充「已生效」。
+- 原生 UI 能力（`kind: "ui"` 声明的能力 ID）在安装预览与详情中按 ID、契约版本和作用域逐项列出，可与旧的 kind 级能力同时审阅。安装先完成，授权在其后单独提交：预览不写入授权，安装失败不产生授权回执。
+- 执行类授权（`session.panel.run`）的名称与描述由安装预览和详情共用，必须写明该授权允许以**当前 OS 用户**运行该插件**已安装的 Node 代码**，且不等同 OS 沙箱；不得只说「运行面板」，也不得暗示带来会话内容或其它宿主数据的访问。展示类授权（`session.panel.view`）的文案保持只描述展示。
 
 ```text
 设置页选择包 → 目标 Host 暂存并预览权限与摘要 → 用户选择
@@ -55,14 +58,45 @@ CLI 与既有协议调用保留原入口。Host 持有库存和授权，设置�
 
 在清单中使用可选的 `contributions: { schemaVersion: 1, entries: [...] }`。条目有独立的 kind 和版本。重复 ID 或无效条目由 contracts 校验，adapters 将诊断投影到插件库存或安装预览。不因旧原生条目失效而停止普通 MCP 服务。
 
+`kind: "command"` 走既有 generated markdown 适配器与唯一命令所有者：启用 + 已授予 `command` + 安装摘要一致时才把条目写成 `data/<plugin-id>/generated-contribution-commands` 下的 markdown 并登记命令根，撤销或内容变化后下一次发现就不再登记。顶层 `manifest.commands` 与 `commands/` 目录的命令行为、优先级不变，声明式条目只补名字。`prompt` kind 未接入。见[声明式命令贡献](picode-native-plugin-command-contribution.md)。
+
 ## 能力授权
 
 - 授权文件使用既有 `<pluginStorageRoot>/plugin_capability_grants.json`，以插件 ID 保存能力集合、安装摘要、核验来源及可递增的 epoch。
 - 仅宿主核验过发布摘要的 ZIP、官方种子和本地 Host 导入的受管快照可申请原生能力。普通目录、Git、npm 和 `plugins.dirs` 保留普通插件能力。详见[本地安装规约](picode-local-plugin-install.md)。
 - 安装树摘要变化使既有授权过期，用户须重新审阅。撤销提交后旧代次失效，已执行的外部副作用不回滚。授权、页面权限同意、应用数据保留是独立状态。
-- 管理面使用既有 `plugins/capabilities`、`plugins/grantCapabilities`、`plugins/revokeCapabilities`（版本 1）；不支持的宿主或能力不得显示为可用。
+- 管理面使用既有 `plugins/capabilities`、`plugins/grantCapabilities`、`plugins/revokeCapabilities`；不支持的宿主或能力不得显示为可用。
+
+### 协议版本与成形状授权
+
+同一组方法承载两个协议版本，追加字段只增不改：
+
+| 版本 | 请求 | 回应 |
+| --- | --- | --- |
+| v1（缺省） | `capabilities: kind[]` | 逐 kind 的 `state`，无 UI 能力字段 |
+| v2 | 追加 `uiCapabilities: [{id,version,scope}]`、`expectedInstallDigest`、`expectedInstallIdentity`、`uiCapabilityIds` | 追加 `installIdentity`、逐能力的 `available` 与 `uiCapabilities` |
+
+- `plugins/install` 与 `plugins/installLocal` 同样按 `protocolVersion` 协商：缺省或 `1` 的回应形状与旧宿主一致；`2` 在每个 `installedPlugins` 条目上追加该次安装实际落盘的 `installIdentity`。设置页的「安装并授权」必须用这个回执里的身份提交授权，不得在安装后再读一次最新身份；回执与授权之间发生同内容重装（不同代次）时，宿主按旧身份拒绝，不静默重绑到新实例。
+- 不带 `protocolVersion` 或带 `1` 的调用拿到与旧宿主完全一致的形状：kind 级语义、枚举与已保存记录都不变。不认识的版本返回 `protocol_version_unsupported`，不按低版本假装成功。v2 形状的字段在 v1 回应中不出现，v1 请求携带 `uiCapabilities` 直接拒绝。
+- v2 授权以能力 ID 为单位：`{ id, version, scope }` 必须在公开目录中，版本与作用域必须与目录一致，且必须是本插件 `kind: "ui"` 条目声明过的；任一不满足拒绝整次授权。
+- 每条授权额外绑定宿主推导的**安装实例身份**与安装树摘要，以及目标工作区 key（`workspaceIdentity?.trim() || workspacePath`）。v2 授权必须同时提交 `expectedInstallDigest` 与 `expectedInstallIdentity`：宿主在同一把 `pluginStorageLock` 内从当前安装记录重算摘要和实例身份并精确比对，任一缺失或不匹配都拒绝整次授权，绝不按最新身份静默重绑。安装实例身份来自安装记录里的持久**安装代次**：`installed_plugins.json` 的两个写入点（市场安装、本机导入）在每次真正写入记录时生成一个新代次，因此同内容、同一毫秒内的再次导入或替换也会换身份，旧批准变为待复核。读取安装记录的路径只读：没有代次的旧记录按记录字段（id/来源/版本/安装路径/安装与更新时间）推导同一身份且不写盘，未被改写的记录保持身份；旧记录下一次被真实写入时才获得代次。
+- 成形状授权使用独立的 `ui.epoch`，与 kind 级 `epoch` 分开递增：只授予或撤销 shaped 能力不改 legacy epoch，已装配的 `ask`/`status` 会话绑定继续有效；只改 legacy 也不改 `ui.epoch`。同一次写入可以同时改两边，但各自只增一次，并在同一把 `pluginStorageLock` 内完成。
+- v1（缺省）撤销保持旧语义：只撤 kind 集合，不动 shaped 记录；清除 shaped 只能用 v2 的 `uiCapabilityIds`（空数组表示清空该目标的全部 shaped 授权）。v1 请求携带 `uiCapabilityIds` 直接拒绝。
+- 逐项状态：`granted`（绑定全部一致且对当前目标生效）、`pending`（未申请，或只在别的工作区获批且该能力不是 `app` 作用域）、`review_required`（能力目录版本变化、安装实例被替换或内容摘要变化）、`revoked`（该目标显式撤销）、`untrusted_source`（来源不合格）、`unsupported`（目录不认识的 ID）。旧 kind 级授权不能顶替 UI 能力授权，反之亦然。
+- **同一 Host 上多工作区并存**：授权按 `(能力 ID, 目标工作区 key)` 保存，同一插件在同一 Host 的多个工作区身份可以各自获批，互不覆盖，也不会因为在新工作区批准而丢掉旧工作区的授权。`app` 作用域的能力（目录 `scope: "app"`，如 `app.client.read`）是 Host 级：只需在任一工作区批准一次即对该 Host 全部工作区生效，保存时记为空工作区 key。`workspace`/`session`/`resource` 作用域仍是工作区级。
+- **撤销按目标结算**：显式撤销一条能力只删除该目标工作区（以及 Host 级 `app` 项）的条目并记录逐目标的撤销标记，其他工作区的同 ID 授权继续有效。旧 kind 级撤销语义不变：只撤 kind 集合，不动成形状授权。
+- **管理边界**：成形状（v2 载荷：`uiCapabilities` 或 `uiCapabilityIds`）的授予与撤销只能由本机 Desktop Host 的附件提交。手机远控、Desktop 远端 workspace 和独立 Web Host 的管理面在服务端拒绝这类载荷并给出明确错误，界面对这些目标显示「不支持原生 UI 能力授权」，不展示授权／撤销按钮，也不把 v2 状态说成可用；legacy kind 级授权与安装管理在这些目标上保持原语义。本机桌面判断与页面沙箱一致：目标不是远端 workspace，且平台提供桌面专用端口。
+- 本期只发放授权与状态，不宣称执行可用：公开目录中每个 UI 能力 ID 的 `available` 仍为 `false`，宿主没有对应入口时不得跳过该字段或宣告可用。
 
 ## MCP 连接归属
 
 - 标准 MCP 工具、资源和 MCP Apps 仍使用 Pi 所持连接。`pluginMcpServerName` 生成 Pi 可接受的平铺名称，冲突不合并。连接归属由宿主从实际注册入口绑定；用户的 `mcp.json` 覆盖无插件身份。
 - MCP Apps 实例按 owner 和连接代次隔离；重连和重载后旧响应失效。原生授权不依赖连接存在，也不改变普通 MCP 的启停。
+
+## 验收
+
+- 安装回执（v2）按每个已安装插件返回实际落盘的安装实例身份；回执与授权之间同一内容被重装成新代次时，用旧回执身份提交的 shaped 授权被拒绝，宿主不会按最新身份重绑。
+- 只改 shaped 授权或撤销不改变 kind 级 epoch，已装配的 `ask`/`status` 绑定继续有效；v1 缺省撤销只撤 kind，shaped 记录保持不变；v1 请求携带 `uiCapabilityIds` 被拒绝。
+- 同内容重装（含同一毫秒内再次导入）后 v2 状态为 `review_required`，重新批准绑定新实例；读取旧安装记录、未重写的记录不会改变身份，也不会写盘。
+- 同一 Host 的两个工作区身份各自批准同一条能力后互不覆盖；在新工作区批准不会清掉旧工作区；`app` 作用域能力在一个工作区批准后另一个工作区即为 `granted`；撤销一个目标只让该目标变为 `revoked`，其他工作区仍为 `granted`。
+- 手机远控与独立 Web Host 提交 v2 载荷被服务端拒绝，界面不展示成形状授权入口；同一目标上的 legacy kind 级授权仍按原语义成功。

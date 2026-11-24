@@ -79,6 +79,13 @@ export type {
   BroadcastMessage,
 } from "./broadcast/broadcast.js";
 
+// 客户端可见广播服务的保留频道边界；Host 所有者实例不经此包装。
+export {
+  RESERVED_BROADCAST_CHANNEL_MESSAGE,
+  guardReservedBroadcastChannels,
+  isReservedBroadcastChannel,
+} from "./broadcast/reservedBroadcastChannels.js";
+
 // PiCode task wrapper service — task 列表/置顶/归档等 app 侧包装状态入口。
 export { IZCodeTaskService } from "./session/picodeTaskService.js";
 export type {
@@ -126,6 +133,73 @@ export {
   createZCodeAgentConnectionScope,
   readTrustedZCodeAgentV4Connection,
 } from "./picode-agent/picodeAgentConnectionScope.js";
+// 原生插件客户端附件（OpenSpec task 1.3）：Host 侧每端口 facade 与受信 client 登记表。
+// 帧只走 Host→CLI 私有方法，不注册成任何 MessagePort channel。
+export {
+  createNativePluginAttachment,
+  nativePluginAttachmentClients,
+  withNativePluginAttachment,
+} from "./picode-agent/nativePluginAttachment.js";
+export type {
+  NativePluginAttachmentClientKind,
+  NativePluginAttachmentFacade,
+  NativePluginAttachmentOutcome,
+} from "./picode-agent/nativePluginAttachment.js";
+// 静态原生会话面板（`session.panel`）：端口 facade 身份由 Host 闭包注入，帧只走私有方法。
+export { withNativePluginSessionPanelRequest } from "./picode-agent/nativePluginPanel.js";
+// 受管文件引用（OpenSpec task 4.6 Host 半段）：select-file 交接后的引用所有者。
+export { createPluginFileReferenceOwner } from "./picode-agent/nativePluginFileReferences.js";
+export {
+  PLUGIN_FILE_REFERENCE_LIMITS,
+  PLUGIN_FILE_REFERENCE_SURFACES,
+} from "./picode-agent/nativePluginFileReferencesContract.js";
+export type {
+  CreatePluginFileReferenceOwnerOptions,
+  PluginFileReferenceFailureReason,
+  PluginFileReferenceFileIdentity,
+  PluginFileReferenceInstance,
+  PluginFileReferenceInstanceHandle,
+  PluginFileReferenceIssueOutcome,
+  PluginFileReferenceLimits,
+  PluginFileReferenceMissingReason,
+  PluginFileReferenceOpenOutcome,
+  PluginFileReferenceOpenRejectionReason,
+  PluginFileReferenceOpenTarget,
+  PluginFileReferenceOwner,
+  PluginFileReferenceReadOutcome,
+  PluginFileReferenceRejectionReason,
+  PluginFileReferenceScope,
+  PluginFileReferenceStoragePort,
+  PluginFileReferenceSurface,
+  PluginFileReferenceWorkspaceFilePort,
+  PluginFileReferenceWorkspaceResolveOutcome,
+} from "./picode-agent/nativePluginFileReferencesContract.js";
+// 一次性平台选择票据与私有 Host 交接（OpenSpec task 4.6 中间层）。
+export { createPluginPlatformSelectionOwner } from "./picode-agent/nativePluginPlatformSelection.js";
+export { createPluginPlatformHandover } from "./picode-agent/nativePluginPlatformHandover.js";
+export type {
+  CreatePluginPlatformHandoverOptions,
+  CreatePluginPlatformSelectionOwnerOptions,
+  PluginPlatformHandover,
+  PluginPlatformHandoverOutcome,
+  PluginPlatformSelectionAttachmentBinding,
+  PluginPlatformSelectionConnection,
+  PluginPlatformSelectionConsumeOutcome,
+  PluginPlatformSelectionConsumeRejectionReason,
+  PluginPlatformSelectionInstance,
+  PluginPlatformSelectionIssueOutcome,
+  PluginPlatformSelectionIssueRejectionReason,
+  PluginPlatformSelectionLimits,
+  PluginPlatformSelectionOwner,
+  PluginPlatformSelectionResolveAttachment,
+  PluginPlatformSelectionSurface,
+  PluginPlatformSelectionVerify,
+} from "./picode-agent/nativePluginPlatformSelectionContract.js";
+export {
+  createPluginHostPreferencesSnapshotReader,
+  projectPluginHostPreferencesEvent,
+} from "./setting/pluginHostPreferences.js";
+export type { ObservableSettingService } from "./setting/observableSettingService.js";
 export type {
   ZCodeAgentConnectionScope,
   ZCodeAgentV4ClientMode,
@@ -246,6 +320,14 @@ export {
 export { IPluginsService } from "./plugins/plugins.js";
 // 设置页插件管理薄服务（UI 平台能力面不再直触 zcodeAgentService）
 export { IPluginManagementService } from "./plugins/pluginManagement.js";
+// 成形状能力授权的管理边界：手机远控与独立 Web Host 只能改 legacy kind 级授权
+export {
+  assertShapedCapabilityMutationAllowed,
+  guardPluginManagementShapedMutations,
+  isLocalDesktopAttachment,
+  isShapedCapabilityMutation,
+  SHAPED_CAPABILITY_LOCAL_ONLY_MESSAGE,
+} from "./plugins/pluginCapabilityMutationScope.js";
 
 // Subagents service — ISubagentsService is both a type (interface) and value (descriptor)
 export { ISubagentsService } from "./subagents/subagents.js";
@@ -318,3 +400,61 @@ export { IClientConfigService } from "./client-config/clientConfig.js";
 
 export { IGenUiService } from "./gen-ui/contract.js";
 export type { GenUiPrepareParams } from "./gen-ui/contract.js";
+
+// 项目目录（共享成员、别名、目录顺序）：Host 服务描述符与错误；node 侧挂载工厂在 @picode/services/node。
+export {
+  IProjectCatalogActionsService,
+  IProjectCatalogReadService,
+  IProjectCatalogService,
+  ProjectCatalogError,
+} from "./project-catalog/index.js";
+export type {
+  ProjectCatalogChange,
+  ProjectCatalogChangeEvent,
+  ProjectCatalogErrorCode,
+  ProjectCatalogMember,
+  ProjectCatalogMemberKind,
+  ProjectCatalogNavigationTarget,
+  ProjectCatalogOpenTarget,
+  ProjectCatalogRegisterInput,
+  ProjectCatalogRegisterResult,
+  ProjectCatalogRemoveResult,
+  ProjectCatalogSnapshot,
+} from "./project-catalog/index.js";
+
+// 原生插件的会话列表与元数据动作（OpenSpec task 3.2）：动作目录、校验与宿主适配器工厂。
+export {
+  PLUGIN_TASK_METADATA_ACTIONS,
+  PLUGIN_TASK_METADATA_DEFAULT_LIMIT,
+  PLUGIN_TASK_METADATA_MAX_LIMIT,
+  PLUGIN_TASK_METADATA_MAX_SCAN,
+  PLUGIN_TASK_METADATA_RESULT_STATUSES,
+  PluginTaskMetadataError,
+  createPluginSessionMetadataBridge,
+  getPluginTaskMetadataAction,
+  isPluginTaskMetadataAction,
+  listPluginTaskMetadataActions,
+  pluginTaskMetadataWorkspaceKey,
+  resolvePluginTaskMetadataScope,
+  toPluginTaskMetadataSession,
+} from "./plugin-session-metadata/index.js";
+export type {
+  PluginTaskMetadataAction,
+  PluginTaskMetadataActionDescriptor,
+  PluginTaskMetadataBridge,
+  PluginTaskMetadataBridgeOptions,
+  PluginTaskMetadataCall,
+  PluginTaskMetadataChangePort,
+  PluginTaskMetadataDeletion,
+  PluginTaskMetadataErrorCode,
+  PluginTaskMetadataListEvent,
+  PluginTaskMetadataOwnerPort,
+  PluginTaskMetadataPage,
+  PluginTaskMetadataResult,
+  PluginTaskMetadataScope,
+  PluginTaskMetadataSession,
+  PluginTaskMetadataStatus,
+  PluginTaskMetadataSubscription,
+  PluginTaskMetadataTarget,
+  PluginTaskMetadataTaskPort,
+} from "./plugin-session-metadata/index.js";

@@ -252,9 +252,8 @@ export class ZCodeStdioTransport implements ZCodeProtocolTransport {
       // Host event loop 并让 subagent 面板无输出。运行期 data plane 只做解析和转发；
       // 完整进程树查询严格留在 dispose cleanup 边界。
       this.messageEmitter.fire(parsed);
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      this.fireClose({ reason: `protocol_parse_error: ${reason}` });
+    } catch {
+      this.fireClose({ reason: "protocol_parse_error" });
     }
   }
 

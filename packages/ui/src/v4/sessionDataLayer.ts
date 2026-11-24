@@ -1,15 +1,19 @@
 // SessionDataLayer（纯数据层）。
 // Map<topic, SessionStore>，不知道「显示」这回事；生命周期 = 引用计数：
-// 有 pane 引用 → 订阅；归零 → 进入空闲队列延迟退订（keep-warm，防拖拽/切 pane 抖动）。
+// 有 pane 引用 → 订阅；归零 → 保留投影，后台运行的会话优先于普通空闲项。
 // 一个实例对应一条 host 连接；跨 workspace 分屏在 shell 层做
 // Map<workspaceKey, SessionDataLayer>，本层不感知 workspace。
 import { ConversationProjectionStore } from "@/v4/conversationProjectionStore.js";
 import { shouldExposeE2EStoreBridge } from "@/lib/e2eStoreBridge.js";
 import { conversationTopic, type ConversationTransport } from "@/v4/transport.js";
 import { logger } from "@/logger.js";
-import type { CommandsQueryParams, CommandsQueryResult } from "@picode/shared/picode-protocol-v4";
+import {
+  deriveSessionRunPhase,
+  type CommandsQueryParams,
+  type CommandsQueryResult,
+} from "@picode/shared/picode-protocol-v4";
 
-/** 会话租约命中状态：cold = 新订阅，warm = 引用未断，keep_warm = 空闲池保活命中。 */
+/** 会话租约命中状态：cold = 新订阅，warm = 引用未断，keep_warm = 零引用投影命中。 */
 type SessionLeaseOpenKind = "cold" | "warm" | "keep_warm";
 
 /** pane 持有的租约；release 幂等。 */
@@ -25,7 +29,7 @@ export interface SessionLease {
 
 interface SessionDataLayerOptions {
   transport: ConversationTransport;
-  /** 引用归零后的空闲上限（ms），默认 30 分钟。 */
+  /** 不在运行且引用归零后的空闲上限（ms），默认 30 分钟。 */
   keepWarmMs?: number;
 }
 
@@ -50,6 +54,7 @@ interface SessionEntry {
   store: ConversationProjectionStore;
   refCount: number;
   keepWarmTimer: ReturnType<typeof setTimeout> | null;
+  offRetainedState: (() => void) | null;
 }
 
 function monotonicNow(): number {
@@ -60,8 +65,8 @@ export class SessionDataLayer {
   private readonly transport: ConversationTransport;
   private readonly keepWarmMs: number;
   private readonly entries = new Map<string, SessionEntry>();
-  /** 引用归零的 topic，最久未用在队首。长度即空闲投影数，不参与 entries 之外的另存。 */
-  private readonly idleTopics: string[] = [];
+  /** 引用归零的 topic（包括后台运行），最久未用在队首。 */
+  private readonly retainedTopics: string[] = [];
   private readonly offFrame: () => void;
   private disposed = false;
 
@@ -88,16 +93,12 @@ export class SessionDataLayer {
     let entry = this.entries.get(topic);
     let openKind: SessionLeaseOpenKind;
     if (entry) {
-      openKind = entry.keepWarmTimer !== null ? "keep_warm" : "warm";
+      openKind = entry.refCount === 0 ? "keep_warm" : "warm";
       entry.refCount++;
-      if (entry.keepWarmTimer !== null) {
-        clearTimeout(entry.keepWarmTimer);
-        entry.keepWarmTimer = null;
-      }
-      this.removeIdle(topic);
+      this.stopRetaining(topic, entry);
     } else {
       const store = new ConversationProjectionStore(topic, this.transport);
-      entry = { store, refCount: 1, keepWarmTimer: null };
+      entry = { store, refCount: 1, keepWarmTimer: null, offRetainedState: null };
       this.entries.set(topic, entry);
       openKind = "cold";
       // 订阅失败落在 store.state（status=error + retry()），不在这里抛。
@@ -105,7 +106,6 @@ export class SessionDataLayer {
     }
     logger.lifecycle.info("v4 session data lease acquired", {
       event: "v4.session_data.acquire",
-      // 不能现读 entry.keepWarmTimer：命中分支在上面已经把它清成 null 了。
       keepWarm: openKind === "keep_warm",
       module: "ui.v4.session_data_layer",
       refCount: entry.refCount,
@@ -152,53 +152,83 @@ export class SessionDataLayer {
       });
       return;
     }
-    // 关 pane ≠ 停 session：这里只是退订视图，session 在 CLI 里照跑。
-    entry.keepWarmTimer = setTimeout(() => {
-      this.evictIdle(topic, "idle_timeout");
-    }, this.keepWarmMs);
-    this.idleTopics.push(topic);
+    // 关 pane ≠ 停 session：原先从此刻起计时，会把仍在收帧的运行会话误当空闲投影退订。
+    this.retainedTopics.push(topic);
+    entry.offRetainedState = entry.store.subscribe(() => this.updateKeepWarmTimer(topic, entry));
+    this.updateKeepWarmTimer(topic, entry);
     this.reclaimIdleOverflow();
     logger.lifecycle.info("v4 session data lease released", {
       event: "v4.session_data.release",
-      idleCount: this.idleTopics.length,
       keepWarmMs: this.keepWarmMs,
       module: "ui.v4.session_data_layer",
       refCount: 0,
-      status: "keep_warm",
+      retainedCount: this.retainedTopics.length,
+      status: entry.keepWarmTimer === null ? "running_background" : "keep_warm",
       topic,
     });
   }
 
-  private removeIdle(topic: string): void {
-    const index = this.idleTopics.indexOf(topic);
-    if (index !== -1) this.idleTopics.splice(index, 1);
-  }
-
-  /** 空闲队列超过 high water 时按最久未用收到目标容量，留出回摆空间，避免来回点就反复冷恢复。 */
-  private reclaimIdleOverflow(): void {
-    if (this.idleTopics.length <= SESSION_DATA_LAYER_IDLE_HIGH_WATER_COUNT) return;
-    while (this.idleTopics.length > SESSION_DATA_LAYER_IDLE_TARGET_COUNT) {
-      const oldest = this.idleTopics.shift();
-      if (oldest === undefined) break;
-      this.evictIdle(oldest, "idle_overflow");
+  private updateKeepWarmTimer(topic: string, entry: SessionEntry): void {
+    const { snapshot, status, subscriptionId } = entry.store.getState();
+    // 同订阅恢复失败后仍可能收到完整快照，不能仅凭 error 把运行投影当空闲项。
+    const phase =
+      snapshot && (status !== "error" || subscriptionId !== null)
+        ? deriveSessionRunPhase(snapshot)
+        : null;
+    if (phase === "running" || phase === "prewarming") {
+      this.clearKeepWarmTimer(entry);
+    } else if (entry.keepWarmTimer === null) {
+      const timer = setTimeout(() => {
+        if (this.entries.get(topic) === entry && entry.keepWarmTimer === timer) {
+          this.evictRetained(topic, "idle_timeout");
+        }
+      }, this.keepWarmMs);
+      entry.keepWarmTimer = timer;
     }
   }
 
-  private evictIdle(topic: string, reason: "idle_timeout" | "idle_overflow"): void {
+  private clearKeepWarmTimer(entry: SessionEntry): void {
+    if (entry.keepWarmTimer === null) return;
+    clearTimeout(entry.keepWarmTimer);
+    entry.keepWarmTimer = null;
+  }
+
+  private stopRetaining(topic: string, entry: SessionEntry): void {
+    entry.offRetainedState?.();
+    entry.offRetainedState = null;
+    this.clearKeepWarmTimer(entry);
+    const index = this.retainedTopics.indexOf(topic);
+    if (index !== -1) this.retainedTopics.splice(index, 1);
+  }
+
+  private reclaimIdleOverflow(): void {
+    if (this.retainedTopics.length <= SESSION_DATA_LAYER_IDLE_HIGH_WATER_COUNT) return;
+    while (this.retainedTopics.length > SESSION_DATA_LAYER_IDLE_TARGET_COUNT) {
+      const oldestIdle = this.retainedTopics.find(
+        (topic) => this.entries.get(topic)?.keepWarmTimer != null,
+      );
+      // 会话被删除时可能没有结束帧；没有普通空闲项可回收时仍须守住总容量上限。
+      const oldest =
+        oldestIdle ??
+        (this.retainedTopics.length > SESSION_DATA_LAYER_IDLE_HIGH_WATER_COUNT
+          ? this.retainedTopics[0]
+          : undefined);
+      if (oldest === undefined) break;
+      this.evictRetained(oldest, "idle_overflow");
+    }
+  }
+
+  private evictRetained(topic: string, reason: "idle_timeout" | "idle_overflow"): void {
     const entry = this.entries.get(topic);
     if (!entry || entry.refCount > 0) return;
-    this.removeIdle(topic);
+    this.stopRetaining(topic, entry);
     this.entries.delete(topic);
-    if (entry.keepWarmTimer !== null) {
-      clearTimeout(entry.keepWarmTimer);
-      entry.keepWarmTimer = null;
-    }
     logger.lifecycle.info("v4 session data keep-warm expired", {
       event: "v4.session_data.keep_warm_expired",
-      idleCount: this.idleTopics.length,
       module: "ui.v4.session_data_layer",
       reason,
       refCount: 0,
+      retainedCount: this.retainedTopics.length,
       status: "completed",
       topic,
     });
@@ -216,14 +246,11 @@ export class SessionDataLayer {
     });
     this.disposed = true;
     this.offFrame();
-    for (const entry of this.entries.values()) {
-      if (entry.keepWarmTimer !== null) {
-        clearTimeout(entry.keepWarmTimer);
-      }
+    for (const [topic, entry] of this.entries) {
+      this.stopRetaining(topic, entry);
       void entry.store.close();
     }
     this.entries.clear();
-    this.idleTopics.length = 0;
     logger.lifecycle.info("v4 session data layer dispose completed", {
       event: "v4.session_data.dispose.completed",
       module: "ui.v4.session_data_layer",

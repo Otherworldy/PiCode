@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import type { ZCodeTaskMeta } from "@picode/shared";
+import type { WorkspacePurpose, ZCodeTaskMeta } from "@picode/shared";
 import { GroupedTaskItem } from "@/workspace-grouped-tasks/task-item.js";
 import { taskKey } from "@/workspace-grouped-tasks/ids.js";
 import {
@@ -48,6 +48,7 @@ export function VirtualizedGroupedTaskList({
   activeTaskId,
   getTaskRemoteSessionId,
   getTaskWorkspaceLabel,
+  getTaskWorkspacePurpose,
   onSelectTask,
   onCloseTask,
   onOpenFileTree,
@@ -67,6 +68,7 @@ export function VirtualizedGroupedTaskList({
   activeTaskId: string | null;
   getTaskRemoteSessionId: (task: ZCodeTaskMeta) => string | undefined;
   getTaskWorkspaceLabel: (task: ZCodeTaskMeta) => string;
+  getTaskWorkspacePurpose: (task: ZCodeTaskMeta) => WorkspacePurpose | undefined;
   onSelectTask: (workspacePath: string, taskId: string, workspaceIdentity?: string) => void;
   onCloseTask: (task: ZCodeTaskMeta) => void;
   onOpenFileTree?: (task: ZCodeTaskMeta) => void;
@@ -157,6 +159,7 @@ export function VirtualizedGroupedTaskList({
         groups={groups}
         remoteSessionId={getTaskRemoteSessionId(task)}
         workspaceLabel={getTaskWorkspaceLabel(task)}
+        workspacePurpose={getTaskWorkspacePurpose(task)}
         activeWorkspacePath={activeWorkspacePath}
         activeWorkspaceIdentity={activeWorkspaceIdentity}
         activeTaskId={activeTaskId}
@@ -179,6 +182,7 @@ export function VirtualizedGroupedTaskList({
       activeWorkspacePath,
       getTaskRemoteSessionId,
       getTaskWorkspaceLabel,
+      getTaskWorkspacePurpose,
       groupId,
       groups,
       onArchiveTask,

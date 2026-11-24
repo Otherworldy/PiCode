@@ -20,7 +20,10 @@ import {
   type Theme,
 } from "@picode/ui";
 import "@picode/ui/styles.css";
-import { connectViaWebSocket } from "@picode/client";
+import { connectViaWebSocket, connectViaWebSocketConnection } from "@picode/client";
+import { MobileRemoteApp, type MobileRemoteServices } from "./mobileRemoteApp.js";
+import { createMobileRemoteReconnector } from "./mobileRemoteReconnect.js";
+import { WebBootstrapErrorScreen } from "./webBootstrapErrorScreen.js";
 import { WebCallbackPage } from "./auth/WebCallbackPage.js";
 import { createWebAuthService } from "./auth/webAuthService.js";
 import { WEB_ZAI_OAUTH_CONFIG, resolveWebAuthDevReturnTo } from "./auth/webZaiOAuthConfig.js";
@@ -382,33 +385,6 @@ async function resolveWebBootstrap(): Promise<WebBootstrapResult> {
   }
 }
 
-function WebBootstrapErrorScreen({ message }: { message: string }) {
-  return (
-    <div className="h-dvh min-h-dvh w-screen bg-background text-foreground">
-      <div className="mx-auto flex h-full w-full max-w-lg items-center px-4">
-        <section className="w-full rounded-xl border border-card-border bg-card p-5">
-          <div className="flex items-center gap-3">
-            <span className="size-2 rounded-full bg-destructive" />
-            <h1 className="text-ui-xs font-medium">
-              {/^zh\b/i.test(navigator.language) ? "Web 启动失败" : "Web bootstrap failed"}
-            </h1>
-          </div>
-          <p className="mt-2 break-all text-ui-xs/relaxed text-foreground-subtle">{message}</p>
-          <button
-            type="button"
-            className="mt-4 rounded-lg border border-border bg-surface px-3 py-2 text-ui-xs text-foreground-subtle hover:bg-surface-hover"
-            onClick={() => {
-              window.location.reload();
-            }}
-          >
-            {/^zh\b/i.test(navigator.language) ? "重试" : "Retry"}
-          </button>
-        </section>
-      </div>
-    </div>
-  );
-}
-
 function renderWebBootstrapError(error: unknown): void {
   document.title = "PiCode - Web";
   root.render(
@@ -420,32 +396,78 @@ function isMobileRemotePath(): boolean {
   return window.location.pathname === "/mobile" || window.location.pathname.startsWith("/mobile/");
 }
 
-async function renderMobileRemoteApp(): Promise<void> {
-  const platform = createWebPlatform();
+/**
+ * 断开后探测配对是否还有效。
+ *
+ * 桌面配对端在口令失效时是 upgrade 前直接 `socket.destroy()`，浏览器只能看到 1006，
+ * 所以「配对结束」必须靠这条既有接口确认；其余（含网络错误）一律按可重试处理。
+ */
+async function isMobileRemotePairingAlive(): Promise<boolean> {
   try {
-    // 不带 workspaceKey，挂当前窗口的本地 Host。之后在侧栏切换工作区，不再锁死扫码时选中的那一个。
-    const services = await connectViaWebSocket(`${resolveDefaultWsOrigin()}/ws`);
+    const response = await fetch("/api/mobile-remote/workspaces", { cache: "no-store" });
+    return response.status !== 401;
+  } catch {
+    return true;
+  }
+}
+
+async function resolveMobileNativePluginPageOrigin(): Promise<string | undefined> {
+  try {
+    const response = await fetch("/api/mobile-remote/native-plugin-page-origin", {
+      cache: "no-store",
+      redirect: "error",
+    });
+    if (!response.ok) return undefined;
+    const { origin } = (await response.json()) as { origin?: unknown };
+    if (typeof origin !== "string") return undefined;
+    const resource = new URL(origin);
+    // 仅接受同一配对地址的独立端口；不跨站或回退到应用 origin。
+    if (
+      resource.origin !== origin ||
+      resource.origin === location.origin ||
+      resource.protocol !== location.protocol ||
+      resource.hostname !== location.hostname
+    )
+      return undefined;
+    return resource.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+async function renderMobileRemoteApp(): Promise<void> {
+  const platform = {
+    ...createWebPlatform(),
+    resolveNativePluginPageOrigin: resolveMobileNativePluginPageOrigin,
+  };
+  // 不带 workspaceKey，挂当前窗口的本地 Host。之后在侧栏切换工作区，不再锁死扫码时选中的那一个。
+  const wsUrl = `${resolveDefaultWsOrigin()}/ws`;
+  const reconnector = createMobileRemoteReconnector<MobileRemoteServices>({
+    connect: ({ onClose }) =>
+      connectViaWebSocketConnection(wsUrl, {
+        onClose,
+        projectCatalog: true,
+        nativePluginPages: true,
+        nativePluginPlatformSelection: true,
+      }),
+    isPairingAlive: isMobileRemotePairingAlive,
+  });
+  // 页面卸载：取消待执行的重试并释放当前附件，不在卸载后重建 socket。
+  // bfcache 恢复时页面并未真正销毁，保留控制器让重连逻辑继续可用。
+  const disposeOnPageHide = (event: PageTransitionEvent) => {
+    if (event.persisted) return;
+    reconnector.dispose();
+  };
+  window.addEventListener("pagehide", disposeOnPageHide);
+  try {
+    const services = await reconnector.start();
     document.title = "PiCode";
     root.render(
-      <AppErrorBoundary>
-        <ZCodeIntlProvider
-          settingService={services.settingService}
-          broadcastService={services.broadcastService}
-        >
-          <Root
-            services={services}
-            platform={platform}
-            allowOpenWorkspace
-            preferDirectoryBrowser
-            supportsEmbeddedBrowser={false}
-            allowRemoteWorkspace={false}
-            restoreSession
-            persistSession={false}
-          />
-        </ZCodeIntlProvider>
-      </AppErrorBoundary>,
+      <MobileRemoteApp reconnector={reconnector} initialServices={services} platform={platform} />,
     );
   } catch (error) {
+    window.removeEventListener("pagehide", disposeOnPageHide);
+    reconnector.dispose();
     renderWebBootstrapError(error);
   }
 }

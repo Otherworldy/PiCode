@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- Side pane tab 状态集中维护 Browser/Git/CodeViewer/Treemapping/Whiteboard 的打开、复用、关闭和排序规则；拆分需要同步迁移现有内存恢复逻辑。 */
 import { createUuid, type BrowserTabResidencyState } from "@picode/shared";
 import type { PluginUiSidePaneTab } from "@/plugin-ui/contract.js";
+import type { NativePluginPanelSidePaneTab } from "@/native-plugin-panel/contract.js";
 import { inferMediaPreview, isPptxPreviewPath, type CodeViewerSource } from "@/lib/codeViewer.js";
 import { normalizeCodeViewerSource } from "@/lib/codeViewerSource.js";
 
@@ -253,7 +254,8 @@ export type WorkspaceSidePaneTab =
   | SubagentDirectorySidePaneTab
   | SelectionSideChatPaneTab
   | PlanDetailSidePaneTab
-  | PluginUiSidePaneTab;
+  | PluginUiSidePaneTab
+  | NativePluginPanelSidePaneTab;
 
 /**
  * Browser/browser-use 的页面与 CDP 生命周期依赖 `<webview>` 持续连接 DOM。
@@ -702,7 +704,8 @@ function getVisibleSidePaneTabsByScope(
     if (
       tab.type === "selection-side-chat" ||
       tab.type === "plan-detail" ||
-      tab.type === "plugin-ui"
+      tab.type === "plugin-ui" ||
+      tab.type === "native-plugin-panel"
     ) {
       return tab.parentSessionId === scope.ownerTaskId;
     }
@@ -1323,7 +1326,8 @@ export function isSidePaneTabVisibleForParent(
   if (
     tab.type === "selection-side-chat" ||
     tab.type === "plan-detail" ||
-    tab.type === "plugin-ui"
+    tab.type === "plugin-ui" ||
+    tab.type === "native-plugin-panel"
   ) {
     return tab.parentSessionId === parentSessionId;
   }

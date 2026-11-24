@@ -18,6 +18,12 @@ interface WindowHostResolvedAttachmentScope<TServices, TCapabilities = never> {
 interface WindowHostExposeAttachmentParams<TServices, TPort, TCapabilities = never> {
   requestId: string;
   attachmentId: string;
+  /**
+   * 实际连接代次：registry 每接一条新连接就前进一次，不复用。
+   * 与 `generation`（logical session 代次）分开：同一个 attachmentId 重连也要换代次，
+   * 旧端口迟到的 detach 才不能撤销新连接的附件。
+   */
+  connectionGeneration: number;
   clientMode: ZCodeAgentV4ClientMode;
   scope: WindowHostAttachmentScope;
   services: TServices;
@@ -45,6 +51,7 @@ export function createWindowHostAttachmentRegistry<
   ) => WindowHostAttachmentHandle;
 }) {
   const attachments = new Map<string, TrackedAttachment<TServices, TPort, TCapabilities>>();
+  let connectionSequence = 0;
 
   function disposeTracked(tracked: TrackedAttachment<TServices, TPort, TCapabilities>): void {
     if (tracked.disposed) {
@@ -63,8 +70,10 @@ export function createWindowHostAttachmentRegistry<
   }): void {
     // scope 必须先由 Host registry 验证；验证失败时不能影响同 attachmentId 的现有端口。
     const resolved = options.resolveScope(params.scope);
+    connectionSequence += 1;
     const exposedParams: WindowHostExposeAttachmentParams<TServices, TPort, TCapabilities> = {
       ...params,
+      connectionGeneration: connectionSequence,
       services: resolved.services,
       generation: resolved.generation,
       ...(resolved.capabilities !== undefined ? { capabilities: resolved.capabilities } : {}),
@@ -141,6 +150,7 @@ export function createWindowHostAttachmentRegistry<
         clientMode: tracked.params.clientMode,
         scope: tracked.params.scope,
         generation: tracked.params.generation,
+        connectionGeneration: tracked.params.connectionGeneration,
       })),
     dispose(): void {
       for (const tracked of attachments.values()) {

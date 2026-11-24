@@ -169,6 +169,20 @@ interface TaskOverlay {
   unreadAt?: number;
 }
 
+/**
+ * 已读 compare-and-clear 的窄端口：`cleared` 是领域 CAS 的唯一结论（未命中、包括该行已被别处清除
+ * 都是 `false`）。与 `IZCodeTaskService.setTaskUnread` 共用同一份实现，不新增写入路径；
+ * `IZCodeTaskService` 是 RPC 服务面，所以这条能力只以附加方法形式暴露给本地窄端口使用。
+ */
+export interface ZCodeTaskUnreadClearPort {
+  clearTaskUnreadIfMatches(params: {
+    taskId: string;
+    workspacePath: string;
+    workspaceIdentity?: string;
+    expectedUnreadAt: number;
+  }): Promise<{ meta: ZCodeTaskMeta; cleared: boolean }>;
+}
+
 interface CreateZCodeTaskServiceAdapterOptions {
   zcodeAgentService: IZCodeAgentService;
   taskIndexRepo?: TaskIndexRepo;
@@ -246,7 +260,7 @@ function resolveZCodeAgentCurrentLogFilePath(now = new Date()): string {
 
 export function createZCodeTaskServiceAdapter(
   options: CreateZCodeTaskServiceAdapterOptions,
-): IZCodeTaskService {
+): IZCodeTaskService & ZCodeTaskUnreadClearPort {
   const errorEmitter = new Emitter<ZCodeError>();
   const taskEmitters = new Map<string, Emitter<ZCodeStreamEvent>>();
   const globalTaskEmitters = new Map<string, Emitter<ZCodeStreamEvent>>();
@@ -1842,7 +1856,7 @@ export function createZCodeTaskServiceAdapter(
     agentService.disposeAll();
   }
 
-  const service: IZCodeTaskService & {
+  const service: IZCodeTaskService & ZCodeTaskUnreadClearPort & {
     disposeAll(): void;
     disposeAllAndWait(): Promise<void>;
   } = {
@@ -3123,18 +3137,13 @@ export function createZCodeTaskServiceAdapter(
 
     async setTaskUnread(params): Promise<ZCodeTaskMeta> {
       if (!params.unread && typeof params.expectedUnreadAt === "number") {
-        const result = await taskIndexRepo.clearTaskUnreadIfMatches({
+        // 已读 CAS 只有一份实现：`clearTaskUnreadIfMatches` 带着领域结论 `cleared` 回来。
+        const result = await service.clearTaskUnreadIfMatches({
           taskId: params.taskId,
           workspacePath: params.workspacePath,
-          workspaceIdentity: params.workspaceIdentity,
+          ...(params.workspaceIdentity ? { workspaceIdentity: params.workspaceIdentity } : {}),
           expectedUnreadAt: params.expectedUnreadAt,
         });
-        // 旧手机点击可能晚于新的终态未读到达。CAS 未命中时必须把
-        // service overlay 对账到当前 meta，不能先乐观清除后留下 renderer-only 已读状态。
-        setOverlay(params, { unreadAt: result.meta.unreadAt });
-        if (result.cleared) {
-          emitWorkspaceTaskListChanged(params, result.meta, "task_meta_changed");
-        }
         return result.meta;
       }
 
@@ -3147,6 +3156,31 @@ export function createZCodeTaskServiceAdapter(
       // unread 归属在 tasks-index、sessions-index 不携带，必须走 task_meta_changed 触发 membership 重拉。
       emitWorkspaceTaskListChanged(params, meta, "task_meta_changed");
       return meta;
+    },
+
+    /**
+     * 已读 compare-and-clear 的窄端口：`cleared` 是领域 CAS 的唯一结论，未命中（包括该行已被
+     * 别处清除）即为 `false`。调用方不得从 `meta.unreadAt` 反推这一次是否写过。
+     */
+    async clearTaskUnreadIfMatches(params: {
+      taskId: string;
+      workspacePath: string;
+      workspaceIdentity?: string;
+      expectedUnreadAt: number;
+    }): Promise<{ meta: ZCodeTaskMeta; cleared: boolean }> {
+      const result = await taskIndexRepo.clearTaskUnreadIfMatches({
+        taskId: params.taskId,
+        workspacePath: params.workspacePath,
+        workspaceIdentity: params.workspaceIdentity,
+        expectedUnreadAt: params.expectedUnreadAt,
+      });
+      // 旧手机点击可能晚于新的终态未读到达。CAS 未命中时必须把
+      // service overlay 对账到当前 meta，不能先乐观清除后留下 renderer-only 已读状态。
+      setOverlay(params, { unreadAt: result.meta.unreadAt });
+      if (result.cleared) {
+        emitWorkspaceTaskListChanged(params, result.meta, "task_meta_changed");
+      }
+      return result;
     },
 
     async archiveTask(params): Promise<ZCodeTaskMeta> {

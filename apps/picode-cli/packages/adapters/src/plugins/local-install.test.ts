@@ -200,11 +200,20 @@ describe("local plugin install", () => {
     assert.ok(existsSync(join(record.installPath, "skills", "demo", "SKILL.md")));
     assert.deepEqual(listInstalledPluginRecords(storageRoot), result.installed);
 
-    // 同内容重导入：摘要不变，安装时间与安装内容都不被扰动。
+    // 同内容重导入：摘要不变，安装时间与安装内容都不被扰动，
+    // 但这是一次新的安装实例——安装代次必须换，授权据此重新确认。
     const unchanged = await installLocalPlugin({ path: sourceRoot, storageRoot });
     assert.equal(
       readLocalPluginInstallDigest(unchanged.installed[0]?.source),
       readLocalPluginInstallDigest(record.source),
+    );
+    assert.ok(record.installGeneration);
+    assert.ok(unchanged.installed[0]?.installGeneration);
+    assert.notEqual(unchanged.installed[0]?.installGeneration, record.installGeneration);
+    // 返回值就是落盘的那一代，授权不会绑到磁盘上不存在的实例。
+    assert.equal(
+      listInstalledPluginRecords(storageRoot)[0]?.installGeneration,
+      unchanged.installed[0]?.installGeneration,
     );
     assert.equal(
       listInstalledPluginRecords(storageRoot)[0]?.installedAt,

@@ -24,6 +24,9 @@ export function getSidePaneTabSearchHint(tab: WorkspaceSidePaneTab): string {
   if (tab.type === "plugin-ui") {
     return `${tab.title} ${tab.pluginId} ${tab.toolCallId ?? tab.surfaceId ?? ""} plugin ui`;
   }
+  if (tab.type === "native-plugin-panel") {
+    return `${tab.title} ${tab.pluginId} ${tab.contributionId} plugin panel`;
+  }
   if (tab.type === "selection-side-chat") {
     return `${tab.parentSessionId} ${tab.childSessionId} ${tab.ordinal} selection side chat`;
   }
@@ -76,6 +79,7 @@ export function getSidePaneTabTypeLabel(
 ): string {
   if (tab.type === "plan-detail") return labels.planTitle;
   if (tab.type === "plugin-ui") return tab.title;
+  if (tab.type === "native-plugin-panel") return tab.title;
   if (tab.type === "selection-side-chat") return labels.selectionChatTitle;
   if (tab.type === "subagent-session") {
     return tab.subagentType.trim()

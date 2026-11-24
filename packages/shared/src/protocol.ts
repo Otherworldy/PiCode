@@ -7,6 +7,7 @@ import type { ZCodeProvider } from "./picode-task-types-core.js";
 import type { WorkspacePurpose } from "./workspacePurpose.js";
 import type { EmbeddedBrowserViewportPreference } from "./browser-use/command-metadata.js";
 import type { DesktopPetReaderBubbleRect, DesktopPetStageCrop } from "./desktopPetReader.js";
+import type { HostThemePreference } from "./host-shared-preferences.js";
 
 // ── Domain types ──
 
@@ -257,6 +258,25 @@ export interface AppSettings {
   shortcutBindings?: Record<string, string[]>;
   /** 界面语言偏好；locale 保存偏好解析后的实际语言，供 main/menu/远控等非浏览器上下文使用。 */
   localePreference?: LocalePreference;
+  /**
+   * 界面主题偏好。由 Host 设置服务唯一持有并在桌面与配对手机间共享；
+   * system 时各端按本机系统亮暗解析。缺省表示 Host 尚未初始化，回落 zai-dark。
+   */
+  themePreference?: HostThemePreference;
+  /**
+   * 任务终态通知偏好。只共享用户选择，系统/浏览器通知权限与实际投递仍由本机决定。
+   * 缺省表示 Host 尚未初始化，回落 true。
+   */
+  taskNotificationEnabled?: boolean;
+  /** 任务通知提示音偏好，依附总开关；投递仍由本机决定。缺省回落 true。 */
+  taskNotificationSoundEnabled?: boolean;
+  /**
+   * Host 共享偏好初始化标记。缺失表示旧设备本地值仍是首次初始化候选；
+   * 写入当前版本后，主题/语言/任务通知以 Host 值为唯一权威。
+   */
+  hostSharedPreferencesVersion?: number;
+  /** 设置文件内共享偏好的提交版本；不接受客户端写入。 */
+  hostSharedPreferencesRevision?: number;
   /** 是否尽量继承系统终端 profile、shell 环境和字体 */
   terminalInheritSystemProfile?: boolean;
   /** 用户显式覆盖的终端字体；为空时从系统终端配置自动探测 */

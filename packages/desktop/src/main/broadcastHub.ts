@@ -5,6 +5,7 @@ import {
   broadcastMessageSchema,
   formatZodError,
   hostResponseMessageSchema,
+  type WorkspaceTaskChangeFrame,
 } from "@picode/shared";
 import type { BroadcastMessage } from "@picode/services";
 import { logger } from "./logger.js";
@@ -41,6 +42,12 @@ export class BroadcastHub {
   private processes = new Map<number, ElectronUtilityProcess>();
   /** 通用 opaque reservation/claim；不保存 Coding Plan 等业务状态。 */
   private readonly claims = new Map<string, BroadcastClaimRecord>();
+  /** scheduler 的投递出口：只转发本地 Host 提交，不保存最后一条失效。 */
+  private workspaceTaskChangeSink: ((change: WorkspaceTaskChangeFrame) => void) | undefined;
+
+  setWorkspaceTaskChangeSink(sink: ((change: WorkspaceTaskChangeFrame) => void) | undefined): void {
+    this.workspaceTaskChangeSink = sink;
+  }
 
   /** 内存诊断计数器；只读 size。 */
   collectMemoryDiagnostics(): Record<string, number> {
@@ -52,6 +59,9 @@ export class BroadcastHub {
     this.processes.set(windowId, child);
 
     child.on("message", (msg: unknown) => {
+      // unregister 只删进程表项，旧子进程的监听器仍可能收到迟到消息；
+      // 来源不再注册时整条丢弃，避免关闭中的窗口把失效转发给其它 Host。
+      if (this.processes.get(windowId) !== child) return;
       const result = hostResponseMessageSchema.safeParse(msg);
       if (!result.success) {
         logger.warn("[BroadcastHub] invalid host response message:", formatZodError(result.error));
@@ -59,6 +69,13 @@ export class BroadcastHub {
       }
       if (result.data.type === HostResponseTypes.Broadcast) {
         this.relay(windowId, result.data.message);
+        return;
+      }
+      if (result.data.type === HostResponseTypes.WorkspaceTaskChangePublish) {
+        this.relayWorkspaceTaskChange(windowId, {
+          domain: result.data.domain,
+          workspaceKey: result.data.workspaceKey,
+        });
         return;
       }
       if (result.data.type === HostResponseTypes.BroadcastClaimRequest) {
@@ -73,6 +90,49 @@ export class BroadcastHub {
         this.handleClaimRelease(windowId, result.data.key, result.data.claimToken);
       }
     });
+  }
+
+  /**
+   * host → 其它 host + scheduler。来源 host 不收回声；scheduler sink 只消费一次。
+   * 没有队列、历史与重放：进程表里没有的 host 就是没有，断开后不补发。
+   */
+  private relayWorkspaceTaskChange(sourceWindowId: number, change: WorkspaceTaskChangeFrame): void {
+    for (const [id, proc] of this.processes) {
+      if (id === sourceWindowId) continue;
+      try {
+        proc.postMessage({
+          type: HostMessageTypes.WorkspaceTaskChangeDeliver,
+          domain: change.domain,
+          workspaceKey: change.workspaceKey,
+        });
+      } catch (error) {
+        logger.warn("[BroadcastHub] workspace task change delivery failed:", error);
+      }
+    }
+    try {
+      this.workspaceTaskChangeSink?.(change);
+    } catch (error) {
+      // scheduler 正在退出/重启不能反向影响已经成功的 Host 间转发。
+      logger.warn("[BroadcastHub] workspace task change sink failed:", error);
+    }
+  }
+
+  /**
+   * scheduler → 全部已注册 host。scheduler 是来源，因此不回给 sink，避免回声。
+   * 帧已在进入 main 时校验；这里只转发 domain + workspaceKey，不保存任何状态。
+   */
+  publishWorkspaceTaskChangeFromScheduler(change: WorkspaceTaskChangeFrame): void {
+    for (const proc of this.processes.values()) {
+      try {
+        proc.postMessage({
+          type: HostMessageTypes.WorkspaceTaskChangeDeliver,
+          domain: change.domain,
+          workspaceKey: change.workspaceKey,
+        });
+      } catch (error) {
+        logger.warn("[BroadcastHub] scheduler workspace task change delivery failed:", error);
+      }
+    }
   }
 
   /** 注销 host process（窗口关闭时调用） */

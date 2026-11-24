@@ -5,6 +5,7 @@
 // 同一条裁切，不重发、不入队、不回滚文件。
 // workspace-only 文件撤销走 applyFileRewind，不截断聊天历史。
 import { z } from "zod";
+import { parseDeliveredConversationSelections } from "../conversation-selection-delivery.js";
 import { conversationRowTargetSchema, timestampSchema } from "./core.js";
 import { attachmentRefSchema } from "./attachment-ref.js";
 import { v4ConversationFileRewindPreviewResultSchema } from "./transport.js";
@@ -111,6 +112,14 @@ export const commandPayloadSchemas = {
       toolDisallowlist: z.array(z.string().min(1)).optional(),
     })
     .superRefine((payload, context) => {
+      // Pi JSONL 不保存代发来源。入队和落盘前用选区读取的同一规则拦截代发交付块。
+      if (payload.source && parseDeliveredConversationSelections(payload.text).status === "delivered") {
+        context.addIssue({
+          code: "custom",
+          message: "Delegated input cannot carry a conversation selection delivery block",
+          path: ["text"],
+        });
+      }
       if (payload.automationId && payload.offPeakTaskId) {
         context.addIssue({
           code: z.ZodIssueCode.custom,

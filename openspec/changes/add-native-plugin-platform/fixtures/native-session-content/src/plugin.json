@@ -1,0 +1,106 @@
+{
+  "name": "native-session-content-probe",
+  "version": "1.1.0",
+  "description": "No-MCP session content acceptance fixture: four gesture actions covering the six independent session content read capabilities.",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "session-content",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.panel",
+        "scope": "session",
+        "renderer": "native",
+        "title": "会话内容读取分权",
+        "runner": "ui/main.mjs",
+        "capabilities": [
+          "session.panel.view",
+          "session.panel.run",
+          "session.read",
+          "session.attachments.metadata",
+          "session.attachments.preview",
+          "session.attachments.bytes",
+          "session.tools.metadata",
+          "session.tools.input",
+          "session.tools.result"
+        ],
+        "actions": [
+          {
+            "id": "inspect-attachments",
+            "title": "读取附件元数据",
+            "access": "write",
+            "gesture": true,
+            "requires": ["session.panel.run", "session.read", "session.attachments.metadata"]
+          },
+          {
+            "id": "preview-attachment",
+            "title": "预览附件分片",
+            "access": "write",
+            "gesture": true,
+            "requires": [
+              "session.panel.run",
+              "session.read",
+              "session.attachments.metadata",
+              "session.attachments.preview"
+            ]
+          },
+          {
+            "id": "read-attachment-bytes",
+            "title": "读取附件字节分片",
+            "access": "write",
+            "gesture": true,
+            "requires": [
+              "session.panel.run",
+              "session.read",
+              "session.attachments.metadata",
+              "session.attachments.bytes"
+            ]
+          },
+          {
+            "id": "inspect-tools",
+            "title": "读取工具参数与结果",
+            "access": "write",
+            "gesture": true,
+            "requires": [
+              "session.panel.run",
+              "session.read",
+              "session.tools.metadata",
+              "session.tools.input",
+              "session.tools.result"
+            ]
+          }
+        ],
+        "view": {
+          "type": "list",
+          "items": [
+            {
+              "type": "text",
+              "text": "四个按钮各是一次真实用户手势；六个会话内容读授权分别判定，未授予的能力只让依赖它的按钮不可触发。"
+            },
+            {
+              "type": "button",
+              "action": "inspect-attachments",
+              "title": "读取附件元数据"
+            },
+            {
+              "type": "button",
+              "action": "preview-attachment",
+              "title": "预览附件分片"
+            },
+            {
+              "type": "button",
+              "action": "read-attachment-bytes",
+              "title": "读取附件字节分片"
+            },
+            {
+              "type": "button",
+              "action": "inspect-tools",
+              "title": "读取工具参数与结果"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

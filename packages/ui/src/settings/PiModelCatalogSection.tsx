@@ -17,6 +17,7 @@ import {
   SettingsResourceGroupHeader,
   SettingsResourceList,
 } from "@/settings/SettingsResourceGroup.js";
+import { PiProviderAuthSection } from "@/settings/PiProviderAuthSection.js";
 import { ProviderSetupDialog } from "@/settings/ProviderSetupDialog.js";
 import { emptyProviderDraft, type ProviderDraft } from "@/settings/provider-draft.js";
 
@@ -39,12 +40,14 @@ function providerDraft(provider: CatalogProvider): ProviderDraft {
 export function PiModelCatalogSection({
   workspacePath,
   workspaceIdentity,
+  showProviderAuth,
 }: {
   workspacePath: string;
   workspaceIdentity?: string;
+  showProviderAuth?: boolean;
 }) {
   const { intl } = useZCodeIntl();
-  const session = useZCodeSessionService(workspacePath, null, workspaceIdentity);
+  const session = useZCodeSessionService();
   const [view, setView] = useState<CatalogView | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -59,6 +62,7 @@ export function PiModelCatalogSection({
   );
 
   const load = useCallback(async () => {
+    if (showProviderAuth && !workspace.workspacePath) return;
     setLoading(true);
     try {
       setView(await session.mutatePiModels({ ...workspace, action: "get" }));
@@ -68,7 +72,7 @@ export function PiModelCatalogSection({
     } finally {
       setLoading(false);
     }
-  }, [intl, session, workspace]);
+  }, [intl, session, showProviderAuth, workspace]);
 
   useEffect(() => {
     void load();
@@ -112,18 +116,25 @@ export function PiModelCatalogSection({
     }
   };
 
-  const allModels: FlatModelEntry[] = useMemo(
-    () =>
-      view?.providers.flatMap((provider) =>
-        provider.models.map((model) => ({
+  const allModels: FlatModelEntry[] = useMemo(() => {
+    if (!view) return [];
+    const entries = new Map<string, FlatModelEntry>();
+    for (const provider of view.providers) {
+      for (const model of provider.models) {
+        entries.set(`${provider.id}/${model.id}`, {
           providerId: provider.id,
           providerName: provider.name,
           providerApi: provider.api,
           model,
-        })),
-      ) ?? [],
-    [view],
-  );
+        });
+      }
+    }
+    for (const entry of view.availableModels ?? []) {
+      const key = `${entry.providerId}/${entry.model.id}`;
+      if (!entries.has(key)) entries.set(key, entry);
+    }
+    return [...entries.values()];
+  }, [view]);
 
   const currentDefault = useMemo(
     () =>
@@ -217,6 +228,13 @@ export function PiModelCatalogSection({
 
   return (
     <div className="space-y-5">
+      {showProviderAuth && workspacePath && (
+        <PiProviderAuthSection
+          workspacePath={workspacePath}
+          workspaceIdentity={workspaceIdentity}
+          refreshCatalog={load}
+        />
+      )}
       <div className="flex items-center justify-between pb-1">
         <SettingsSegmentedTabs
           value={activeTab}

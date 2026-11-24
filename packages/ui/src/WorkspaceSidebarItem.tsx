@@ -1227,6 +1227,7 @@ export const WorkspaceSidebarItem = memo(function WorkspaceSidebarItem({
             tasks={taskItems}
             pinnedTasks={EMPTY_PINNED_TASKS}
             activeTaskId={isActiveWorkspace ? activeTaskId : null}
+            workspacePurpose={tab.workspacePurpose}
             onSelectTask={handleSelectTask}
             showCreateButton={false}
             showFooter={false}

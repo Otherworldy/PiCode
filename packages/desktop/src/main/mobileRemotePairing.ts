@@ -1,12 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { extname, join, normalize, sep } from "node:path";
-import { readFile } from "node:fs/promises";
 import { WebSocketServer, type WebSocket } from "ws";
 import { type MessagePortLike } from "@picode/rpc";
 import {
   HostMessageTypes,
+  type HostNativePluginPageResourceRequest,
+  type ZCodeNativePluginPageResult,
+  MOBILE_REMOTE_SUPERSEDED_CLOSE_CODE,
   resolveMobileRemoteListenPort,
   type MobileRemoteFirewallState,
   type MobileRemotePairingStatus,
@@ -19,27 +20,20 @@ import {
   mobileRemoteTokensMatch,
   readMobileRemoteToken,
   selectLanIPv4,
+  sendMobileRemoteJson as sendJson,
   sendMobileRemotePairCookieRedirect,
   sendMobileRemotePairingExpired,
   wantsMobileRemoteHtml,
 } from "./mobileRemoteTransport.js";
 
+import { startMobileRemoteNativePluginPages } from "./mobileRemoteNativePluginPages.js";
+import { serveMobileRemoteStatic } from "./mobileRemoteStaticWeb.js";
+
 export { selectLanIPv4 } from "./mobileRemoteTransport.js";
-
-export const MOBILE_REMOTE_PACKAGED_WEB_DIR = "mobile-web";
-
-export function mobileRemoteWebRootCandidates(input: {
-  override?: string | null;
-  packagedRoot?: string | null;
-  appPath: string;
-}): string[] {
-  return [
-    input.override?.trim(),
-    input.packagedRoot?.trim(),
-    join(input.appPath, "../web/dist"),
-    join(input.appPath, "web-dist"),
-  ].filter((value): value is string => Boolean(value));
-}
+export {
+  MOBILE_REMOTE_PACKAGED_WEB_DIR,
+  mobileRemoteWebRootCandidates,
+} from "./mobileRemoteStaticWeb.js";
 
 export interface MobileRemoteHostPort {
   postMessage(message: unknown, transfer?: readonly unknown[]): void;
@@ -59,7 +53,10 @@ export interface MobileRemoteRemoteAttachment {
 interface MobileRemotePairingControllerOptions {
   logger: { info(...args: unknown[]): void; warn(...args: unknown[]): void };
   selectAddress?: () => string | null | Promise<string | null>;
-  ensureFirewall?: (port: number) => Promise<MobileRemoteFirewallState | undefined>;
+  ensureFirewall?: (
+    port: number,
+    pagePort?: number,
+  ) => Promise<MobileRemoteFirewallState | undefined>;
   listenHost?: string;
   resolveWebRoot?: () => string | null;
   getHost(webContentsId: number): MobileRemoteHostPort | undefined;
@@ -72,6 +69,10 @@ interface MobileRemotePairingControllerOptions {
     clientMode: "web-remote-replayable";
   }): MobileRemoteRemoteAttachment;
   createChannel(): { port1: MessagePortLike; port2: unknown };
+  readNativePluginPage?(
+    host: MobileRemoteHostPort,
+    request: HostNativePluginPageResourceRequest,
+  ): Promise<Extract<ZCodeNativePluginPageResult, { status: "resource" }> | null>;
   resolveWindow(windowId: number): MobileRemoteWindowBinding | null;
 }
 
@@ -79,7 +80,9 @@ interface PhoneLink {
   generation: number;
   attachmentId: string;
   host: MobileRemoteHostPort;
-  dispose(): void;
+  local: boolean;
+  /** 不传关闭码就是普通关闭（如配对停止）；替换旧手机时必须传接管码。 */
+  dispose(closeCode?: number): void;
 }
 
 interface PairingSession {
@@ -87,28 +90,11 @@ interface PairingSession {
   token: string;
   url: string;
   server: ReturnType<typeof createServer>;
+  nativePages?: Awaited<ReturnType<typeof startMobileRemoteNativePluginPages>>;
+  nativePagesReady?: boolean;
   phone: PhoneLink | null;
   phoneGeneration: number;
-  closePhone(): void;
-}
-
-const STATIC_TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".json": "application/json",
-  ".map": "application/json",
-  ".woff2": "font/woff2",
-  ".png": "image/png",
-  ".webp": "image/webp",
-  ".wasm": "application/wasm",
-  ".ico": "image/x-icon",
-};
-
-function isInsideRoot(root: string, filePath: string): boolean {
-  const normalizedRoot = normalize(root.endsWith(sep) ? root : root + sep);
-  return normalize(filePath).startsWith(normalizedRoot);
+  closePhone(closeCode?: number): void;
 }
 
 export function createMobileRemotePairingController(options: MobileRemotePairingControllerOptions) {
@@ -128,54 +114,8 @@ export function createMobileRemotePairingController(options: MobileRemotePairing
     });
   }
 
-  function isAddrInUse(error: unknown): boolean {
-    return (
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      (error as { code?: unknown }).code === "EADDRINUSE"
-    );
-  }
-
   function workspacesFor(windowId: number): MobileRemoteWorkspaceListItem[] {
     return listMobileRemoteWorkspaces(catalogs.get(windowId) ?? []);
-  }
-
-  function findWorkspace(windowId: number, workspaceKey: string) {
-    return workspacesFor(windowId).find((item) => item.workspaceKey === workspaceKey) ?? null;
-  }
-
-  async function serveStatic(
-    response: ServerResponse,
-    root: string | null,
-    pathname: string,
-  ): Promise<boolean> {
-    if (!root) return false;
-    const relative = pathname === "/" || pathname === "/mobile" ? "index.html" : pathname.slice(1);
-    const filePath = join(root, relative);
-    if (!isInsideRoot(root, filePath)) return false;
-    try {
-      const body = await readFile(filePath);
-      response.writeHead(200, {
-        "Content-Type": STATIC_TYPES[extname(filePath).toLowerCase()] ?? "application/octet-stream",
-        "Cache-Control": filePath.endsWith("index.html") ? "no-store" : "public, max-age=31536000",
-      });
-      response.end(body);
-      return true;
-    } catch {
-      if (pathname.startsWith("/mobile")) {
-        return serveStatic(response, root, "/");
-      }
-      return false;
-    }
-  }
-
-  function sendJson(response: ServerResponse, status: number, body: unknown): void {
-    response.writeHead(status, {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
-    });
-    response.end(JSON.stringify(body));
   }
 
   async function handleHttp(
@@ -192,11 +132,22 @@ export function createMobileRemotePairingController(options: MobileRemotePairing
       sendMobileRemotePairCookieRedirect(response, session.token);
       return;
     }
+    if (url.pathname === "/api/mobile-remote/native-plugin-page-origin") {
+      const pages = session.nativePages;
+      const origin = session.nativePagesReady && pages?.isListening() && pages.origin;
+      if (!origin || !session.phone?.local) sendJson(response, 404, { error: "unavailable" });
+      else sendJson(response, 200, { origin });
+      return;
+    }
     if (url.pathname === "/api/mobile-remote/workspaces") {
       sendJson(response, 200, { workspaces: workspacesFor(session.windowId) });
       return;
     }
-    const served = await serveStatic(response, options.resolveWebRoot?.() ?? null, url.pathname);
+    const served = await serveMobileRemoteStatic(
+      response,
+      options.resolveWebRoot?.() ?? null,
+      url.pathname,
+    );
     if (served) return;
     if (url.pathname === "/mobile" || url.pathname === "/") {
       response.writeHead(200, {
@@ -212,15 +163,12 @@ export function createMobileRemotePairingController(options: MobileRemotePairing
     response.end();
   }
 
-  function detachPhone(link: PhoneLink): void {
+  function detachAttachment(host: MobileRemoteHostPort, attachmentId: string): void {
     try {
-      link.host.postMessage({
-        type: HostMessageTypes.DetachServicePort,
-        attachmentId: link.attachmentId,
-      });
+      host.postMessage({ type: HostMessageTypes.DetachServicePort, attachmentId });
     } catch (error) {
       logger.warn("[mobile-remote] detach failed", {
-        attachmentId: link.attachmentId,
+        attachmentId,
         message: error instanceof Error ? error.message : String(error),
       });
     }
@@ -228,7 +176,9 @@ export function createMobileRemotePairingController(options: MobileRemotePairing
 
   function attachPhone(session: PairingSession, ws: WebSocket, workspaceKey: string): void {
     const windowBinding = options.resolveWindow(session.windowId);
-    const workspace = workspaceKey ? findWorkspace(session.windowId, workspaceKey) : null;
+    const workspace = workspaceKey
+      ? workspacesFor(session.windowId).find((item) => item.workspaceKey === workspaceKey)
+      : undefined;
     // 不带 workspaceKey 时挂本地 Host，手机可以在已有界面里切换本地工作区。
     if (!windowBinding || (workspaceKey && !workspace)) {
       ws.close(4404, "workspace unavailable");
@@ -239,12 +189,14 @@ export function createMobileRemotePairingController(options: MobileRemotePairing
       ws.close(1011, "host unavailable");
       return;
     }
-    session.closePhone();
-    const generation = ++session.phoneGeneration;
+    // 先建后换：准备期间不碰旧手机。以前先关旧 socket 再建新附件，新附件一旦建立失败，
+    // 旧设备收到接管码判定 superseded 不再重试，新设备拿 1011 退出，两台同时掉线。
+    const attachmentId = randomBytes(16).toString("hex");
+    let port: MessagePortLike | null = null;
+    // 只记录真正交付给该窗口 Host 的附件：交付失败时不能凭 id 去摘一个不存在的附件。
+    let deliveredId: string | null = null;
+    let bridge: { dispose(): void };
     try {
-      const attachmentId = randomBytes(16).toString("hex");
-      let port: MessagePortLike;
-      let boundAttachmentId = attachmentId;
       if (workspace?.kind === "remote") {
         const workspaceIdentity = workspace.workspaceIdentity?.trim() || workspace.workspacePath;
         const attached = options.attachRemote({
@@ -256,9 +208,10 @@ export function createMobileRemotePairingController(options: MobileRemotePairing
           clientMode: "web-remote-replayable",
         });
         port = attached.port;
-        boundAttachmentId = attached.attachmentId;
+        deliveredId = attached.attachmentId;
       } else {
         const channel = options.createChannel();
+        port = channel.port1;
         host.postMessage(
           {
             type: HostMessageTypes.AttachServicePort,
@@ -269,33 +222,45 @@ export function createMobileRemotePairingController(options: MobileRemotePairing
           },
           [channel.port2],
         );
-        port = channel.port1;
+        deliveredId = attachmentId;
       }
-      const bridge = bridgeMobileRemoteRpc(port, ws);
-      const link: PhoneLink = {
-        generation,
-        attachmentId: boundAttachmentId,
-        host,
-        dispose() {
-          bridge.dispose();
-          ws.close();
-          detachPhone(this);
-        },
-      };
-      session.phone = link;
-      ws.once("close", () => {
-        bridge.dispose();
-        if (session.phone?.generation !== generation) return;
-        detachPhone(link);
-        session.phone = null;
-      });
+      bridge = bridgeMobileRemoteRpc(port, ws);
     } catch (error) {
-      logger.warn("[mobile-remote] attach failed", {
-        windowId: session.windowId,
-        message: error instanceof Error ? error.message : String(error),
-      });
+      // 失败只回收本端确切的资源：关掉刚建的端口，已交付的附件按刚生成的 id 摘一次。
+      // attachRemote 抛错时没有任何交付，不摘除，也不猜远端会话内部状态、不碰旧手机。
+      if (deliveredId) detachAttachment(host, deliveredId);
+      port?.close();
+      const message = error instanceof Error ? error.message : String(error);
+      logger.warn("[mobile-remote] attach failed", { windowId: session.windowId, message });
       ws.close(1011, "workspace unavailable");
+      return;
     }
+
+    // 同步交接 Main 的唯一当前链接；Host 仍分别处理新附件登记与旧附件摘除。
+    // 旧 socket 迟到的 close 由 generation 拦住。
+    const generation = ++session.phoneGeneration;
+    const link: PhoneLink = {
+      generation,
+      attachmentId: deliveredId ?? attachmentId,
+      host,
+      local: workspace?.kind !== "remote",
+      dispose(closeCode) {
+        // 先带码关 socket：bridge.dispose() 让挂起 RPC fail-closed，它之后的任何关闭动作
+        // 都只会发出无码关闭，对端会当成网络抖动继续重连。
+        if (closeCode === undefined) ws.close();
+        else ws.close(closeCode, "superseded");
+        bridge.dispose();
+        detachAttachment(this.host, this.attachmentId);
+      },
+    };
+    session.closePhone(MOBILE_REMOTE_SUPERSEDED_CLOSE_CODE);
+    session.phone = link;
+    ws.once("close", () => {
+      bridge.dispose();
+      if (session.phone?.generation !== generation) return;
+      detachAttachment(link.host, link.attachmentId);
+      session.phone = null;
+    });
   }
 
   function stop(windowId: number): void {
@@ -303,19 +268,34 @@ export function createMobileRemotePairingController(options: MobileRemotePairing
     if (!session) return;
     sessions.delete(windowId);
     session.closePhone();
+    session.nativePages?.close();
     session.server.closeAllConnections?.();
     session.server.close();
     logger.info(`[mobile-remote] pairing stopped windowId=${windowId}`);
   }
 
-  async function firewallFor(session: PairingSession): Promise<MobileRemoteFirewallState | undefined> {
+  async function firewallFor(
+    session: PairingSession,
+  ): Promise<MobileRemoteFirewallState | undefined> {
     const listened = session.server.address();
     const port = listened && typeof listened === "object" ? listened.port : null;
     if (!port) return undefined;
-    return options.ensureFirewall?.(port).catch(() => "blocked" as const);
+    const pages = session.nativePages;
+    const pagePort = pages?.isListening() ? pages.port : undefined;
+    const ensure = options.ensureFirewall;
+    const state = await ensure?.(port, pagePort).catch(() => "blocked" as const);
+    if (sessions.get(session.windowId) !== session || !pages) return state;
+    session.nativePagesReady = state !== "blocked" && pages.isListening();
+    if (session.nativePagesReady) return state;
+    delete session.nativePages;
+    pages.close();
+    return pagePort === undefined ? state : ensure?.(port).catch(() => "blocked" as const);
   }
 
-  async function start(windowId: number, requestedPort?: unknown): Promise<MobileRemotePairingStatus> {
+  async function start(
+    windowId: number,
+    requestedPort?: unknown,
+  ): Promise<MobileRemotePairingStatus> {
     const port = resolveMobileRemoteListenPort(requestedPort);
     if (port == null) return { status: "unavailable", reason: "invalid-port" };
     const existing = sessions.get(windowId);
@@ -340,10 +320,10 @@ export function createMobileRemotePairingController(options: MobileRemotePairing
       server: undefined as unknown as PairingSession["server"],
       phone: null,
       phoneGeneration: 0,
-      closePhone() {
+      closePhone(closeCode) {
         const phone = this.phone;
         this.phone = null;
-        phone?.dispose();
+        phone?.dispose(closeCode);
       },
     };
     const server = createServer((request, response) => {
@@ -395,12 +375,38 @@ export function createMobileRemotePairingController(options: MobileRemotePairing
     } catch (error) {
       sessions.delete(windowId);
       server.close();
-      if (isAddrInUse(error)) return { status: "unavailable", reason: "port-in-use" };
+      if ((error as NodeJS.ErrnoException | null)?.code === "EADDRINUSE")
+        return { status: "unavailable", reason: "port-in-use" };
       throw error;
     }
     const listened = server.address() as AddressInfo;
     session.url = `http://${address}:${listened.port}/?pair=${encodeURIComponent(token)}`;
     watchClose(windowId);
+    const readNativePluginPage = options.readNativePluginPage;
+    if (readNativePluginPage) {
+      try {
+        const nativePages = await startMobileRemoteNativePluginPages({
+          appOrigin: new URL(session.url).origin,
+          listenHost,
+          getAttachment() {
+            const binding = options.resolveWindow(windowId);
+            const phone = session.phone;
+            return sessions.get(windowId) === session &&
+              session.nativePagesReady &&
+              phone?.local &&
+              binding &&
+              options.getHost(binding.webContentsId) === phone.host
+              ? phone
+              : undefined;
+          },
+          read: (phone, request) => readNativePluginPage(phone.host, request),
+        });
+        if (sessions.get(windowId) === session) session.nativePages = nativePages;
+        else nativePages.close();
+      } catch {
+        logger.warn("[mobile-remote] native plugin page listener unavailable");
+      }
+    }
     logger.info(`[mobile-remote] pairing listening windowId=${windowId} port=${listened.port}`);
     const firewall = await firewallFor(session);
     return { status: "ready", url: session.url, ...(firewall ? { firewall } : {}) };

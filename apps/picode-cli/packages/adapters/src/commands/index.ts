@@ -128,6 +128,10 @@ export class NodeCustomCommandAdapter implements CustomCommandPort {
     root: CustomCommandRoot,
     diagnostics: CustomCommandDiagnostic[],
   ): Promise<string[]> {
+    // 声明式生成根仅扫描本次授权发现登记的文件，旧安装留下的文件不能重新进入命令目录。
+    if (root.declarativeNames) {
+      return root.declarativeNames.map((name) => resolve(root.path, `${name}.md`));
+    }
     try {
       const info = await stat(root.path);
       if (!info.isDirectory()) return [];

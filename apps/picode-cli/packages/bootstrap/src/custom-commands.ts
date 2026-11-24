@@ -22,6 +22,7 @@ export interface ListZCodeCustomCommandsOptions {
 
 export interface InspectZCodeCustomCommandOptions extends ListZCodeCustomCommandsOptions {
   name: string;
+  declarativeOnly?: boolean;
 }
 
 export interface ZCodeCustomCommandInspection {
@@ -63,10 +64,14 @@ export async function loadZCodeCustomCommand(
   options: InspectZCodeCustomCommandOptions,
 ): Promise<CustomCommandContent> {
   const discovery = createCustomCommandDiscovery(options);
-  return await discovery.adapter.loadCommand({
+  const command = await discovery.adapter.loadCommand({
     name: normalizeCommandName(options.name),
     workingDirectory: discovery.workingDirectory,
   });
+  if (options.declarativeOnly && !discovery.declarativeRoots.has(command.metadata.rootPath)) {
+    throw new Error(`Custom command not found: ${options.name}`);
+  }
+  return command;
 }
 
 function createCustomCommandDiscovery(options: ListZCodeCustomCommandsOptions) {
@@ -88,6 +93,9 @@ function createCustomCommandDiscovery(options: ListZCodeCustomCommandsOptions) {
     workingDirectory,
   });
   return {
+    declarativeRoots: new Set(pluginOutcome.commandRoots.flatMap((root) =>
+      root.declarativeNames ? [root.path] : [],
+    )),
     adapter: createNodeCustomCommandAdapter({
       extraResolvedRoots: pluginOutcome.commandRoots,
       disabledPaths: collectDisabledPaths(configResult.config.commandOverrides),

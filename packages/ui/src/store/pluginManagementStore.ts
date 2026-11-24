@@ -9,6 +9,7 @@ import type {
   ZCodePluginMarketplaceSummary,
   ZCodePluginScope,
   ZCodePluginsDescribeResult,
+  ZCodePluginsInstallResult,
 } from "@picode/shared";
 import type { IPluginManagementService } from "@picode/services";
 import { logger } from "@/logger.js";
@@ -44,6 +45,11 @@ export interface PluginManagementState {
   configScope: ZCodePluginScope | null;
   /** initialize 时绑定的权威服务引用；旧引用的读写一律拒绝，避免写错 Host。 */
   pluginService: IPluginManagementService | null;
+  /**
+   * 目标是否为本机 Desktop Host 的本地工作区。成形状（v2）原生能力授权
+   * 只在这样的目标上存在（服务端也只接受本机附件提交），其他目标不展示也不提交。
+   */
+  localDesktopHost: boolean;
   /** 目标/附件/配置范围切换时递增；用于拒绝 A→B→A 回绑后旧目标的迟到响应。 */
   contextGeneration: number;
   /** 读取代次：写回执后递增，写前启动的读取不得再回写。 */
@@ -78,6 +84,11 @@ export interface PluginManagementState {
   installReviewGrantFailure: string | null;
   describeCache: Record<string, PluginDescribeEntry>;
   initialize: (params: {
+    /**
+     * 目标是否为本机 Desktop 的本地工作区。缺省按 false（失败关闭）：
+     * 只有确认是本机桌面的调用方才会打开成形状授权。
+     */
+    localDesktopHost?: boolean;
     workspacePath: string;
     workspaceIdentity?: string;
     remoteSessionId?: string;
@@ -100,7 +111,8 @@ export interface PluginManagementState {
     pluginService: IPluginManagementService,
     scope?: ZCodePluginScope,
     review?: ZCodePluginInstallReview[],
-  ) => Promise<boolean>;
+    protocolVersion?: number,
+  ) => Promise<ZCodePluginsInstallResult | null>;
   /**
    * 从本机 ZIP 文件或插件目录导入受管快照（Host 记为 `<name>@picode-local`）。
    * 路径由 Desktop 本机选择器给出；只应路由到本地 Host 的管理服务。
@@ -109,7 +121,8 @@ export interface PluginManagementState {
     path: string,
     pluginService: IPluginManagementService,
     review?: ZCodePluginInstallReview[],
-  ) => Promise<boolean>;
+    protocolVersion?: number,
+  ) => Promise<ZCodePluginsInstallResult | null>;
   /** 预览市场条目的宿主权限；有权限时登记确认框，无权限时直接继续安装。 */
   previewPluginInstall: (
     pluginName: string,
@@ -133,6 +146,8 @@ export interface PluginManagementState {
     pluginId: string,
     pluginService: IPluginManagementService,
     removeCache?: boolean,
+    /** 用户显式选择的「保留配置和数据」；未勾选时不发送该字段（旧 Host 不认识）。 */
+    keepData?: boolean,
   ) => Promise<boolean>;
   updatePlugin: (pluginId: string, pluginService: IPluginManagementService) => Promise<void>;
   restoreBuiltin: (pluginId: string, pluginService: IPluginManagementService) => Promise<void>;
@@ -142,6 +157,7 @@ export interface PluginManagementState {
     pluginService: IPluginManagementService,
     scope?: ZCodePluginScope,
     clearOptionKeys?: string[],
+    credentialOptionKeys?: string[],
   ) => Promise<boolean>;
   resetPluginConfig: (
     pluginId: string,
@@ -170,6 +186,7 @@ function toMessage(error: unknown): string {
 }
 
 export const usePluginManagementStore = create<PluginManagementState>((set, get) => ({
+  localDesktopHost: false,
   workspacePath: null,
   workspaceIdentity: null,
   remoteSessionId: null,
@@ -196,6 +213,7 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
   describeCache: {},
 
   async initialize({
+    localDesktopHost = false,
     workspacePath,
     workspaceIdentity,
     remoteSessionId,
@@ -218,6 +236,7 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
       // 仍必须被拒绝。配置保存后的 overview 刷新可能还没结束，旧 operationId 也不能
       // 继续把新目标的输入控件置灰，故一并清空并用版本号防止旧操作误清理。
       set({
+        localDesktopHost,
         workspacePath,
         workspaceIdentity: normalizedIdentity,
         remoteSessionId: normalizedRemoteSessionId,
@@ -248,6 +267,7 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
       // 同一绑定的重复 initialize 保留缓存，并复用正在进行的读取。
       const hasCache = current.plugins.length > 0;
       set({
+        localDesktopHost,
         workspacePath,
         workspaceIdentity: normalizedIdentity,
         remoteSessionId: normalizedRemoteSessionId,
@@ -350,8 +370,16 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
     );
   },
 
-  async installPlugin(pluginName, marketplace, pluginService, scope = "user", review) {
-    return runWorkspaceOperation(
+  async installPlugin(
+    pluginName,
+    marketplace,
+    pluginService,
+    scope = "user",
+    review,
+    protocolVersion,
+  ) {
+    let installed: ZCodePluginsInstallResult | null = null;
+    const succeeded = await runWorkspaceOperation(
       set,
       get,
       pluginService,
@@ -359,6 +387,7 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
       async (workspace) => {
         const result = await pluginService.installPlugin({
           ...workspace,
+          ...(protocolVersion ? { protocolVersion } : {}),
           ...(review ? { review } : {}),
           pluginName,
           marketplace,
@@ -368,15 +397,19 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
         // 并把实际错误放进 diagnostics。旧 UI 忽略返回值后继续刷新，看起来像按钮无响应，
         // 也没有错误和重试入口；这里将 error diagnostic 收敛到既有 operation 错误态。
         throwForErrorDiagnostic(result.diagnostics);
+        installed = result;
       },
     );
+    // 授权必须用这次安装实际落盘的实例身份：上下文已换绑时不把结果交给调用方。
+    return succeeded ? installed : null;
   },
 
-  async installLocalPlugin(path, pluginService, review) {
+  async installLocalPlugin(path, pluginService, review, protocolVersion) {
     // 复用 install 的诊断契约：Host 校验失败时以 diagnostics 回包，不能当成安装成功。
     // 成功后 runWorkspaceOperation 用调用时捕获的 workspace/service 重读库存，
     // 迟到回执不会写进另一个 Host 的列表。
-    return runWorkspaceOperation(
+    let installed: ZCodePluginsInstallResult | null = null;
+    const succeeded = await runWorkspaceOperation(
       set,
       get,
       pluginService,
@@ -384,16 +417,24 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
       async (workspace) => {
         const result = await pluginService.installLocalPlugin({
           ...workspace,
+          ...(protocolVersion ? { protocolVersion } : {}),
           ...(review ? { review } : {}),
           path,
         });
         throwForErrorDiagnostic(result.diagnostics);
+        installed = result;
       },
     );
+    return succeeded ? installed : null;
   },
 
   async previewPluginInstall(pluginName, marketplace, pluginService, scope = "user") {
-    return previewInstall(set, get, pluginService, { kind: "marketplace", marketplace, pluginName, scope });
+    return previewInstall(set, get, pluginService, {
+      kind: "marketplace",
+      marketplace,
+      pluginName,
+      scope,
+    });
   },
 
   async previewLocalPluginInstall(path, pluginService) {
@@ -408,7 +449,7 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
     discardInstallReview(set, get);
   },
 
-  async uninstallPlugin(pluginId, pluginService, removeCache = true) {
+  async uninstallPlugin(pluginId, pluginService, removeCache = true, keepData = false) {
     return runWorkspaceOperation(
       set,
       get,
@@ -419,6 +460,8 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
           ...workspace,
           pluginId,
           removeCache,
+          // 只在勾选时附加字段：旧 Host 的严格 schema 会拒绝不认识的键。
+          ...(keepData ? { keepData: true } : {}),
         });
         throwForErrorDiagnostic(result.diagnostics);
       },
@@ -452,20 +495,33 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
     );
   },
 
-  async configurePlugin(pluginId, options, pluginService, scope = "user", clearOptionKeys = []) {
+  async configurePlugin(
+    pluginId,
+    options,
+    pluginService,
+    scope = "user",
+    clearOptionKeys = [],
+    credentialOptionKeys = [],
+  ) {
     return await runWorkspaceOperation(
       set,
       get,
       pluginService,
       `plugin:configure:${pluginId}`,
       async (workspace) => {
-        await pluginService.configurePlugin({
-          ...workspace,
-          pluginId,
-          options,
-          scope,
-          ...(clearOptionKeys.length > 0 ? { clearOptionKeys } : {}),
-        });
+        try {
+          await pluginService.configurePlugin({
+            ...workspace,
+            pluginId,
+            options,
+            scope,
+            ...(credentialOptionKeys.length > 0 ? { credentialOptionKeys } : {}),
+            ...(clearOptionKeys.length > 0 ? { clearOptionKeys } : {}),
+          });
+        } catch {
+          // 插件配置含凭据；旧宿主的错误可能回显输入，不能进入界面或日志。
+          throw new Error("Plugin configuration save failed");
+        }
       },
     );
   },

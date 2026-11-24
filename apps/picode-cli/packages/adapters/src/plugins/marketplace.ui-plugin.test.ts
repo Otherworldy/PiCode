@@ -341,6 +341,9 @@ describe("Host marketplace lifecycle for built UI plugin packages", () => {
     const installed = records[0]!;
     assert.equal(installed.version, VERSION_ONE);
     assert.equal(installed.installPath, cacheDir(storageRoot, VERSION_ONE));
+    // 市场安装与本地导入共用安装记录写入：每次真实写入都带一个持久安装代次。
+    assert.match(installed.installGeneration ?? "", /^[0-9a-f-]{36}$/u);
+    assert.equal(result.installed[0]?.installGeneration, installed.installGeneration);
 
     const described = await describeMarketplacePlugin({
       marketplace: MARKETPLACE_ID,
@@ -380,6 +383,9 @@ describe("Host marketplace lifecycle for built UI plugin packages", () => {
     // 更新复用同一条安装记录：安装时间与 scope 不被刷新覆盖。
     assert.equal(installedAfter.installedAt, installedBefore.installedAt);
     assert.equal(installedAfter.scope, installedBefore.scope);
+    // 但这是一次新的安装实例：旧批准要重新确认，不能复用上一个代次。
+    assert.ok(installedBefore.installGeneration);
+    assert.notEqual(installedAfter.installGeneration, installedBefore.installGeneration);
     assert.equal(await readFile(join(dataDir, "canvas.json"), "utf8"), USER_DATA);
     const pageHtml = await readFile(join(installedAfter.installPath, "ui", "index.html"), "utf8");
     assert.match(pageHtml, new RegExp(VERSION_TWO.replaceAll(".", "\\."), "u"));

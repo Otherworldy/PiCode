@@ -2,11 +2,17 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { BrowserWindow, MessageChannelMain, app, ipcMain, type MessagePortMain } from "electron";
 import type { MessagePortLike, MessagePortPayload } from "@picode/rpc";
-import { PlatformChannels, windowWorkspaceCatalogSchema, formatZodError } from "@picode/shared";
+import {
+  HostMessageTypes,
+  PlatformChannels,
+  windowWorkspaceCatalogSchema,
+  formatZodError,
+} from "@picode/shared";
 import {
   ensureWindowsMobileRemoteFirewall,
   resolveAdvertisedLanIPv4,
 } from "./mobileRemoteFirewall.js";
+import { requestNativePluginPageResource } from "./nativePluginPageProtocol.js";
 import {
   createMobileRemotePairingController,
   MOBILE_REMOTE_PACKAGED_WEB_DIR,
@@ -60,9 +66,11 @@ export function installMobileRemotePairing(options: {
   const pairing = createMobileRemotePairingController({
     logger: options.logger,
     selectAddress: resolveAdvertisedLanIPv4,
-    ensureFirewall: (port) => ensureWindowsMobileRemoteFirewall(port),
+    ensureFirewall: ensureWindowsMobileRemoteFirewall,
     resolveWebRoot: resolveMobileRemoteWebRoot,
     getHost: options.getHost,
+    readNativePluginPage: (host, request) =>
+      requestNativePluginPageResource(new MessageChannelMain(), host, request),
     attachRemote(params) {
       const attached = options.attachRemote(params);
       return { attachmentId: attached.attachmentId, port: wrapMainPort(attached.port) };
@@ -105,6 +113,10 @@ export function installMobileRemotePairing(options: {
       return;
     }
     pairing.setCatalog(win.id, parsed.data);
+    options.getHost(event.sender.id)?.postMessage({
+      type: HostMessageTypes.ProjectCatalogWindowWorkspaces,
+      workspaces: parsed.data,
+    });
   });
 
   return pairing;

@@ -177,6 +177,10 @@ const WORKSPACE_BOOTSTRAP_TASK_GROUP_COLORS = [
   "blue",
   "purple",
 ] satisfies ZCodeTaskGroupColor[];
+// 工作区私有分组（插件 `session.group` 的落点）：ID 由工作区 key 派生，归属可重新判定，
+// 因此全局组/系统组/其它工作区的现有组都不可能被误当成目标，也不需要新增归属表。
+const WORKSPACE_PRIVATE_GROUP_ID_PREFIX = "workspace-private-group-";
+const WORKSPACE_PRIVATE_GROUP_TITLE = "Plugin group";
 
 const logger = createServiceLogger("task-index-repo");
 
@@ -394,6 +398,25 @@ function workspaceGroupColor(targetWorkspaceKey: string): ZCodeTaskGroupColor {
   const hash = createHash("sha256").update(targetWorkspaceKey).digest();
   const colorIndex = hash.readUInt8(0) % WORKSPACE_BOOTSTRAP_TASK_GROUP_COLORS.length;
   return WORKSPACE_BOOTSTRAP_TASK_GROUP_COLORS[colorIndex] ?? DEFAULT_TASK_GROUP_COLOR;
+}
+
+/**
+ * 工作区私有分组的唯一 ID。
+ *
+ * 归属只由 ID 派生，于是“目标组是否属于当前工作区”无需额外列/表就能判定，历史全局组、
+ * 系统组和历史 workspace 组不可能被首次插件写入“迁移”为私有组。
+ */
+function workspacePrivateGroupId(targetWorkspaceKey: string): string {
+  const hash = createHash("sha256").update(targetWorkspaceKey).digest("hex");
+  return `${WORKSPACE_PRIVATE_GROUP_ID_PREFIX}${hash.slice(0, 24)}`;
+}
+
+function isWorkspacePrivateGroupId(groupId: string): boolean {
+  return groupId.startsWith(WORKSPACE_PRIVATE_GROUP_ID_PREFIX);
+}
+
+function visibleWorkspacePrivateGroupIds(workspaceKeys: Iterable<string>): Set<string> {
+  return new Set([...workspaceKeys].map((key) => workspacePrivateGroupId(key)));
 }
 
 function taskNodeKey(params: {
@@ -1142,6 +1165,20 @@ export class TaskIndexRepo {
       // grouped workspace bootstrap 是迁移期的一次性初始化。记录全局 marker，
       // 避免后续新 workspace 出现时再次自动生成 workspace group。
       markBootstrapRun.run(GROUPED_WORKSPACE_BOOTSTRAP_ONCE_KEY, now, now);
+      // 工作区私有分组是已确认的用户归属，一次性 bootstrap 不能把它重新归入 workspace group。
+      const privateMemberTaskKeys = new Set(
+        (
+          database
+            .prepare(`SELECT workspace_key, task_id, group_id FROM task_group_members`)
+            .all() as Array<{
+            workspace_key: string;
+            task_id: string;
+            group_id: string;
+          }>
+        )
+          .filter((member) => isWorkspacePrivateGroupId(member.group_id))
+          .map((member) => `${member.workspace_key}\u0000${member.task_id}`),
+      );
       for (const scope of params.scopes) {
         const rows = candidateRowsByWorkspaceKey.get(scope.workspaceKey);
         if (!rows) {
@@ -1170,6 +1207,9 @@ export class TaskIndexRepo {
           existingGroupOrderKeys.add(groupId);
         }
         groupedRows.forEach((row, index) => {
+          if (privateMemberTaskKeys.has(`${row.workspace_key}\u0000${row.task_id}`)) {
+            return;
+          }
           deleteExistingMember.run(row.workspace_key, row.task_id);
           insertMember.run(
             groupId,
@@ -2215,6 +2255,136 @@ export class TaskIndexRepo {
     }
   }
 
+  /**
+   * 把一条任务移入当前工作区的私有分组（插件 `session.group` 的唯一领域入口）。
+   *
+   * 私有组归属由 ID 派生（`workspace-private-group-<sha256(workspaceKey)>`），所以全局组、
+   * 系统组和其它工作区的组都不可能成为目标；本方法在一次事务里只写本工作区的成员关系，
+   * 不调用 `applyGroupedTaskViewOrder`，也不改任何已有组的名称、颜色、顶层顺序或其它成员。
+   */
+  async moveTaskToWorkspacePrivateGroup(params: {
+    workspacePath: string;
+    workspaceIdentity?: string;
+    taskId: string;
+    /** 目标分组；省略表示创建或复用本工作区私有组。显式给出时必须仍是已存在的本工作区私有组。 */
+    groupId?: string;
+  }): Promise<{ group: ZCodeTaskGroup; moved: boolean }> {
+    await this.ensureReady();
+    return this.enqueueWrite(params, () => {
+      const database = this.getDatabase();
+      const targetWorkspaceKey = workspaceKey(params);
+      const privateGroupId = workspacePrivateGroupId(targetWorkspaceKey);
+      const now = Date.now();
+      const readGroupRow = (): TaskGroupRow | undefined =>
+        database
+          .prepare(
+            `SELECT group_id, title, color, created_at, updated_at
+            FROM task_groups
+            WHERE group_id = ?`,
+          )
+          .get(privateGroupId) as TaskGroupRow | undefined;
+
+      database.exec("BEGIN IMMEDIATE");
+      try {
+        // 冻结会话必须回到权威行上复核：本工作区、未删除、未归档、未置顶。
+        const row = this.getTaskRow(params);
+        if (!row || row.deleted === 1 || row.archived === 1 || row.pinned === 1) {
+          throw new Error("私有分组目标 task 不存在或不可见");
+        }
+        if (params.groupId && params.groupId !== privateGroupId) {
+          throw new Error("目标分组不属于当前工作区");
+        }
+        const existingGroup = readGroupRow();
+        if (params.groupId && !existingGroup) {
+          throw new Error("目标分组不存在，无法分组");
+        }
+        // 原成员关系只能缺省或指向本工作区私有组：全局组、系统组和其它工作区的成员关系不得被移出。
+        const existingMember = database
+          .prepare(
+            `SELECT group_id
+            FROM task_group_members
+            WHERE workspace_key = ? AND task_id = ?`,
+          )
+          .get(targetWorkspaceKey, params.taskId) as { group_id: string } | undefined;
+        if (existingMember && existingMember.group_id !== privateGroupId) {
+          throw new Error("原成员关系不属于本工作区私有分组");
+        }
+        if (!existingGroup) {
+          database
+            .prepare(
+              `INSERT OR IGNORE INTO task_groups (group_id, title, color, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?)`,
+            )
+            .run(privateGroupId, WORKSPACE_PRIVATE_GROUP_TITLE, DEFAULT_TASK_GROUP_COLOR, now, now);
+          // 新组只追加自己的顶层顺序行：不重排，也不改写任何既有组的 sort_order。
+          database
+            .prepare(
+              `INSERT OR IGNORE INTO task_group_view_node_orders (
+                node_type,
+                node_key,
+                sort_order,
+                created_at,
+                updated_at
+              ) VALUES ('group', ?, ?, ?, ?)`,
+            )
+            .run(privateGroupId, this.getNextGroupedTopSortOrder(), now, now);
+        }
+        // 已在同一私有组时不重写成员行：保持组内既有顺序。
+        const moved = !existingMember;
+        if (moved) {
+          const orderRow = database
+            .prepare(
+              `SELECT MAX(sort_order) AS max_sort_order
+              FROM task_group_members
+              WHERE group_id = ?`,
+            )
+            .get(privateGroupId) as { max_sort_order: number | null } | undefined;
+          database
+            .prepare(
+              `INSERT INTO task_group_members (
+                group_id,
+                workspace_key,
+                workspace_path,
+                workspace_identity,
+                task_id,
+                sort_order,
+                added_at,
+                created_at,
+                updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              privateGroupId,
+              targetWorkspaceKey,
+              row.workspace_path,
+              row.workspace_identity,
+              params.taskId,
+              (orderRow?.max_sort_order ?? 0) + GROUPED_TASK_ORDER_STEP,
+              now,
+              now,
+              now,
+            );
+          // 任务进入分组后它的顶层混排位置失效；只删这一条 task 顺序行。
+          database
+            .prepare(
+              `DELETE FROM task_group_view_node_orders
+              WHERE node_type = 'task' AND node_key = ?`,
+            )
+            .run(JSON.stringify([targetWorkspaceKey, params.taskId]));
+        }
+        const groupRow = readGroupRow();
+        if (!groupRow) {
+          throw new Error("私有分组写入后读取失败");
+        }
+        database.exec("COMMIT");
+        return { group: rowToTaskGroup(groupRow), moved };
+      } catch (error) {
+        database.exec("ROLLBACK");
+        throw error;
+      }
+    });
+  }
+
   async initializeGroupedTaskAtTop(params: ZCodeGroupedTaskRef): Promise<boolean> {
     await this.ensureReady();
     return this.initializeGroupedTaskAtTopReady(params);
@@ -2341,6 +2511,7 @@ export class TaskIndexRepo {
     const visibleWorkspaceKeys = new Set(
       includeAllWorkspaces ? activeTasks.map((task) => task.workspace_key) : workspaceKeys,
     );
+    const visiblePrivateGroupIds = visibleWorkspacePrivateGroupIds(visibleWorkspaceKeys);
     const groupRows = this.getDatabase()
       .prepare(
         `SELECT
@@ -2354,6 +2525,10 @@ export class TaskIndexRepo {
       .all() as unknown as TaskGroupRow[];
     const groups = groupRows
       .filter((row) => {
+        // 私有组只对它所属的工作区可见；includeAllWorkspaces 是显式全量口径，不做归属限制。
+        if (isWorkspacePrivateGroupId(row.group_id)) {
+          return includeAllWorkspaces || visiblePrivateGroupIds.has(row.group_id);
+        }
         const bootstrapWorkspaceKey = bootstrapWorkspaceKeyByGroupId.get(row.group_id);
         return !bootstrapWorkspaceKey || visibleWorkspaceKeys.has(bootstrapWorkspaceKey);
       })
@@ -2449,13 +2624,15 @@ export class TaskIndexRepo {
   /**
    * grouped 原始结构读取（不 join tasks 表、无 bootstrap / normalize 写回）。
    * 任务内容改由 sessions-index 提供，客户端 join；这里只回 group / member / 顶层排序三张表。
-   * 组可见性沿用 queryGroupedTaskView 口径：bootstrap workspace group 只在其 workspace 可见。
+   * 组可见性沿用 queryGroupedTaskView 口径：bootstrap workspace group 与工作区私有组
+   * 只在各自 workspace 可见，其它工作区的私有组连同其成员与顶层顺序行都不投影出去。
    */
   async queryGroupedTaskViewStructure(params: {
     workspaceScopes: Array<{ workspacePath: string; workspaceIdentity?: string }>;
   }): Promise<ZCodeGroupedTaskViewStructure> {
     await this.ensureReady();
     const visibleWorkspaceKeys = new Set(normalizeWorkspaceKeys(params.workspaceScopes));
+    const visiblePrivateGroupIds = visibleWorkspacePrivateGroupIds(visibleWorkspaceKeys);
     const bootstrapRows = this.getDatabase()
       .prepare(
         `SELECT workspace_key, group_id
@@ -2481,6 +2658,9 @@ export class TaskIndexRepo {
       .all() as unknown as TaskGroupRow[];
     const groups = groupRows
       .filter((row) => {
+        if (isWorkspacePrivateGroupId(row.group_id)) {
+          return visiblePrivateGroupIds.has(row.group_id);
+        }
         const bootstrapWorkspaceKey = bootstrapWorkspaceKeyByGroupId.get(row.group_id);
         return !bootstrapWorkspaceKey || visibleWorkspaceKeys.has(bootstrapWorkspaceKey);
       })
@@ -2500,15 +2680,21 @@ export class TaskIndexRepo {
         FROM task_group_members`,
       )
       .all() as unknown as TaskGroupMemberRow[];
-    const members: ZCodeGroupedTaskViewStructureMember[] = memberRows.map((row) => ({
-      groupId: row.group_id,
-      workspaceKey: row.workspace_key,
-      workspacePath: row.workspace_path,
-      ...(row.workspace_identity ? { workspaceIdentity: row.workspace_identity } : {}),
-      taskId: row.task_id,
-      sortOrder: row.sort_order,
-      addedAt: row.added_at,
-    }));
+    const members: ZCodeGroupedTaskViewStructureMember[] = memberRows
+      // 其它工作区私有组的成员行既不属于本 scope 的顶层排除判定，也不应把组 ID 泄露出去。
+      .filter(
+        (row) =>
+          !isWorkspacePrivateGroupId(row.group_id) || visiblePrivateGroupIds.has(row.group_id),
+      )
+      .map((row) => ({
+        groupId: row.group_id,
+        workspaceKey: row.workspace_key,
+        workspacePath: row.workspace_path,
+        ...(row.workspace_identity ? { workspaceIdentity: row.workspace_identity } : {}),
+        taskId: row.task_id,
+        sortOrder: row.sort_order,
+        addedAt: row.added_at,
+      }));
     const orderRows = this.getDatabase()
       .prepare(
         `SELECT
@@ -2523,9 +2709,13 @@ export class TaskIndexRepo {
     const topLevelOrders: ZCodeGroupedTaskViewStructureTopOrder[] = [];
     for (const row of orderRows) {
       if (row.node_type === "group") {
+        const orderGroupId = row.node_key;
+        if (isWorkspacePrivateGroupId(orderGroupId) && !visiblePrivateGroupIds.has(orderGroupId)) {
+          continue;
+        }
         topLevelOrders.push({
           type: "group",
-          groupId: row.node_key,
+          groupId: orderGroupId,
           sortOrder: row.sort_order,
         });
         continue;
@@ -2567,6 +2757,18 @@ export class TaskIndexRepo {
         }>
       ).map((row) => row.group_id),
     );
+    // 私有组归属由 ID 派生；不属于本次 scope 的私有组既不能当目标，也不能被重写顺序。
+    const privateGroupOwnerByGroupId = new Map(
+      [...workspaceKeys].map((key) => [workspacePrivateGroupId(key), key]),
+    );
+    const foreignPrivateGroupIds = [...groupIds].filter(
+      (groupId) => isWorkspacePrivateGroupId(groupId) && !privateGroupOwnerByGroupId.has(groupId),
+    );
+    const assertGroupInScope = (groupId: string): void => {
+      if (isWorkspacePrivateGroupId(groupId) && !privateGroupOwnerByGroupId.has(groupId)) {
+        throw new Error("Grouped task order 包含当前 scope 外的私有分组");
+      }
+    };
     const validateTaskRef = (task: ZCodeGroupedTaskRef): string | null => {
       const key = workspaceKey(task);
       if (!workspaceKeys.has(key)) {
@@ -2593,6 +2795,7 @@ export class TaskIndexRepo {
         if (!groupIds.has(node.groupId)) {
           throw new Error("Grouped task order 包含不存在的 group");
         }
+        assertGroupInScope(node.groupId);
         visibleTopLevelNodes.push(node);
         continue;
       }
@@ -2608,11 +2811,17 @@ export class TaskIndexRepo {
       if (!groupIds.has(group.groupId)) {
         throw new Error("Grouped task order 包含不存在的 group");
       }
+      assertGroupInScope(group.groupId);
+      const privateGroupOwnerKey = privateGroupOwnerByGroupId.get(group.groupId);
       const visibleTaskRefs: ZCodeGroupedTaskRef[] = [];
       for (const taskRef of group.taskRefs) {
         const workspaceKey = validateTaskRef(taskRef);
         if (!workspaceKey) {
           continue;
+        }
+        // 私有组只能收回自己工作区的成员：重排不得给其它工作区的私有组新增成员。
+        if (privateGroupOwnerKey && workspaceKey !== privateGroupOwnerKey) {
+          throw new Error("Grouped task order 不能把其它 workspace 的 task 写入私有分组");
         }
         const key = `${workspaceKey}\u0000${taskRef.taskId}`;
         if (groupedTaskKeys.has(key)) {
@@ -2703,7 +2912,18 @@ export class TaskIndexRepo {
       }
 
       // 一次提交最终排序，避免菜单/草稿/取消分组等 grouped 视图变更留下部分写入状态。
-      database.prepare("DELETE FROM task_group_view_node_orders WHERE node_type = 'group'").run();
+      // 只清掉本 scope 能看到的组顺序；其它工作区私有组的顺序行不属于本次提交。
+      if (foreignPrivateGroupIds.length === 0) {
+        database.prepare("DELETE FROM task_group_view_node_orders WHERE node_type = 'group'").run();
+      } else {
+        database
+          .prepare(
+            `DELETE FROM task_group_view_node_orders
+            WHERE node_type = 'group'
+              AND node_key NOT IN (${foreignPrivateGroupIds.map(() => "?").join(", ")})`,
+          )
+          .run(...foreignPrivateGroupIds);
+      }
       const deleteTaskOrder = database.prepare(
         `DELETE FROM task_group_view_node_orders
         WHERE node_type = 'task' AND (node_key = ? OR node_key = ?)`,

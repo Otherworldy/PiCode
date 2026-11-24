@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -54,6 +55,8 @@ import {
 } from "./source-errors.js";
 import { PICODE_LOCAL_PLUGIN_MARKETPLACE } from "./local-source.js";
 import { computePluginInstallDigestAsync } from "./install-digest.js";
+import { parsePluginContributionsForPlugin } from "./contributions.js";
+import type { LoadedPlugin } from "./types.js";
 import {
   assertPluginInstallReviewClosure,
   assertPluginInstallReviewDigest,
@@ -148,6 +151,11 @@ export interface InstalledPluginRecord {
   scope: "user" | "workspace";
   dependencies?: string[];
   source?: unknown;
+  /**
+   * 持久安装代次：安装记录的写入点每次真实写入都换一个新值。
+   * 时间戳同毫秒的同内容重装靠它区分，授权绑定据此判新；旧记录没有代次时读取不写盘。
+   */
+  installGeneration?: string;
   /** 内部崩溃恢复代际；协议/UI 投影不暴露。 */
   cacheTransactionId?: string;
 }
@@ -1322,6 +1330,7 @@ async function cacheMarketplacePlugin(input: {
     installPath: target,
     installedAt: now,
     updatedAt: now,
+    installGeneration: createInstallGeneration(),
     scope: input.scope,
     ...(input.entry.dependencies ? { dependencies: input.entry.dependencies } : {}),
     ...(input.entry.source !== undefined ? { source: input.entry.source } : {}),
@@ -2103,6 +2112,9 @@ function normalizeInstalledPluginRecordFromMap(
         installedAt:
           typeof item.installedAt === "string" ? item.installedAt : new Date(0).toISOString(),
         ...(typeof item.lastUpdated === "string" ? { updatedAt: item.lastUpdated } : {}),
+        ...(typeof item.installGeneration === "string"
+          ? { installGeneration: item.installGeneration }
+          : {}),
         scope,
       },
     ];
@@ -2412,7 +2424,42 @@ function validatePluginRoot(input: {
     rootPath: input.rootPath,
     storageRoot: input.storageRoot,
   });
+  pushContributionValidationDiagnostics({
+    diagnostics,
+    manifest: loadedManifest.manifest,
+    manifestPath,
+    marketplace: input.marketplace,
+    pluginId,
+    rootPath: input.rootPath,
+  });
   return diagnostics;
+}
+
+/**
+ * `picode plugins validate` 与运行时装配共用同一份 `contributions` 纯校验器：
+ * dry-run 也报出原生贡献（含 `kind: "ui"`）的引用/版本问题，避免预览通过、装配才失败。
+ * 顶层 `ui.surfaces`（MCP Apps 面板）不在这里解释，由 MCP 侧单独校验。
+ */
+function pushContributionValidationDiagnostics(input: {
+  diagnostics: PluginValidationDiagnostic[];
+  manifest: PluginManifest;
+  manifestPath: string;
+  marketplace: string;
+  pluginId: string;
+  rootPath: string;
+}): void {
+  const loaded: LoadedPlugin = {
+    id: input.pluginId,
+    manifest: input.manifest,
+    manifestPath: input.manifestPath,
+    marketplace: input.marketplace,
+    rootPath: input.rootPath,
+    source: "cache",
+  };
+  parsePluginContributionsForPlugin({
+    diagnostics: input.diagnostics,
+    loaded,
+  });
 }
 
 function pushManifestCompatibilityDiagnostics(input: {
@@ -2815,25 +2862,40 @@ export function getPluginCacheDir(
 /**
  * 安装记录的唯一写入 helper。本地导入与市场安装共享同一份 installed_plugins.json，
  * 重装时沿用入口记录的 installedAt，避免刷新安装时间。
+ * 每次真实写入都换安装代次，并把落盘后的记录返回给调用方：同内容、同毫秒的
+ * 重导入也能换安装实例，而授权绑定不会绑到磁盘上不存在的那一代。
  */
 export async function upsertInstalledPluginRecord(input: {
   record: InstalledPluginRecord;
   storageRoot: string;
-}): Promise<void> {
+}): Promise<InstalledPluginRecord> {
   const state = loadInstalledPluginsSync(input.storageRoot);
-  const index = state.plugins.findIndex((plugin) => plugin.id === input.record.id);
+  const next: InstalledPluginRecord = {
+    ...input.record,
+    installGeneration: createInstallGeneration(),
+  };
+  const index = state.plugins.findIndex((plugin) => plugin.id === next.id);
   if (index >= 0) {
     const { cacheTransactionId: _previousCacheTransactionId, ...previousRecord } =
-      state.plugins[index] ?? input.record;
+      state.plugins[index] ?? next;
     state.plugins[index] = {
       ...previousRecord,
-      ...input.record,
-      installedAt: previousRecord.installedAt ?? input.record.installedAt,
+      ...next,
+      installedAt: previousRecord.installedAt ?? next.installedAt,
     };
   } else {
-    state.plugins.push(input.record);
+    state.plugins.push(next);
   }
   await saveInstalledPlugins(input.storageRoot, state);
+  return state.plugins[index >= 0 ? index : state.plugins.length - 1] ?? next;
+}
+
+/**
+ * 新的安装代次。时间戳无法区分同一毫秒内的两次重导入，代次用随机唯一值，
+ * 只看写没写，不看写入得多快。
+ */
+function createInstallGeneration(): string {
+  return randomUUID();
 }
 
 export function getPluginDataDir(storageRoot: string, pluginId: string): string {

@@ -83,7 +83,8 @@ export function toPiModelSelectionView(catalog: PiModelCatalogSnapshot): ModelSe
 }
 
 export function publishPiModelCatalog(catalog: PiModelCatalogSnapshot): ModelSelectionView | null {
-  if (catalog.models.length === 0) return current;
+  // 退出最后一个 OAuth 供应商时，空快照也代表成功读取的目录。
+  if (catalog.models.length === 0 && current === null) return null;
   revision += 1;
   snapshot = catalog;
   current = toPiModelSelectionView(catalog);

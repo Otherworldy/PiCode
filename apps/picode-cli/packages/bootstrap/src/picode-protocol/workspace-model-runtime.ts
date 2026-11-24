@@ -53,7 +53,7 @@ export async function readWorkspacePresentation(
       workingDirectory: params.workspace.workspacePath,
       ...livePiSlashCommands(context.sessions.values(), params.workspace.workspacePath),
     }),
-    ...(catalog?.models.length
+    ...(catalog
       ? {
           models: catalog.models,
           ...(catalog.defaultProvider ? { defaultProvider: catalog.defaultProvider } : {}),

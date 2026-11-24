@@ -1,4 +1,5 @@
 import type { ZCodePluginDiagnostic } from "@picode/shared";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button.js";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
@@ -24,6 +25,8 @@ export function PluginDetailDrawer({
   actions,
   describeEntry,
   detailWarnings,
+  configuration,
+  onUiCapabilitiesChanged,
   onRetryDescribe,
   onUsePrompt,
   onClose,
@@ -32,6 +35,8 @@ export function PluginDetailDrawer({
   actions: PluginStoreActions;
   describeEntry?: PluginDescribeEntry;
   detailWarnings: ZCodePluginDiagnostic[];
+  configuration?: ReactNode;
+  onUiCapabilitiesChanged?: () => void;
   onRetryDescribe: () => void;
   onUsePrompt: (item: StorePluginItem, prompt: string) => void;
   onClose: () => void;
@@ -61,8 +66,14 @@ export function PluginDetailDrawer({
             onUsePrompt={onUsePrompt}
             hostCapabilities={
               // 宿主能力与逐项授权／撤销直接展示：授权不靠展开高级信息才发现。
+              // 安装与启用状态来自库存投影，授权与可用性来自宿主能力状态。
               detailItem.info ? (
-                <PluginCapabilityPanel pluginId={detailItem.id} />
+                <PluginCapabilityPanel
+                  enabled={detailItem.info.enabled}
+                  installed
+                  pluginId={detailItem.id}
+                  onUiCapabilitiesChanged={onUiCapabilitiesChanged}
+                />
               ) : undefined
             }
             advanced={
@@ -95,6 +106,7 @@ export function PluginDetailDrawer({
                 </PluginStoreAdvancedSection>
               ) : undefined
             }
+            configuration={configuration}
           />
         </DialogContent>
       ) : null}

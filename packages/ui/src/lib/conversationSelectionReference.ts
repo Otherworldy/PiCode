@@ -1,8 +1,14 @@
 import { createUuid } from "@picode/shared";
+import {
+  CONVERSATION_SELECTION_MAX_COUNT,
+  CONVERSATION_SELECTION_MAX_TEXT_LENGTH,
+  CONVERSATION_SELECTION_MAX_TOTAL_LENGTH,
+  formatDeliveredConversationSelectionsBlock,
+  parseDeliveredConversationSelections,
+} from "@picode/shared";
 
-export const CONVERSATION_SELECTION_MAX_TEXT_LENGTH = 8_000;
-const CONVERSATION_SELECTION_MAX_COUNT = 8;
-const CONVERSATION_SELECTION_MAX_TOTAL_LENGTH = 16_000;
+// 上限与交付块语法都只有一份实现（`@picode/shared`）：UI 拼接正文、Host 解析正文调同一段。
+export { CONVERSATION_SELECTION_MAX_TEXT_LENGTH };
 
 export type ConversationSelectionContentType = "user" | "assistant" | "reasoning" | "tool";
 
@@ -53,7 +59,8 @@ type ConversationSelectionAppendResult =
   | { ok: false; reason: ConversationSelectionLimitReason };
 
 const ADD_EVENT = "zcode:conversation-selection-add";
-const USER_SELECT_BLOCK_PATTERN = /(?:\n\n)?# userselect:\n```userselect\n([\s\S]*?)\n```\s*$/;
+// 旧的 `# Conversation selections:` 块带内部身份（会话、行号、内容类型），只作历史渲染的兼容
+// 路径：Host 不解析它，新交付一律走共享的 `# userselect:` 块。
 const LEGACY_BLOCK_PATTERN =
   /(?:\n\n)?# Conversation selections:\n```zcode-conversation-selections\n([\s\S]*?)\n```\s*$/;
 const referencesByScope = new Map<string, readonly ConversationSelectionReference[]>();
@@ -148,12 +155,7 @@ export function buildPromptWithConversationSelections(
 ): string {
   if (references.length === 0) return visibleContent;
   // 文件选段曾只发正文，导致模型与历史丢失文件来源；只保留路径，不发送内部身份字段。
-  const block = [
-    "# userselect:",
-    "```userselect",
-    JSON.stringify(references.map(({ text, path }) => (path?.trim() ? { path, text } : { text }))),
-    "```",
-  ].join("\n");
+  const block = formatDeliveredConversationSelectionsBlock(references);
   return visibleContent ? `${visibleContent}\n\n${block}` : block;
 }
 
@@ -161,13 +163,13 @@ export function parsePromptConversationSelections(text: string): {
   visibleContent: string;
   references: readonly ConversationSelectionDisplayReference[];
 } {
-  const userSelectMatch = text.match(USER_SELECT_BLOCK_PATTERN);
-  if (userSelectMatch) {
-    return parseConversationSelectionBlock(text, userSelectMatch, (value) => {
-      if (!isConversationSelectionText(value)) return null;
+  const delivered = parseDeliveredConversationSelections(text);
+  if (delivered.status === "delivered") {
+    return {
+      visibleContent: delivered.visibleContent,
       // 与发送合同一致，历史保留文件路径，普通对话继续只恢复正文。
-      return value.path ? { path: value.path, text: value.text } : { text: value.text };
-    });
+      references: delivered.selections.map(({ text, path }) => (path ? { path, text } : { text })),
+    };
   }
   const legacyMatch = text.match(LEGACY_BLOCK_PATTERN);
   if (!legacyMatch) return { visibleContent: text, references: [] };
@@ -231,17 +233,6 @@ export function isConversationSelectionAddEvent(
 
 export function getConversationSelectionAddEventName(): string {
   return ADD_EVENT;
-}
-
-function isConversationSelectionText(value: unknown): value is ConversationSelectionText {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const candidate = value as Partial<ConversationSelectionText>;
-  return (
-    typeof candidate.text === "string" &&
-    (!("path" in value) ||
-      (typeof candidate.path === "string" && candidate.path.trim().length > 0)) &&
-    Object.keys(value).every((key) => key === "text" || key === "path")
-  );
 }
 
 export function isConversationSelectionReference(

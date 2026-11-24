@@ -1,0 +1,44 @@
+{
+  "name": "native-plugins-detail-probe",
+  "version": "1.0.0",
+  "description": "No-MCP installed plugin detail fixture",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "detail-diagnostics",
+        "kind": "ui",
+        "version": 1,
+        "slot": "plugins.detail",
+        "scope": "workspace",
+        "renderer": "native",
+        "title": "ZIP 插件详情诊断",
+        "capabilities": ["workspace.section.view", "workspace.section.run"],
+        "runner": "ui/main.mjs",
+        "view": {
+          "type": "list",
+          "items": [
+            {
+              "type": "text",
+              "text": "这是当前已安装插件自己的详情区块（不启动 MCP）。"
+            },
+            {
+              "type": "button",
+              "action": "record",
+              "title": "记录一次执行"
+            }
+          ]
+        },
+        "actions": [
+          {
+            "id": "record",
+            "title": "记录一次执行",
+            "access": "write",
+            "gesture": true,
+            "requires": ["workspace.section.run"]
+          }
+        ]
+      }
+    ]
+  }
+}

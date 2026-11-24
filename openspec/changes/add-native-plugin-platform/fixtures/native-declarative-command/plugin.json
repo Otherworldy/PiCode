@@ -1,0 +1,16 @@
+{
+  "name": "native-declarative-command-probe",
+  "version": "1.0.0",
+  "description": "Exercises the granted declarative slash command path.",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "picode-command-probe",
+        "kind": "command",
+        "title": "PiCode command probe",
+        "prompt": "Reply with the phrase native command probe expanded."
+      }
+    ]
+  }
+}

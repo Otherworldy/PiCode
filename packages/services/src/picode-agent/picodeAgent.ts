@@ -36,6 +36,8 @@ import type {
   ZCodeMcpUiUnregisterAppToolsResult,
   ZCodeMcpUiListResourceTemplatesResult,
   ZCodePluginsListUiSurfacesResult,
+  ZCodeNativePluginPanelResult,
+  ZCodeNativePluginPanelTarget,
   ZCodePluginsUninstallResult,
   ZCodePluginsRestoreBuiltinResult,
   ZCodePluginsConfigureResult,
@@ -69,6 +71,10 @@ import type {
   ZCodeWorkspaceHookTrustGrantResult,
   ZCodePiModelsMutateParams,
   ZCodePiModelsMutateResult,
+  ZCodePiProviderAuthInput,
+  ZCodePiProviderAuthResult,
+  ZCodePiProviderAuthListResult,
+  ZCodePiProviderAuthViewEvent,
   ZCodePiPluginsParams,
   ZCodePiPluginsResult,
   ZCodePiSdkStatus,
@@ -555,6 +561,10 @@ export interface IZCodeAgentService {
     params: ZCodeAgentReadWorkspacePresentationParams,
   ): Promise<ZCodeWorkspacePresentation>;
   mutatePiModels(params: ZCodeAgentMutatePiModelsParams): Promise<ZCodePiModelsMutateResult>;
+  requestPiProviderAuth?(
+    input: ZCodePiProviderAuthInput,
+  ): Promise<ZCodePiProviderAuthResult | ZCodePiProviderAuthListResult>;
+  readonly onPiProviderAuthEvent?: Event<ZCodePiProviderAuthViewEvent>;
   summarizeSessionTitle(params: ZCodeAgentSessionTarget): Promise<{ title: string }>;
   mutatePiPlugins(params: ZCodeAgentMutatePiPluginsParams): Promise<ZCodePiPluginsResult>;
   /** 无 task/session 的 Settings 预信任；Agent 会重新发现并校验 canonical snapshot。 */
@@ -634,6 +644,14 @@ export interface IZCodeAgentService {
   listPluginUiSurfaces(
     params: ZCodeAgentWorkspaceTarget,
   ): Promise<ZCodePluginsListUiSurfacesResult>;
+  /**
+   * 静态原生会话面板（`session.panel`）：只在本地 Desktop Host 的端口上可用。
+   * 端口 facade 先登记附件，再经受信 stdio client 发私有帧 `nativePlugin/panel`；
+   * base、独立 Web 与远端 scoped services 一律 fail closed，不启动 Agent/runner/MCP。
+   */
+  requestNativePluginSessionPanel(
+    params: ZCodeNativePluginPanelTarget,
+  ): Promise<ZCodeNativePluginPanelResult>;
   resolveSuggestedPluginReference(
     params: ZCodeAgentResolveSuggestedPluginReferenceParams,
   ): Promise<import("@picode/shared").ZCodePluginsResolveSuggestedReferenceResult>;

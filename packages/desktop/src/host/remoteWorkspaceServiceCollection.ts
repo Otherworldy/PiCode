@@ -35,6 +35,7 @@ import {
   ISettingsSyncService,
   IPromptAttachmentTransferService,
   type IServiceAccessor,
+  guardReservedBroadcastChannels,
 } from "@picode/services";
 import {
   ConversationShareHttpClient,
@@ -315,7 +316,9 @@ export function createRemoteWorkspaceServiceCollection(params: {
     .register(ITerminalService, params.connectionServices.terminalService)
     .register(ISettingService, localSettingService)
     .register(ICredentialService, localCredentialService)
-    .register(IBroadcastService, localBroadcastService)
+    // 手机远控与远端 workspace Renderer 也只能拿到客户端侧广播实例：共享偏好等
+    // Host 权威频道仍只由设置服务所有者发出。
+    .register(IBroadcastService, guardReservedBroadcastChannels(localBroadcastService))
     .register(IZCodeTaskService, remoteZCodeTaskService)
     .register(IZCodeAgentService, params.connectionServices.zcodeAgentService)
     .register(IZCodeSessionService, remoteZCodeSessionService)

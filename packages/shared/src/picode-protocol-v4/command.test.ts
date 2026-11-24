@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { formatDeliveredConversationSelectionsBlock } from "../conversation-selection-delivery.js";
 import { commandResultSchema, parseCommandEnvelope } from "./command.js";
 
 function envelope(type: string, payload: unknown, extra: Record<string, unknown> = {}) {
@@ -81,4 +82,48 @@ test("真正的 CAS 命令仍要求 baseRevision", () => {
   assert.deepEqual(parsed.ok === false ? parsed.error.issues[0]?.path : undefined, [
     "baseRevision",
   ]);
+});
+
+test("sendText 接受插件面板来源，但只接受声明的来源形状", () => {
+  const panelSource = { kind: "pluginPanel", pluginId: "sample", contributionId: "panel" };
+  assert.equal(
+    parseCommandEnvelope(envelope("sendText", { text: "hi", source: panelSource })).ok,
+    true,
+  );
+  // 未声明或越权字段让整条命令无效：来源标记不承载工作区、会话或凭据。
+  for (const invalid of [
+    { kind: "pluginPanel", pluginId: "sample" },
+    { kind: "pluginPanel", pluginId: "", contributionId: "panel" },
+    { kind: "pluginPanel", pluginId: "sample", contributionId: "panel", sessionId: "s" },
+    { kind: "pluginPanel", pluginId: "sample", contributionId: "panel", workspaceKey: "w" },
+    { kind: "plugin", pluginId: "sample", contributionId: "panel" },
+  ]) {
+    assert.equal(
+      parseCommandEnvelope(envelope("sendText", { text: "hi", source: invalid })).ok,
+      false,
+    );
+  }
+});
+
+test("sendText 在接纳前拒绝代发输入中的选区交付尾块", () => {
+  const text = `示例正文\n\n${formatDeliveredConversationSelectionsBlock([{ text: "已选内容" }])}`;
+  const sources = [
+    { kind: "pluginPanel", pluginId: "sample", contributionId: "panel" },
+    { kind: "pluginUi", pluginId: "sample", toolCallId: "tool" },
+    { kind: "genUi", path: "sample.html" },
+  ];
+  for (const requestedDelivery of ["startNow", "queue", "guide"]) {
+    assert.equal(parseCommandEnvelope(envelope("sendText", { text, requestedDelivery })).ok, true);
+    for (const source of sources) {
+      const parsed = parseCommandEnvelope(envelope("sendText", { text, source, requestedDelivery }));
+      assert.equal(parsed.ok, false);
+      if (!parsed.ok) assert.deepEqual(parsed.error.issues[0]?.path, ["text"]);
+    }
+  }
+  for (const source of sources) {
+    assert.equal(
+      parseCommandEnvelope(envelope("sendText", { text: `${text}\n\n追加正文`, source })).ok,
+      true,
+    );
+  }
 });

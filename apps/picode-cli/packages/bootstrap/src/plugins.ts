@@ -1,4 +1,5 @@
 import { ensureAppDataDir } from "@picode/shared/node";
+import { createSharedZCodeCredentialStore } from "@picode/adapters/auth";
 import { rm } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -27,16 +28,19 @@ import {
   getPluginDataDir,
   installLocalPlugin,
   installMarketplacePlugin,
+  isLocalPluginSource,
   listInstalledPluginRecords,
   loadKnownMarketplacesSync,
   loadMarketplaceManifestSync,
   parseMarketplaceSourceInput,
   parseEntryStoreListing,
+  PICODE_LOCAL_PLUGIN_MARKETPLACE,
   PLUGIN_INSTALL_REVIEW_MISMATCH_CODE,
   previewLocalPluginInstall,
   previewMarketplacePluginInstall,
   readPluginSourceIdentityPin,
   removeMarketplace,
+  resolvePluginInstallIdentity,
   uninstallMarketplacePlugin,
   updateMarketplace,
   validateLocalPluginPath,
@@ -49,12 +53,26 @@ import {
   type PluginInstallReview,
   type PluginMarketplaceEntry,
 } from "@picode/adapters/plugins";
+import {
+  createFilePluginSettingsPersistence,
+  createPluginMetadataSettingsSchemaSource,
+  createPluginSettingsCredentialPort,
+  createPluginSettingsOwner,
+  type PluginSettingsCredentialStore,
+  type PluginSettingsOwner,
+  type PluginSettingsOwnerPort,
+  type PluginSettingsScope,
+  type PluginSettingsScopeRef,
+} from "@picode/adapters/plugins";
 import type {
   Logger,
+  PluginDiagnostic,
   PluginHookDetail,
   PluginLoadOutcome,
   PluginMetadata,
+  PluginOptionValues,
   PluginStoreListing,
+  PluginUserConfigOption,
 } from "@picode/contracts";
 import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE, isOfficialMarketplaceId } from "@picode/contracts";
 import { ZCODE_CUA_OFFICIAL_PLUGIN_ID, isZCodeCuaInternalFeatureEnabled } from "@picode/shared";
@@ -63,6 +81,7 @@ import {
   DEFAULT_ENABLED_OFFICIAL_PLUGIN_IDS,
   OFFICIAL_NODE_REPL_HOST_PLUGIN_NAME,
   OFFICIAL_PLUGIN_DEFINITIONS,
+  resolveOfficialPluginHostMcpServerNames,
 } from "./app/official-plugin-definitions.js";
 import { getCliStorageRoot, getPluginStorageRoot } from "./app/paths.js";
 import { withPluginStorageLock } from "./lib/plugin-storage-lock.js";
@@ -133,6 +152,8 @@ export interface ZCodeInstalledPluginData {
   scope: "user" | "workspace";
   installPath?: string;
   installedAt?: string;
+  /** 该安装记录当前代表的安装实例；只在下一次真实写入时才换代。 */
+  installIdentity?: string;
   componentTypes?: string[];
   hookDetails?: PluginHookDetail[];
   updateStatus?: "none" | "update-available" | "version-changed";
@@ -221,7 +242,12 @@ interface ConfigureZCodePluginOptions extends ResolveZCodePluginsOptions {
   dryRun?: boolean;
   options: Record<string, unknown>;
   pluginId: string;
+  credentialOptionKeys?: string[];
   scope?: "user" | "workspace";
+  /** 既有 shared credential store；缺省时按既有路径规则新建同一实例。仅敏感字段使用。 */
+  credentialStore?: PluginSettingsCredentialStore;
+  /** 认证附件的工作区身份（远端 workspace）；缺省回退 workspacePath。 */
+  workspaceIdentity?: string;
 }
 
 interface ResetZCodePluginConfigOptions extends ResolveZCodePluginsOptions {
@@ -913,6 +939,9 @@ export async function uninstallZCodeMarketplacePlugin(
   const { configResult, pluginStorageRoot, workingDirectory } = resolvePluginContext(options);
   return withPluginStorageLock(pluginStorageRoot, async () => {
     const pluginId = resolvePluginIdForMutation(options);
+    // 保留数据时只清启用项，否则重装会失去用户明确选择保留的配置。
+    const removeConfig =
+      options.keepData === true ? removePluginEnabledFromFileConfig : removePluginFromFileConfig;
 
     // 官方 CDN marketplace 与内置插件共享 zcode-plugins-official id 空间，且其缓存
     // 也位于 official cache 下。若先看 runtime source="official"，会把已有
@@ -933,7 +962,7 @@ export async function uninstallZCodeMarketplacePlugin(
       if (!removed) return null;
       // CLI 和 Desktop 共用卸载入口，同 id 重装必须重新授权。
       await forgetPluginCapabilityGrants({ pluginId: removed.id, storageRoot: pluginStorageRoot });
-      await removePluginFromFileConfig(configResult.sources.user.path, removed.id);
+      await removeConfig(configResult.sources.user.path, removed.id);
       await removeSuppressedBuiltinInFileConfig(configResult.sources.user.path, removed.id);
       return toInstalledPluginData(removed, false);
     }
@@ -958,7 +987,7 @@ export async function uninstallZCodeMarketplacePlugin(
       }
       await addSuppressedBuiltinInFileConfig(configResult.sources.user.path, pluginId);
       await forgetPluginCapabilityGrants({ pluginId, storageRoot: pluginStorageRoot });
-      await removePluginFromFileConfig(configResult.sources.user.path, pluginId);
+      await removeConfig(configResult.sources.user.path, pluginId);
       const now = new Date().toISOString();
       return toInstalledPluginData(
         {
@@ -1073,40 +1102,314 @@ export async function restoreBuiltinPlugin(options: RestoreBuiltinPluginOptions)
   await withPluginStorageLock(pluginStorageRoot, () => restoreBuiltinPluginCore(options));
 }
 
+/** 原生设置接管需要看到的权威声明。MCP 判定只看声明，不看运行期解析出的连接。 */
+export interface NativePluginSettingsEligibilityInput {
+  diagnostics: readonly PluginDiagnostic[];
+  /** 官方插件由 Host 注入的 MCP 连接名；注入即算有 MCP。 */
+  hostMcpServerNames?: readonly string[];
+  installRecords: readonly InstalledPluginRecord[];
+  plugin: PluginMetadata;
+}
+
+/**
+ * 是否由原生设置 owner 接管当前插件的配置（task 4.1 的显式声明切片）。
+ *
+ * 三个条件都来自权威元数据，不看成功解析的 MCP 连接数：
+ * - 本机导入的安装包（安装记录 + `picode-local` 保留 id + 本地来源标记）；
+ * - 清单显式声明了设置字段（`userConfig`），设置 schema 只来自这份声明；
+ * - 没有任何 MCP 声明（清单 `mcpServers`、包内 `.mcp.json`、官方注入的连接名）。
+ *
+ * 载入错误 fail closed：`.mcp.json` 读不出来时声明集合会变空，旧形态贡献只留下 error 诊断。
+ * 只要该插件还有 error 级诊断就不接管，宁可留在旧语义，也不把读不到的声明当成「没有 MCP」。
+ * 未启用插件的 `mcpServerNames` 本来就是空的，因此那个字段永远不参与判定。
+ */
+function shouldUseNativePluginSettings(input: NativePluginSettingsEligibilityInput): boolean {
+  const { plugin } = input;
+  const record = input.installRecords.find((item) => item.id === plugin.id);
+  if (!record) return false;
+  if (plugin.source !== "cache") return false;
+  if (record.marketplace !== PICODE_LOCAL_PLUGIN_MARKETPLACE) return false;
+  if (!isLocalPluginSource(record.source)) return false;
+  if (Object.keys(plugin.userConfig ?? {}).length === 0) return false;
+  if (plugin.declaredMcpServerNames.length > 0) return false;
+  if ((input.hostMcpServerNames ?? []).length > 0) return false;
+  return !input.diagnostics.some(
+    (diagnostic) => diagnostic.severity === "error" && diagnostic.pluginId === plugin.id,
+  );
+}
+
+/**
+ * 人类设置提交的 owner 端口：用户在设置界面发起，没有插件 principal，也没有可撤销的绑定。
+ * 提交顺序与插件侧完全一致（prepare 无副作用，write 是唯一落盘点），不新增第二份授权状态。
+ */
+const humanPluginSettingsOwnerPort: PluginSettingsOwnerPort<void> = {
+  authorize() {
+    return undefined;
+  },
+  async commit<Prepared, Result>(
+    _binding: void,
+    input: {
+      scope?: PluginSettingsScopeRef;
+      prepare: () => Promise<Prepared>;
+      write: (prepared: Prepared) => Promise<Result> | Result;
+    },
+  ): Promise<Result> {
+    const prepared = await input.prepare();
+    return input.write(prepared);
+  },
+  deliver<T>(_binding: void, input: { produce: () => Promise<T> }): Promise<T> {
+    return input.produce();
+  },
+};
+
+interface NativePluginSettingsOwnerOptions {
+  configResult: ConfigResult;
+  credentialStore?: PluginSettingsCredentialStore;
+  env?: NodeJS.ProcessEnv;
+  plugins: readonly PluginMetadata[];
+  pluginStorageRoot: string;
+  projectConfigPath?: string;
+  workingDirectory: string;
+}
+
+/**
+ * 用既有设置适配器装配 owner：持久化仍是 `plugins.options` 的两层配置文件，敏感值仍是
+ * 既有 shared credential store（同一个 storageRoot 下的私有存储命名空间也不变）。
+ */
+function createNativePluginSettingsOwner(
+  input: NativePluginSettingsOwnerOptions,
+): PluginSettingsOwner<void> {
+  const workspaceConfigPath = resolvePluginConfigPath(
+    { projectConfigPath: input.projectConfigPath, scope: "workspace" },
+    input.configResult,
+    input.workingDirectory,
+  );
+  const credentialStore =
+    input.credentialStore ??
+    createSharedZCodeCredentialStore(input.env ? { env: input.env } : {});
+  return createPluginSettingsOwner<void>({
+    credentials: createPluginSettingsCredentialPort(credentialStore),
+    owner: humanPluginSettingsOwnerPort,
+    persistence: createFilePluginSettingsPersistence({
+      ...(input.env ? { env: input.env } : {}),
+      // 读与写必须看同一份工作区配置：写入目标同时作为显式项目配置读出。
+      projectConfigPath: workspaceConfigPath,
+      userConfigPath: input.configResult.sources.user.path,
+      workingDirectory: input.workingDirectory,
+      workspaceConfigPath,
+    }),
+    schema: createPluginMetadataSettingsSchemaSource(input.plugins),
+    storageRoot: input.pluginStorageRoot,
+  });
+}
+
+interface NativePluginSettingsWrite {
+  clearKeys: string[];
+  clearSensitiveKeys: string[];
+  sensitive: Record<string, string>;
+  values: PluginOptionValues;
+}
+
+/**
+ * 把一次界面提交拆成 owner 的四个入口：声明为 sensitive 的字段只能走凭据，其余才是配置值。
+ * 敏感字段的空字符串沿用既有口径「不修改已有值」（清除由 clearOptionKeys 表达）。
+ */
+function splitNativePluginSettingsWrite(input: {
+  clearOptionKeys: readonly string[];
+  options: PluginOptionValues;
+  userConfig?: Record<string, PluginUserConfigOption>;
+}): NativePluginSettingsWrite {
+  const isSensitive = (key: string): boolean =>
+    input.userConfig?.[key]?.sensitive === true;
+  const write: NativePluginSettingsWrite = {
+    clearKeys: [],
+    clearSensitiveKeys: [],
+    sensitive: {},
+    values: {},
+  };
+  for (const [key, value] of Object.entries(input.options)) {
+    if (!isSensitive(key)) {
+      write.values[key] = value;
+      continue;
+    }
+    const secret = String(value);
+    if (secret.length > 0) write.sensitive[key] = secret;
+  }
+  for (const key of input.clearOptionKeys) {
+    if (isSensitive(key)) write.clearSensitiveKeys.push(key);
+    else write.clearKeys.push(key);
+  }
+  return write;
+}
+
+interface ZCodePluginSettingsProjectionOptions extends ResolveZCodePluginsOptions {
+  configResult: ConfigResult;
+  /** 既有凭据存储；只用来回答敏感字段由哪一层持有（不回读明文）。 */
+  credentialStore?: PluginSettingsCredentialStore;
+  diagnostics: readonly PluginDiagnostic[];
+  installRecords: readonly InstalledPluginRecord[];
+  plugin: PluginMetadata;
+  plugins: readonly PluginMetadata[];
+  pluginStorageRoot: string;
+  scope: PluginSettingsScope;
+  workspaceIdentity?: string;
+  workspacePath: string;
+}
+
+/** 列表/设置抽屉 DTO 用的已保存值投影：值只含非敏感项，来源逐键给出。 */
+export interface ZCodePluginSettingsProjection {
+  configuredOptions: PluginOptionValues;
+  optionSources: Record<string, "user" | "workspace">;
+}
+
+/**
+ * 接管插件的读取投影。
+ *
+ * - 值：只交出已保存的非敏感值（来源 user/workspace）；敏感值永远不出现，清单默认值不当成
+ *   已保存值，`$settingsVersion` 等宿主键也不出现在 DTO。
+ * - 来源：逐个已配置键给出 user/workspace（含敏感字段），与既有列表遮蔽一致；设置抽屉靠它
+ *   显示归属徽标并决定「清除」是否可用。凭据只回答「是否存在」，不回读明文。
+ * - 视图未通过迁移校验（版本迁移失败、存量明文敏感值尚未迁移）时一个值都不交：配置里的明文
+ *   不经过设置界面读出。
+ * 未接管时返回 undefined，调用方回退到既有投影。
+ */
+export async function projectZCodePluginSettings(
+  options: ZCodePluginSettingsProjectionOptions,
+): Promise<ZCodePluginSettingsProjection | undefined> {
+  if (
+    !shouldUseNativePluginSettings({
+      diagnostics: options.diagnostics,
+      hostMcpServerNames: resolveOfficialPluginHostMcpServerNames(options.plugin.id),
+      installRecords: options.installRecords,
+      plugin: options.plugin,
+    })
+  ) {
+    return undefined;
+  }
+  const owner = createNativePluginSettingsOwner({
+    configResult: options.configResult,
+    ...(options.credentialStore ? { credentialStore: options.credentialStore } : {}),
+    ...(options.env ? { env: options.env } : {}),
+    ...(options.projectConfigPath ? { projectConfigPath: options.projectConfigPath } : {}),
+    plugins: options.plugins,
+    pluginStorageRoot: options.pluginStorageRoot,
+    workingDirectory: options.workingDirectory ?? options.workspacePath,
+  });
+  const view = await owner.read(undefined, {
+    scope: options.scope,
+    target: {
+      pluginId: options.plugin.id,
+      workspacePath: options.workspacePath,
+      ...(options.workspaceIdentity ? { workspaceIdentity: options.workspaceIdentity } : {}),
+    },
+  });
+  const projection: ZCodePluginSettingsProjection = { configuredOptions: {}, optionSources: {} };
+  if (view.status !== "ok") return projection;
+  for (const field of view.fields) {
+    if (field.source !== "user" && field.source !== "workspace") continue;
+    if (field.sensitive) {
+      projection.optionSources[field.key] = field.source;
+      continue;
+    }
+    if (field.value === undefined) continue;
+    projection.configuredOptions[field.key] = field.value;
+    projection.optionSources[field.key] = field.source;
+  }
+  return projection;
+}
+
 export async function configureZCodePlugin(options: ConfigureZCodePluginOptions): Promise<void> {
   const normalizedOptions = normalizePluginOptions(options.options);
   const clearOptionKeys = normalizePluginOptionKeys(options.clearOptionKeys);
-  const { configResult, pluginStorageRoot, workingDirectory } = resolvePluginContext(options);
-  const outcome = resolveZCodePlugins({
-    ...options,
-    configResult,
-    pluginStorageRoot,
-    workingDirectory,
+  const { pluginStorageRoot } = resolvePluginContext(options);
+  await withPluginStorageLock(pluginStorageRoot, async () => {
+    // 配置旧快照不能跨过安装或卸载用来选择插件和写入目标。
+    const { configResult, workingDirectory } = resolvePluginContext({
+      ...options,
+      configResult: undefined,
+    });
+    const outcome = resolveZCodePlugins({
+      ...options,
+      configResult,
+      pluginStorageRoot,
+      workingDirectory,
+    });
+    const plugin = resolvePluginSelector(options.pluginId, outcome.plugins);
+    if (options.dryRun === true) return;
+    const settingsScope: PluginSettingsScope =
+      options.scope === "workspace" ? "workspace" : "user";
+    if (
+      !shouldUseNativePluginSettings({
+        diagnostics: outcome.diagnostics,
+        hostMcpServerNames: resolveOfficialPluginHostMcpServerNames(plugin.id),
+        installRecords: listInstalledPluginRecords(pluginStorageRoot),
+        plugin,
+      })
+    ) {
+      if (options.credentialOptionKeys?.length) {
+        // 锁内安装判定才是权威；抽屉提交的凭据不能回退到旧明文路径。
+        throw new Error("Plugin credential storage is unavailable");
+      }
+      // 不接管的插件（旧/UI_PLUGIN/MCP/混合/非本地来源）保持既有明文配置语义。
+      await updatePluginOptionsInFileConfig(
+        resolvePluginConfigPath(options, configResult, workingDirectory),
+        plugin.id,
+        normalizedOptions,
+        clearOptionKeys,
+      );
+      return;
+    }
+    if (options.credentialOptionKeys?.some((key) =>
+      !Object.hasOwn(normalizedOptions, key) || plugin.userConfig?.[key]?.sensitive !== true
+    )) {
+      throw new Error("Plugin credential fields no longer match the installed schema");
+    }
+    // 接管：一次保存（值、清除、敏感字段）在同一次授权提交里落盘。
+    const settings = createNativePluginSettingsOwner({
+      configResult,
+      ...(options.credentialStore ? { credentialStore: options.credentialStore } : {}),
+      ...(options.env ? { env: options.env } : {}),
+      ...(options.projectConfigPath ? { projectConfigPath: options.projectConfigPath } : {}),
+      plugins: outcome.plugins,
+      pluginStorageRoot,
+      workingDirectory,
+    });
+    await settings.writeBatch(undefined, {
+      ...splitNativePluginSettingsWrite({
+        clearOptionKeys,
+        options: normalizedOptions,
+        userConfig: plugin.userConfig,
+      }),
+      scope: settingsScope,
+      target: {
+        pluginId: plugin.id,
+        workspacePath: workingDirectory,
+        ...(options.workspaceIdentity ? { workspaceIdentity: options.workspaceIdentity } : {}),
+      },
+    });
   });
-  const plugin = resolvePluginSelector(options.pluginId, outcome.plugins);
-  if (options.dryRun === true) return;
-  await updatePluginOptionsInFileConfig(
-    resolvePluginConfigPath(options, configResult, workingDirectory),
-    plugin.id,
-    normalizedOptions,
-    clearOptionKeys,
-  );
 }
 
 /** 删除指定 scope 的 Plugin 配置键，使 Workspace scope 回退到 User。 */
 export async function resetZCodePluginConfig(
   options: ResetZCodePluginConfigOptions,
 ): Promise<{ path: string; pluginId: string }> {
-  const { configResult, workingDirectory } = resolvePluginContext(options);
-  const path = resolvePluginConfigPath(options, configResult, workingDirectory);
-  if (options.scope === "workspace") {
-    // “恢复继承”只删除 Workspace 的 enable override。options 是独立配置维度，
-    // 不能因为用户恢复开关继承而把 Workspace options/secret 一并抹掉。
-    await removePluginEnabledFromFileConfig(path, options.pluginId);
-  } else {
-    await removePluginFromFileConfig(path, options.pluginId);
-  }
-  return { path, pluginId: options.pluginId };
+  const { pluginStorageRoot } = resolvePluginContext(options);
+  return withPluginStorageLock(pluginStorageRoot, async () => {
+    const { configResult, workingDirectory } = resolvePluginContext({
+      ...options,
+      configResult: undefined,
+    });
+    const path = resolvePluginConfigPath(options, configResult, workingDirectory);
+    if (options.scope === "workspace") {
+      // “恢复继承”只删除 Workspace 的 enable override。options 是独立配置维度，
+      // 不能因为用户恢复开关继承而把 Workspace options/secret 一并抹掉。
+      await removePluginEnabledFromFileConfig(path, options.pluginId);
+    } else {
+      await removePluginFromFileConfig(path, options.pluginId);
+    }
+    return { path, pluginId: options.pluginId };
+  });
 }
 
 export async function validateZCodePlugin(
@@ -1386,6 +1689,8 @@ function toInstalledPluginData(
     scope: record.scope,
     installPath: record.installPath,
     installedAt: record.installedAt,
+    // 身份从实际落盘的记录推导，不重读、不缓存；授权回执按同一份记录比对。
+    installIdentity: resolvePluginInstallIdentity(record),
     componentTypes: loaded ? inferComponentTypesFromMetadata(loaded) : undefined,
     ...(loaded ? { hookDetails: loaded.hookDetails } : {}),
   };

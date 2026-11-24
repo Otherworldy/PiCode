@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { ensureAppDataDir } from "@picode/shared/node";
+import { ensureAppDataDir } from "../../packages/shared/src/node/appDataDir.ts";
 import { createHash } from "node:crypto";
 import { createWriteStream, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -71,11 +71,8 @@ function tryParseJsonLine(raw) {
 
   try {
     return { message: JSON.parse(trimmed), parseError: null };
-  } catch (error) {
-    return {
-      message: null,
-      parseError: error instanceof Error ? error.message : String(error),
-    };
+  } catch {
+    return { message: null, parseError: "invalid-json" };
   }
 }
 
@@ -107,10 +104,18 @@ function extractProtocolMeta(message) {
 }
 
 function createRecorder({ childPid, stream, workspaceKey }) {
+  const authRequests = new Set();
   return function recordLine(direction, raw, bytes) {
     const parsed =
       direction === "agent-stderr" ? { message: null, parseError: null } : tryParseJsonLine(raw);
     const meta = extractProtocolMeta(parsed.message);
+    const isAuth = meta.method === "pi/providerAuth" || meta.method === "pi/providerAuth/event";
+    if (direction === "app-to-agent" && meta.method === "pi/providerAuth" && meta.id !== undefined) {
+      authRequests.add(meta.id);
+    }
+    // JSON-RPC responses omit the method. Match the request ID before writing diagnostics.
+    const isAuthResponse = direction === "agent-to-app" && !meta.method && authRequests.delete(meta.id);
+    const redacted = isAuth || isAuthResponse || Boolean(parsed.parseError);
     const record = {
       ts: new Date().toISOString(),
       workspaceKey,
@@ -118,10 +123,9 @@ function createRecorder({ childPid, stream, workspaceKey }) {
       pid: childPid,
       direction,
       bytes,
-      raw,
-      message: parsed.message,
+      ...(redacted ? { redacted: true } : { raw, message: parsed.message }),
       parseError: parsed.parseError,
-      ...meta,
+      ...(redacted ? { id: meta.id, method: meta.method } : meta),
     };
     stream.write(`${JSON.stringify(record)}\n`);
   };

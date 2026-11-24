@@ -35,6 +35,7 @@ export * from "./workspace-hook-review.js";
 export * from "./cuaPermission.js";
 export * from "./turn-usage.js";
 export * from "./turnLifecycle.js";
+export * from "../picode-protocol/native-plugin-page.js";
 
 export {
   executionOutputPreviewSchema,

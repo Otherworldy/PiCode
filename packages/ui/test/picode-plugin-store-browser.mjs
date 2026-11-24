@@ -1,61 +1,14 @@
 import assert from "node:assert/strict";
-import { build } from "esbuild";
-import { _electron as electron } from "playwright-core";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { readFile } from "node:fs/promises";
+import { launchPluginStoreFixture } from "./picode-plugin-store-browser/launch.mjs";
 
-// 与 session-reload-browser.mjs 一致：已安装的 esbuild、Electron 和 playwright-core。
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const tempRoot = process.platform === "win32" ? "D:/tmp" : "/tmp";
-await mkdir(tempRoot, { recursive: true });
-const output = await mkdtemp(join(tempRoot, "picode-plugin-store-"));
-const shared = JSON.parse(await readFile(join(root, "packages/shared/package.json"), "utf8"));
-await build({
-  entryPoints: [join(root, "packages/ui/test/picode-plugin-store-browser/fixture.tsx")],
-  outfile: join(output, "fixture.js"),
-  bundle: true,
-  platform: "browser",
-  format: "iife",
-  jsx: "automatic",
-  // 商店图标是打包期资源；夹具里内联成 data URL，避免额外静态文件。
-  loader: { ".png": "dataurl", ".jpg": "dataurl", ".webp": "dataurl", ".svg": "dataurl" },
-  alias: {
-    "@": join(root, "packages/ui/src"),
-    ...Object.fromEntries(
-      Object.entries(shared.exports).map(([key, path]) => [
-        `@picode/shared${key === "." ? "" : key.slice(1)}`,
-        resolve(root, "packages/shared", path),
-      ]),
-    ),
-  },
-  define: {
-    "process.env.NODE_ENV": '"production"',
-    "import.meta.env": '{"PROD":true,"DEV":false}',
-  },
-  logLevel: "warning",
-});
-await writeFile(
-  join(output, "index.html"),
-  '<!doctype html><meta charset="utf-8"><div id="root"></div><script src="fixture.js"></script>',
-);
-await writeFile(
-  join(output, "main.cjs"),
-  `const {app,BrowserWindow}=require('electron');app.setPath("userData",${JSON.stringify(join(output, "profile"))});app.whenReady().then(()=>{const win=new BrowserWindow({show:true,webPreferences:{contextIsolation:true,backgroundThrottling:false}});win.loadFile(${JSON.stringify(join(output, "index.html"))});});`,
-);
-const browserEnv = { ...process.env };
-delete browserEnv.ELECTRON_RUN_AS_NODE;
-const app = await electron.launch({
-  args: [join(output, "main.cjs")],
-  timeout: 20_000,
-  env: browserEnv,
-});
+const fixture = await launchPluginStoreFixture();
 try {
-  const page = await app.firstWindow({ timeout: 20_000 });
+  const page = await fixture.app.firstWindow({ timeout: 20_000 });
   page.setDefaultTimeout(10_000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const pageUrl = pathToFileURL(join(output, "index.html")).href;
+  const { pageUrl } = fixture;
   await page.goto(`${pageUrl}?locale=en-US`);
   const css = process.argv[2];
   if (css) await page.addStyleTag({ content: await readFile(css, "utf8") });
@@ -127,10 +80,14 @@ try {
   await canvas.getByTestId("plugin-store-item-menu").click();
   await page.getByTestId("plugin-store-menu-uninstall").click();
   await page.getByTestId("plugin-store-uninstall-dialog").waitFor();
+  const keepData = page.getByTestId("plugin-store-uninstall-keep-data");
+  assert.equal(await keepData.getAttribute("aria-checked"), "false");
+  await keepData.click();
+  assert.equal(await keepData.getAttribute("aria-checked"), "true");
   await page.getByTestId("plugin-store-uninstall-cancel").click();
-  await canvas.waitFor();
   await canvas.getByTestId("plugin-store-item-menu").click();
   await page.getByTestId("plugin-store-menu-uninstall").click();
+  assert.equal(await keepData.getAttribute("aria-checked"), "false");
   await page.getByTestId("plugin-store-uninstall-confirm").click();
   await canvas.waitFor({ state: "hidden" });
   await page.evaluate(() => window.pluginScenario.navigate({ intent: "add-marketplace" }));
@@ -141,8 +98,16 @@ try {
     "install",
     "uninstall",
   ]);
-  // 聚焦用例：overview 失败时保留 list 回退的已安装行并按其计数，可安装页给明确重试；
-  // 重试必须重读 overview（不发来源更新），也不能显示假的「没有来源」空态。
+  await page.keyboard.press("Escape");
+  await input.waitFor({ state: "hidden" });
+  await installed.click();
+  const existingPlugin = card("notes@removed");
+  await existingPlugin.getByTestId("plugin-store-item-menu").click();
+  await page.getByTestId("plugin-store-menu-uninstall").click();
+  await keepData.click();
+  await page.getByTestId("plugin-store-uninstall-confirm").click();
+  await existingPlugin.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => window.pluginScenario.calls.at(-1)), "uninstall:keepData=true");
   await page.goto(`${pageUrl}?locale=en-US&overview=fail`);
   await ready.waitFor();
   await card("notes@removed").waitFor();
@@ -280,12 +245,82 @@ try {
     .waitFor();
   await permissionDialog.getByTestId("picode-plugin-install-review-install-grant").click();
   await card(askId).waitFor();
+  // 安装后在授权请求里带上形状化的 UI 能力：ID + 版本 + 作用域，摘要来自安装审查。
   assert.deepEqual(await page.evaluate(() => window.pluginScenario.grantCalls), [
-    { pluginId: askId, capabilities: ["ask"], expectedInstallDigest: "a".repeat(64) },
+    {
+      pluginId: askId,
+      capabilities: ["ask"],
+      expectedInstallDigest: "a".repeat(64),
+      expectedInstallIdentity: "c".repeat(64),
+      protocolVersion: 2,
+      uiCapabilities: [{ id: "session.read", scope: "session", version: 1 }],
+      workspacePath: "/fixture",
+    },
   ]);
   await card(askId).click();
   await page.getByTestId("plugin-capability-revoke-ask").click();
   await page.getByTestId("plugin-capability-grant-ask").waitFor();
+  // 安装、启用、授权、运行可用分别呈现：未挂载的 UI 能力可以授权，但不会被宣告为可用。
+  assert.equal(
+    await page.getByTestId("plugin-capability-summary-installed").getAttribute("data-value"),
+    "installed",
+  );
+  assert.equal(
+    await page.getByTestId("plugin-capability-summary-enabled").getAttribute("data-value"),
+    "enabled",
+  );
+  // 只有已装配的 ask 算可用；尚未实现的 UI 能力不进这个计数。
+  assert.equal(
+    await page.getByTestId("plugin-capability-summary-available").getAttribute("data-value"),
+    "1",
+  );
+  const uiState = page.getByTestId("plugin-ui-capability-state-session.read");
+  const uiAvailability = page.getByTestId("plugin-ui-capability-availability-session.read");
+  assert.equal(await uiState.getAttribute("data-state"), "granted");
+  assert.equal(await uiAvailability.getAttribute("data-available"), "false");
+  assert.match((await uiAvailability.textContent()) ?? "", /Not available yet/);
+  // 逐项授权与拒绝：先安装，再单独批准一项 UI 能力。
+  await page.getByTestId("plugin-capability-revoke-session.read").click();
+  await page.getByTestId("plugin-capability-grant-session.read").waitFor();
+  assert.equal(await uiState.getAttribute("data-state"), "revoked");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("plugin-detail-drawer").waitFor({ state: "hidden" });
+  // 只安装不授权：能力保持未授予，详情里可以之后逐项批准。
+  const uiId = "local-ui@picode-local";
+  const grantsBefore = await page.evaluate(() => window.pluginScenario.grantCalls.length);
+  await page.evaluate(() => {
+    window.pluginScenario.localSelection.file = "/fixture/local-ui.zip";
+  });
+  await installLocalButton.click();
+  await page.getByTestId("picode-plugin-install-local-file").click();
+  await permissionDialog.getByTestId("picode-plugin-install-review-install-only").click();
+  await card(uiId).waitFor();
+  assert.equal(await page.evaluate(() => window.pluginScenario.grantCalls.length), grantsBefore);
+  await card(uiId).click();
+  await page.getByTestId("plugin-ui-capability-state-session.read").waitFor();
+  assert.equal(
+    await page.getByTestId("plugin-ui-capability-state-session.read").getAttribute("data-state"),
+    "pending",
+  );
+  assert.equal(
+    await page
+      .getByTestId("plugin-ui-capability-availability-session.read")
+      .getAttribute("data-available"),
+    "false",
+  );
+  await page.getByTestId("plugin-capability-grant-session.read").click();
+  await page.waitForFunction(
+    (count) => window.pluginScenario.grantCalls.length === count,
+    grantsBefore + 1,
+  );
+  assert.deepEqual(await page.evaluate(() => window.pluginScenario.grantCalls.at(-1)), {
+    pluginId: "local-ui@picode-local",
+    expectedInstallDigest: "a".repeat(64),
+    expectedInstallIdentity: "c".repeat(64),
+    protocolVersion: 2,
+    uiCapabilities: [{ id: "session.read", scope: "session", version: 1 }],
+    workspacePath: "/fixture",
+  });
   await page.keyboard.press("Escape");
   await page.getByTestId("plugin-detail-drawer").waitFor({ state: "hidden" });
   // 安装成功但授权失败时，保留库存中的包并显示单独的授权结果。
@@ -308,8 +343,31 @@ try {
   await page.getByTestId("picode-plugin-install-local-file").click();
   await page.getByTestId("picode-plugin-store-error").waitFor();
   assert.equal(await card("reject@picode-local").count(), 0);
+  // 旧宿主兼容：不理解 v2 时退回 v1 的 kind 视图，保留逐项授权，不声称 UI 能力可用。
+  await page.goto(`${pageUrl}?locale=en-US&legacyHost=1`);
+  await ready.waitFor();
+  const legacyCard = card("local-ask@picode-local");
+  await legacyCard.waitFor();
+  await legacyCard.click();
+  await page.getByTestId("plugin-capability-grant-ask").waitFor();
+  assert.equal(await page.getByTestId("plugin-ui-capabilities").count(), 0);
+  // v1 没有可用性维度，不能编造数字；界面上也不能出现可用提示。
+  assert.equal(
+    await page.getByTestId("plugin-capability-summary-available").getAttribute("data-value"),
+    "unknown",
+  );
+  assert.equal(await page.getByTestId("plugin-capability-availability-ask").count(), 0);
+  await page.getByTestId("plugin-capability-grant-ask").click();
+  await page.waitForFunction(() => window.pluginScenario.grantCalls.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.pluginScenario.grantCalls.at(-1)), {
+    pluginId: "local-ask@picode-local",
+    capabilities: ["ask"],
+    expectedInstallDigest: "a".repeat(64),
+    protocolVersion: 1,
+    workspacePath: "/fixture",
+  });
   assert.deepEqual(errors, []);
   console.log("Plugin page fixture passed");
 } finally {
-  await app.close();
+  await fixture.close();
 }

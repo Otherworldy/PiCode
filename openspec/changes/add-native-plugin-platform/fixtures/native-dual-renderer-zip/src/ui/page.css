@@ -1,0 +1,11 @@
+main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem;
+  font-family: system-ui, sans-serif;
+}
+
+#status {
+  color: rgb(12, 103, 71);
+}

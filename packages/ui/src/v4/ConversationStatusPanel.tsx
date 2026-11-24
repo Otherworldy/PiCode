@@ -83,6 +83,13 @@ import { formatBackgroundTaskElapsedLabel } from "@/BackgroundTaskElapsedLabel.j
 import { GitActionMenu } from "@/GitActionMenu.js";
 import { GitBranchSwitcher } from "@/GitBranchSwitcher.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
+import type { NativePluginCapsuleRef } from "@/native-plugin-panel/contract.js";
+import {
+  buildNativePluginCapsuleEntryId,
+  NativePluginCapsuleBody,
+  NativePluginCapsuleEntryItems,
+  resolveNativePluginCapsuleBodyRef,
+} from "@/native-plugin-panel/index.js";
 import type {
   OpenPlanDetailSideTabRequest,
   OpenSubagentDirectorySideTabRequest,
@@ -107,6 +114,8 @@ interface ConversationStatusPanelProps {
   /** 会话 worktree。缺省沿用 workspacePath。分支列表不能去查主工作区。 */
   gitWorkspacePath?: string;
   workspaceIdentity?: string;
+  /** 配对手机等远端连接 ID：胶囊入口与正文复用会话面板的端口路由规则。 */
+  remoteSessionId?: string;
   gitSummary?: GitRepositorySummary | null;
   gitDirtyFileCount?: number;
   gitWorktreeReviewSourceId?: GitChangeSourceId | null;
@@ -1635,6 +1644,7 @@ function ConversationStatusPanelImpl({
   workspacePath,
   gitWorkspacePath,
   workspaceIdentity,
+  remoteSessionId,
   gitSummary,
   gitDirtyFileCount = 0,
   gitWorktreeReviewSourceId,
@@ -1743,6 +1753,27 @@ function ConversationStatusPanelImpl({
   const handleCollapseToMini = useCallback(() => {
     onVariantChange?.("mini");
   }, [onVariantChange]);
+  // 胶囊插件区域的开合与选中属于本客户端：选中记录当时的会话，切换会话后不再生效，
+  // 因此不会为新会话读取上一个会话的贡献，也不写回宿主。
+  const capsuleSessionId = parentSessionId ?? null;
+  const [capsuleSelection, setCapsuleSelection] = useState<{
+    sessionId: string | null;
+    contribution: NativePluginCapsuleRef;
+  } | null>(null);
+  const capsuleContribution =
+    capsuleSelection && capsuleSelection.sessionId === capsuleSessionId
+      ? capsuleSelection.contribution
+      : null;
+  // 展开体只能用入口回执里的 `bodyContributionId`：入口与正文是两个不同贡献 ID，
+  // 拿入口自己的 ID 去开 `session.capsule.body` 永远解析不到。
+  const capsuleBody = resolveNativePluginCapsuleBodyRef(capsuleContribution);
+  const handleCapsuleSelect = useCallback(
+    (contribution: NativePluginCapsuleRef) => {
+      setCapsuleSelection({ contribution, sessionId: capsuleSessionId });
+      onVariantChange?.("panel");
+    },
+    [capsuleSessionId, onVariantChange],
+  );
 
   useEffect(() => {
     const element = miniMeasureRef.current;
@@ -1950,6 +1981,18 @@ function ConversationStatusPanelImpl({
                 onOpenSubagentDirectory={onOpenSubagentDirectory}
               />
             ) : null}
+            {/* 胶囊正文：只在展开态挂载，卸载即交还快照与 runner 实例。 */}
+            {capsuleBody ? (
+              <NativePluginCapsuleBody
+                contributionId={capsuleBody.contributionId}
+                pluginId={capsuleBody.pluginId}
+                enabled
+                workspacePath={workspacePath}
+                workspaceIdentity={workspaceIdentity}
+                remoteSessionId={remoteSessionId}
+                sessionId={capsuleSessionId}
+              />
+            ) : null}
           </div>
         ) : null}
         <div
@@ -1964,12 +2007,27 @@ function ConversationStatusPanelImpl({
                 : "pointer-events-auto relative visible opacity-100 @min-[1280px]/conversation:hidden",
           )}
         >
-          <StatusSummaryRow
-            model={model}
-            endedSubagentCount={canRenderEndedAgents ? endedSubagentCount : 0}
-            gitWorktreeChangeSummary={gitWorktreeChangeSummary}
-            onVariantChange={onVariantChange}
-          />
+          <div className="flex min-w-0 items-center gap-1">
+            <StatusSummaryRow
+              model={model}
+              endedSubagentCount={canRenderEndedAgents ? endedSubagentCount : 0}
+              gitWorktreeChangeSummary={gitWorktreeChangeSummary}
+              onVariantChange={onVariantChange}
+            />
+            {/* 胶囊入口：与宿主摘要行并排，点击只展开本端的胶囊正文。 */}
+            <NativePluginCapsuleEntryItems
+              workspacePath={workspacePath}
+              workspaceIdentity={workspaceIdentity}
+              remoteSessionId={remoteSessionId}
+              sessionId={capsuleSessionId}
+              selectedId={
+                capsuleContribution
+                  ? buildNativePluginCapsuleEntryId(capsuleContribution)
+                  : undefined
+              }
+              onSelect={handleCapsuleSelect}
+            />
+          </div>
         </div>
       </aside>
     </div>

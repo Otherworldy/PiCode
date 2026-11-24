@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- OpenSpec 4.4 的提交信号只在既有自动化管理 owner 内加窄钩子；拆分会复制写路径。 */
 import type {
   ZCodeAutomation,
   ZCodeAutomationCreateParams,
@@ -7,6 +8,7 @@ import type {
 } from "@picode/shared";
 import { resolveWorkspaceKey } from "@picode/shared";
 import { AutomationRepo } from "#src/session/automationRepo.js";
+import type { WorkspaceTaskChangeListener } from "#src/workspaceTaskChange.js";
 import {
   assertValidAutomationIntervalCarrier,
   forceIntervalCarrierRecurring,
@@ -140,6 +142,15 @@ function assertValidAutomationScheduleRule(rule: ZCodeAutomationScheduleRule): v
  */
 export class AutomationService {
   constructor(private readonly repo: AutomationRepo = new AutomationRepo()) {}
+
+  /**
+   * 订阅本管理面写入的自动化变更（OpenSpec 4.4 的窄变更信号）。
+   * 管理写不再自己 emit：`AutomationRepo` 在提交后发布，这里只把自己收到的订阅转给仓库实例，
+   * 因此同一次写只会前进一格 revision，且 scheduler / Host 直写的运行台账也在同一条信号里。
+   */
+  onDidChange(workspaceKey: string, listener: WorkspaceTaskChangeListener): () => void {
+    return this.repo.onDidChange(workspaceKey, listener);
+  }
 
   async create(params: ZCodeAutomationCreateParams): Promise<ZCodeAutomation> {
     const createdAt = Date.now();
@@ -434,7 +445,7 @@ export class AutomationService {
     enabled: boolean,
     scope?: AutomationWorkspaceScope,
   ): Promise<void> {
-    return this.repo.setEnabled(automationId, enabled, resolveScopeKey(scope));
+    await this.repo.setEnabled(automationId, enabled, resolveScopeKey(scope));
   }
 
   /** 失败任务手动重跑：回 active、清计数，按 cron 重算下次时间。 */
@@ -446,7 +457,7 @@ export class AutomationService {
     // 只有 failed 代表可恢复异常，允许用户手动重排下一次运行。
     if (existing.lifecycleStatus !== "failed") return;
     const nextRunAt = computeAutomationNextRunAt(existing);
-    return this.repo.restart(automationId, { nextRunAt }, workspaceKey);
+    await this.repo.restart(automationId, { nextRunAt }, workspaceKey);
   }
 
   /** 立即运行：创建供当前 host 直接派发的 manual run，不修改原 cron 计划。 */
@@ -467,6 +478,6 @@ export class AutomationService {
     return this.repo.listRuns(automationId, resolveScopeKey(scope));
   }
   async deleteRun(runId: string, scope?: AutomationWorkspaceScope): Promise<void> {
-    return this.repo.deleteRun(runId, resolveScopeKey(scope));
+    await this.repo.deleteRun(runId, resolveScopeKey(scope));
   }
 }

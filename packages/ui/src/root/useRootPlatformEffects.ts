@@ -467,6 +467,7 @@ export function useRootPlatformEffects({
         return [
           {
             workspacePath: tab.workspacePath,
+            workspacePurpose: tab.workspacePurpose ?? "project",
             label: resolveWorkspaceDisplayLabel(
               tab.label || tab.workspacePath,
               tab.remoteTarget,

@@ -3,7 +3,12 @@
 // 把 host 回报的 CronRunResult 转回 scheduler 结算。scheduler 只碰 tasks-index，createTask 在 host 域执行。
 import { utilityProcess as electronUtilityProcess } from "electron";
 import type { UtilityProcess as ElectronUtilityProcess } from "electron";
-import { HostMessageTypes } from "@picode/shared";
+import {
+  HostMessageTypes,
+  formatZodError,
+  schedulerWorkspaceTaskChangePublishMessageSchema,
+  type WorkspaceTaskChangeFrame,
+} from "@picode/shared";
 import { buildHostProcessEnv, schedulerModulePath } from "./desktopRuntimeEnv.js";
 import type {
   MainToSchedulerMessage,
@@ -40,6 +45,8 @@ interface CronSchedulerDeps {
   resolveDispatchHost: () => ElectronUtilityProcess | null;
   /** 闲时任务执行中计数变化（keep-awake：main 据此 + 设置切 powerSaveBlocker）。 */
   onOffPeakActiveCountChanged?: (count: number) => void;
+  /** scheduler 的自动化 hub 提交后转发给 main；main 再广播给全部本地 Host。 */
+  onWorkspaceTaskChange?: (change: WorkspaceTaskChangeFrame) => void;
 }
 
 export interface CronSchedulerHandle {
@@ -49,6 +56,8 @@ export interface CronSchedulerHandle {
   handleOffPeakRunResult: (result: OffPeakRunResultPayload) => void;
   /** manual run 落库后立即唤醒 scheduler，不等待下一次轮询。 */
   wake: (automationId: string) => void;
+  /** main 把 Host 提交的领域失效转给 scheduler；只发私有帧，不保存状态。 */
+  publishWorkspaceTaskChange: (change: WorkspaceTaskChangeFrame) => void;
   /** app 退出前优雅收尾（通知 scheduler 释放认领 + 关库，兜底强杀）。 */
   dispose: () => Promise<void>;
 }
@@ -89,6 +98,22 @@ export function spawnCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
 
     if (msg.type === "offpeak-active-count") {
       deps.onOffPeakActiveCountChanged?.(msg.count);
+      return;
+    }
+
+    if (msg.type === "workspace-task-change-publish") {
+      const parsed = schedulerWorkspaceTaskChangePublishMessageSchema.safeParse(msg);
+      if (!parsed.success) {
+        deps.logger.warn(
+          "[cron-scheduler] invalid workspace task change frame:",
+          formatZodError(parsed.error),
+        );
+        return;
+      }
+      deps.onWorkspaceTaskChange?.({
+        domain: parsed.data.domain,
+        workspaceKey: parsed.data.workspaceKey,
+      });
       return;
     }
 
@@ -195,6 +220,14 @@ export function spawnCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
     wake(automationId) {
       if (isDisposing) return;
       postToScheduler({ type: "scheduler-wake", automationId });
+    },
+    publishWorkspaceTaskChange(change) {
+      if (isDisposing) return;
+      postToScheduler({
+        type: "workspace-task-change-deliver",
+        domain: change.domain,
+        workspaceKey: change.workspaceKey,
+      });
     },
     dispose() {
       if (disposePromise) return disposePromise;

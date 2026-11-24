@@ -109,6 +109,9 @@ function errorMessageOf(value: unknown, depth = 0): string | undefined {
 
 /** 横幅只留一句人话；原始 JSON 进 detail，避免整段网关响应铺在对话里。 */
 function presentModelError(raw: string): { message: string; detail?: string } {
+  if (/^(?:Provider is not configured:|OAuth (?:refresh|auth derivation) failed for )/.test(raw)) {
+    return { message: "模型供应商认证不可用。请在设置 → 模型供应商中重新登录或检查 API Key 配置。" };
+  }
   const status = /^(\d{3})\b/.exec(raw)?.[1];
   const jsonAt = raw.indexOf("{");
   let summary = raw;

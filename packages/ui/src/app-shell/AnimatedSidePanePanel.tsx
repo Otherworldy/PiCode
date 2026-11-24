@@ -45,6 +45,10 @@ import { BackgroundBashOutputSidePane } from "@/app-shell/BackgroundBashOutputSi
 import { PlanDetailSidePane } from "@/app-shell/PlanDetailSidePane.js";
 import { PluginUiLauncherItems, PluginUiSidePane, useOpenPluginUi } from "@/plugin-ui/index.js";
 import {
+  NativePluginPanelLauncherItems,
+  NativePluginPanelPane,
+} from "@/native-plugin-panel/index.js";
+import {
   getSidePaneTabTitle,
   SidePaneTabDragOverlay,
   SortableSidePaneTabTrigger,
@@ -841,6 +845,14 @@ export function AnimatedSidePanePanel({
                 itemClassName={OPEN_TAB_LAUNCHER_BUTTON_CLASS}
               />
             ) : null}
+            {/* 原生组件会话面板：与插件页面入口同列表，按会话各自开合。 */}
+            <NativePluginPanelLauncherItems
+              workspacePath={workspaceAbsPath}
+              workspaceIdentity={workspaceIdentity}
+              remoteSessionId={workspaceRemoteSessionId}
+              sessionId={activeTaskId}
+              itemClassName={OPEN_TAB_LAUNCHER_BUTTON_CLASS}
+            />
           </div>
         </div>
       </div>
@@ -1120,6 +1132,8 @@ export function AnimatedSidePanePanel({
                             onOpenBrowserUrl={onOpenBrowserUrl}
                             onCloseTab={onCloseTab}
                           />
+                        ) : tab.type === "native-plugin-panel" ? (
+                          <NativePluginPanelPane tab={tab} />
                         ) : tab.type === "plan-detail" ? (
                           <PlanDetailSidePane
                             tab={tab}

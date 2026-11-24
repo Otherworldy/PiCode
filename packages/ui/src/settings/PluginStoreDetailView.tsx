@@ -90,6 +90,7 @@ export function PluginStoreDetailView({
   onRetryDescribe,
   onUsePrompt,
   hostCapabilities,
+  configuration,
   advanced,
 }: {
   item: StorePluginItem;
@@ -100,7 +101,8 @@ export function PluginStoreDetailView({
   onUsePrompt: (item: StorePluginItem, prompt: string) => void;
   /** 宿主能力区：直接可见，不折叠进高级信息，安装权限需要用户正面决策。 */
   hostCapabilities?: ReactNode;
-  /** 高级折叠区（rootPath/Hook 明细/配置项），仅已安装且有运行时信息时由父级注入。 */
+  configuration?: ReactNode;
+  /** 高级折叠区（rootPath/Hook 明细），仅已安装且有运行时信息时由父级注入。 */
   advanced?: ReactNode;
 }) {
   const { intl, locale } = useZCodeIntl();
@@ -247,6 +249,7 @@ export function PluginStoreDetailView({
         </section>
       ) : null}
 
+      {configuration}
       {advanced}
     </div>
   );

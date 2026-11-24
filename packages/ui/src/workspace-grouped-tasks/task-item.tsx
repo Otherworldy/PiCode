@@ -1,10 +1,12 @@
 import { memo } from "react";
 import { useDroppable } from "@dnd-kit/core";
 import type { UniqueIdentifier } from "@dnd-kit/core";
-import type { ZCodeTaskMeta } from "@picode/shared";
+import type { WorkspacePurpose, ZCodeTaskMeta } from "@picode/shared";
 import { MessageCirclePlus } from "lucide-react";
 import { cn } from "@/components/lib/utils.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
+import { SessionRowNativePluginSections } from "@/native-plugin-sections/SessionRowNativePluginSections.js";
+import { isGroupedTaskActive } from "@/workspace-grouped-tasks/ids.js";
 import { GroupedTaskRow } from "@/workspace-grouped-tasks/task-row.js";
 import type { TaskGroupMenuItem } from "@/workspace-grouped-tasks/shared.js";
 
@@ -68,6 +70,7 @@ function GroupedTaskItemComponent({
   dragging,
   dragOverlay,
   tooltipsDisabled,
+  workspacePurpose,
 }: {
   task: ZCodeTaskMeta;
   groupId?: string;
@@ -89,7 +92,13 @@ function GroupedTaskItemComponent({
   dragging?: boolean;
   dragOverlay?: boolean;
   tooltipsDisabled?: boolean;
+  workspacePurpose?: WorkspacePurpose | undefined;
 }) {
+  // 挂载点和行高亮共用同一条 active 判定；区块是行容器里可点击行元素之后的兄弟节点，
+  // 不进入行的点选/拖拽节点，也不在拖拽浮层里重复挂一份。
+  const sessionRowActive =
+    !dragOverlay &&
+    isGroupedTaskActive({ task, activeWorkspacePath, activeWorkspaceIdentity, activeTaskId });
   return (
     <div className={cn("rounded-lg border border-transparent py-px")}>
       <GroupedTaskRow
@@ -114,6 +123,18 @@ function GroupedTaskItemComponent({
         dragOverlay={dragOverlay}
         tooltipsDisabled={tooltipsDisabled}
       />
+      {sessionRowActive ? (
+        <SessionRowNativePluginSections
+          as="div"
+          activeTask={{
+            taskId: task.taskId,
+            workspacePath: task.workspacePath,
+            workspaceIdentity: task.workspaceIdentity,
+            remoteSessionId,
+          }}
+          workspacePurpose={workspacePurpose}
+        />
+      ) : null}
     </div>
   );
 }

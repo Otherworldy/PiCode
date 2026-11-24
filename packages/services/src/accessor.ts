@@ -1,3 +1,16 @@
+import type { Event } from "@picode/rpc";
+import type {
+  PluginPlatformOpenHostResult,
+  PluginPlatformOpenWorkspaceFileRequest,
+  PluginPlatformSelectionHandoverRequest,
+  PluginPlatformSelectionTicketOutcome,
+  PluginPlatformSelectionTicketRequest,
+  PluginScopedPlatformIntentResult,
+  ZCodeNativePluginPageControlResult,
+  ZCodeNativePluginPageSettingsDelivery,
+  ZCodeNativePluginPageSettingsTarget,
+  ZCodeNativePluginPageTarget,
+} from "@picode/shared";
 import type { IGenUiService } from "./gen-ui/contract.js";
 import { IOffPeakTaskService } from "./session/offPeakTask.js";
 import type { ITodoService } from "./todos/todo.js";
@@ -41,6 +54,10 @@ import type { ISettingsSyncService } from "./settings-sync/settingsSync.js";
 import type { IFeedbackService } from "./feedback/feedback.js";
 import type { IPromptAttachmentTransferService } from "./prompt-attachment-transfer/promptAttachmentTransfer.js";
 import type { IWindowControllerService } from "./window-controller/windowController.js";
+import type {
+  IProjectCatalogActionsService,
+  IProjectCatalogReadService,
+} from "./project-catalog/contract.js";
 import type { IConversationShareService } from "./conversation-share/conversationShare.js";
 
 /** UI 层消费的统一服务接口 */
@@ -52,6 +69,25 @@ export interface IServiceAccessor {
   readonly systemService: ISystemService;
   readonly terminalService: ITerminalService;
   readonly settingService: ISettingService;
+  /** Shared project catalog on a trusted local window attachment. */
+  readonly projectCatalogReadService?: IProjectCatalogReadService;
+  readonly projectCatalogActionsService?: IProjectCatalogActionsService;
+  readonly nativePluginPageService?: {
+    control(target: ZCodeNativePluginPageTarget): Promise<ZCodeNativePluginPageControlResult>;
+    requestSettings?(target: ZCodeNativePluginPageSettingsTarget): Promise<void>;
+    onHostSettings?(
+      instanceId: string,
+    ): Event<ZCodeNativePluginPageSettingsDelivery | { status: "closed" }>;
+  };
+  /**
+   * 每条已认证附件的原生插件文件选择（OpenSpec task 4.6）：只有 local 附件提供。
+   * 请求里只有工作区键、实例句柄、票据与选中项；附件、连接代次、来源都由 Host 侧端口给出。
+   */
+  readonly nativePluginPlatformSelectionService?: {
+    ticket(request: PluginPlatformSelectionTicketRequest): Promise<PluginPlatformSelectionTicketOutcome>;
+    handover(request: PluginPlatformSelectionHandoverRequest): Promise<PluginScopedPlatformIntentResult>;
+    open?(request: PluginPlatformOpenWorkspaceFileRequest): Promise<PluginPlatformOpenHostResult>;
+  };
   readonly credentialService: ICredentialService;
   readonly broadcastService: IBroadcastService;
   readonly zcodeTaskService: IZCodeTaskService;

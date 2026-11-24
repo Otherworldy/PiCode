@@ -131,6 +131,8 @@ import {
 } from "@/WorkspaceSidebar/taskGroupTogglePresentation.js";
 import { WorkspacePurposeSection } from "@/WorkspaceSidebar/WorkspacePurposeSection.js";
 import { cn } from "@/components/lib/utils.js";
+import { useProjectCatalog } from "@/hooks/useProjectCatalog.js";
+import { ProjectCatalogDialog } from "@/WorkspaceSidebar/ProjectCatalogDialog.js";
 import { useCodingPlanUpgradeDialog } from "@/settings/CodingPlanUpgradeDialogProvider.js";
 import {
   resolveWorkspaceDragGlobalIndices,
@@ -236,6 +238,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
   onCreateTask,
   onCreateConversationTask,
   onOpenFolderFromWorkspaceMenu,
+  onOpenCatalogLocalWorkspace,
   onOpenRemoteWorkspace,
   theme,
   onConnectRemote: _onConnectRemote,
@@ -286,6 +289,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
   onCreateTask: (request?: CreateTaskRequest) => void;
   onCreateConversationTask: () => void;
   onOpenFolderFromWorkspaceMenu: () => void;
+  onOpenCatalogLocalWorkspace?: (path: string) => Promise<void>;
   onOpenRemoteWorkspace?: () => void;
   theme: Theme;
   onConnectRemote: (options: RemoteTarget, requestId?: string) => Promise<string>;
@@ -377,6 +381,9 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
   const expandAllWorkspaceTabs = useTabStore((state) => state.expandAllWorkspaceTabs);
   const collapseAllWorkspaceTabs = useTabStore((state) => state.collapseAllWorkspaceTabs);
 
+  const catalog = useProjectCatalog();
+  const [catalogOpenFor, setCatalogOpenFor] = useState<typeof catalog.actions>();
+  const catalogMenuRef = useRef<HTMLButtonElement>(null);
   const workspaceTabs = useMemo(() => tabs.filter(isWorkspaceTab), [tabs]);
   const { conversationWorkspaceTabs, projectWorkspaceTabs } = useMemo(
     () => partitionWorkspaceTabsByPurpose(workspaceTabs),
@@ -1487,12 +1494,22 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
                                           id: "workspaceSidebar.addProject",
                                         })}
                                         data-testid={TID_PROJECT_ADD}
+                                        ref={catalogMenuRef}
                                       >
                                         <Plus className="size-3.5" />
                                       </Button>
                                     </DropdownMenuTrigger>
                                   </ControlHintTooltip>
                                   <DropdownMenuContent align="end" className="min-w-44">
+                                    {catalog.canRead && catalog.actions && (
+                                      <DropdownMenuItem
+                                        onSelect={() => setCatalogOpenFor(catalog.actions)}
+                                        data-testid="project-catalog-launcher"
+                                      >
+                                        <FolderOpen className="size-4" />
+                                        {intl.formatMessage({ id: "projectCatalog.title" })}
+                                      </DropdownMenuItem>
+                                    )}
                                     <DropdownMenuItem onSelect={onOpenFolderFromWorkspaceMenu}>
                                       <FolderOpen className="size-4" />
                                       {intl.formatMessage({
@@ -1545,7 +1562,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
                                           <SortableWorkspaceSidebarItem
                                             key={tab.id}
                                             tab={tab}
-                                            isActiveWorkspace={tab.workspacePath === workspacePath}
+                                            isActiveWorkspace={workspaceKey === buildTaskWorkspaceKey(workspacePath, workspaceIdentity)}
                                             isExpanded={resolveWorkspaceDragExpanded({
                                               activeDragId: activeWorkspaceDragId,
                                               expanded: expandedWorkspacePaths.has(
@@ -1697,6 +1714,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
               workspaceRemoteSessionId={fileTreeTarget.workspaceRemoteSessionId}
               revealPath={fileTreeTarget.revealPath}
               temporaryExternalDirectory={fileTreeTarget.temporaryExternalDirectory}
+              showNativePluginSections={isFileTreeOpen}
               canOpenLocalFileManager={isDesktop}
               activePreviewPath={activePreviewPath}
               onClose={() => setIsFileTreeOpen(false)}
@@ -1716,6 +1734,19 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
           ) : null}
         </div>
       </div>
+      {catalog.actions && catalogOpenFor === catalog.actions && (
+        <ProjectCatalogDialog
+          actions={catalog.actions}
+          snapshot={catalog.snapshot}
+          readFailed={catalog.readFailed}
+          tabs={projectWorkspaceTabs}
+          activateTab={activateTab}
+          openLocal={onOpenCatalogLocalWorkspace}
+          refresh={catalog.refresh}
+          close={() => setCatalogOpenFor(undefined)}
+          restoreFocus={() => catalogMenuRef.current?.focus()}
+        />
+      )}
     </aside>
   );
 });

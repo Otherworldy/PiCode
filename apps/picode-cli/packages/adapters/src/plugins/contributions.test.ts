@@ -5,16 +5,30 @@ import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import {
   isNativePluginToolContribution,
+  isPluginLegacyCapabilityKind,
+  legacyCapabilityKinds,
   parsePluginContributions,
   pluginMcpServerName,
   type PluginDiagnostic,
 } from "@picode/contracts";
 import { parsePluginContributionsForPlugin } from "./contributions.js";
 import { NodePluginAdapter } from "./index.js";
+import { validateLocalPluginPath } from "./marketplace.js";
 import { reviewPluginInstallTree } from "./install-review.js";
 import type { LoadedPlugin } from "./types.js";
 
 const TOOL = { name: "native_tool", description: "Native tool", inputSchema: { type: "object" } };
+
+const UI_ENTRY = {
+  capabilities: ["session.read"],
+  id: "status",
+  kind: "ui",
+  renderer: "native",
+  scope: "session",
+  slot: "session.capsule.body",
+  view: { text: "Ready", type: "text" },
+  version: 1,
+} as const;
 
 const roots: string[] = [];
 after(async () => {
@@ -282,5 +296,95 @@ describe("plugin contributions diagnostics", () => {
     });
     assert.deepEqual(contributions, []);
     assert.deepEqual(diagnostics, []);
+  });
+});
+
+describe("contract-only native ui contributions", () => {
+  it("projects ui out of the legacy capability surface", () => {
+    const parsed = parsePluginContributions({
+      raw: {
+        schemaVersion: 1,
+        entries: [
+          { id: "run", kind: "command", title: "Run", prompt: "Do it" },
+          UI_ENTRY,
+          { id: "guard", kind: "toolPolicy", tools: ["bash"], denyShell: true },
+        ],
+      },
+    });
+    assert.deepEqual(parsed.issues, []);
+    assert.equal(isPluginLegacyCapabilityKind("ui"), false);
+    assert.deepEqual(legacyCapabilityKinds(parsed.contributions), ["command", "toolPolicy"]);
+  });
+
+  async function writePluginRoot(entries: unknown[]): Promise<string> {
+    const rootPath = await tempDir();
+    const manifestPath = join(rootPath, ".picode-plugin", "plugin.json");
+    await mkdir(dirname(manifestPath), { recursive: true });
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        name: "panel-plugin",
+        mcpServers: { app: { type: "stdio", command: "node", args: ["standard.mjs"] } },
+        contributions: { schemaVersion: 1, entries },
+      }),
+    );
+    return rootPath;
+  }
+
+  it("parses ui declarations without advertising them in install review", async () => {
+    const rootPath = await writePluginRoot([UI_ENTRY]);
+    const storageRoot = await tempDir();
+    const loaded = await new NodePluginAdapter({ storageRoot }).discoverPlugins({
+      config: {
+        dirs: [rootPath],
+        enabled: true,
+        enabledPlugins: { "panel-plugin@inline": true },
+        extraKnownMarketplaces: {},
+        options: {},
+        suppressedBuiltins: [],
+      },
+      storageRoot,
+      workingDirectory: rootPath,
+    });
+    const plugin = loaded.plugins[0];
+    assert.deepEqual(
+      plugin?.contributions?.map((entry) => entry.id),
+      ["status"],
+    );
+    assert.deepEqual(
+      loaded.diagnostics.filter((issue) => issue.code.startsWith("plugin_contribution_")),
+      [],
+    );
+    // 普通 MCP 声明照旧生效，原生 ui 不依赖 MCP 连接。
+    assert.deepEqual(Object.keys(loaded.mcpServers), [pluginMcpServerName("panel-plugin", "app")]);
+    const review = await reviewPluginInstallTree({
+      canAuthorize: true,
+      pluginId: "panel-plugin@inline",
+      rootPath,
+    });
+    // task 1.1 只发布契约：安装审查不得把 ui 宣传成可授权能力。
+    assert.deepEqual(review.capabilities, []);
+    assert.equal(review.unsupportedCapabilities, undefined);
+  });
+
+  it("reports native ui reference issues through plugins validate", async () => {
+    const rootPath = await writePluginRoot([
+      { ...UI_ENTRY, capabilities: ["session.read", "session.unknown"] },
+    ]);
+    const storageRoot = await tempDir();
+    const diagnostics = await validateLocalPluginPath({ path: rootPath, storageRoot });
+    const contributionIssues = diagnostics.filter((issue) =>
+      issue.code.startsWith("plugin_contribution_"),
+    );
+    assert.equal(contributionIssues.length, 1);
+    assert.equal(contributionIssues[0]?.code, "plugin_contribution_invalid");
+    assert.equal(contributionIssues[0]?.pluginId, "panel-plugin@inline");
+    assert.match(contributionIssues[0]?.message ?? "", /unknown capability "session.unknown"/u);
+  });
+
+  it("keeps a valid native ui manifest free of validate diagnostics", async () => {
+    const rootPath = await writePluginRoot([UI_ENTRY]);
+    const storageRoot = await tempDir();
+    assert.deepEqual(await validateLocalPluginPath({ path: rootPath, storageRoot }), []);
   });
 });

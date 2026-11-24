@@ -1,0 +1,74 @@
+{
+  "name": "native-message-actions-probe",
+  "version": "1.0.0",
+  "description": "No-MCP session message action fixture",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "message-note",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.message.actions",
+        "scope": "session",
+        "renderer": "native",
+        "title": "ZIP 消息操作验收",
+        "capabilities": [
+          "session.panel.view"
+        ],
+        "view": {
+          "type": "list",
+          "items": [
+            {
+              "type": "text",
+              "text": "静态消息操作面板（不执行任何动作）"
+            },
+            {
+              "type": "button",
+              "action": "record",
+              "title": "记录一次"
+            }
+          ]
+        },
+        "actions": [
+          {
+            "id": "record",
+            "title": "记录一次",
+            "access": "read",
+            "requires": []
+          }
+        ]
+      },
+      {
+        "id": "message-runner",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.message.actions",
+        "scope": "session",
+        "renderer": "native",
+        "title": "ZIP 消息执行验收（不得出现在列表里）",
+        "runner": "ui/main.mjs",
+        "capabilities": [
+          "session.panel.view",
+          "session.panel.run"
+        ],
+        "actions": [
+          {
+            "id": "record",
+            "title": "记录一次",
+            "access": "write",
+            "gesture": true,
+            "requires": [
+              "session.panel.run"
+            ]
+          }
+        ],
+        "view": {
+          "type": "button",
+          "action": "record",
+          "title": "记录一次"
+        }
+      }
+    ]
+  }
+}

@@ -1,7 +1,11 @@
 // scheduler(utilityProcess) ↔ main 的控制消息协议。两端都在 Electron 侧，走 parentPort.postMessage。
 // 与 host↔main 的 CronRun/CronRunResult(见 @picode/shared channels + validation)不同：
 // 这层是 main 与「常驻 cron scheduler 进程」之间的私有通道；main 收到派发请求后再翻译成 CronRun 转发给 host。
-import type { ModelSelection } from "@picode/shared";
+import type {
+  ModelSelection,
+  SchedulerWorkspaceTaskChangeDeliverMessage,
+  SchedulerWorkspaceTaskChangePublishMessage,
+} from "@picode/shared";
 
 /** scheduler → main */
 export type SchedulerToMainMessage =
@@ -40,7 +44,9 @@ export type SchedulerToMainMessage =
       // 决定是否开 powerSaveBlocker。每次 tick 后上报当前值（幂等）。
       type: "offpeak-active-count";
       count: number;
-    };
+    }
+  // scheduler 的自动化 hub 提交了一条领域失效；只带领域与工作区键。
+  | SchedulerWorkspaceTaskChangePublishMessage;
 
 /** main → scheduler */
 export type MainToSchedulerMessage =
@@ -71,4 +77,6 @@ export type MainToSchedulerMessage =
       // manual run 已提交，立即触发一次 tick；automationId 仅用于日志关联。
       type: "scheduler-wake";
       automationId: string;
-    };
+    }
+  // main 转发的跨进程领域失效；scheduler 只回灌本地 hub，不再发回 main。
+  | SchedulerWorkspaceTaskChangeDeliverMessage;

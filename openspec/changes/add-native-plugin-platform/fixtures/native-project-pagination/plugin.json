@@ -1,0 +1,34 @@
+{
+  "name": "native-project-list-probe",
+  "version": "1.0.2",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "kind": "ui",
+        "version": 1,
+        "id": "project-pagination",
+        "slot": "project.row",
+        "scope": "workspace",
+        "renderer": "native",
+        "title": "验收目录修订与分页",
+        "capabilities": ["workspace.section.view", "workspace.section.run", "projects.read", "projects.list"],
+        "subscriptions": ["projects.changed"],
+        "actions": [
+          {"id":"snapshot","title":"取得目录快照","access":"write","gesture":true,"requires":["workspace.section.run","projects.read"]},
+          {"id":"paginate","title":"连续读取两页","access":"write","gesture":true,"requires":["workspace.section.run","projects.list"]},
+          {"id":"stale","title":"检查旧修订号","access":"write","gesture":true,"requires":["workspace.section.run","projects.list"]}
+        ],
+        "view": {
+          "type": "list",
+          "items": [
+            {"type":"button","title":"取得目录快照","action":"snapshot"},
+            {"type":"button","title":"连续读取两页","action":"paginate"},
+            {"type":"button","title":"检查旧修订号","action":"stale"}
+          ]
+        },
+        "runner": "ui/main.mjs"
+      }
+    ]
+  }
+}

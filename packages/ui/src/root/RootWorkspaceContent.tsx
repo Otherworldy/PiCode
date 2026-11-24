@@ -27,6 +27,7 @@ interface RootWorkspaceContentProps {
   handleResolveConversationWorkspace: NonNullable<AppProps["onResolveConversationWorkspace"]>;
   handleOpenWorkspace: AppProps["onOpenWorkspace"];
   handleOpenFolderFromWorkspaceMenu: AppProps["onOpenFolderFromWorkspaceMenu"];
+  onOpenCatalogLocalWorkspace?: AppProps["onOpenCatalogLocalWorkspace"];
   handleOpenRemoteWorkspace?: AppProps["onOpenRemoteWorkspace"];
   handleCreateScratchWorkspace: AppProps["onCreateScratchWorkspace"];
   remoteConnectionInProgress?: AppProps["remoteConnectionInProgress"];
@@ -65,6 +66,7 @@ export function RootWorkspaceContent({
   handleResolveConversationWorkspace,
   handleOpenWorkspace,
   handleOpenFolderFromWorkspaceMenu,
+  onOpenCatalogLocalWorkspace,
   handleOpenRemoteWorkspace,
   handleCreateScratchWorkspace,
   remoteConnectionInProgress,
@@ -151,6 +153,7 @@ export function RootWorkspaceContent({
                 onResolveConversationWorkspace={handleResolveConversationWorkspace}
                 onOpenWorkspace={handleOpenWorkspace}
                 onOpenFolderFromWorkspaceMenu={handleOpenFolderFromWorkspaceMenu}
+                onOpenCatalogLocalWorkspace={onOpenCatalogLocalWorkspace}
                 onOpenRemoteWorkspace={handleOpenRemoteWorkspace}
                 onCreateScratchWorkspace={handleCreateScratchWorkspace}
                 remoteConnectionInProgress={remoteConnectionInProgress}

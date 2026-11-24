@@ -22,6 +22,7 @@ import {
 } from "@/lib/taskListItemPresentation.js";
 import { getTaskChangeSummary } from "@/lib/taskChangeSummary.js";
 import { buildTaskWorkspaceKey } from "@/lib/taskQueryCache.js";
+import { isGroupedTaskActive } from "@/workspace-grouped-tasks/ids.js";
 import { buildTaskFeedbackDescription } from "@/lib/taskFeedbackDraft.js";
 import { useDeleteSessionAction } from "@/lib/deleteSessionTask.js";
 import { useTaskListItemContextActions } from "@/useTaskListItemContextActions.js";
@@ -139,9 +140,12 @@ function GroupedTaskRowComponent({
   // 月亮身份改为持久 meta 标记判断；off-peak store 反查在任务被删除后会丢失
   // 会话溯源，且让每一行多背一个全局 store 订阅。
   const isTaskOffPeak = isOffPeakTask(task);
-  const isActive =
-    buildTaskWorkspaceKey(activeWorkspacePath, activeWorkspaceIdentity) === workspaceKey &&
-    activeTaskId === task.taskId;
+  const isActive = isGroupedTaskActive({
+    task,
+    activeWorkspacePath,
+    activeWorkspaceIdentity,
+    activeTaskId,
+  });
   const isMobileActive = false;
   const statusDotClassName =
     leadingIndicator === "error"

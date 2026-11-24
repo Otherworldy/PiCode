@@ -101,7 +101,7 @@ function toChangeForSource(
   return buildFileChange(snapshot, entry, "unstaged", stat.added, stat.removed);
 }
 
-function getChangesForSource(
+export function getChangesForSource(
   snapshot: GitStatusSnapshot,
   sourceId: "unstaged" | "staged",
 ): GitFileChange[] {

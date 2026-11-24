@@ -53,20 +53,17 @@ export function countComposerPromptContexts(contexts: {
 
 /**
  * 五类 context parser 都只识别 prompt 尾块，因此序列化顺序和解析顺序必须严格相反。
- * 插件上下文最后序列化（最外层），解析时最先剥离。
+ * Host 只从正文尾部读取用户交付的选区，混合上下文时选区必须最后序列化。
  */
 export function serializeComposerPromptContexts(
   text: string,
   contexts: ComposerPromptContexts,
 ): string {
-  const withSelections = buildPromptWithConversationSelections(
-    text,
-    contexts.conversationSelections,
-  );
-  const withCodeComments = buildPromptWithCodeComments(withSelections, contexts.codeComments);
+  const withCodeComments = buildPromptWithCodeComments(text, contexts.codeComments);
   const withWebElements = buildPromptWithWebElementContexts(withCodeComments, contexts.webElements);
   const withPptx = buildPromptWithPptxElementReferences(withWebElements, contexts.pptxElements);
-  return buildPromptWithPluginUiContexts(withPptx, contexts.pluginUiContexts ?? []);
+  const withPlugin = buildPromptWithPluginUiContexts(withPptx, contexts.pluginUiContexts ?? []);
+  return buildPromptWithConversationSelections(withPlugin, contexts.conversationSelections);
 }
 
 type ParsedComposerPromptContexts = {
@@ -82,11 +79,16 @@ function parseComposerPromptGroup(
   content: string,
   workspace: { workspacePath: string; workspaceIdentity?: string },
 ): ParsedComposerPromptContexts {
-  const plugin = parsePromptPluginUiContexts(stripGenUiModelContext(content));
+  const tailSelection = parsePromptConversationSelections(stripGenUiModelContext(content));
+  const plugin = parsePromptPluginUiContexts(tailSelection.visibleContent);
   const pptx = parsePromptPptxElementReferences(plugin.visibleContent);
   const web = parsePromptWebElementContexts(pptx.visibleContent, workspace);
   const code = parsePromptCodeComments(web.visibleContent, workspace);
-  const selections = parsePromptConversationSelections(code.visibleContent);
+  // 历史消息把选区放在其他上下文之前，剥离其他尾块后再尝试读取旧选区位置。
+  const selections =
+    tailSelection.references.length > 0
+      ? { visibleContent: code.visibleContent, references: tailSelection.references }
+      : parsePromptConversationSelections(code.visibleContent);
   return {
     visibleContent: selections.visibleContent,
     codeComments: code.codeCommentAttachments,

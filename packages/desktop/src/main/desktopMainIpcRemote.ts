@@ -209,11 +209,9 @@ export function registerRemoteIpcHandlers(options: {
       });
       return;
     }
-    void Promise.resolve(shell.openExternal(url)).catch((error: unknown) => {
-      options.logger.warn("[open-external] 外部 URL 打开失败", {
-        url,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    void Promise.resolve(shell.openExternal(url)).catch(() => {
+      // 外部链接可能携带 OAuth 授权状态，错误对象也可能包含完整 URL。
+      options.logger.warn("[open-external] 外部 URL 打开失败");
     });
   });
 

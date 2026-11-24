@@ -1,0 +1,82 @@
+{
+  "name": "native-session-metadata-probe",
+  "version": "1.0.0",
+  "description": "No-MCP session row fixture: four direct-write actions for session.rename, session.unread, session.pin and session.archive, no runner and no MCP server.",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "session-metadata",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.row",
+        "scope": "workspace",
+        "renderer": "native",
+        "title": "会话元数据写入验收",
+        "capabilities": ["workspace.section.view", "session.rename", "session.unread", "session.pin", "session.archive"],
+        "actions": [
+          {
+            "id": "rename",
+            "title": "改会话标题",
+            "access": "write",
+            "gesture": true,
+            "requires": ["session.rename"]
+          },
+          {
+            "id": "unread",
+            "title": "改未读状态",
+            "access": "write",
+            "gesture": true,
+            "requires": ["session.unread"]
+          },
+          {
+            "id": "pin",
+            "title": "置顶会话",
+            "access": "write",
+            "gesture": true,
+            "requires": ["session.pin"]
+          },
+          {
+            "id": "archive",
+            "title": "归档/恢复会话",
+            "access": "write",
+            "gesture": true,
+            "requires": ["session.archive"]
+          }
+        ],
+        "view": {
+          "type": "list",
+          "items": [
+            {
+              "type": "text",
+              "text": "四个动作都是直接写：不进 runner，也没有 hostRead。目标会话由打开区块时的选中行冻结，载荷里没有会话或工作区字段。"
+            },
+            {
+              "type": "form",
+              "submitAction": "rename",
+              "fields": [{ "id": "title", "title": "新标题", "type": "text" }]
+            },
+            {
+              "type": "form",
+              "submitAction": "unread",
+              "fields": [
+                { "id": "unread", "title": "标为未读", "type": "boolean" },
+                { "id": "expectedUnreadAt", "title": "未读时间（标已读用的 CAS 值）", "type": "number" }
+              ]
+            },
+            {
+              "type": "form",
+              "submitAction": "pin",
+              "fields": [{ "id": "pinned", "title": "置顶", "type": "boolean" }]
+            },
+            {
+              "type": "form",
+              "submitAction": "archive",
+              "fields": [{ "id": "archived", "title": "归档（取消勾选即恢复）", "type": "boolean" }]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "name": "native-menu-file-probe",
+  "version": "1.0.2",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "project-menu-probe",
+        "kind": "ui",
+        "version": 1,
+        "slot": "project.menu",
+        "scope": "workspace",
+        "renderer": "native",
+        "title": "验收项目菜单",
+        "runner": "ui/menu.mjs",
+        "capabilities": ["workspace.section.view", "workspace.section.run", "projects.read"],
+        "actions": [
+          {"id":"snapshot","title":"读取菜单所属目录","access":"write","gesture":true,"requires":["workspace.section.run","projects.read"]}
+        ],
+        "view": {"type":"button","title":"读取菜单所属目录","action":"snapshot"}
+      },
+      {
+        "id": "file-selection-probe",
+        "kind": "ui",
+        "version": 1,
+        "slot": "app.page",
+        "scope": "app",
+        "renderer": "page",
+        "title": "验收选择文件",
+        "page": {"entry":"ui/index.html"},
+        "capabilities": ["app.client.read", "platform.select-file"]
+      }
+    ]
+  }
+}

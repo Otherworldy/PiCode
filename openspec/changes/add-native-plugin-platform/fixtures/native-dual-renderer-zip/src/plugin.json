@@ -1,0 +1,214 @@
+{
+  "name": "native-dual-renderer-probe",
+  "version": "1.1.0",
+  "description": "No-MCP dual-renderer acceptance fixture for app.page, native session.panel/project.row/settings.section, and the capsule entry/body pair.",
+  "userConfig": {
+    "region": {
+      "type": "string",
+      "title": "Acceptance region",
+      "default": "default-region"
+    },
+    "token": {
+      "type": "string",
+      "title": "Acceptance token",
+      "sensitive": true
+    }
+  },
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "session-panel",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.panel",
+        "scope": "session",
+        "renderer": "native",
+        "title": "ZIP 双渲染器会话面板",
+        "runner": "ui/main.mjs",
+        "capabilities": ["session.panel.view", "session.panel.run", "session.read"],
+        "actions": [
+          {
+            "id": "record",
+            "title": "记录一次",
+            "access": "write",
+            "gesture": true,
+            "requires": ["session.panel.run"]
+          },
+          {
+            "id": "read-history",
+            "title": "读取会话历史",
+            "access": "write",
+            "gesture": true,
+            "requires": ["session.panel.run", "session.read"]
+          }
+        ],
+        "view": {
+          "type": "list",
+          "items": [
+            {
+              "type": "text",
+              "text": "来自无 MCP ZIP 的静态面板；历史与记录只在用户手势后运行。"
+            },
+            {
+              "type": "button",
+              "action": "record",
+              "title": "记录一次"
+            },
+            {
+              "type": "button",
+              "action": "read-history",
+              "title": "读取会话历史"
+            }
+          ]
+        }
+      },
+      {
+        "id": "capsule-entry",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.capsule.entry",
+        "scope": "session",
+        "renderer": "native",
+        "title": "ZIP 胶囊入口",
+        "bodyContributionId": "capsule-body",
+        "capabilities": ["session.panel.view"],
+        "view": {
+          "type": "text",
+          "text": "展开胶囊查看 ZIP 正文。"
+        }
+      },
+      {
+        "id": "capsule-body",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.capsule.body",
+        "scope": "session",
+        "renderer": "native",
+        "title": "ZIP 胶囊正文",
+        "runner": "ui/main.mjs",
+        "capabilities": ["session.panel.view", "session.panel.run"],
+        "actions": [
+          {
+            "id": "record",
+            "title": "记录一次",
+            "access": "write",
+            "gesture": true,
+            "requires": ["session.panel.run"]
+          }
+        ],
+        "view": {
+          "type": "list",
+          "items": [
+            {
+              "type": "text",
+              "text": "来自无 MCP ZIP 的胶囊正文；记录只在用户手势后运行。"
+            },
+            {
+              "type": "button",
+              "action": "record",
+              "title": "记录一次"
+            }
+          ]
+        }
+      },
+      {
+        "id": "project-row",
+        "kind": "ui",
+        "version": 1,
+        "slot": "project.row",
+        "scope": "workspace",
+        "renderer": "native",
+        "title": "ZIP 双渲染器项目行",
+        "runner": "ui/main.mjs",
+        "capabilities": ["workspace.section.view", "workspace.section.run", "projects.read"],
+        "actions": [
+          {
+            "id": "read-projects",
+            "title": "读取项目目录",
+            "access": "write",
+            "gesture": true,
+            "requires": ["workspace.section.run", "projects.read"]
+          }
+        ],
+        "view": {
+          "type": "button",
+          "action": "read-projects",
+          "title": "读取项目目录"
+        }
+      },
+      {
+        "id": "settings-section",
+        "kind": "ui",
+        "version": 1,
+        "slot": "settings.section",
+        "scope": "app",
+        "renderer": "native",
+        "title": "ZIP 双渲染器设置区块",
+        "runner": "ui/main.mjs",
+        "capabilities": [
+          "settings.section.view",
+          "settings.section.run",
+          "app.settings.read",
+          "app.settings.write"
+        ],
+        "subscriptions": ["app.settings.changed"],
+        "actions": [
+          {
+            "id": "read-preferences",
+            "title": "读取宿主偏好",
+            "access": "write",
+            "gesture": true,
+            "requires": ["settings.section.run", "app.settings.read"]
+          },
+          {
+            "id": "save-preferences",
+            "title": "保存宿主偏好",
+            "access": "write",
+            "gesture": true,
+            "requires": ["app.settings.write"]
+          }
+        ],
+        "view": {
+          "type": "list",
+          "items": [
+            {
+              "type": "text",
+              "text": "主题可填 system / light / dark / zai-light / zai-dark。"
+            },
+            {
+              "type": "button",
+              "action": "read-preferences",
+              "title": "读取宿主偏好"
+            },
+            {
+              "type": "form",
+              "fields": [
+                {
+                  "id": "appearance.theme",
+                  "title": "主题",
+                  "type": "text"
+                }
+              ],
+              "submitAction": "save-preferences"
+            }
+          ]
+        }
+      },
+      {
+        "id": "page",
+        "kind": "ui",
+        "version": 1,
+        "slot": "app.page",
+        "scope": "app",
+        "renderer": "page",
+        "title": "ZIP 双渲染器独立页",
+        "page": {
+          "entry": "ui/index.html"
+        },
+        "capabilities": ["app.client.read", "app.settings.read"],
+        "subscriptions": ["app.settings.changed"]
+      }
+    ]
+  }
+}

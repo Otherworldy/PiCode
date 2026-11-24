@@ -1,0 +1,20 @@
+{
+  "name": "native-copy-text-probe",
+  "version": "1.0.2",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "copy-text-probe",
+        "kind": "ui",
+        "version": 1,
+        "slot": "app.page",
+        "scope": "app",
+        "renderer": "page",
+        "title": "验收复制文本",
+        "page": { "entry": "ui/index.html" },
+        "capabilities": ["app.client.read", "platform.copy-text"]
+      }
+    ]
+  }
+}

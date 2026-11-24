@@ -12,6 +12,9 @@ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import {
   capabilityKindDescriptionId,
   capabilityKindLabelId,
+  uiCapabilityDescriptionId,
+  uiCapabilityLabelId,
+  uiCapabilityScopeLabelId,
 } from "@/settings/pluginCapabilityKind.js";
 import {
   collectGrantPlan,
@@ -37,7 +40,10 @@ export function PluginInstallReviewDialog({
 }) {
   const { intl } = useZCodeIntl();
   const grantPlan = review ? collectGrantPlan(review.reviewed) : [];
-  const grantable = grantPlan.reduce((total, entry) => total + entry.capabilities.length, 0);
+  const grantable = grantPlan.reduce(
+    (total, entry) => total + entry.capabilities.length + (entry.uiCapabilities?.length ?? 0),
+    0,
+  );
   const sourceLabel = review ? pluginInstallSourceLabel(review.source) : "";
   return (
     <Dialog
@@ -98,6 +104,49 @@ export function PluginInstallReviewDialog({
                     </li>
                   ))}
                 </ul>
+                {entry.uiCapabilities?.length ? (
+                  <ul
+                    className="space-y-2"
+                    data-testid="picode-plugin-install-review-ui-capabilities"
+                  >
+                    {entry.uiCapabilities.map((capability) => (
+                      <li
+                        key={capability.id}
+                        data-available={capability.available}
+                        data-capability-id={capability.id}
+                        data-scope={capability.scope}
+                        data-testid="picode-plugin-install-review-ui-capability"
+                        className="space-y-0.5"
+                      >
+                        <span className="text-ui-base text-foreground">
+                          {intl.formatMessage({ id: uiCapabilityLabelId(capability.id) })}
+                          <span className="ml-2 text-ui-xs text-foreground-subtle">
+                            {intl.formatMessage(
+                              { id: "settings.plugins.uiCapability.contract" },
+                              { version: capability.version },
+                            )}{" "}
+                            ·{" "}
+                            {intl.formatMessage({ id: uiCapabilityScopeLabelId(capability.scope) })}
+                          </span>
+                        </span>
+                        <p className="text-ui-xs text-foreground-subtle">
+                          {intl.formatMessage({ id: uiCapabilityDescriptionId(capability.id) })}
+                        </p>
+                        {/* 未在宿主实现的能力不得被说成可用，也不能因为可以授权就假装能运行。 */}
+                        {capability.available ? null : (
+                          <p
+                            className="text-ui-xs text-foreground-subtle"
+                            data-testid="picode-plugin-install-review-ui-capability-unavailable"
+                          >
+                            {intl.formatMessage({
+                              id: "settings.plugins.capability.availability.unavailable",
+                            })}
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
                 {!entry.canAuthorize ? (
                   <p
                     data-testid="picode-plugin-install-review-not-eligible"

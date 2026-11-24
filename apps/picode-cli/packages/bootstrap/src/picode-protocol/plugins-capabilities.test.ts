@@ -48,11 +48,12 @@ test("capability protocol negotiates its own version and fails closed", async ()
     }
 
     // 不认识的协议版本：明确不支持，且不返回任何能力状态。
+    // v2（成形状 UI 授权）已在本期接入，见 plugins-ui-capabilities.test.ts。
     const unsupported = await server.handleMessage({
       id: 2,
       jsonrpc: "2.0",
       method: zcodeProtocolMethods.pluginsCapabilities,
-      params: { protocolVersion: 2, workspace: { workspaceKey: workspacePath, workspacePath } },
+      params: { protocolVersion: 3, workspace: { workspaceKey: workspacePath, workspacePath } },
     });
     assert.ok(unsupported && "result" in unsupported);
     const unsupportedResult = unsupported.result as {

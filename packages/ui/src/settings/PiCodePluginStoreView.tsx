@@ -1,12 +1,17 @@
 import { useEffect, useMemo, useState, type ComponentProps } from "react";
-import type { RemoteTarget } from "@picode/shared";
+import type { RemoteTarget, ZCodePluginScope } from "@picode/shared";
 import type { CreateTaskRequest } from "@/app-shell/types.js";
 import { toast } from "@/components/ui/toast.js";
 import { useWorkspaceServicesResolution } from "@/hooks/useWorkspaceServices.js";
+import { useLocalDesktopHost } from "@/hooks/useLocalDesktopHost.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import type { PluginStoreOpenTarget } from "@/lib/pluginStoreNavigation.js";
 import { AddMarketplaceSourceDialog } from "./AddMarketplaceSourceDialog.js";
 import { LocalPluginInstallMenu } from "./LocalPluginInstallMenu.js";
+import { NativePluginSections } from "@/NativePluginSections.js";
+import { InstalledPluginDetailNativePluginSections } from "@/native-plugin-sections/InstalledPluginDetailNativePluginSections.js";
+import { PluginConfigSection } from "./PluginConfigSection.js";
+import { canEditPluginUserConfig } from "./pluginConfigPatch.js";
 import { PluginDetailDrawer } from "./PluginDetailDrawer.js";
 import { PluginInstallReviewDialog } from "./PluginInstallReviewDialog.js";
 import { PluginInventoryView } from "./PluginInventoryView.js";
@@ -30,6 +35,7 @@ export function PiCodePluginStoreView({
   workspaceIdentity,
   remoteSessionId,
   remoteTarget,
+  configScope,
   onCreateTask,
   initialTarget,
   onConsumeTarget,
@@ -42,6 +48,8 @@ export function PiCodePluginStoreView({
   workspaceIdentity?: string;
   remoteSessionId?: string;
   remoteTarget?: RemoteTarget | null;
+  /** 设置页作用域所有者给出的配置层：User 默认值或该工作区的覆盖。 */
+  configScope: ZCodePluginScope;
   onCreateTask?: (request?: CreateTaskRequest) => void;
   initialTarget?: PluginStoreOpenTarget;
   onConsumeTarget: () => void;
@@ -54,6 +62,24 @@ export function PiCodePluginStoreView({
     remoteTarget,
   );
   const pluginService = resolution.services.pluginManagementService;
+  const nativePageService = resolution.services.nativePluginPageService;
+  const [sectionRevision, setSectionRevision] = useState(0);
+  const sectionWorkspace = useMemo(() => ({
+    workspacePath,
+    ...(workspaceIdentity ? { workspaceIdentity } : {}),
+    ...(resolution.remoteSessionId ? { remoteSessionId: resolution.remoteSessionId } : {}),
+  }), [workspacePath, workspaceIdentity, resolution.remoteSessionId]);
+  // 成形状能力授权只在本机 Desktop 本地工作区存在：手机／Web／远端 workspace 只走 legacy 语义。
+  const localDesktopHost = useLocalDesktopHost({
+    remoteSessionId: resolution.remoteSessionId,
+    workspaceIdentity,
+  });
+  // 配对 Web 已通过同一窗口 Host 的插件管理附件读写。配置区复用该附件，避免桌面专用端口挡住提交入口。
+  const canEditUserConfig = canEditPluginUserConfig({
+    localDesktopHost,
+    hasNativePluginPageService: Boolean(nativePageService),
+    isRemoteTarget: resolution.isRemoteTarget,
+  });
   const inventory = usePluginManagementStore();
   const {
     initialize,
@@ -67,6 +93,7 @@ export function PiCodePluginStoreView({
     cancelPluginInstallReview,
     restoreBuiltin,
     updatePlugin,
+    configurePlugin,
     setEnabled,
     refresh: reloadOverview,
   } = inventory;
@@ -81,21 +108,24 @@ export function PiCodePluginStoreView({
     inventory.workspaceIdentity === identity &&
     inventory.remoteSessionId === resolution.remoteSessionId &&
     inventory.pluginService === pluginService &&
-    inventory.configScope === "user";
+    inventory.configScope === configScope;
   const busy = ready ? inventory.operationId : null;
   const onViewChange = viewProps.onViewChange;
 
   useEffect(() => {
     if (!resolution.rpcReady) return;
     void initialize({
+      localDesktopHost,
       workspacePath,
       workspaceIdentity,
       remoteSessionId: resolution.remoteSessionId ?? undefined,
-      configScope: "user",
+      configScope,
       pluginService,
     });
   }, [
+    configScope,
     initialize,
+    localDesktopHost,
     pluginService,
     resolution.remoteSessionId,
     resolution.rpcReady,
@@ -187,7 +217,9 @@ export function PiCodePluginStoreView({
         void updatePlugin(id, pluginService);
     },
     onSetEnabled: (id, enabled) => {
-      if (ready) void setEnabled(id, enabled, pluginService, "user");
+      // 启停也是配置层事实：Workspace 视图写该工作区的启用覆盖，User 视图写 User 层，
+      // 否则已有覆盖时切换开关会被上一层的值立刻覆盖回去。
+      if (ready) void setEnabled(id, enabled, pluginService, configScope);
     },
     operationId: busy,
     togglingPluginId: ready ? inventory.togglingPluginId : null,
@@ -246,6 +278,51 @@ export function PiCodePluginStoreView({
       <PluginDetailDrawer
         detailItem={detail}
         actions={actions}
+        onUiCapabilitiesChanged={() => setSectionRevision((revision) => revision + 1)}
+        configuration={<>
+          {nativePageService && detail?.installed && detail.info?.enabled && workspacePath &&
+            !resolution.isRemoteTarget && (
+              <NativePluginSections
+                key={`${inventory.contextGeneration}:${detail.id}:${sectionRevision}`}
+                pluginId={detail.id}
+                service={nativePageService}
+                workspace={sectionWorkspace}
+              />
+            )}
+          {nativePageService && detail?.installed && detail.info?.enabled && workspacePath &&
+            !resolution.isRemoteTarget && (
+              <InstalledPluginDetailNativePluginSections
+                pluginId={detail.id}
+                revision={sectionRevision}
+                service={nativePageService}
+                workspace={sectionWorkspace}
+              />
+            )}
+          {
+          canEditUserConfig &&
+          detail?.installed &&
+          detail.info &&
+          !detail.info.packageStatus &&
+          Object.keys(detail.info.userConfig ?? {}).length > 0 ? (
+            <PluginConfigSection
+              key={`${inventory.contextGeneration}:${configScope}:${detail.id}`}
+              plugin={detail.info}
+              operationId={busy}
+              scope={configScope}
+              onSave={({ options, clearOptionKeys, credentialOptionKeys }) =>
+                configurePlugin(
+                  detail.id,
+                  options,
+                  pluginService,
+                  configScope,
+                  clearOptionKeys,
+                  credentialOptionKeys,
+                )
+              }
+            />
+          ) : undefined
+          }
+        </>}
         describeEntry={detail ? inventory.describeCache[detail.id] : undefined}
         detailWarnings={
           detail
@@ -286,6 +363,8 @@ export function PiCodePluginStoreView({
             : ""
         }
         pending={uninstall.uninstalling}
+        keepData={uninstall.keepData}
+        onKeepDataChange={uninstall.setKeepData}
         onCancel={uninstall.cancelUninstall}
         onConfirm={() => {
           if (ready) void uninstall.confirmUninstall();

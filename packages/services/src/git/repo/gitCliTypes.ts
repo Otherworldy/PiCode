@@ -103,6 +103,12 @@ export interface GitCliRepo {
     branchName: string,
   ): Promise<{ ok: true } | { ok: false; message: string }>;
   getDiff(params: GitDiffQuery): Promise<GitDiffResult>;
+  readPluginPatch(params: {
+    workspacePath: string;
+    path: string;
+    staged: boolean;
+    maxBytes: number;
+  }): Promise<GitDiffResult>;
   getBranchComparison(workspacePath: string): Promise<GitBranchComparisonSnapshot>;
   stage(workspacePath: string, paths: string[]): Promise<void>;
   unstage(workspacePath: string, paths: string[]): Promise<void>;

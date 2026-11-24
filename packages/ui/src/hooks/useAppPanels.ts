@@ -65,6 +65,8 @@ import {
 } from "@/lib/workspaceSidePane.js";
 import { openPluginUiSidePane } from "@/plugin-ui/index.js";
 import type { OpenPluginUiSideTabRequest } from "@/plugin-ui/contract.js";
+import { openNativePluginPanelSidePane } from "@/native-plugin-panel/index.js";
+import type { OpenNativePluginPanelSideTabRequest } from "@/native-plugin-panel/contract.js";
 import { logger } from "@/logger.js";
 import { getPathLeaf } from "@/lib/path.js";
 import { useWhiteboardStore } from "@/store/whiteboardStore.js";
@@ -929,6 +931,23 @@ export function useAppPanels(options: {
     [commitOpenedSidePaneState, revealSidePaneForCurrentOwner],
   );
 
+  const handleOpenNativePluginPanel = useCallback(
+    (request: OpenNativePluginPanelSideTabRequest) => {
+      const workspaceKey = request.workspaceIdentity?.trim() || request.workspacePath;
+      revealSidePaneForCurrentOwner();
+      commitOpenedSidePaneState((current) =>
+        openNativePluginPanelSidePane(current, { ...request, workspaceKey }),
+      );
+      logger.debug("[App] 打开原生插件会话面板右侧 tab", {
+        contributionId: request.contributionId,
+        parentSessionId: request.parentSessionId,
+        pluginId: request.pluginId,
+        workspaceKey,
+      });
+    },
+    [commitOpenedSidePaneState, revealSidePaneForCurrentOwner],
+  );
+
   const closeSelectionSideChatRuntime = useCallback(
     (tab: Extract<WorkspaceSidePaneTab, { type: "selection-side-chat" }>) => {
       clearSelectionSideChat(tab.childSessionId);
@@ -1384,6 +1403,7 @@ export function useAppPanels(options: {
     handleOpenSelectionSideChat,
     handleOpenPlanDetail,
     handleOpenPluginUi,
+    handleOpenNativePluginPanel,
     handleToggleTerminal,
     handleToggleSidebar,
     handleToggleSidePaneCollapse,

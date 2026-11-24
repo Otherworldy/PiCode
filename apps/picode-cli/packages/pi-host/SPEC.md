@@ -11,6 +11,7 @@ PiCode 只做 Pi 的 GUI Host。循环、工具、压缩、extensions、子代�
 | 队列芯片 / held / autoDrain / sendNow | `HostQueue`（PiCode CommandInbox 语义）                      | 不投影 Pi `queue_update`                                     |
 | 插件 UI 请求                          | `ExtensionUiHost`                                            | `pendingInteractions` / widget / status / toast              |
 | 含子代理的 session                    | `HostSessionRegistry`                                        | 绕过 spawn 的 child 只显示扁工具卡                           |
+| 原生插件作用域租约                    | Host 装配的运行时 owner（`PiCapabilityPorts.nativePluginRuntimeOwner`） | 打开/重载换代、关闭归还；pi-host 只发通知，不持有租约或绑定 |
 | 账号与模型目录                        | Pi `ModelRuntime`（`~/.pi/agent/auth.json` + `models.json`） | 壳不再强制 PiCode OAuth/登录页。测试可仍注入 delegate stream |
 | 工作区 key                            | `workspaceIdentity?.trim() \|\| workspacePath`               | Pi cwd = `workspacePath`                                     |
 | 远控                                  | 现有 Host attachment                                         | 不为手机另起 Pi                                              |

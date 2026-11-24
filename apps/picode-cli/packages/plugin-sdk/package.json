@@ -1,0 +1,30 @@
+{
+  "name": "@picode/plugin-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PiCode 原生插件作者 SDK：清单贡献类型、原生 UI 契约目录与纯校验器。",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "prepack": "npm run clean && tsc -b --force",
+    "clean": "node ../../scripts/clean-dist.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint src",
+    "lint:fix": "oxlint --write src"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0"
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "name": "native-panel-input-probe",
+  "version": "1.0.0",
+  "description": "No-MCP session panel input fixture",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "session-input",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.panel",
+        "scope": "session",
+        "renderer": "native",
+        "title": "ZIP 会话输入验收",
+        "runner": "ui/main.mjs",
+        "capabilities": ["session.panel.view", "session.panel.run"],
+        "actions": [
+          {
+            "id": "send",
+            "title": "提交固定输入",
+            "access": "write",
+            "gesture": true,
+            "requires": ["session.panel.run"]
+          },
+          {
+            "id": "form",
+            "title": "提交表单输入",
+            "access": "write",
+            "gesture": true,
+            "requires": ["session.panel.run"]
+          }
+        ],
+        "view": {
+          "type": "list",
+          "items": [
+            {
+              "type": "button",
+              "action": "send",
+              "title": "提交固定输入",
+              "submits": "session-input",
+              "text": "PiCode native fixed input"
+            },
+            {
+              "type": "form",
+              "fields": [{ "id": "message", "title": "验收输入文本", "type": "text" }],
+              "submitAction": "form",
+              "submits": "session-input",
+              "textField": "message"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

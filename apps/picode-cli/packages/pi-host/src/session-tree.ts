@@ -339,7 +339,7 @@ function entryIdOf(pi: PiSessionPort, request: SessionResumeRequest): string {
   return "";
 }
 
-/** 按 Pi 当前叶子重放。不总结时文件最后一行还是旧叶子，不能读盘。 */
+/** 按 Pi 已选叶子重放，保留运行时的上下文编辑和工具切换语义。 */
 export async function runSessionResume(input: {
   pi: PiSessionPort;
   request: SessionResumeRequest;

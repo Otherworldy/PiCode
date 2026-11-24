@@ -151,6 +151,7 @@ import { useOpenPptxElementReference } from "@/v4/composer/useOpenPptxElementRef
 import type { CodeViewerSource } from "@/lib/codeViewer.js";
 import { useConversationSelectionReferences } from "@/v4/composer/useConversationSelectionReferences.js";
 import { ConversationBackgroundWorkTrigger } from "@/v4/composer/ConversationBackgroundWorkTrigger.js";
+import { NativePluginComposerToolbarItems } from "@/native-plugin-panel/index.js";
 import { ExtensionChrome } from "@/v4/ExtensionChrome.js";
 import { ComposerSessionStats } from "@/v4/ComposerSessionStats.js";
 import { useSlashCommands } from "@/hooks/useSlashCommands.js";
@@ -1214,8 +1215,7 @@ function ConversationComposerImpl({
         if (readyAttachmentRefs === null) {
           return;
         }
-        // 外部上下文不走协议附件；按 selection -> code comment -> web -> PPTX 的固定尾块顺序
-        // 序列化，历史 user row 才能按相反顺序无损解析并隐藏内部 prompt block。
+        // 外部上下文不走协议附件。序列化时把选区放在正文尾部，供 Host 校验用户交付。
         //
         // 分享 handover 不在这里序列化：share URL 块纯粹是 renderer 自产自销（CLI/shared
         // 里没有任何东西解析它），唯一作用是驱动一个已被产品裁掉的 chip，代价却是把一个
@@ -1993,6 +1993,13 @@ function ConversationComposerImpl({
           runningSubagentCount={runningSubagentCount}
           onOpen={onOpenRunningBackgroundWorks}
         />
+        {/* 输入工具栏的插件入口组（`session.composer.toolbar`）：没有贡献时不渲染。 */}
+        <NativePluginComposerToolbarItems
+          workspacePath={workspacePath}
+          workspaceIdentity={workspaceIdentity}
+          remoteSessionId={remoteSessionId}
+          sessionId={sessionId ?? null}
+        />
       </>
     ),
     [
@@ -2011,6 +2018,7 @@ function ConversationComposerImpl({
       provider,
       remoteSessionId,
       runningSubagentCount,
+      sessionId,
       snapshot?.backgroundWorks,
       workspaceIdentity,
       workspacePath,

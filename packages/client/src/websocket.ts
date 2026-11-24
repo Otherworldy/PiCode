@@ -7,7 +7,7 @@ import {
   type ISocket,
 } from "@picode/rpc";
 import type { IServiceAccessor } from "@picode/services";
-import { RemoteServiceAccess } from "./remoteServiceAccess.js";
+import { RemoteServiceAccess, type RemoteServiceAccessOptions } from "./remoteServiceAccess.js";
 
 /** drain 的低水位：低于它就认为写队列已经排空。 */
 const WS_DRAIN_THRESHOLD_BYTES = 65536;
@@ -20,9 +20,20 @@ export interface WebSocketConnectionCloseEvent {
   wasClean: boolean;
 }
 
-interface WebSocketConnectionOptions {
+interface WebSocketConnectionOptions extends RemoteServiceAccessOptions {
   onClose?: (event: WebSocketConnectionCloseEvent) => void;
   onOpenSocket?: (socket: WebSocket) => void;
+}
+
+/**
+ * 一条带明确生命周期的 WebSocket service 连接。
+ *
+ * 换代（例如配对手机重连）时必须显式 dispose：否则旧 ChannelClient 上的挂起 RPC
+ * 永远不会 settle，上层去重状态和 loading 会被一条已经断掉的连接一直占住。
+ */
+export interface WebSocketServiceConnection {
+  services: IServiceAccessor;
+  dispose(reason?: Error): void;
 }
 
 function wrapBrowserWebSocket(ws: WebSocket): ISocket {
@@ -87,9 +98,36 @@ export function connectViaWebSocket(
   wsUrl: string,
   options?: WebSocketConnectionOptions,
 ): Promise<IServiceAccessor> {
+  return connectViaWebSocketConnection(wsUrl, options).then((connection) => connection.services);
+}
+
+/**
+ * 与 connectViaWebSocket 相同，但返回可释放的连接句柄。
+ *
+ * 断开或 dispose 之后所有挂起 RPC 立刻 fail-closed，重复 dispose 是 no-op。
+ */
+export function connectViaWebSocketConnection(
+  wsUrl: string,
+  options?: WebSocketConnectionOptions,
+): Promise<WebSocketServiceConnection> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(wsUrl);
     let settled = false;
+    let disposed = false;
+    let client: ChannelClient | null = null;
+    let protocol: SocketProtocol | null = null;
+
+    const dispose = (reason?: Error) => {
+      if (disposed) return;
+      disposed = true;
+      client?.dispose(reason);
+      client = null;
+      protocol?.dispose();
+      protocol = null;
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.close();
+      }
+    };
 
     ws.addEventListener("error", () => {
       if (!settled) {
@@ -111,14 +149,29 @@ export function connectViaWebSocket(
               : `WebSocket closed before ready (${event.code})`,
           ),
         );
+        return;
       }
+      // 传输已终结：让挂起 RPC 失败，而不是等一个永远不会完成的响应。
+      dispose(new Error("WebSocket connection closed"));
     });
 
     ws.addEventListener("open", () => {
+      // 建立阶段（open 回调里的接管钩子、协议与客户端构造）失败时必须收回资源并
+      // reject：否则 settled 已经为 true，promise 永远不会 settle，调用方会一直等。
+      try {
+        options?.onOpenSocket?.(ws);
+        const socket = wrapBrowserWebSocket(ws);
+        protocol = new SocketProtocol(socket);
+        client = new ChannelClient(protocol);
+      } catch (error) {
+        const failure = error instanceof Error ? error : new Error(String(error));
+        settled = true;
+        dispose(failure);
+        reject(failure);
+        return;
+      }
       settled = true;
-      options?.onOpenSocket?.(ws);
-      const socket = wrapBrowserWebSocket(ws);
-      resolve(connectViaProtocol(new SocketProtocol(socket)));
+      resolve({ services: new RemoteServiceAccess(client, options), dispose });
     });
   });
 }

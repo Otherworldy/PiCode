@@ -40,6 +40,7 @@ import { DesktopTopOverlay } from "@/DesktopTopOverlay.js";
 import { DesktopWindowControls } from "@/DesktopWindowControls.js";
 import { DesktopWindowFrame } from "@/DesktopWindowFrame.js";
 import { TodoListPane } from "@/todos/TodoListPane.js";
+import { WorkspaceNativePluginSections } from "@/native-plugin-sections/WorkspaceNativePluginSections.js";
 import { GitBranchSwitcher } from "@/GitBranchSwitcher.js";
 import {
   bindDraftWorktree,
@@ -218,6 +219,7 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
   onResolveConversationWorkspace,
   onOpenWorkspace,
   onOpenFolderFromWorkspaceMenu,
+  onOpenCatalogLocalWorkspace,
   onOpenRemoteWorkspace,
   onCreateScratchWorkspace,
   allowOpenWorkspace = true,
@@ -838,6 +840,17 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
   const showChatMainView = useCallback(() => {
     onWorkspaceMainViewChange("chat");
   }, [onWorkspaceMainViewChange]);
+  const closeSidebarAfterNavigation = useCallback(() => {
+    // 窄屏侧栏覆盖主视图，切换目标时收起才能让目标页接收点击。
+    if (
+      !isDesktop &&
+      isSidebarVisible &&
+      typeof window !== "undefined" &&
+      window.matchMedia("(max-width: 767px)").matches
+    ) {
+      handleToggleSidebar();
+    }
+  }, [handleToggleSidebar, isDesktop, isSidebarVisible]);
   const primaryNavigationBack =
     workspaceMainView === "plugin-store" ? handleManageInstalledPlugins : handleTaskNavBack;
   const canPrimaryNavigationBack = workspaceMainView === "plugin-store" || canTaskNavBack;
@@ -938,22 +951,12 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
       } else {
         handleSelectTask(targetWorkspacePath, taskId, targetWorkspaceIdentity);
       }
-      // 窄屏侧栏盖住会话。点中一条 session 后直接收起，不用再点一次返回。
-      if (
-        !isDesktop &&
-        isSidebarVisible &&
-        typeof window !== "undefined" &&
-        window.matchMedia("(max-width: 767px)").matches
-      ) {
-        handleToggleSidebar();
-      }
+      closeSidebarAfterNavigation();
     },
     [
+      closeSidebarAfterNavigation,
       handleSelectTask,
-      handleToggleSidebar,
       intl,
-      isDesktop,
-      isSidebarVisible,
       shellWorkbenchBinding,
       showChatMainView,
       tabStoreApi,
@@ -1475,6 +1478,7 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
                   onCreateTask={handleCreateTaskInChat}
                   onCreateConversationTask={onCreateConversationTask ?? handleCreateTaskInChat}
                   onOpenFolderFromWorkspaceMenu={onOpenFolderFromWorkspaceMenu}
+                  onOpenCatalogLocalWorkspace={onOpenCatalogLocalWorkspace}
                   onOpenRemoteWorkspace={onOpenRemoteWorkspace}
                   theme={theme}
                   onConnectRemote={onConnectRemote}
@@ -1502,8 +1506,14 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
                   goBackShortcutLabel={goBackShortcutLabel}
                   goForwardShortcutLabel={goForwardShortcutLabel}
                   onOpenCommandCenter={handleOpenCommandCenter}
-                  onOpenAutomations={handleOpenAutomations}
-                  onOpenTodos={() => onWorkspaceMainViewChange("todos")}
+                  onOpenAutomations={() => {
+                    handleOpenAutomations();
+                    closeSidebarAfterNavigation();
+                  }}
+                  onOpenTodos={() => {
+                    onWorkspaceMainViewChange("todos");
+                    closeSidebarAfterNavigation();
+                  }}
                   todosActive={workspaceMainView === "todos"}
                   automationsActive={workspaceMainView === "automations"}
                   onOpenPluginStore={handleOpenPluginStore}
@@ -1665,6 +1675,14 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
                               {usesInlineWindowControls ? <DesktopWindowControls /> : null}
                             </div>
                           ) : null}
+                          {/* 待办表面与 Git 面板共用同一套工作区区块协议：列表在顶栏下堆叠，
+                              只有本窗口本地工作区才出现入口。 */}
+                          <WorkspaceNativePluginSections
+                            slot="workspace.todos.actions"
+                            workspacePath={workspaceAbsPath}
+                            workspaceIdentity={workspaceIdentity}
+                            workspaceRemoteSessionId={workspaceRemoteSessionId}
+                          />
                           <TodoListPane onOpenSession={handleSelectTaskInChat} />
                         </main>
                       ) : null}
@@ -1682,6 +1700,13 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
                               id: "automations.breadcrumbLabel",
                             })}
                           >
+                            {/* 自动化表面不新增页签：区块堆叠在面包屑与列表之间，随主视图切换卸载。 */}
+                            <WorkspaceNativePluginSections
+                              slot="workspace.automations.actions"
+                              workspacePath={workspaceAbsPath}
+                              workspaceIdentity={workspaceIdentity}
+                              workspaceRemoteSessionId={workspaceRemoteSessionId}
+                            />
                             <div
                               // 不同 Automations tab 的内容高度不同，滚动条出现/消失会改变
                               // mx-auto 内容列的可用宽度，造成整页左右弹动；预留稳定槽位保持居中基准不变。

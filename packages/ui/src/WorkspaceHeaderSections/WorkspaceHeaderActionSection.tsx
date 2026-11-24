@@ -8,6 +8,7 @@ import { WorkspaceHelpMenuButton } from "@/WorkspaceHelpMenuButton.js";
 import { ConversationShareMenu } from "@/ConversationShareMenu.js";
 import { DesktopWindowControls } from "@/DesktopWindowControls.js";
 import { SessionBranchGraphButton } from "@/session-branch-graph/SessionBranchGraphButton.js";
+import { NativePluginPageLauncher } from "@/native-plugin-page/index.js";
 
 export type { WorkspaceHeaderActionSectionProps } from "@/WorkspaceHeaderSections/shared.js";
 
@@ -79,6 +80,12 @@ export function WorkspaceHeaderActionSection({
           />
         </>
       ) : null}
+      {/* 插件页面入口：桌面与配对窄屏 Web 共用，按宿主能力与本地工作区自行决定是否渲染。 */}
+      <NativePluginPageLauncher
+        remoteSessionId={remoteSessionId}
+        workspaceIdentity={workspaceIdentity}
+        workspacePath={workspaceAbsPath}
+      />
       {/* 远程控制移动端只保留图标，避免 diff 数字把按钮撑宽导致标题拥挤。 */}
       {!isSidePaneOpen ? (
         <WorkspaceSidePaneToggleButton

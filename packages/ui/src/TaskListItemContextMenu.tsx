@@ -4,6 +4,7 @@ import {
   ContextMenuSeparator,
 } from "@/components/ui/context-menu.js";
 import { TaskActionMenuContent } from "@/TaskActionMenuContent.js";
+import type { NativePluginSessionPanelTarget } from "@/native-plugin-panel/contract.js";
 
 export function TaskListItemContextMenu({
   intl,
@@ -12,6 +13,7 @@ export function TaskListItemContextMenu({
   taskSessionFile,
   activeSessionId,
   taskNativeSessionLogFile,
+  nativePluginTarget,
   onTogglePinTask,
   onStartRenameTask,
   onSummarizeTitle,
@@ -36,6 +38,7 @@ export function TaskListItemContextMenu({
   fileManagerLabel: string;
   taskSessionFile: { loading: boolean; path: string | null; exists: boolean };
   activeSessionId?: string | null;
+  nativePluginTarget?: NativePluginSessionPanelTarget;
   taskNativeSessionLogFile: {
     loading: boolean;
     path: string | null;
@@ -63,6 +66,7 @@ export function TaskListItemContextMenu({
   return (
     <ContextMenuContent className="w-52">
       <TaskActionMenuContent
+        sessionPanelTarget={nativePluginTarget}
         intl={intl}
         isPinned={isPinned}
         fileManagerLabel={fileManagerLabel}

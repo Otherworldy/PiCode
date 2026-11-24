@@ -528,6 +528,7 @@ export const MemoTaskItem = memo(function TaskListItem({
       ref={itemRef}
       data-testid={testId(TID_TASK_ITEM, task.taskId)}
       data-task-item-key={taskItemKey}
+      data-task-id={task.taskId}
       data-mobile-active-task={isMobileActive ? "true" : undefined}
       data-archive-confirming-task-id={isArchiveConfirming ? task.taskId : undefined}
       onClick={handleSelect}
@@ -938,6 +939,13 @@ export function TaskListItemContextMenuContent({
       fileManagerLabel={fileManagerLabel}
       taskSessionFile={taskSessionFile}
       activeSessionId={task.taskId}
+      nativePluginTarget={{
+        sessionId: task.taskId,
+        title: taskTitle,
+        workspacePath,
+        ...(task.workspaceIdentity ? { workspaceIdentity: task.workspaceIdentity } : {}),
+        ...(remoteSessionId ? { remoteSessionId } : {}),
+      }}
       taskNativeSessionLogFile={taskNativeSessionLogFile}
       disableTaskActions={workspaceActionsDisabled}
       disabledReason={workspaceActionsDisabledReason}

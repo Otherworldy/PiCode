@@ -1,0 +1,51 @@
+{
+  "name": "native-archive-deletion-probe",
+  "version": "1.0.0",
+  "description": "Archive and delete an isolated acceptance session, no MCP or runner.",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "archive-delete-probe",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.row",
+        "scope": "workspace",
+        "renderer": "native",
+        "title": "ZIP 归档删除验收",
+        "capabilities": ["workspace.section.view", "session.archive", "session.deleteArchived"],
+        "actions": [
+          {
+            "id": "archive",
+            "title": "归档会话",
+            "access": "write",
+            "gesture": true,
+            "requires": ["session.archive"]
+          },
+          {
+            "id": "delete-archived",
+            "title": "删除已归档会话",
+            "access": "write",
+            "gesture": true,
+            "requires": ["session.deleteArchived"]
+          }
+        ],
+        "view": {
+          "type": "list",
+          "items": [
+            {
+              "type": "form",
+              "submitAction": "archive",
+              "fields": [{ "type": "boolean", "id": "archived", "title": "归档会话" }]
+            },
+            {
+              "type": "form",
+              "submitAction": "delete-archived",
+              "fields": [{ "type": "boolean", "id": "confirmDelete", "title": "确认永久删除本会话" }]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

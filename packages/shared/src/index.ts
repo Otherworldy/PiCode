@@ -44,7 +44,11 @@ export type {
   SshRemotePlatform,
   WSLConnectOptions,
 } from "./remoteTarget.js";
-export { stripRemoteTargetSecrets } from "./remoteTarget.js";
+export {
+  buildRemoteWorkspaceIdentity,
+  resolveRemoteWorkspaceSessionIdentity,
+  stripRemoteTargetSecrets,
+} from "./remoteTarget.js";
 export { buildSshRemoteHostKey } from "./remoteSshHostKey.js";
 export { buildRemoteEnvironmentKey } from "./remoteEnvironmentKey.js";
 export type {
@@ -242,6 +246,20 @@ export * from "./builtin-subagents.js";
 export * from "./settings-source.js";
 export * from "./settings-errors.js";
 export * from "./app-runtime-preferences.js";
+export * from "./host-shared-preferences.js";
+export * from "./plugin-host-preferences.js";
+export * from "./plugin-workspace-git.js";
+export * from "./plugin-workspace-files.js";
+export * from "./plugin-task-services.js";
+export * from "./plugin-session-list.js";
+export * from "./plugin-session-metadata-write.js";
+export * from "./plugin-workspace-changes.js";
+export * from "./workspace-task-change.js";
+export * from "./plugin-projects.js";
+export * from "./plugin-scoped-platform-intents.js";
+export * from "./plugin-platform-selection-handover.js";
+export * from "./conversation-selection-delivery.js";
+export * from "./plugin-host-preferences-delivery.js";
 export * from "./command-types.js";
 export * from "./plugin-manifest-paths.js";
 export * from "./plugin-marketplaces.js";
@@ -340,6 +358,7 @@ export type { DesktopPetDownloadFailure, DesktopPetDownloadStatus } from "./desk
 export type { DesktopPetInstalledPack } from "./desktopPetInstalled.js";
 export {
   MOBILE_REMOTE_DEFAULT_PORT,
+  MOBILE_REMOTE_SUPERSEDED_CLOSE_CODE,
   parseMobileRemotePort,
   resolveMobileRemoteListenPort,
   windowWorkspaceCatalogEntrySchema,
