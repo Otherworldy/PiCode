@@ -8,7 +8,7 @@
 
 ### Requirement: Public application surfaces
 
-PiCode SHALL 发布带版本、作用域、渲染类型、排序规则与客户端映射的扩展点目录。首期 SHALL 提供独立插件页面、全局与工作区导航、胶囊入口与展开体、会话面板、项目与 session 行和菜单、会话页头与输入工具栏、消息与工具结果、文件/Git、待办/自动化、设置与插件详情扩展点。
+PiCode SHALL 发布带版本、作用域、渲染类型、排序规则与客户端映射的扩展点目录。首期 SHALL 提供独立插件页面、全局与工作区导航、胶囊入口与展开体、胶囊展开后自动显示的独立区块、会话面板、项目与 session 行和菜单、会话页头与输入工具栏、消息与工具结果、文件/Git、待办/自动化、设置与插件详情扩展点。
 
 #### Scenario: 胶囊内渲染交互列表
 
@@ -23,7 +23,26 @@ PiCode SHALL 发布带版本、作用域、渲染类型、排序规则与客户�
 #### Scenario: 设置区块与独立设置页的可用性分别发布
 
 - **WHEN** 作者查询原生扩展点目录
-- **THEN** `settings.section` 标为可用，且只支持 `app` 作用域的 `native` 渲染器。该标记不改变展示、执行和读写设置所需的独立授权，也不把尚未接入的 `settings.page` 标为可用
+- **THEN** `settings.section` 标为可用，且只支持 `app` 作用域的 `native` 渲染器。该标记不改变展示、执行和读写设置所需的独立授权。`settings.page` 的首个产品切片保持暂存，公开可用标记不变
+
+### Requirement: Isolated installed settings page staging
+
+`settings.page` SHALL 独立于 `app.page` 启动菜单，仅从 PiCode 设置中已安装、有效启用的插件详情进入。桌面与配对 Web 使用本窗口的本地工作区附件及既有 `app.page` 受管安装、资源隔离和关闭机制。Host SHALL 只匹配该安装的 `settings.page`、`app` 作用域及主 `page` 渲染器，按该贡献声明和获批的精确 `app.client.read` 展示权限裁决。`native`、`workspace`、跨渲染器 fallback 和停用安装的页面尚未接入。原生 `settings.section` 保持其已有契约。
+
+#### Scenario: 目录未发布时不发现或打开设置页
+
+- **WHEN** 公开目录中 `settings.page` 的 `supported` 不为 `true`
+- **THEN** 桌面与配对 Web 的已安装详情不挂载作者页、不显示入口，也不发送 `listSettingsPages` 或 `openSettingsPage`。Host 在读取装配或签发实例之前，以 `plugin_page_instance_unsupported` 拒绝这两类专用请求。现有 `PluginConfigSection` 仍按原有条件显示并保存；`app.page` 和 `settings.section` 不受此门槛影响
+
+#### Scenario: 发现与打开同一详情视图
+
+- **WHEN** 公开目录已启用 `settings.page`，且用户查看插件 A 的已安装详情并选择该详情列出的设置页
+- **THEN** 专用请求只列举 A，打开时复核工作区附件、安装视图代次、插件与贡献 ID；错误槽位、旧代次、无授权、远端工作区和旧 Host 均不交付页面。常规页面与导航列表不出现 `settings.page`
+
+#### Scenario: 附件关闭与后续资源读取
+
+- **WHEN** 用户关闭页面或详情、切换工作区或更换连接
+- **THEN** 客户端用打开时的端口和工作区归还实例，迟到打开结果亦归还。资源仍按现有实例、安装、令牌与包内范围复核。设置页不装设 `app.page` 的平台意图和偏好订阅。配对重连重新列举，页面和保存请求不进会话回放流
 
 ### Requirement: Dual view rendering
 
@@ -85,7 +104,12 @@ Host SHALL 用一个有界的声明式节点模型渲染插件原生视图，获
 
 ### Requirement: Session panel slot selector
 
-`list` 与 `open` SHALL 带可选 `slot` 选择器（缺省 `session.panel`），白名单 SHALL 只含已发布装配点的 `session.panel`、`session.capsule.entry`、`session.capsule.body`、`session.header`、`session.composer.toolbar` 与 `session.message.actions`。`invoke` 与 `close` SHALL NOT 携带扩展点：执行实例在打开时由 Host 签发并冻结。列举与打开 SHALL 只在该扩展点内裁决，回执 SHALL 逐项回报解析后的 `slot`。该选择器 SHALL NOT 放宽附件、会话作用域、安装代次或 `session.panel.view` / `session.panel.run` 的授权裁决；白名单 SHALL NOT 等同于可用性：公开目录 SHALL 只把完成真实 Electron 与配对 Web 验收的扩展点标为可用。
+`list` 与 `open` SHALL 按 `slot` 选择器裁决并回报扩展点，缺省使用 `session.panel`。`invoke` 与 `close` SHALL 只使用 Host 冻结的实例。选择器 SHALL 保持现有附件、会话、安装代次和授权检查。公开目录 SHALL 只把完成真实 Electron 与配对 Web 验收的扩展点标为可用。
+
+#### Scenario: 选择器白名单
+
+- **WHEN** 客户端传入 `slot`
+- **THEN** 白名单只接受 `session.panel`、`session.capsule.entry`、`session.capsule.body`、`session.capsule.section`、`session.header`、`session.composer.toolbar`、`session.message.actions` 与 `session.tool.detail`
 
 #### Scenario: 按扩展点列举与打开
 
@@ -112,6 +136,21 @@ Host SHALL 用一个有界的声明式节点模型渲染插件原生视图，获
 - **WHEN** 其它扩展点带 `messageId`，消息槽位的 `open` 或 `observe` 缺此字段，或 `list`、`invoke`、`close`、`await`、`release` 携带该字段
 - **THEN** Host 按无效帧拒绝
 
+### Requirement: Session tool detail target
+
+`session.tool.detail` SHALL 在 `open` 与 `observe` 上同时带不透明 `messageId` 与 `toolCallId`，两个字段 SHALL 仅用于这两种帧和此扩展点。Host SHALL 在交付静态快照前先复核消息属于同一工作区和会话的当前活跃对话（复用消息操作栏的归属证明），再按工具内容读的同一份可见投影复核该工具调用属于这条消息。证明缺失或失败 SHALL 拒绝交付。该扩展点 SHALL 仅列举并打开静态贡献，SHALL NOT 把工具参数或结果交付给插件。
+
+#### Scenario: 工具附页只交付被证明过的目标
+
+- **WHEN** 客户端以 `session.tool.detail` 打开某个贡献，并带上手势冻结的 `messageId` 与 `toolCallId`
+- **THEN** Host 先按会话元数据与权威对话源证明消息归属，再在该消息的可发布工具投影里确认 `toolCallId` 对应的工具调用存在；任一步不成立即按 `plugin_capability_target_unverified` 拒绝，既不交付视图，也不读工具参数或结果，也不启动 Agent、runner 或 MCP
+- **AND** 两个身份只由 Host 派生帧带入：插件清单、视图、动作与 `hostRead` 载荷都没有它们的入口；声明 `runner` 的同一扩展点贡献既不列举也不能打开；需要工具内容的插件 SHALL 另行获得 `session.tools.input` / `session.tools.result`
+
+#### Scenario: 工具选择器出现在其它帧上
+
+- **WHEN** 其它扩展点带 `toolCallId`，工具附页的 `open` 或 `observe` 缺 `messageId` 或 `toolCallId`，或 `list`、`invoke`、`close`、`await`、`release` 携带 `toolCallId`
+- **THEN** Host 按无效帧拒绝
+
 ### Requirement: Explicit capsule entry to body binding
 
 贡献 ID 在插件内唯一，因此胶囊入口与正文 SHALL 是两条贡献，客户端 SHALL NOT 把入口自己的贡献 ID 当成正文目标。入口 SHALL 用清单里的显式字段 `bodyContributionId` 指向正文贡献；该字段 SHALL 只出现在 `session.capsule.entry`，目标 SHALL 是同一份清单（同一插件、同一安装副本）内 `kind: "ui"`、`slot: "session.capsule.body"` 的贡献。作者 SDK 的清单校验 SHALL 为缺失目标、指向其它扩展点或跨插件的引用记录错误并丢弃该入口贡献，其余贡献不受影响。Host 列举胶囊入口时 SHALL 只在该正文贡献同属一份装配记录、并仍按 `session.panel.view` 获准展示时回报 `bodyContributionId`；否则 SHALL NOT 列举该入口。回执的 `bodyContributionId` SHALL 只由 Host 派生，客户端 SHALL NOT 从其它字段推断绑定，也不得由该字段派生出任何授权。
@@ -130,6 +169,42 @@ Host SHALL 用一个有界的声明式节点模型渲染插件原生视图，获
 
 - **WHEN** 入口与正文同属一个插件，但正文贡献未获或已被撤销 `session.panel.view`、不在当前安装代次内，或装配记录已换代
 - **THEN** Host 不列举该入口，也不回报 `bodyContributionId`；客户端不打开正文，也不缓存旧的入口到正文映射
+
+### Requirement: Expanded capsule block slot
+
+`session.capsule.section` SHALL 在胶囊真实展开时自动挂载有界数量的独立插件区块，沿用既有会话面板的端口与授权裁决，且 SHALL NOT 占用入口到正文所需的 runner 实例预算。目录 SHALL 只在真实 Electron 与配对 Web 的 ZIP 验收完成后将此扩展点标为可用。
+
+#### Scenario: 展开后自动显示独立区块
+
+- **WHEN** 插件声明 `slot: "session.capsule.section"` 的贡献，目录已宣告该扩展点可用，用户展开某活会话的状态胶囊
+- **THEN** 客户端以 `session.capsule.section` 列举一次，只接受 Host 回报明确标为该扩展点的贡献，在上限内每条挂载一个与 Git／Goal／Plan／后台任务／Agent 并列的独立区块，用户无需先点选 `session.capsule.entry` 入口；胶囊入口与正文的既有行为同时保持不变
+- **AND** 自动挂载有数量上限：条目按插件 ID、再按贡献 ID 确定性排序后取前若干条，runner 实例不会随贡献数量无限启动，开合状态只留在各客户端
+
+#### Scenario: 真实展开才挂载
+
+- **WHEN** 胶囊未真实展开：目录把 `session.capsule.section` 标为不可用、会话是草稿态、没有宿主服务上下文、用户收起胶囊，或自动模式下窄屏把展开区隐藏（实测宽度为 0）
+- **THEN** 客户端不列举、不渲染区块，也不发请求；胶囊区域存在但为空，既有摘要行与内置区块保持不变，也不会把侧栏 `session.panel`、胶囊入口或正文贡献错挂成展开区块
+
+#### Scenario: 不替代入口到正文的绑定
+
+- **WHEN** 同一插件同时声明入口、正文与展开区块贡献
+- **THEN** 入口仍在收起态摘要行旁列举，并只打开 `bodyContributionId` 指向的 `session.capsule.body` 贡献，展开区块只由 `session.capsule.section` 的贡献构成，两种内容不互相复用、不互相顶替，展开区块也不参与入口到正文的绑定校验
+
+#### Scenario: 展开区块沿用既有授权与换代规则
+
+- **WHEN** 用户在已授权并装配了展开区块贡献的活会话里展开胶囊
+- **THEN** 列举与每个区块的快照读取复用入口／正文的读取路径，并按同一附件、会话作用域与租约、安装代次与 `session.panel.view` 在 Host 侧逐条复核，撤销授权、旧代次、远端工作区与没有活会话租约的请求一并不交付
+- **AND** 可触发动作只来自本次快照的 runner 授权子集，扩展点不新增授权，不派生会话读取或动作权限，也不按贡献类型分化能力
+
+#### Scenario: 自动区块不挤占选中路径的实例预算
+
+- **WHEN** 展开的胶囊里出现大量声明 `runner` 的 `session.capsule.section` 贡献
+- **THEN** 自动挂载上限 SHALL 低于 Host 共享的 runner 实例预算，差额 SHALL 作为入口到正文与侧栏面板的显式保留量，用户随后点选入口时仍能拿到执行句柄；静态区块照常渲染，且不占实例预算
+
+#### Scenario: 收起后迟到的打开回执不再持有实例
+
+- **WHEN** 用户在打开回执到达前收起胶囊、切换会话或卸载面板
+- **THEN** 迟到的打开回执不写进任何视图，客户端立即关闭其中签发的 runner 实例；静态快照没有句柄，只归还自己那份观察水位，因此不留下无人引用的实例或观察
 
 ### Requirement: Separate session panel execution grant
 
@@ -254,6 +329,58 @@ Host SHALL 用一个有界的声明式节点模型渲染插件原生视图，获
 - **THEN** CLI 按无效请求或 `plugin_page_instance_detached` 拒绝，不签发实例、不写元数据
 - **AND** 已签发实例的动作帧仍不带目标，不能在调用时改指另一会话
 
+### Requirement: Native session menu staging
+
+`session.menu` SHALL add Host-authorized actions to the existing task row context menu. List and grouped rows SHALL use the same projection and bind it to the operated row. The Host SHALL recheck the row and action binding before opening plugin details in the invoking client.
+
+#### Scenario: Declare and approve an installed details action
+
+- **WHEN** a plugin declares `session.menu` as a native UI v1 contribution in the `workspace` or `session` slot scope
+- **THEN** its only action is `menuAction: { version: 1, kind: "open-own-installed-details", title }` with exactly `capabilities: ["session.menu.openDetails"]`. The declaration accepts no executable `actions`, runner, view, page, fallback, subscription, input, or destination.
+- **AND** the capability grant is workspace-scoped for either slot scope. It records the exact reviewed contribution IDs for the approved installation and cannot authorize reading session content. Both catalog availability flags stay staged.
+- **AND** the grant inventory preserves the approved IDs across reads and unrelated grant updates. An older menu grant without the reviewed IDs requires approval again before it can authorize an entry.
+
+#### Scenario: List and activate through the current attachment
+
+```text
+Desktop continuous / paired Web replayable → same window Host, separate connection attachments
+  list → task service checks row → existing CLI checks managed install and exact grant
+       → Host issues bounded handles owned by the invoking port
+  activate → consume handle → task service checks same row → CLI checks current install and grant
+           → invoking renderer checks exact workspace and installed generation → details drawer
+```
+
+- **WHEN** an attached client lists a task menu or activates a returned handle
+- **THEN** listing has no side effects and uses an existing local workspace owner. Remote workspaces and unattached clients receive no entries. Projection size is bounded and only the current attachment can consume a handle, once.
+- **AND** activation rejects a changed installation, grant generation, attachment or row. The drawer resolves only the installed item with the attested installation identity. Its navigation intent is excluded from history and reload persistence.
+
+```text
+Task row right-click or long press → menu reads authorized items for that row
+Trusted click or Enter/Space → open details with captured row and opaque handle
+Host rechecks authorization → invoking client opens details
+Menu close, target change or port replacement → discard the previous list
+```
+
+#### Scenario: Select an action on a different row
+
+- **WHEN** the user opens a task row menu and selects an authorized plugin detail action using a trusted click or keyboard activation
+- **THEN** the client submits the row that supplied the menu and the opaque handle once, even if another session is selected or another workspace has the same path
+- **AND** the renderer preserves the workspace path, `workspaceIdentity?.trim() || workspacePath`, remote session reference when present, and row session ID. The bounded, ordered projection carries labels, plugin attribution, and opaque handles bound to the authorized row, contribution, installation, and attachment generation.
+- **AND** opening the menu only lists actions. Programmatic activation, menu dismissal and late list results do not execute an action. There is no automatic retry or cross-attachment replay.
+
+#### Scenario: Stage the integration
+
+- **WHEN** either catalog descriptor (`session.menu` slot or `session.menu.openDetails` capability) is missing or its `supported` flag is false
+- **THEN** desktop and paired Web keep the base task menu available and mount no plugin menu entries, even when a menu service is present. The UI sends no list or activation requests. The CLI Host returns an empty proof list for both enumeration and activation rechecks before reading attachments, configuration, grants, or the install tree.
+- **AND** candidate verification explicitly enables both descriptors in isolated test dependencies or build artifacts. The catalog remains the owner of public availability, and the Host remains the owner of proof authorization.
+
+#### Scenario: Verify both clients
+
+- **WHEN** the client has no authorized `session.menu` port, the row target cannot be established or the Host supplies no authorized entries
+- **THEN** the task menu has no added entry and core task actions stay available. The existing `session.panel` launcher and `session.row` section retain their own lifecycle and authorization.
+- **AND** a failed list adds no entries. Replacing the port discards its previous projection and any pending list result. If the Host rejects activation after revocation or reconnect, the invoking client does not open details or retry the command.
+- **AND** production routing is exercised with strict framed requests on desktop and paired Web attachments. Public availability requires real installed-ZIP acceptance in Electron and paired Web. Acceptance covers right-click and narrow-screen long press, the captured row across selection changes, same-path identity isolation, installation replacement, revocation, and stale handles following reconnect. Menu commands are outside the replay stream.
+
 ### Requirement: Installed plugin detail section target
 
 `plugins.detail` SHALL 只挂载在真实已安装插件详情里，并以被查看的已安装插件作为唯一目标。`listSections` 与 `openSection` 在该槽位上 SHALL 带不透明的 `installedPluginId`：该字段 SHALL 只允许与 `slot: "plugins.detail"` 同时出现且必须出现，`openSection` 上 SHALL 与贡献的 `pluginId` 相等。`list`、`open`、`invokeSection`、`close` 与资源读取 SHALL NOT 接受该字段。展示 SHALL 沿用 `workspace.section.view`；声明 runner 的动作 SHALL 为 `access: "write"`、`gesture: true`，且 `requires` 恰为 `["workspace.section.run"]`。公开目录 SHALL 在完成真实 Electron 与配对 Web 验收前保持该槽位不可用。
@@ -272,6 +399,25 @@ Host SHALL 用一个有界的声明式节点模型渲染插件原生视图，获
 
 - **WHEN** 安装审查、授权界面或客户端在真实 Electron 与配对 Web 验收完成前读取公开目录
 - **THEN** `plugins.detail` 仍为不可用，宿主不因装配点存在就承诺该表面
+
+### Requirement: Staged native page launcher entries
+
+`app.navigation`（`app` 作用域）与 `workspace.navigation`（`workspace` 作用域）的 `native` UI 贡献 SHALL 声明 `pageContributionId`，指向同一份清单内 `kind: "ui"`、`slot: "app.page"` 的另一条贡献。该字段 SHALL 仅用于这两个导航扩展点。清单校验 SHALL 为非法绑定记录错误并丢弃该条贡献。导航入口沿用现有清单版本、作用域、渲染器和文案校验。
+
+#### Scenario: 只显示当前列表内的同插件页面入口
+
+- **WHEN** 桌面或配对手机在本地工作区打开现有插件页面菜单，且该次列表有 Host 投影的导航入口与目标页面
+- **THEN** 共享菜单 SHALL 显示入口标题和插件来源，并以同一 `pluginId` 与 `pageContributionId` 匹配该次列表里已授权且可打开的页面。目标未列出时入口 SHALL 隐藏。点击入口 SHALL 使用既有 `app.page` 打开路径。Host SHALL 按当前附件、工作区、安装代次和页面权限裁决。
+
+#### Scenario: 同一客户端复用当前页面
+
+- **WHEN** 用户再次选择指向当前页面的入口
+- **THEN** 客户端 SHALL 聚焦已有页面视图，沿用原有 iframe 与句柄。开合、焦点和复用 SHALL 只影响本客户端。切换工作区、连接换代或关闭页面 SHALL 沿用既有实例释放规则。
+
+#### Scenario: 暂存阶段保持现有页面入口
+
+- **WHEN** Host 尚未装配导航投影，或当前工作区没有可用的导航入口
+- **THEN** 菜单 SHALL 保持原有 `app.page` 行为。两个导航扩展点 SHALL 保持未发布状态。暂存范围与装配阻点见 [导航切片](navigation-staging.md)。
 
 ### Requirement: Built-in page interaction
 

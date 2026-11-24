@@ -49,13 +49,13 @@
 | 页面族 | 位置 ID | 可贡献内容 |
 | --- | --- | --- |
 | 应用导航与插件自有页面 | `app.navigation`、`workspace.navigation`、`app.page` | 命令入口、独立页面 |
-| 会话状态与附页 | `session.capsule.entry`、`session.capsule.body`、`session.panel` | 胶囊入口、有状态的展开区块、详情面板 |
+| 会话状态与附页 | `session.capsule.entry`、`session.capsule.body`、`session.capsule.section`、`session.panel` | 胶囊入口、选中的有状态展开体、展开后自动显示的独立区块（与 Git／智能体并列）、详情面板 |
 | 项目与会话目录 | `project.row`、`project.menu`、`session.row`、`session.menu` | 摘要、徽标、菜单动作 |
 | 会话工作区 | `session.header`、`session.composer.toolbar`、`session.message.actions`、`session.tool.detail` | 动作、轻量状态、经归属验证的工具附页 |
 | 工作区工具页 | `workspace.files.actions`、`workspace.git.actions`、`workspace.todos.actions`、`workspace.automations.actions` | 页面或选中项动作 |
 | 设置与插件管理 | `settings.section`、`settings.page`、`plugins.detail` | 插件设置区块、设置页、该插件的诊断与动作 |
 
-胶囊正文支持宿主组件列表和动作，面板、独立页、插件设置页可加载两种渲染器。高密度行与内置菜单使用宿主组件和条目，避免为每一行启动页面。使用受限列表、表格、日志、文本、状态、表单及动作节点，按稳定数据引用读写。插件可以组合动作与导航，宿主负责解释公开路由、控制顺序和焦点、处理多插件布局，并在手机上提供等效可到达的操作。渲染预算、主题、国际化与无障碍按 `DESIGN.md` 检验。
+胶囊正文与展开区块支持宿主组件列表和动作，面板、独立页、插件设置页可加载两种渲染器。高密度行与内置菜单使用宿主组件和条目，避免为每一行启动页面。使用受限列表、表格、日志、文本、状态、表单及动作节点，按稳定数据引用读写。插件可以组合动作与导航，宿主负责解释公开路由、控制顺序和焦点、处理多插件布局，并在手机上提供等效可到达的操作。渲染预算、主题、国际化与无障碍按 `DESIGN.md` 检验。
 
 隔离页面只从受管包交付资源，使用平台适配的独立安全上下文、默认拒绝外部资源的 CSP 和受验证的消息通道。现有沙箱的隔离与释放机制可抽取复用，原生 bridge 使用独立协议。客户端先验证页面实例与消息来源，再由 Host 依据绑定验权。手机经既有已配对链路领取特定安装代次、指定资源的有界内容。该链路不能成为通用文件下载接口，卸载、撤权或断开配对后旧资源请求失败，缓存按作用域失效。不使用同源高权限页面或仅靠浏览器消息过滤充当沙箱。Node 插件进程授权不等同于 OS 沙箱。
 
@@ -119,6 +119,25 @@
 ```
 
 本切片不含订阅与回放，也不发布面板的完整公开数据（会话内容、宿主数据投影）；面板可用性只覆盖已装配的展示、执行与会话输入路由，不因本契约存在而扩展到事件、回放或未装配的读授权。`native-plugin-runtime` 的 runner 通用要求（惰性启动、限额、租约、清理）与两种传输语义保持不变，这里只补面板侧的动作与授权口径。
+
+### 7. Runner 的插件私有存储读写帧（task 4.1 切片）
+
+| 能力 | 范围 | 等级 | 语义 |
+| --- | --- | --- | --- |
+| `plugin.settings.read` | 工作区 | 读 | 经 `hostRead` 读该插件该工作区的私有文档 |
+| `plugin.settings.write` | 工作区 | 写 | 经 `hostWrite` 按键合并/删除该私有文档 |
+
+两条授权互不隐含。读写都经既有设置 owner：读走 `authority.deliver`（读前读后复核），写走
+`authority.commit`（准备前、提交前复核）并由私有存储在**同一文件锁内**再复核一次后才替换文档。
+目标只来自 Host 装配：插件 ID 取自已签发绑定，工作区取自实例装配的附件工作区；`call.hostWrite`
+与 `hostRead` 同形，只有动作声明了写等级能力且 Host 装了写端口时才通告。帧里没有插件、工作区、
+作用域或路径字段，出现即协议错误。
+
+只有工作区作用域的 runner 取得这两条绑定（能力目录里两条 ID 的作用域都是 `workspace`），因此
+`session.panel`、`app.page` 与 `settings.section` 的 runner 在本切片不获得私有存储。写入不回滚已经
+越过 owner 提交点的结果；撤权只影响回执是否交付。目录里两条 ID 保持 `supported: false`，直到桌面与
+配对 Web 的 ZIP 验收完成；契约见
+[runner 私有存储读写帧](../../../docs/specs/picode-native-plugin-runner-private-storage.md)。
 
 ## Risks / Trade-offs
 

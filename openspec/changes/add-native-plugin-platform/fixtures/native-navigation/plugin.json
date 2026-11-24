@@ -1,0 +1,43 @@
+{
+  "name": "native-navigation-probe",
+  "version": "1.0.0",
+  "description": "No-MCP ZIP acceptance fixture for native page navigation.",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "app-entry",
+        "kind": "ui",
+        "version": 1,
+        "slot": "app.navigation",
+        "scope": "app",
+        "renderer": "native",
+        "title": "ZIP App Navigation",
+        "pageContributionId": "target-page",
+        "view": { "type": "text", "text": "App navigation view must not render" }
+      },
+      {
+        "id": "workspace-entry",
+        "kind": "ui",
+        "version": 1,
+        "slot": "workspace.navigation",
+        "scope": "workspace",
+        "renderer": "native",
+        "title": "ZIP Workspace Navigation",
+        "pageContributionId": "target-page",
+        "view": { "type": "text", "text": "Workspace navigation view must not render" }
+      },
+      {
+        "id": "target-page",
+        "kind": "ui",
+        "version": 1,
+        "slot": "app.page",
+        "scope": "app",
+        "renderer": "page",
+        "title": "ZIP Navigation Target",
+        "capabilities": ["app.client.read"],
+        "page": { "entry": "ui/index.html" }
+      }
+    ]
+  }
+}

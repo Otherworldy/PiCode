@@ -26,11 +26,10 @@
 | `packages/shared/src/plugin-session-metadata-write.ts`                                       | 删除已归档的**独立严格删除结果**：`deleted`/`conflict`/`failed` + `deletion` 投影，帧结果扩成两支的并集 |
 | `packages/services/src/plugin-session-metadata/app/sessionMetadataWrites.ts`                 | 删除只走批量 `deleteArchivedTasks`（归档 guard + tombstone），单条 `deleteArchivedTask` 不在路径上 |
 | `openspec/changes/add-native-plugin-platform/fixtures/native-session-metadata/`               | 无 MCP、无 runner 的会话行写夹具：四个直接写动作与四个表单，附验收口径                    |
+| `packages/services/src/session/taskIndexRepo.ts`                                             | `moveTaskToWorkspacePrivateGroup`：工作区私有分组的唯一领域写入口（单事务核对 + 只写本工作区成员关系） |
+| `packages/services/src/picode-agent/picodeTaskServiceAdapter.ts`                              | `ZCodeWorkspacePrivateGroupPort`：把私有组写挂到本地窄端口（不进 `IZCodeTaskService` RPC 面），成功后按 grouped 结构变更口径广播 `task_meta_changed` |
 
-动作白名单是 `session.rename`、`session.unread`、`session.pin`、`session.archive` 与
-`session.deleteArchived`（每个只调一个领域入口）。`session.create` 是工作区作用域、没有冻结的会话目标；
-`session.group` 会被现有领域排序改动 Host 全局组顺序。两者一律回 `plugin_capability_unsupported`
-（能力目录里它们同样仍是 `supported: false`）。
+在既有会话行写入之外，私有帧也承载工作区级 `session.create`。入口是 `workspace.automations.actions` 的原生区块动作，展示沿用 `workspace.section.view`，动作使用 `workspace.section.run` 和 `session.create` 两项授权。创建不读取自动化数据，也不启动 runner。帧按 `action` 区分，创建不带 `sessionId`，载荷只接受空对象或一个有效的 `mode`。Task/Session 仍经同一桥的 workspace owner commit 调用 `createTask`，私有回执带领域确认的新会话元数据，区块结算沿用状态回执。`session.group` 仍不可用，私有帧不接收该动作。
 
 `deleteArchived` 的交付口径：适配器本来就只走批量归档删除（逐项同事务归档 guard + tombstone），目标在
 提交前退出归档时记进 `skippedTaskIds` 并回 `conflict`，会话与历史都保留，也是唯一 `retryable: true`
@@ -138,6 +137,14 @@ CLI（实例冻结的会话目标 + 写绑定身份 + 一次性 commandId）
 `receipt.status: "unknown"` 就是「跑了、但这一次拿不到终态」。不交付
 `pinned`/`archived` 成员关系、`deletion`、`page`、工作区路径、身份键、`traceId` 与会话正文。
 
+## 工作区创建双端验收场景
+
+在桌面窗口和配对 Web 打开同一个本地工作区的自动化页。使用仅声明 `workspace.section.view`、`workspace.section.run` 和 `session.create` 的原生区块。先缺少任意一个动作授权，确认无法创建。授齐后分别用真实点击提交默认模式和 `plan` 模式，确认每次只新增一条会话，两端列表都收到领域变更。脚本点击、非法模式、重复提交同一个 `commandId` 或从另一工作区调用原实例均不能新增会话。
+
+Windows Electron 与 390 × 844 的配对 Web 已安装 [工作区创建 ZIP 夹具](fixtures/native-session-metadata/build-create.py)，在同一个默认本地工作区授予三项能力。桌面真点击创建一条默认会话，脚本点击前后任务数量相同。配对 Web 提交 `plan` 后新增一条会话，桌面与配对 Web 的任务列表都增加两条。非法模式、重复命令、缺少单项授权和跨附件请求另有定向回归。
+
+验收目录为 `D:/tmp/picode-native-acceptance/session-create/`，含两个客户端截图。ZIP SHA-256 为 `f2f60358381128690e1529a4ad4790c45f18be2e94179c1b281fd90d02c02182`，Agent 候选 SHA-256 为 `31148760d2c5fc252aebf0a4188a42c2c048d323248cbf677a6b06f9ce248c9f`。能力只在隔离候选里标为可用。
+
 ## 置顶、归档和恢复实机验收
 
 Windows Electron 安装 [`native-session-metadata` v1.0.0 无 MCP ZIP](fixtures/native-session-metadata/README.md)，并通过同一窗口 Host 配对窄屏 Chrome。两端从选中会话行分别置顶和取消置顶，随后归档。会话从普通列表移到归档列表；打开归档视图，选中该行并用插件表单恢复后，归档行消失。使用只读领域索引与可见界面核对持久化和列表结果，不记录会话 ID 或内容。
@@ -146,10 +153,38 @@ Windows Electron 安装 [`native-session-metadata` v1.0.0 无 MCP ZIP](fixtures/
 
 通过产品安装独立的 `native-archive-deletion-probe` v1.0.0 无 MCP ZIP。Windows Electron 和窄屏配对 Web 各使用一条新建的验收会话。两端均验证未归档时返回 `stale`、未勾选和脚本点击保留会话、归档后勾选并真实提交才删除目标；任务索引记录删除，归档行从页面消失。已经恢复的目标由领域 guard 测试覆盖。
 
+## 分组领域切片
+
+`session.group` 的领域侧只接到工作区私有分组（见 delta spec `Workspace-private session grouping`）：
+
+- 唯一写入口是 `TaskIndexRepo.moveTaskToWorkspacePrivateGroup`（`packages/services/src/session/taskIndexRepo.ts`）。
+  单条 `BEGIN IMMEDIATE` 事务里依次核对权威 task 行（本工作区、未删除、未归档、未置顶）、目标组 ID
+  与已有成员归属，再写成员关系；**不**调用 `applyGroupedTaskViewOrder`。
+- 私有组 ID 由工作区 key 派生（`workspace-private-group-<sha256(workspaceKey) 前 24 位>`），所以全局组、
+  系统组、其它工作区的组都不可能成为目标，历史组也不会被首次插件写入迁移成私有组。
+- 只写三件事：首次 `INSERT OR IGNORE` 私有组与其顶层顺序行（不改其它组 `sort_order`）、本工作区
+  `(workspace_key, task_id)` 成员行（追加到组内末尾）、删除该 task 自己的顶层混排顺序行。
+- 领域服务上的暴露是本地窄端口 `ZCodeWorkspacePrivateGroupPort`（`picodeTaskServiceAdapter.ts`），
+  不进 `IZCodeTaskService` 的 RPC 服务面；成功后只发 scope 级 `workspace_task_list_changed`
+  （`task_meta_changed`，不带 `taskId`/`taskMeta`），由两端自行重读 grouped 结构。
+- 并发口径：同一 `(workspace, task)` 的写链串行（`enqueueWrite`），跨连接/跨进程由 `busy_timeout` 与
+  `BEGIN IMMEDIATE` 串行化；并发分组只会建一个私有组，组内位置互不覆盖，列表读取看不到
+  「成员行先于组行」的半状态。
+
+证据（均为 Task/Session 领域测试，不涉及 ZIP 实测）：
+
+```bash
+pnpm exec tsx --test packages/services/test/taskIndexWorkspacePrivateGroup.test.ts \
+  packages/services/test/picodeTaskServiceAdapterPrivateGroup.test.ts
+```
+
+`taskIndexWorkspacePrivateGroup.test.ts` 14 项：8 项隔离/拒绝/不重排/重放（既有）+ 6 项并发（同一 task 的
+元数据写、置顶竞争、同工作区多会话、并发读取、两个 Repo 连接、跨进程）；
+`picodeTaskServiceAdapterPrivateGroup.test.ts` 3 项：广播一次 `task_meta_changed`、领域拒绝不广播、重放仍广播。
+
 ## 待完成
 
-1. **创建与分组**：`session.create` 是工作区作用域（没有冻结的会话目标，手势口径也不同）；
-   `session.group` 会被现有领域排序改动 Host 全局组顺序。两者都不在本切片。
+1. **分组保持不可用**。已就绪的工作区私有分组领域入口保留，插件私有写帧和声明路由继续拒绝 `session.group`。
 2. **未知回执提示的真机确认**：`receipt.status` 已由 `packages/ui/src/NativePluginSections.tsx` 收成一条
    固定文案并在 `stale`/`unknown` 时按既有列表所有者路径刷新（`markTaskQueryCacheScopesStale`）；
    仍待确认的是这两条文案在真实侧栏、置顶区与归档区的观感与刷新时机（置顶/归档的 `ok` 不提示，

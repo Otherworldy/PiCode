@@ -7,7 +7,7 @@
 - 宿主侧页面实例、安装代次、令牌、资源字节与授权由既有所有者维护：CLI 的 `nativePluginPage` 帧、
   Electron Main 的 `picode-native-page://window-<id>` 协议处理器、Host 的 `nativePluginPageRoutes`。
   本切片不解析安装包、不读插件文件、不缓存字节、不判定贡献或授权。
-- 客户端只经公开服务说话：`IServiceAccessor.nativePluginPageService.control(target)`（`list` / `open` / `close`）
+- 客户端只经公开服务说话：`IServiceAccessor.nativePluginPageService.control(target)`（`listWithNavigation` / `list` / `open` / `close`）
   与 `IPlatformService.resolveNativePluginPageOrigin()`。不新增 IPC、不新增 channel、不引入 MCP。
 - 非目标：开合状态持久化（刷新即丢失，属各客户端瞬时 UI）、会话级面板（属 `native-plugin-panel`）、
   动作/数据订阅（属后续任务）、远端工作区、任何写操作与自动重试。
@@ -23,7 +23,8 @@
 | 开合与焦点 | 每个客户端各自持有 | 不跨端同步，不写入任何存储 |
 
 ```text
-用户点击入口图标 → 菜单打开（事件处理器） → control(list, workspace) → 条目
+用户点击入口图标 → control(listWithNavigation, workspace) → 同一回执的页面与导航元数据
+               → 旧 Host 回退 control(list, workspace) → 只显示页面
 用户选中条目   → platform.resolveNativePluginPageOrigin() → 隔离 origin
                → control(open, workspace, pluginId, contributionId)
                → 回执句柄 { generation, instanceId, token, entry }
@@ -41,7 +42,7 @@
 - `workspace` 只由调用处的工作区事实拼装：`workspacePath` 必填，`workspaceIdentity` 有值才带上，
   `remoteSessionId` 只可能出现在远端工作区——因此**远端会话与远端身份直接判为不支持**：不拼 target、不发请求、
   不渲染入口。与 Host 侧 `nativePluginAttachment` 的 `unsupported-scope` 判定同源。
-- `list` 的 target 只有 `{ kind, workspace }`；`open` 追加 `pluginId` 与 `contributionId`（都取自该列表条目）；
+- `listWithNavigation` 与旧 `list` 的 target 都只有 `{ kind, workspace }`；`open` 追加 `pluginId` 与 `contributionId`（都取自该列表条目）；
   `close` 只有 `{ kind, workspace, instanceId }`，`instanceId` 只来自 `open` 回执。工作区、插件、贡献与实例之间
   不做任何跨条目的拼接。
 - `open` 回执的 `pluginId` / `contributionId` 必须与本次请求一致，否则不渲染，并按同一句柄释放一次。
@@ -94,7 +95,7 @@
 ## 用户反馈（中性）
 
 - 入口不可用（没有页面服务、平台不提供隔离 origin、远端工作区）时**不渲染入口**，不显示半可用按钮。
-- 列表失败与非 `listed` 回执：菜单内一行中性说明（“插件页面暂时不可用”），不显示错误码、不重试。
+- 旧列表回退仍失败时，菜单内一行中性说明（“插件页面暂时不可用”），不显示错误码、不再重试。
 - 打开失败、回执目标不一致、无可用帧来源：菜单内一行中性说明（“无法打开该插件页面”），不留下空视图。
 - 帧级不可用（宿主没有交付可校验的隔离文档）继续用既有 `pluginUi.page.unavailable` 诊断块，附原因码。
 
@@ -126,4 +127,4 @@
 ## 支持范围
 
 - 桌面与配对 LAN Web 都已接入隔离交付，HTTP(S) relay 与远端工作区未接入。
-- 页面入口只显示宿主 `list` 实际返回的贡献。列表每次打开菜单时重取，不订阅、不跨端缓存；插件启停或撤权后的列表变化在重新打开菜单时可见。
+- 菜单只显示宿主实际列出的页面，以及指向同一次列表中同插件页面的导航投影。列表每次打开菜单时重取，不订阅、不跨端缓存；插件启停或撤权后的列表变化在重新打开菜单时可见。

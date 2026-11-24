@@ -1,0 +1,74 @@
+{
+  "name": "native-tool-detail-probe",
+  "version": "1.0.0",
+  "description": "No-MCP session tool detail fixture",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "tool-note",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.tool.detail",
+        "scope": "session",
+        "renderer": "native",
+        "title": "ZIP 工具附页验收",
+        "capabilities": [
+          "session.panel.view"
+        ],
+        "view": {
+          "type": "list",
+          "items": [
+            {
+              "type": "text",
+              "text": "静态工具附页面板（不执行任何动作）"
+            },
+            {
+              "type": "button",
+              "action": "record",
+              "title": "记录一次"
+            }
+          ]
+        },
+        "actions": [
+          {
+            "id": "record",
+            "title": "记录一次",
+            "access": "read",
+            "requires": []
+          }
+        ]
+      },
+      {
+        "id": "tool-runner",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.tool.detail",
+        "scope": "session",
+        "renderer": "native",
+        "title": "ZIP 工具执行验收（不得出现在列表里）",
+        "runner": "ui/main.mjs",
+        "capabilities": [
+          "session.panel.view",
+          "session.panel.run"
+        ],
+        "actions": [
+          {
+            "id": "record",
+            "title": "记录一次",
+            "access": "write",
+            "gesture": true,
+            "requires": [
+              "session.panel.run"
+            ]
+          }
+        ],
+        "view": {
+          "type": "button",
+          "action": "record",
+          "title": "记录一次"
+        }
+      }
+    ]
+  }
+}

@@ -84,6 +84,12 @@ The `session.message.actions` slot mounts inside the existing action row of a re
 
 Only **static** contributions are accepted. Entries that declare `runner` are neither listed nor opened. Display uses `session.panel.view` and does not expand read grants. The static entry was verified on Electron and paired Web. See the [message action spec](specs/picode-native-plugin-session-message-actions.md).
 
+## Session tool detail
+
+The `session.tool.detail` slot mounts at the trailing edge of a real tool row's shared summary. When you open an entry, the client freezes both the message identity and the tool call identity from that gesture. The Host first reuses the message action proof to confirm the message belongs to the same session, then checks the same visible projection used by tool content reads to confirm the call belongs to that message. If either proof fails, the read is refused rather than widened to "any tool". The plugin has no entry point for either identity, and the tool detail surface does **not** deliver tool input or results: plugins that need them must separately obtain `session.tools.input` / `session.tools.result`.
+
+This slot also accepts only **static** contributions: entries that declare `runner` are neither listed nor opened. The catalog still reports `supported: false` until the Electron and paired Web ZIP acceptance is complete. See the [tool detail spec](specs/picode-native-plugin-session-tool-detail.md).
+
 ## Installed plugin detail
 
 An installed plugin detail section uses `plugins.detail` with `scope: "workspace"` and `renderer: "native"`. It mounts inside the installed plugin detail drawer and has exactly one target: the installed plugin you are viewing. Both `listSections` and `openSection` carry `installedPluginId`, and on open the contribution's plugin ID must equal it, so the drawer never renders another installed plugin's section. `list`, `open`, `invokeSection`, `close`, and asset reads do not accept that field.

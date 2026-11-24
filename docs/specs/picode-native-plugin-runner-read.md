@@ -2,6 +2,8 @@
 
 运行中的原生动作可通过 JSONL `hostRead` v1 向宿主读取该动作已声明、已授予的只读能力。仅安装了对应只读处理器的 Host 可提供读取。该帧不授予任何新权限，不复用 MCP，也不承载写入或订阅。
 
+写入走独立的 `hostWrite` 帧，见 [runner 私有存储读写帧](picode-native-plugin-runner-private-storage.md)。
+
 ```text
 Host ─ call {hostRead: true} (已声明动作) ─> runner
 runner ─ hostRead {id: callId, sequence, capability, input?} ─> 同一动作

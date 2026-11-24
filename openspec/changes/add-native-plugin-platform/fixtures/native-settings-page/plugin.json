@@ -1,0 +1,35 @@
+{
+  "name": "native-settings-page-probe",
+  "version": "1.0.0",
+  "userConfig": {
+    "region": { "type": "string", "default": "global" },
+    "token": { "type": "string", "sensitive": true }
+  },
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "settings",
+        "kind": "ui",
+        "version": 1,
+        "slot": "settings.page",
+        "scope": "app",
+        "renderer": "page",
+        "title": "ZIP Settings Page",
+        "capabilities": ["app.client.read"],
+        "page": { "entry": "settings/index.html" }
+      },
+      {
+        "id": "launcher",
+        "kind": "ui",
+        "version": 1,
+        "slot": "app.page",
+        "scope": "app",
+        "renderer": "page",
+        "title": "ZIP Launcher Page",
+        "capabilities": ["app.client.read"],
+        "page": { "entry": "app/index.html" }
+      }
+    ]
+  }
+}

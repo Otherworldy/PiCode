@@ -26,6 +26,7 @@ OpenSpec `add-native-plugin-platform` task 4.1 的产品切片：把**现有的�
   写进 `plugins.options[pluginId]`，`${user_config.*}` 展开、MCP/UI_PLUGIN/混合插件、
   非本地来源包、官方内置包都不受影响。
 - `credentialOptionKeys` 是整批提交的约束。Host 在存储锁内重新检查接管条件，并要求每个列出的键在当前清单中仍是敏感字段且携带待写入值；校验失败不写入其他键。旧 Host 的严格 schema 拒绝未知属性，旧客户端不发送该属性，兼容路径不变。
+- 键名是数据，不按 JS 原型语义解释：解释已存层、迁移输出与视图投影里逐项复制按键名的值一律写自有属性（`Object.defineProperty`），不用 `obj[key] = value`。因此 `__proto__` 这类自有键不会在往返里静默丢失，也不会把本地对象的原型换成配置值。
 - 接管的插件由 `pluginSettingsOwner` 唯一定义写入语义：值仍写既有 `plugins.options[pluginId]`
   （含 `$settingsVersion` 信封版本），声明为 sensitive 的字段只经既有 shared credential store
   （User / Workspace 各自命名空间），配置文件里不出现明文。
@@ -83,6 +84,8 @@ OpenSpec `add-native-plugin-platform` task 4.1 的产品切片：把**现有的�
 - 只接管已经存在的两种设置视图（User 默认值、Workspace 覆盖）。插件私有存储的页面入口
   （`session.panel`/`pages` 等）不在本切片。
 - DTO 不新增字段：敏感字段「是否已配置」不单独发布（只凭 `optionSources` 归属表示已配置）。
+- 自有键名只在设置 owner 的这一段内保证往返：`plugins.options` 的真实文件读取还要经过既有配置合并（另一所有者），它当前丢弃 `__proto__` 这类键，所以清单声明同名字段时视图仍读不到已存值。配置合并是否保留任意键名不在本切片范围。
+- 保留配置重装：非敏感值随 `plugins.options[pluginId]` 保留（卸载时显式 `keepData`），敏感值在共享凭据存储里按 `plugin-settings:<pluginId>:…` 命名，卸载路径不枚举这些键；因此同 ID 重装仍能读到已配置状态。反过来说，彻底的普通卸载也不清理残留凭据，敏感值会随重装回来；清理凭据属于卸载所有者，本切片不改。
 
 ## 验收
 

@@ -1,0 +1,35 @@
+{
+  "name": "native-session-selection-probe",
+  "version": "1.0.0",
+  "description": "PiCode OpenSpec 3.3 delivered selection acceptance fixture",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "selection-probe",
+        "kind": "ui",
+        "version": 1,
+        "title": "Selection Acceptance",
+        "slot": "session.panel",
+        "scope": "session",
+        "renderer": "native",
+        "runner": "runner.mjs",
+        "view": {
+          "type": "button",
+          "title": "Check delivered selection",
+          "action": "check-selection"
+        },
+        "actions": [
+          {
+            "id": "check-selection",
+            "title": "Check delivered selection",
+            "access": "write",
+            "gesture": true,
+            "requires": ["session.panel.run", "session.selection.read"]
+          }
+        ],
+        "capabilities": ["session.panel.view", "session.panel.run", "session.selection.read"]
+      }
+    ]
+  }
+}

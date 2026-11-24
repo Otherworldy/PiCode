@@ -64,12 +64,19 @@ API SHALL 提供同一授权作用域内会话元数据的分页、过滤和订�
 
 ### Requirement: Session history and search
 
-API SHALL 提供会话与分支概览、用户和助手消息分页、具独立权限的工具参数与结果、会话内文本搜索及用户明确交付的消息选择。历史页 SHALL 从权威会话读取路径取数，返回绑定查询及分支的游标，并标注可用范围。读取冷会话 SHALL 不启动 Agent、扩展或后台插件。
+API SHALL 提供会话与分支概览、用户和助手消息分页、具独立权限的工具参数与结果、会话内文本搜索及用户明确交付的消息选择。历史页 SHALL 从权威会话读取路径取数，返回绑定查询及分支的游标，并标注可用范围。读取冷会话 SHALL 不启动 Agent、扩展或后台插件。用户交付的选区 SHALL 由 Host 自身的输入接纳账本证实：只有经真实用户提交、由 Host 接纳并晋升为用户消息的同一条正文才算交付，转录里出现的其它交付块不构成证明。
 
 #### Scenario: 历史超出当前界面窗口
 
 - **WHEN** 插件读取无已挂载页面的已授权历史会话
 - **THEN** 可分页获得已保存的历史，且不会启动 Agent、工具或插件进程来恢复该会话
+
+#### Scenario: 用户明确交付的会话选区
+
+- **WHEN** 用户在会话视图里选中可见正文并通过既有「加入当前任务」手势提交，随后已授权插件读取该绑定会话的用户选区
+- **THEN** API 只发布这次交付中能被更早的可见用户或助手正文证明的选段，交付身份取那条已接纳的用户消息
+- **AND** 交付证实只看 Host 的输入接纳账本（同会话、已晋升为转录用户消息、无代发来源、正文与交付行完全相等）；历史转录文本、插件代发或其它输入路径写入的交付块既不发布选段，也不作证据
+- **AND** 活跃投影行、冷 Pi 转录与持久消息三种内容源使用同一份证实与证明规则，分支切换后只认活跃分支上的交付
 
 #### Scenario: 插件代发输入携带选区交付块
 
@@ -179,15 +186,41 @@ API SHALL 按授权提供会话内容和运行事实的有界增量。附件元�
 - **WHEN** 插件用按钮点击提交，或表单没有声明具名确认勾选框、勾选值为 `false`，或载荷带有额外字段
 - **THEN** CLI 在签发写绑定与发帧之前按 `rejected` 结算，不产生任何删除，也不消耗 `commandId`
 
-#### Scenario: 未接入的单会话写
+#### Scenario: 分组写不可用
 
-- **WHEN** 插件提交 `session.create` 或 `session.group`
-- **THEN** 对应领域入口与真实手势接入前，帧按 `plugin_capability_unsupported` 拒绝，且不调用任何领域写方法。`session.create` 不属于冻结会话的单行写；`session.group` 不允许借用全局分组重排入口
+- **WHEN** 插件提交 `session.group`
+- **THEN** Host 拒绝动作且不调用任何领域写方法，私有帧也不接受该动作
 
 #### Scenario: 提交前撤权或换代
 
 - **WHEN** 附件在动作进入领域写之前或写完之后被撤权、断开或换代
 - **THEN** Host 不交付回执（按不可用结束），也不把这次结果当成已提交的元数据
+
+### Requirement: Workspace-scoped session creation
+
+`session.create` SHALL 从当前附件的本地工作区进入现有 `workspace.automations.actions` 原生区块。动作声明必须为 `access: "write"` 和 `gesture: true`，且 `requires` 恰好包含 `workspace.section.run` 与 `session.create`。提交必须持有这两项工作区授权并通过既有的原生手势校验。
+
+#### Scenario: 在当前工作区创建会话
+
+- **WHEN** 用户在已授权的工作区区块点击按钮或提交表单，输入为空或只包含表单声明的有效任务 `mode`
+- **THEN** CLI 按 `action` 判别发送一条 `nativePlugin/writeSessionMetadata` 帧，帧中省略 `sessionId`。Task/Session owner 只调用一次 `createTask`，传入绑定工作区和可选的模式。私有回执携带领域确认的新会话元数据及新分配的 `sessionId`。区块结算沿用有界状态，两端沿用任务列表变更事件。创建无需选中会话、运行 runner 或读取自动化数据
+
+```text
+可信原生区块提交 → CLI 认证附件 + 当前工作区绑定 + commandId 去重
+  → 私有 stdio 写帧 → 本地托管工作区复核 + 一次性手势接纳
+  → createPluginSessionMetadataBridge → workspace owner commit → tasks.createTask
+  → 领域确认的新会话元数据 → 再次复核 → 有界回执
+```
+
+#### Scenario: 拒绝目标注入或无效授权
+
+- **WHEN** 创建帧带有 `sessionId`、输入包含无效模式或额外字段、区块或任一动作授权无效，或附件与托管工作区不再匹配
+- **THEN** 在进入领域写前拒绝。Host 只接受已认证的本地工作区，且 owner 只接受与绑定匹配的工作区作用域
+
+#### Scenario: 重复提交和不确定回执
+
+- **WHEN** 同一区块实例重发已结算的 `commandId`、Host 在同一绑定与工作区收到重复的创建指令，或附件在派发后失效
+- **THEN** 授权仍有效的重发复用进程内有界去重，交付原回执。派发后作用域失效时只返回 `unknown`，且省略会话元数据。创建不可重试，也不自动重发
 
 ### Requirement: Workspace-private session grouping
 
