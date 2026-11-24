@@ -1,0 +1,324 @@
+import { randomUUID } from "node:crypto";
+import {
+  getPluginInstallView,
+  invalidatePluginInstallView,
+  listInstalledPluginRecords,
+  readPluginCapabilityGrants,
+  resolveCapabilitySourceKind,
+  type InstalledPluginRecord,
+} from "@picode/adapters/plugins";
+import {
+  isCapabilitySourceEligible,
+  isPluginUiContribution,
+  ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+  type Logger,
+  type PluginContribution,
+} from "@picode/contracts";
+import type { NativePluginBinding } from "@picode/pi-host";
+import { resolveZCodePlugins } from "../plugins.js";
+import { readNativePluginManifestContributions } from "./native-plugin-runtime-descriptor.js";
+import {
+  resolveHostPluginStorageRoot,
+  type NativePluginRuntimeGeneration,
+  type NativePluginRuntimeGenerationLease,
+} from "./native-plugin-runtime-contract.js";
+
+/**
+ * 装配代次存储：按（工作区, 插件）登记不可变安装副本租约（从运行时授权 owner 拆出）。
+ *
+ * 只保存代次与副本租约，不保存授权：绑定复核仍每次重读安装记录与授权库存，所以撤销、
+ * 重装与换代不需要重载会话。装配串行执行，一个工作区一次只协调自己的代次——别的工作区
+ * 既不算已装配，也不会因本工作区停用而丢失权限。
+ */
+export interface PreparedNativePluginGeneration extends NativePluginRuntimeGenerationLease {
+  assemblyId: string;
+  pluginId: string;
+  workspaceKey: string;
+}
+
+export interface NativePluginRuntimeGenerationStoreOptions {
+  storageRoot: string;
+  env?: NodeJS.ProcessEnv;
+  logger?: Logger;
+  /** owner 进程已关闭：装配不再登记新代次。 */
+  isDisposed: () => boolean;
+  /** 占工作区 owner 租约：租约归 owner，存储不另存一份。 */
+  ensureWorkspaceLease: (workspaceKey: string) => void;
+}
+
+/** 装配代次按（工作区, 插件）登记：同一 Host 上各工作区互不覆盖。 */
+function generationKey(workspaceKey: string, pluginId: string): string {
+  return `${workspaceKey}\u0000${pluginId}`;
+}
+
+/**
+ * 绑定所属的工作区。`app` 是 Host 级作用域，不携带工作区 key，装配归属仍取认证过的附件：
+ * Host 级授权不能让人从没装配该插件的工作区借到安装代次。
+ */
+export function bindingWorkspaceKey(binding: NativePluginBinding): string {
+  return binding.scope.kind === "app"
+    ? binding.attachment.workspaceKey
+    : (binding.scope.workspaceKey ?? binding.attachment.workspaceKey);
+}
+
+export class NativePluginRuntimeGenerations {
+  private readonly generations = new Map<string, PreparedNativePluginGeneration>();
+  private prepareQueue: Promise<void> = Promise.resolve();
+
+  constructor(private readonly options: NativePluginRuntimeGenerationStoreOptions) {}
+
+  /** 按当前安装重新装配；并发装配不会重建出两份互为「当前代次」的副本。 */
+  prepare(input: { workspaceKey: string; workspacePath: string }): Promise<void> {
+    const run = this.prepareQueue
+      .catch(() => undefined)
+      .then(() => this.prepareNow(input))
+      .catch((error: unknown) => {
+        this.options.logger?.warn("native plugin runtime assembly failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    this.prepareQueue = run;
+    return run;
+  }
+
+  /** 只等待已经入队的装配，不启动新会话或重新读取工作区配置。 */
+  waitForAssembly(): Promise<void> {
+    return this.prepareQueue;
+  }
+
+  /** 已登记代次的只读快照；不核对安装是否仍是当前代次。 */
+  get(workspaceKey: string, pluginId: string): PreparedNativePluginGeneration | undefined {
+    return this.generations.get(generationKey(workspaceKey, pluginId));
+  }
+
+  /**
+   * 安装记录被删、安装实例换代或安装根换掉时退休该代次并返回 `undefined`：
+   * 读取立即失败，副本在最后一个租约归还后删除。
+   */
+  current(workspaceKey: string, pluginId: string): PreparedNativePluginGeneration | undefined {
+    const key = generationKey(workspaceKey, pluginId);
+    const generation = this.generations.get(key);
+    if (!generation) return undefined;
+    try {
+      generation.view.assertCurrent();
+      return generation;
+    } catch {
+      this.retire(key);
+      return undefined;
+    }
+  }
+
+  /** 某工作区全部当前代次；过期代次先退休，不返回半失效的副本。 */
+  listCurrent(workspaceKey: string): PreparedNativePluginGeneration[] {
+    const current: PreparedNativePluginGeneration[] = [];
+    for (const [key, generation] of Array.from(this.generations)) {
+      if (generation.workspaceKey !== workspaceKey) continue;
+      try {
+        generation.view.assertCurrent();
+        current.push(generation);
+      } catch {
+        this.retire(key);
+      }
+    }
+    return current;
+  }
+
+  /** 当前登记代次的只读快照；用于诊断与「是否还是同一代视图」的判断。 */
+  snapshot(workspaceKey: string, pluginId: string): NativePluginRuntimeGeneration | undefined {
+    const generation = this.generations.get(generationKey(workspaceKey, pluginId));
+    if (!generation) return undefined;
+    return {
+      copyId: generation.copyId,
+      installDigest: generation.installDigest,
+      installIdentity: generation.installIdentity,
+      viewId: generation.viewId,
+    };
+  }
+
+  /** 某个已签发绑定所属的装配代次：装配工作区按绑定的作用域与附件推导。 */
+  snapshotForBinding(binding: NativePluginBinding): NativePluginRuntimeGeneration | undefined {
+    return this.snapshot(bindingWorkspaceKey(binding), binding.pluginId);
+  }
+
+  /** 撤销、卸载、重导入或会话重载后的失效：下一次装配按当前安装重建。 */
+  async invalidate(pluginIds?: readonly string[]): Promise<void> {
+    const targets = pluginIds ? new Set(pluginIds) : undefined;
+    const releases: Array<Promise<void>> = [];
+    const invalidated = new Set<string>();
+    for (const [key, generation] of Array.from(this.generations)) {
+      if (targets && !targets.has(generation.pluginId)) continue;
+      this.generations.delete(key);
+      releases.push(generation.view.release());
+      if (invalidated.has(generation.pluginId)) continue;
+      invalidated.add(generation.pluginId);
+      releases.push(invalidatePluginInstallView(this.options.storageRoot, generation.pluginId));
+    }
+    // 尚未装配的插件也要让安装视图缓存失效，否则下一次装配会复用旧副本。
+    for (const pluginId of targets ?? []) {
+      if (invalidated.has(pluginId)) continue;
+      invalidated.add(pluginId);
+      releases.push(invalidatePluginInstallView(this.options.storageRoot, pluginId));
+    }
+    await Promise.allSettled(releases);
+  }
+
+  /** 进程退出：归还全部副本租约并退休本 Host 捕获的私有副本（幂等）。 */
+  releaseAll(): Promise<void> {
+    const releases: Array<Promise<void>> = [];
+    const invalidated = new Set<string>();
+    for (const [key, generation] of Array.from(this.generations)) {
+      this.generations.delete(key);
+      // 先退休缓存副本，再归还最后一个租约，删除才能真的发生。
+      if (!invalidated.has(generation.pluginId)) {
+        invalidated.add(generation.pluginId);
+        releases.push(invalidatePluginInstallView(this.options.storageRoot, generation.pluginId));
+      }
+      releases.push(generation.view.release());
+    }
+    return Promise.allSettled(releases).then(() => undefined);
+  }
+
+  private async prepareNow(input: { workspaceKey: string; workspacePath: string }): Promise<void> {
+    if (this.options.isDisposed()) return;
+    // 同一 Host 只认自己那份插件存储根：工作区解析出别的根时不装配，也不跨根读授权。
+    const workspaceRoot = resolveHostPluginStorageRoot({
+      env: this.options.env,
+      workingDirectory: input.workspacePath,
+    });
+    if (workspaceRoot !== this.options.storageRoot) {
+      this.options.logger?.warn("native plugin runtime storage root mismatch", {
+        hostRoot: this.options.storageRoot,
+        workspaceRoot,
+      });
+      return;
+    }
+    this.options.ensureWorkspaceLease(input.workspaceKey);
+    const outcome = resolveZCodePlugins({
+      env: this.options.env,
+      logger: this.options.logger,
+      pluginStorageRoot: this.options.storageRoot,
+      workingDirectory: input.workspacePath,
+    });
+    // 受信、启用的 UI 插件可准备私有副本；对外签发仍由每次请求的当前授权决定。
+    const records = new Map<string, InstalledPluginRecord>(
+      listInstalledPluginRecords(this.options.storageRoot).map((record) => [record.id, record]),
+    );
+    const grants = readPluginCapabilityGrants(this.options.storageRoot).plugins;
+    // 发现结果只回答「这个工作区启用哪些插件、来源是否受信」；贡献快照后面从不可变副本读。
+    const assembled = new Map<string, InstalledPluginRecord>();
+    for (const plugin of outcome.plugins) {
+      if (!plugin.enabled) continue;
+      const contributions = (plugin.contributions ?? []).filter(isPluginUiContribution);
+      if (contributions.length === 0) continue;
+      const record = records.get(plugin.id);
+      if (!record) continue;
+      // 活会话可能晚于装配才获首次授权。静态面板提前准备私有声明，不加载代码，也不签发权限。
+      const declaresStaticPanel = contributions.some(
+        (entry) =>
+          entry.slot === "session.panel" &&
+          entry.scope === "session" &&
+          entry.runner === undefined &&
+          entry.capabilities.includes("session.panel.view"),
+      );
+      if (!grants[plugin.id] && !declaresStaticPanel) continue;
+      if (
+        !isCapabilitySourceEligible(
+          resolveCapabilitySourceKind(record, ZCODE_OFFICIAL_PLUGIN_MARKETPLACE),
+        )
+      ) {
+        continue;
+      }
+      assembled.set(plugin.id, record);
+    }
+    // 只退休本工作区不再装配的代次：别的工作区的代次不属于这次装配。
+    for (const [key, generation] of Array.from(this.generations)) {
+      if (generation.workspaceKey !== input.workspaceKey) continue;
+      if (assembled.has(generation.pluginId)) continue;
+      this.retire(key);
+    }
+    for (const [pluginId, record] of assembled) {
+      if (this.options.isDisposed()) return;
+      try {
+        await this.ensureGeneration({ pluginId, record, workspaceKey: input.workspaceKey });
+      } catch (error) {
+        // 链接、越界、超限或安装已换代：这一份安装不装配，等下一次装配重试。
+        this.options.logger?.warn("native plugin install view unavailable", {
+          error: error instanceof Error ? error.message : String(error),
+          pluginId,
+        });
+      }
+    }
+  }
+
+  /**
+   * 捕获或沿用一代安装视图。贡献声明只从该视图副本里的受管清单读取，不采用可变的发现
+   * 结果；同一副本仍在当前安装代次上时沿用已捕获的声明，不按下次发现结果覆盖。
+   */
+  private async ensureGeneration(input: {
+    pluginId: string;
+    record: InstalledPluginRecord;
+    workspaceKey: string;
+  }): Promise<void> {
+    const key = generationKey(input.workspaceKey, input.pluginId);
+    const existing = this.generations.get(key);
+    if (existing) {
+      try {
+        existing.view.assertCurrent();
+        return;
+      } catch {
+        this.retire(key);
+      }
+    }
+    const view = await getPluginInstallView({
+      pluginId: input.pluginId,
+      storageRoot: this.options.storageRoot,
+    });
+    let registered = false;
+    try {
+      if (this.options.isDisposed()) return;
+      const contributions = await readNativePluginManifestContributions({
+        name: input.record.name,
+        pluginId: input.pluginId,
+        view,
+      });
+      // 副本清单没有 UI 贡献：这一份安装不建代次（发现结果不当作声明来源）。
+      if (this.options.isDisposed() || !contributions.some(isPluginUiContribution)) return;
+      this.generations.set(key, {
+        assemblyId: randomUUID(),
+        contributions,
+        copyId: view.copyId,
+        installDigest: view.installDigest,
+        installIdentity: view.installIdentity,
+        pluginId: input.pluginId,
+        view,
+        viewId: view.viewId,
+        workspaceKey: input.workspaceKey,
+      });
+      registered = true;
+    } finally {
+      // 没登记成代次就必须归还租约，否则副本会因残留租约无法删除。
+      if (!registered) await view.release();
+    }
+  }
+
+  /** 退休一代视图：同步摘除（读取立即失败），副本在最后一个租约归还后删除。 */
+  private retire(key: string): void {
+    const generation = this.generations.get(key);
+    if (!generation) return;
+    this.generations.delete(key);
+    void generation.view.release().catch(() => undefined);
+  }
+
+  /** 某工作区的当前贡献声明快照，供只读投影使用；不暴露副本与租约。 */
+  listContributions(workspaceKey: string): Array<{
+    pluginId: string;
+    contributions: readonly PluginContribution[];
+    viewId: string;
+  }> {
+    return this.listCurrent(workspaceKey).map(({ contributions, pluginId, viewId }) => ({
+      contributions,
+      pluginId,
+      viewId,
+    }));
+  }
+}

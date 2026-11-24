@@ -63,6 +63,52 @@ const SKILL_CONTRIBUTIONS = {
 };
 
 describe("local install review", () => {
+  it("previews shaped ui capabilities without advertising unimplemented ones as available", async () => {
+    const sourceRoot = await writePluginDir(await tempDir("picode-review-ui-source-"), {
+      contributions: {
+        entries: [
+          {
+            capabilities: ["session.read", "session.input"],
+            id: "panel",
+            kind: "ui",
+            renderer: "native",
+            required: true,
+            scope: "session",
+            slot: "session.panel",
+            version: 1,
+            view: { text: "Hello", type: "text" },
+          },
+        ],
+        schemaVersion: 1,
+      },
+      name: "ui-sample",
+      version: "1.0.0",
+    });
+
+    const [review] = await previewLocalPluginInstall({ path: sourceRoot });
+
+    // `ui` 不进 kind 级集合；成形状能力单独列出，可用性就是宿主真实情况。
+    assert.deepEqual(review?.capabilities, []);
+    assert.deepEqual(review?.uiCapabilities, [
+      {
+        available: true,
+        contributionIds: ["panel"],
+        id: "session.read",
+        required: true,
+        scope: "session",
+        version: 1,
+      },
+      {
+        available: false,
+        contributionIds: ["panel"],
+        id: "session.input",
+        required: true,
+        scope: "session",
+        version: 1,
+      },
+    ]);
+  });
+
   it("previews capabilities and digest without writing any host state", async () => {
     const storageRoot = await tempDir("picode-review-local-storage-");
     const sourceRoot = await writePluginDir(

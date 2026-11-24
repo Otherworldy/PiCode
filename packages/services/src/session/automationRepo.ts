@@ -27,6 +27,11 @@ import {
 } from "@picode/shared";
 import { getTasksIndexDatabasePath } from "#src/paths.js";
 import { runTasksDatabaseMigrations } from "#src/session/tasksDatabase/migrations.js";
+import {
+  createWorkspaceTaskChangeSource,
+  type WorkspaceTaskChangeListener,
+  type WorkspaceTaskChangeSource,
+} from "#src/workspaceTaskChange.js";
 
 const require = createRequire(import.meta.url);
 const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
@@ -232,12 +237,32 @@ export class AutomationRepo {
   // /tmp/ws 系列即因此污染）。改为构造期固定一份 dbPath，测试通过依赖注入传入临时库路径，
   // 生产路径不传则回退 getTasksIndexDatabasePath，向后兼容。
   private readonly resolvedDbPath: string | null;
+  private readonly changes = createWorkspaceTaskChangeSource();
 
+  /**
+   * `hub` 是可选注入的提交总线（OpenSpec 4.4 的接线切面装配）：本实例的每次提交先发实例内源，
+   * 再转发给它；不传时只保留实例内信号。scheduler / Host 直写这个仓库实例时也走同一条信号。
+   */
   constructor(
     dbPath?: string,
     private readonly startupBusyTimeoutMs = 5000,
+    private readonly hub?: WorkspaceTaskChangeSource,
   ) {
     this.resolvedDbPath = dbPath?.trim() || null;
+  }
+
+  /**
+   * 订阅本实例提交的自动定义与运行台账写入（OpenSpec 4.4 的窄变更信号）。
+   * 只交付本工作区键的 revision；跨进程/跨实例的写入不在本信号范围内。
+   */
+  onDidChange(workspaceKey: string, listener: WorkspaceTaskChangeListener): () => void {
+    return this.changes.onDidChange(workspaceKey, listener);
+  }
+
+  /** 提交信号只在写路径已经落库后调用：先发本实例订阅，再转发给注入的 hub。 */
+  private commit(workspaceKey: string): void {
+    this.changes.emit(workspaceKey);
+    this.hub?.emit(workspaceKey);
   }
 
   private resolveDbPath(): string {
@@ -383,6 +408,7 @@ export class AutomationRepo {
       db.exec("ROLLBACK");
       throw error;
     }
+    this.commit(workspaceKey);
     return rowToAutomation(this.getRow(automationId)!);
   }
 
@@ -521,40 +547,52 @@ export class AutomationRepo {
       updated_at: now,
     };
     this.writeRow(next);
+    this.commit(next.workspace_key);
     return rowToAutomation(next);
   }
 
   async delete(automationId: string, workspaceKey?: string): Promise<boolean> {
     await this.ensureReady();
-    const result = this.getDatabase()
+    const deleted = this.getDatabase()
       .prepare(
         `DELETE FROM automations
         WHERE automation_id = @id
-          AND (@workspace_key IS NULL OR workspace_key = @workspace_key)`,
+          AND (@workspace_key IS NULL OR workspace_key = @workspace_key)
+        RETURNING workspace_key`,
       )
-      .run({ id: automationId, workspace_key: workspaceKey ?? null });
-    return result.changes > 0;
+      .all({ id: automationId, workspace_key: workspaceKey ?? null }) as unknown as {
+      workspace_key: string;
+    }[];
+    for (const row of deleted) this.commit(row.workspace_key);
+    return deleted.length > 0;
   }
 
   /** 暂停 / 恢复。paused ↔ active，保留 next_run_at / run_count。 */
-  async setEnabled(automationId: string, enabled: boolean, workspaceKey?: string): Promise<void> {
+  async setEnabled(
+    automationId: string,
+    enabled: boolean,
+    workspaceKey?: string,
+  ): Promise<boolean> {
     await this.ensureReady();
-    this.getDatabase()
+    const updated = this.getDatabase()
       .prepare(
         `UPDATE automations
         SET enabled = @enabled,
             lifecycle_status = @lifecycle_status,
             updated_at = @now
         WHERE automation_id = @id
-          AND (@workspace_key IS NULL OR workspace_key = @workspace_key)`,
+          AND (@workspace_key IS NULL OR workspace_key = @workspace_key)
+        RETURNING workspace_key`,
       )
-      .run({
+      .all({
         id: automationId,
         enabled: enabled ? 1 : 0,
         lifecycle_status: enabled ? "active" : "paused",
         now: Date.now(),
         workspace_key: workspaceKey ?? null,
-      });
+      }) as unknown as { workspace_key: string }[];
+    for (const row of updated) this.commit(row.workspace_key);
+    return updated.length > 0;
   }
 
   /** 终态任务手动重跑：回 active、清计数与重试态，nextRunAt 由调用方重算传入。 */
@@ -562,9 +600,9 @@ export class AutomationRepo {
     automationId: string,
     options: { nextRunAt: number | null },
     workspaceKey?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     await this.ensureReady();
-    this.getDatabase()
+    const updated = this.getDatabase()
       .prepare(
         `UPDATE automations
         SET lifecycle_status = 'active',
@@ -580,14 +618,17 @@ export class AutomationRepo {
             last_error = NULL,
             updated_at = @now
         WHERE automation_id = @id
-          AND (@workspace_key IS NULL OR workspace_key = @workspace_key)`,
+          AND (@workspace_key IS NULL OR workspace_key = @workspace_key)
+        RETURNING workspace_key`,
       )
-      .run({
+      .all({
         id: automationId,
         next_run_at: options.nextRunAt,
         now: Date.now(),
         workspace_key: workspaceKey ?? null,
-      });
+      }) as unknown as { workspace_key: string }[];
+    for (const row of updated) this.commit(row.workspace_key);
+    return updated.length > 0;
   }
 
   /**
@@ -654,6 +695,7 @@ export class AutomationRepo {
         now: options.now,
       });
       db.exec("COMMIT");
+      this.commit(row.workspace_key);
       return {
         automation: rowToAutomation({
           ...row,
@@ -695,6 +737,13 @@ export class AutomationRepo {
     db.exec("BEGIN IMMEDIATE");
     try {
       // 截止日期是计划边界；过期任务先转终态，避免继续被正常 cron 或 retry 认领。
+      // 这一步改了投影可见的 lifecycle/enabled，所以也要按受影响的工作区发布提交信号。
+      const expiredKeys = db
+        .prepare(
+          `SELECT DISTINCT workspace_key FROM automations
+          WHERE enabled = 1 AND end_at IS NOT NULL AND end_at < @now`,
+        )
+        .all({ now }) as unknown as { workspace_key: string }[];
       db.prepare(
         `UPDATE automations
         SET lifecycle_status = 'completed', enabled = 0, next_run_at = NULL,
@@ -742,6 +791,9 @@ export class AutomationRepo {
         }
       }
       db.exec("COMMIT");
+      // 僵尸认领回收只改租约字段（running / claimed_at），不是领域事实变化，不发信号。
+      for (const row of expiredKeys) this.commit(row.workspace_key);
+      for (const automation of claimed) this.commit(automation.workspaceKey);
       return claimed;
     } catch (error) {
       db.exec("ROLLBACK");
@@ -898,6 +950,7 @@ export class AutomationRepo {
         });
       }
       db.exec("COMMIT");
+      for (const claim of claimed) this.commit(claim.automation.workspaceKey);
       return claimed;
     } catch (error) {
       db.exec("ROLLBACK");
@@ -952,6 +1005,7 @@ export class AutomationRepo {
         next_run_at: reachedMax || reachedEnd ? null : options.nextRunAt,
         now: options.dispatchedAt,
       });
+    this.commit(row.workspace_key);
   }
 
   /**
@@ -981,6 +1035,7 @@ export class AutomationRepo {
             last_error = @error, updated_at = @now
         WHERE automation_id = @id`,
       ).run({ id: automationId, error: options.error, now });
+      this.commit(row.workspace_key);
       return;
     }
     const attempts = row.dispatch_attempts + 1;
@@ -1008,6 +1063,7 @@ export class AutomationRepo {
           WHERE automation_id = @id`,
         ).run({ id: automationId, error: options.error, now });
       }
+      this.commit(row.workspace_key);
       return;
     }
     // 未达上限：写退避 retry_at，复位 running 等下轮重认领。
@@ -1024,35 +1080,45 @@ export class AutomationRepo {
       error: options.error,
       now,
     });
+    this.commit(row.workspace_key);
   }
 
   /** 关机/退出时释放认领：清 running、保留 next_run_at，不记失败不推进。 */
   async releaseClaim(automationId: string): Promise<void> {
     await this.ensureReady();
-    this.getDatabase()
+    const released = this.getDatabase()
       .prepare(
         `UPDATE automations
         SET running = 0, claimed_at = NULL, dispatch_status = 'idle', updated_at = @now
-        WHERE automation_id = @id AND running = 1`,
+        WHERE automation_id = @id AND running = 1
+        RETURNING workspace_key`,
       )
-      .run({ id: automationId, now: Date.now() });
+      .all({ id: automationId, now: Date.now() }) as unknown as { workspace_key: string }[];
+    for (const row of released) this.commit(row.workspace_key);
   }
 
   /** manual run 结束后只释放 single-flight 锁，不修改 automation 的调度状态。 */
   async releaseManualClaim(automationId: string, workspaceKey: string): Promise<void> {
     await this.ensureReady();
-    this.getDatabase()
+    const released = this.getDatabase()
       .prepare(
         `UPDATE automations
         SET running = 0, claimed_at = NULL, updated_at = @now
         WHERE automation_id = @id
           AND workspace_key = @workspace_key
-          AND running = 1`,
+          AND running = 1
+        RETURNING workspace_key`,
       )
-      .run({ id: automationId, workspace_key: workspaceKey, now: Date.now() });
+      .all({ id: automationId, workspace_key: workspaceKey, now: Date.now() }) as unknown as {
+      workspace_key: string;
+    }[];
+    for (const row of released) this.commit(row.workspace_key);
   }
 
-  /** host 仍持有 queued/running manual run 时续租，避免长任务被 scheduler 当作僵尸认领回收。 */
+  /**
+   * host 仍持有 queued/running manual run 时续租，避免长任务被 scheduler 当作僵尸认领回收。
+   * 续租只改租约字段（`claimed_at` / `updated_at`），不是领域事实变化，**不**发布提交信号。
+   */
   async touchManualClaim(automationId: string, workspaceKey: string): Promise<void> {
     await this.ensureReady();
     this.getDatabase()
@@ -1124,6 +1190,7 @@ export class AutomationRepo {
       db.exec("ROLLBACK");
       throw error;
     }
+    this.commit(params.workspaceKey);
   }
 
   // ---- 运行历史 automation_runs ----
@@ -1138,22 +1205,25 @@ export class AutomationRepo {
   }): Promise<void> {
     await this.ensureReady();
     const now = Date.now();
-    this.getDatabase()
+    const inserted = this.getDatabase()
       .prepare(
         `INSERT INTO automation_runs (
           run_id, automation_id, workspace_key, scheduled_at, trigger,
           dispatch_status, attempts, created_at, updated_at
         ) VALUES (@run_id, @automation_id, @workspace_key, @scheduled_at, @trigger, 'claimed', 0, @now, @now)
-        ON CONFLICT(run_id) DO NOTHING`,
+        ON CONFLICT(run_id) DO NOTHING
+        RETURNING workspace_key`,
       )
-      .run({
+      .all({
         run_id: params.runId,
         automation_id: params.automationId,
         workspace_key: params.workspaceKey,
         scheduled_at: params.scheduledAt,
         trigger: params.trigger,
         now,
-      });
+      }) as unknown as { workspace_key: string }[];
+    // 历史已存在时什么都没写，也就没有事实变化。
+    for (const row of inserted) this.commit(row.workspace_key);
   }
 
   /** 认领时 upsert 一行 run（run_id 冲突即命中本轮 retry，不新建）。 */
@@ -1167,7 +1237,7 @@ export class AutomationRepo {
   }): Promise<void> {
     await this.ensureReady();
     const now = Date.now();
-    this.getDatabase()
+    const upserted = this.getDatabase()
       .prepare(
         `INSERT INTO automation_runs (
           run_id, automation_id, workspace_key, scheduled_at, trigger,
@@ -1179,9 +1249,10 @@ export class AutomationRepo {
           outcome = NULL,
           error = NULL,
           attempts = attempts + 1,
-          updated_at = excluded.updated_at`,
+          updated_at = excluded.updated_at
+        RETURNING workspace_key`,
       )
-      .run({
+      .all({
         run_id: params.runId,
         automation_id: params.automationId,
         workspace_key: params.workspaceKey,
@@ -1189,7 +1260,9 @@ export class AutomationRepo {
         trigger: params.trigger,
         model_selection: serializeAutomationModelSelection(params.modelSelection),
         now,
-      });
+      }) as unknown as { workspace_key: string }[];
+    // insert 与 retry 更新都是实际提交，各发布一次。
+    for (const row of upserted) this.commit(row.workspace_key);
   }
 
   /**
@@ -1209,10 +1282,14 @@ export class AutomationRepo {
       now: Date.now(),
     });
     const row = db
-      .prepare(`SELECT model_selection FROM automation_runs WHERE run_id = @run_id`)
-      .get({ run_id: runId }) as Pick<AutomationRunRow, "model_selection"> | undefined;
+      .prepare(`SELECT model_selection, workspace_key FROM automation_runs WHERE run_id = @run_id`)
+      .get({ run_id: runId }) as
+      | Pick<AutomationRunRow, "model_selection" | "workspace_key">
+      | undefined;
     const fixed = row ? readSerializedModelSelection(row.model_selection) : undefined;
-    if (!fixed) throw new Error(`Automation run 不存在或无法固定模型选择: ${runId}`);
+    if (!row || !fixed) throw new Error(`Automation run 不存在或无法固定模型选择: ${runId}`);
+    // 这一次 SELECT 之前已经落了 UPDATE；固定选择仍属 run 行的事实变化。
+    this.commit(row.workspace_key);
     return fixed;
   }
 
@@ -1224,22 +1301,24 @@ export class AutomationRepo {
     error?: string | null;
   }): Promise<void> {
     await this.ensureReady();
-    this.getDatabase()
+    const updated = this.getDatabase()
       .prepare(
         `UPDATE automation_runs
         SET dispatch_status = @dispatch_status,
             session_id = COALESCE(@session_id, session_id),
             error = @error,
             updated_at = @now
-        WHERE run_id = @run_id`,
+        WHERE run_id = @run_id
+        RETURNING workspace_key`,
       )
-      .run({
+      .all({
         run_id: params.runId,
         dispatch_status: params.dispatchStatus,
         session_id: params.sessionId ?? null,
         error: params.error ?? null,
         now: Date.now(),
-      });
+      }) as unknown as { workspace_key: string }[];
+    for (const row of updated) this.commit(row.workspace_key);
   }
 
   /**
@@ -1299,6 +1378,8 @@ export class AutomationRepo {
           now: params.dispatchedAt,
         });
       db.exec("COMMIT");
+      // run 行已经进入 dispatched（幂等边界之前的写入），发布一次。
+      this.commit(run.workspace_key);
       return automationUpdate.changes > 0;
     } catch (error) {
       db.exec("ROLLBACK");
@@ -1313,7 +1394,7 @@ export class AutomationRepo {
     error?: string,
   ): Promise<void> {
     await this.ensureReady();
-    this.getDatabase()
+    const updated = this.getDatabase()
       .prepare(
         `UPDATE automation_runs
         SET outcome = CASE
@@ -1325,9 +1406,13 @@ export class AutomationRepo {
               ELSE COALESCE(@error, error)
             END,
             updated_at = @now
-        WHERE run_id = @run_id`,
+        WHERE run_id = @run_id
+        RETURNING workspace_key`,
       )
-      .run({ run_id: runId, outcome, error: error ?? null, now: Date.now() });
+      .all({ run_id: runId, outcome, error: error ?? null, now: Date.now() }) as unknown as {
+      workspace_key: string;
+    }[];
+    for (const row of updated) this.commit(row.workspace_key);
   }
 
   /** 错过触发窗口：落一条 skipped run（session_id=null），不计 run_count。 */
@@ -1341,16 +1426,17 @@ export class AutomationRepo {
   }): Promise<void> {
     await this.ensureReady();
     const now = Date.now();
-    this.getDatabase()
+    const skipped = this.getDatabase()
       .prepare(
         `INSERT INTO automation_runs (
           run_id, automation_id, workspace_key, scheduled_at, trigger,
           dispatch_status, error, attempts, created_at, updated_at
         ) VALUES (@run_id, @automation_id, @workspace_key, @scheduled_at, @trigger, 'skipped', @reason, 0, @now, @now)
         ON CONFLICT(run_id) DO UPDATE SET
-          dispatch_status = 'skipped', error = excluded.error, updated_at = excluded.updated_at`,
+          dispatch_status = 'skipped', error = excluded.error, updated_at = excluded.updated_at
+        RETURNING workspace_key`,
       )
-      .run({
+      .all({
         run_id: params.runId,
         automation_id: params.automationId,
         workspace_key: params.workspaceKey,
@@ -1358,7 +1444,8 @@ export class AutomationRepo {
         trigger: params.trigger,
         reason: params.reason,
         now,
-      });
+      }) as unknown as { workspace_key: string }[];
+    for (const row of skipped) this.commit(row.workspace_key);
   }
 
   async listRuns(automationId: string, workspaceKey?: string): Promise<ZCodeAutomationRun[]> {
@@ -1385,23 +1472,37 @@ export class AutomationRepo {
     return row ? rowToRun(row) : null;
   }
 
-  async deleteRun(runId: string, workspaceKey?: string): Promise<void> {
+  async deleteRun(runId: string, workspaceKey?: string): Promise<boolean> {
     await this.ensureReady();
-    this.getDatabase()
+    const deleted = this.getDatabase()
       .prepare(
         `DELETE FROM automation_runs
         WHERE run_id = @run_id
-          AND (@workspace_key IS NULL OR workspace_key = @workspace_key)`,
+          AND (@workspace_key IS NULL OR workspace_key = @workspace_key)
+        RETURNING workspace_key`,
       )
-      .run({ run_id: runId, workspace_key: workspaceKey ?? null });
+      .all({ run_id: runId, workspace_key: workspaceKey ?? null }) as unknown as {
+      workspace_key: string;
+    }[];
+    for (const row of deleted) this.commit(row.workspace_key);
+    return deleted.length > 0;
   }
 
-  /** 保留策略：删除超过 maxAgeMs 的历史 run（防无限增长）。 */
+  /**
+   * 保留策略：删除超过 maxAgeMs 的历史 run（防无限增长）。
+   * 这是跨工作区的批量写，按受影响的**每个**工作区各发布一次。
+   */
   async pruneRuns(maxAgeMs: number): Promise<number> {
     await this.ensureReady();
-    const res = this.getDatabase()
-      .prepare(`DELETE FROM automation_runs WHERE created_at < ?`)
-      .run(Date.now() - maxAgeMs);
+    const db = this.getDatabase();
+    const cutoff = Date.now() - maxAgeMs;
+    const affected = db
+      .prepare(`SELECT DISTINCT workspace_key FROM automation_runs WHERE created_at < @cutoff`)
+      .all({ cutoff }) as unknown as { workspace_key: string }[];
+    const res = db.prepare(`DELETE FROM automation_runs WHERE created_at < ?`).run(cutoff);
+    if (Number(res.changes ?? 0) > 0) {
+      for (const row of affected) this.commit(row.workspace_key);
+    }
     return Number(res.changes ?? 0);
   }
 

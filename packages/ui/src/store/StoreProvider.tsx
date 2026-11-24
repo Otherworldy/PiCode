@@ -7,13 +7,20 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
+  useMemo,
   useRef,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { useStore } from "zustand";
 import type { IBroadcastService } from "@picode/services";
+import { useOptionalServices } from "@/hooks/useServices.js";
 import { createZCodeStore, type ZCodeStore, type ZCodeState } from "./index.js";
+import {
+  createHostSharedPreferencesPersister,
+  createSwitchableBroadcastService,
+} from "./storeServiceBinding.js";
 
 // 导出 Context 供测试直接注入已构造的 store 实例（如跨窗口广播抑制用例）。
 const StoreContext = createContext<ZCodeStore | null>(null);
@@ -27,11 +34,39 @@ export function StoreProvider({
   initialIsRestoringOAuthSession?: boolean;
   children: ReactNode;
 }) {
+  const services = useOptionalServices();
+  const settingService = services?.settingService;
+
+  // 配对手机重连会换掉整个 accessor，但 store 实例必须唯一：
+  // 提交路径与广播订阅都绑定到「当前附件」，而不是首次渲染时的那一个。
+  const settingServiceRef = useRef(settingService);
+  useEffect(() => {
+    settingServiceRef.current = settingService;
+  }, [settingService]);
+
+  const switchableBroadcast = useMemo(
+    () => createSwitchableBroadcastService(broadcastService),
+    // 代理只创建一次；换代通过 setCurrent 切换目标。
+    [],
+  );
+  useEffect(() => {
+    switchableBroadcast.setCurrent(broadcastService);
+  }, [broadcastService, switchableBroadcast]);
+  useEffect(() => () => switchableBroadcast.dispose(), [switchableBroadcast]);
+
+  // 主题与任务通知偏好由 Host 设置服务唯一持有：这里只提供「类型化补丁 → 既有 update」的
+  // 唯一提交路径。没有设置服务时（独立窗口/夹具）保持本地行为，不伪装成已同步。
+  const persistHostSharedPreferences = useMemo(
+    () => createHostSharedPreferencesPersister(() => settingServiceRef.current),
+    [],
+  );
+
   // 只在首次渲染时创建 store，避免 HMR 重复订阅
   const storeRef = useRef<ZCodeStore | null>(null);
   if (!storeRef.current) {
-    storeRef.current = createZCodeStore(broadcastService, {
+    storeRef.current = createZCodeStore(switchableBroadcast.service, {
       initialIsRestoringOAuthSession,
+      persistHostSharedPreferences,
     });
   }
 

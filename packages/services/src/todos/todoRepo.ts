@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- OpenSpec 4.4 的提交信号只在既有 todos owner 内加窄钩子；拆分会复制写路径。 */
 import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
@@ -9,6 +10,11 @@ import {
 } from "@picode/shared";
 import { getTasksIndexDatabasePath } from "#src/paths.js";
 import { runTasksDatabaseMigrations } from "#src/session/tasksDatabase/migrations.js";
+import {
+  createWorkspaceTaskChangeSource,
+  type WorkspaceTaskChangeListener,
+  type WorkspaceTaskChangeSource,
+} from "#src/workspaceTaskChange.js";
 import { ensureTodoSchemaColumns } from "#src/todos/todoSchemaCompat.js";
 import { storedAttachments, usableAttachments } from "#src/todos/todoAttachments.js";
 import { TodoStateError, workspaceKeyOf } from "#src/todos/todo.js";
@@ -131,8 +137,30 @@ function toItem(row: TodoRow): TodoItem {
 export class TodoRepo {
   private db: DatabaseSyncInstance | null = null;
   private ready: Promise<void> | null = null;
+  private readonly changes = createWorkspaceTaskChangeSource();
 
-  constructor(private readonly databasePath?: string) {}
+  /**
+   * `hub` 是可选注入的提交总线（OpenSpec 4.4 的接线切面装配）：本实例的每次提交先发实例内源，
+   * 再转发给它；不传时只保留实例内信号。
+   */
+  constructor(
+    private readonly databasePath?: string,
+    private readonly hub?: WorkspaceTaskChangeSource,
+  ) {}
+
+  /** 提交信号只在仓库写路径已经落库后调用：先发本实例订阅，再转发给注入的 hub。 */
+  private commit(workspaceKey: string): void {
+    this.changes.emit(workspaceKey);
+    this.hub?.emit(workspaceKey);
+  }
+
+  /**
+   * 订阅本实例提交的 todos 写入（OpenSpec 4.4 的窄变更信号）。
+   * 只交付本工作区键的 revision，不交付行内容；跨窗口/跨进程的写入不在本信号范围内。
+   */
+  onDidChange(workspaceKey: string, listener: WorkspaceTaskChangeListener): () => void {
+    return this.changes.onDidChange(workspaceKey, listener);
+  }
 
   close(): void {
     this.db?.close();
@@ -198,6 +226,7 @@ export class TodoRepo {
       db.exec("ROLLBACK");
       throw error;
     }
+    this.commit(workspaceKey);
     return (await this.get(id))!;
   }
 
@@ -229,6 +258,7 @@ export class TodoRepo {
         id,
       );
     if (result.changes !== 1) throw new TodoStateError("只有未开始的 To-Do 可以修改");
+    this.commit(current.workspaceKey);
     return (await this.get(id))!;
   }
 
@@ -237,12 +267,11 @@ export class TodoRepo {
     const current = await this.get(id);
     if (!current) throw new TodoStateError("To-Do 不存在");
     const db = await this.ensure();
-    db.prepare("UPDATE todos SET tags = ?, updated_at = ? WHERE id = ?").run(
-      normalized.length > 0 ? JSON.stringify(normalized) : null,
-      Date.now(),
-      id,
-    );
+    const result = db
+      .prepare("UPDATE todos SET tags = ?, updated_at = ? WHERE id = ?")
+      .run(normalized.length > 0 ? JSON.stringify(normalized) : null, Date.now(), id);
     rememberTags(db, normalized);
+    if (result.changes === 1) this.commit(current.workspaceKey);
     return (await this.get(id))!;
   }
 
@@ -293,7 +322,10 @@ export class TodoRepo {
          WHERE id = ? AND status IN ('todo', 'failed')`,
       )
       .run(now, id);
-    if (result.changes === 1) return (await this.get(id))!;
+    if (result.changes === 1) {
+      this.commit(current.workspaceKey);
+      return (await this.get(id))!;
+    }
     return "bad-status";
   }
 
@@ -308,28 +340,36 @@ export class TodoRepo {
     },
   ): Promise<TodoItem> {
     const db = await this.ensure();
-    db.prepare(
-      `UPDATE todos SET base_branch = ?, base_commit = ?, branch_name = ?, worktree_path = ?,
-       session_id = ?, updated_at = ? WHERE id = ? AND status = 'running'`,
-    ).run(
-      fields.baseBranch,
-      fields.baseCommit,
-      fields.branchName,
-      fields.worktreePath,
-      fields.sessionId,
-      Date.now(),
-      id,
-    );
-    return (await this.get(id))!;
+    const result = db
+      .prepare(
+        `UPDATE todos SET base_branch = ?, base_commit = ?, branch_name = ?, worktree_path = ?,
+         session_id = ?, updated_at = ? WHERE id = ? AND status = 'running'`,
+      )
+      .run(
+        fields.baseBranch,
+        fields.baseCommit,
+        fields.branchName,
+        fields.worktreePath,
+        fields.sessionId,
+        Date.now(),
+        id,
+      );
+    const updated = await this.get(id);
+    if (result.changes === 1 && updated) this.commit(updated.workspaceKey);
+    return updated!;
   }
 
   async markFailed(id: string, error: string): Promise<TodoItem | null> {
     const db = await this.ensure();
-    db.prepare(
-      `UPDATE todos SET status = 'failed', error = ?, updated_at = ?
-       WHERE id = ? AND status = 'running'`,
-    ).run(error, Date.now(), id);
-    return this.get(id);
+    const result = db
+      .prepare(
+        `UPDATE todos SET status = 'failed', error = ?, updated_at = ?
+         WHERE id = ? AND status = 'running'`,
+      )
+      .run(error, Date.now(), id);
+    const updated = await this.get(id);
+    if (result.changes === 1 && updated) this.commit(updated.workspaceKey);
+    return updated;
   }
 
   /** 还在跑则拉回进行中；已结束则进行中或失败进待审。待审上的合并错误保留。 */
@@ -342,10 +382,13 @@ export class TodoRepo {
     if (!matches) return current;
     const db = await this.ensure();
     const from = running ? "('needs_review', 'failed')" : "('running', 'failed')";
-    db.prepare(
-      `UPDATE todos SET status = ?, error = NULL, updated_at = ?
-       WHERE id = ? AND session_id = ? AND status IN ${from}`,
-    ).run(running ? "running" : "needs_review", Date.now(), current.id, sessionId);
+    const result = db
+      .prepare(
+        `UPDATE todos SET status = ?, error = NULL, updated_at = ?
+         WHERE id = ? AND session_id = ? AND status IN ${from}`,
+      )
+      .run(running ? "running" : "needs_review", Date.now(), current.id, sessionId);
+    if (result.changes === 1) this.commit(current.workspaceKey);
     return this.get(current.id);
   }
 
@@ -359,21 +402,32 @@ export class TodoRepo {
     if (!current) return null;
     const db = await this.ensure();
     const now = Date.now();
+    let changed = false;
     if (current.status === "running") {
-      db.prepare(
-        `UPDATE todos SET status = 'failed', error = '会话已删除', session_id = NULL, updated_at = ?
-         WHERE id = ? AND session_id = ? AND status = 'running'`,
-      ).run(now, current.id, sessionId);
+      changed =
+        db
+          .prepare(
+            `UPDATE todos SET status = 'failed', error = '会话已删除', session_id = NULL, updated_at = ?
+             WHERE id = ? AND session_id = ? AND status = 'running'`,
+          )
+          .run(now, current.id, sessionId).changes === 1;
     } else if (current.status === "needs_review") {
-      db.prepare(
-        `UPDATE todos SET error = '会话已删除', session_id = NULL, updated_at = ?
-         WHERE id = ? AND session_id = ? AND status = 'needs_review'`,
-      ).run(now, current.id, sessionId);
+      changed =
+        db
+          .prepare(
+            `UPDATE todos SET error = '会话已删除', session_id = NULL, updated_at = ?
+             WHERE id = ? AND session_id = ? AND status = 'needs_review'`,
+          )
+          .run(now, current.id, sessionId).changes === 1;
     } else {
-      db.prepare(
-        `UPDATE todos SET session_id = NULL, updated_at = ? WHERE id = ? AND session_id = ?`,
-      ).run(now, current.id, sessionId);
+      changed =
+        db
+          .prepare(
+            `UPDATE todos SET session_id = NULL, updated_at = ? WHERE id = ? AND session_id = ?`,
+          )
+          .run(now, current.id, sessionId).changes === 1;
     }
+    if (changed) this.commit(current.workspaceKey);
     return this.get(current.id);
   }
 
@@ -386,17 +440,19 @@ export class TodoRepo {
       )
       .run(Date.now(), id);
     if (result.changes !== 1) throw new TodoStateError("只有待审可以完成");
-    return this.get(id);
+    const updated = await this.get(id);
+    if (updated) this.commit(updated.workspaceKey);
+    return updated;
   }
 
   async setError(id: string, error: string): Promise<TodoItem | null> {
     const db = await this.ensure();
-    db.prepare("UPDATE todos SET error = ?, updated_at = ? WHERE id = ?").run(
-      error,
-      Date.now(),
-      id,
-    );
-    return this.get(id);
+    const result = db
+      .prepare("UPDATE todos SET error = ?, updated_at = ? WHERE id = ?")
+      .run(error, Date.now(), id);
+    const updated = await this.get(id);
+    if (result.changes === 1 && updated) this.commit(updated.workspaceKey);
+    return updated;
   }
 
   async abandon(id: string): Promise<TodoItem | null> {
@@ -408,7 +464,9 @@ export class TodoRepo {
       )
       .run(Date.now(), id);
     if (result.changes !== 1) throw new TodoStateError("已完成的 To-Do 不能放弃");
-    return this.get(id);
+    const updated = await this.get(id);
+    if (updated) this.commit(updated.workspaceKey);
+    return updated;
   }
 
   async restore(id: string): Promise<TodoItem | null> {
@@ -420,11 +478,15 @@ export class TodoRepo {
       )
       .run(Date.now(), id);
     if (result.changes !== 1) throw new TodoStateError("只有已放弃的 To-Do 可以恢复");
-    return this.get(id);
+    const updated = await this.get(id);
+    if (updated) this.commit(updated.workspaceKey);
+    return updated;
   }
 
   async delete(id: string): Promise<void> {
     const db = await this.ensure();
-    db.prepare("DELETE FROM todos WHERE id = ?").run(id);
+    const current = await this.get(id);
+    const result = db.prepare("DELETE FROM todos WHERE id = ?").run(id);
+    if (result.changes === 1 && current) this.commit(current.workspaceKey);
   }
 }

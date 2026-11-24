@@ -48,9 +48,7 @@ export interface ZcodeSubagentProfile {
 const THOUGHT_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 /** thinkingLevelMap 值为 null 表示没这个档；没有任何声明时按 PiCode 的默认四档算。 */
-export function thoughtLevelsOf(model: {
-  thinkingLevelMap?: Record<string, unknown>;
-}): string[] {
+export function thoughtLevelsOf(model: { thinkingLevelMap?: Record<string, unknown> }): string[] {
   const map = model.thinkingLevelMap;
   if (map && typeof map === "object") {
     return Object.entries(map)
@@ -170,8 +168,18 @@ export function parseRequestedSubagentModel(raw: string): {
   if (!value) return { error: "model is empty" };
   // 模型名自己也可能带冒号（ollama 的 `llama3:70b`），不能拿冒号一律当档位。
   const colon = value.lastIndexOf(":");
-  if (colon > 0 && THOUGHT_LEVELS.has(value.slice(colon + 1).trim().toLowerCase())) {
-    return { error: `model "${value}" must be provider/model; pass the reasoning level in thought` };
+  if (
+    colon > 0 &&
+    THOUGHT_LEVELS.has(
+      value
+        .slice(colon + 1)
+        .trim()
+        .toLowerCase(),
+    )
+  ) {
+    return {
+      error: `model "${value}" must be provider/model; pass the reasoning level in thought`,
+    };
   }
   const slash = value.indexOf("/");
   if (slash <= 0 || slash === value.length - 1) {
@@ -277,6 +285,23 @@ export interface PiCapabilityPorts {
   ): Promise<boolean>;
   /** 工具门禁求值前复核声明式策略授权。撤销后返回 false。 */
   verifyCapabilityBinding?(binding: NativePluginCapabilityBinding): boolean;
+  /** 原生插件页面的 Host 级运行时授权 owner；未接通的宿主不提供。 */
+  nativePluginRuntimeOwner?: NativePluginRuntimeOwnerPort;
+}
+
+/**
+ * Host 侧原生插件运行时 owner 的会话生命周期端口。
+ *
+ * pi-host 只负责在真实会话打开/重载/关闭时通知；租约与安装代次都由实现方（bootstrap
+ * Host 装配）持有。作用域 key 必须由 Host 从会话身份派生，不能取自 Renderer 载荷。
+ */
+export interface NativePluginRuntimeOwnerPort {
+  openSessionScope(input: {
+    sessionId: string;
+    workspaceKey: string;
+    workspacePath: string;
+    reason: "open" | "reload";
+  }): (() => void) | undefined;
 }
 
 /** 联网工具由用户扩展注册（pi-web-tools 等）。设置页存的是 Claude 风格的名字，这里对到实际工具名。 */
@@ -369,7 +394,10 @@ function tool<T extends Record<string, unknown>>(definition: {
     toolCallId: string,
     params: T,
     signal: AbortSignal | undefined,
-  ) => Promise<{ content: Array<{ type: "text"; text: string }>; details: Record<string, unknown> }>;
+  ) => Promise<{
+    content: Array<{ type: "text"; text: string }>;
+    details: Record<string, unknown>;
+  }>;
 }) {
   return definition;
 }
@@ -480,7 +508,8 @@ export async function runZcodeSubagent(input: {
     const missing = requestedTargets.filter(
       (name) => !PI_BUILTIN_NAME_SET.has(name) && !available.includes(name),
     );
-    if (missing.length > 0) return `${SUBAGENT_FAILED_PREFIX} tools not available: ${missing.join(", ")}`;
+    if (missing.length > 0)
+      return `${SUBAGENT_FAILED_PREFIX} tools not available: ${missing.join(", ")}`;
   }
   const childDir = join(
     dirname(input.parentSessionFile),

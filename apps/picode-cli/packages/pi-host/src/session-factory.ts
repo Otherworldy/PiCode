@@ -9,6 +9,8 @@ import type {
   ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
 import { createGoalSessionAdapter } from "./goal-session-adapter.js";
+import { createPiOAuthCredentialStore } from "./pi-oauth-credential-store.js";
+import { createPiProviderAuthAdapter } from "./pi-provider-auth.js";
 import { ensurePiSdk, piCoding } from "./pi-sdk.js";
 import { createPiProcessBridge } from "./pi-process-bridge.js";
 import { zcodePluginLoaderExtras } from "./pi-plugins.js";
@@ -125,15 +127,32 @@ async function createIsolatedRuntime(delegate: DelegateProvider): Promise<ModelR
   return runtime;
 }
 
-let productionRuntime: Promise<ModelRuntime> | undefined;
+let productionRuntime: Promise<{
+  runtime: ModelRuntime;
+  store: ReturnType<typeof createPiOAuthCredentialStore>;
+}> | undefined;
 
-function getProductionModelRuntime(): Promise<ModelRuntime> {
+function getProductionModelRuntimeResources() {
   productionRuntime ??= ensurePiSdk().then(async () => {
     const coding = piCoding();
-    await alignStoredModelApi(coding.getAgentDir());
-    return coding.ModelRuntime.create();
+    const agentDir = coding.getAgentDir();
+    await alignStoredModelApi(agentDir);
+    const store = createPiOAuthCredentialStore(join(agentDir, "auth.json"));
+    const runtime = await coding.ModelRuntime.create({ credentials: store.credentials });
+    return { runtime, store };
   });
   return productionRuntime;
+}
+
+async function getProductionModelRuntime(): Promise<ModelRuntime> {
+  return (await getProductionModelRuntimeResources()).runtime;
+}
+
+export async function createProductionPiProviderAuth() {
+  const { runtime, store } = await getProductionModelRuntimeResources();
+  const coding = piCoding();
+  const settings = coding.SettingsManager.create(process.cwd(), coding.getAgentDir());
+  return createPiProviderAuthAdapter(runtime, { getDeviceId: () => settings.getOrCreateDeviceId() }, store);
 }
 
 /**
@@ -224,6 +243,25 @@ export async function listPiCatalog(): Promise<{
   };
 }
 
+async function listPiAvailableModelEntries() {
+  const runtime = await getProductionModelRuntime();
+  return runtime.getAvailableSnapshot().map((model) => ({
+    providerId: model.provider,
+    providerName: runtime.getProvider(model.provider)?.name ?? model.provider,
+    providerApi: model.api,
+    model: {
+      id: model.id,
+      name: model.name,
+      contextWindow: model.contextWindow,
+      maxTokens: model.maxTokens,
+      reasoning: model.reasoning,
+      thinkingLevels: thoughtLevelsOf(model),
+      input: [...model.input],
+      api: model.api,
+    },
+  }));
+}
+
 export type PiModelsAction = "get" | "upsert" | "delete" | "setDefault" | "discover";
 
 export async function mutatePiCatalog(input: {
@@ -240,6 +278,7 @@ export async function mutatePiCatalog(input: {
   compactionModel?: string;
 }): Promise<
   PiModelConfigView & {
+    availableModels?: Awaited<ReturnType<typeof listPiAvailableModelEntries>>;
     discovered?: PiDiscoveredModel[];
     titleSummaryEnabled: boolean;
     titleSummaryProvider?: string;
@@ -266,8 +305,12 @@ export async function mutatePiCatalog(input: {
     if (input.action === "upsert" || input.action === "delete") {
       await notifyCompactionModelCatalogChanged(agentDir);
     }
+    const availableModels = input.action === "discover"
+      ? undefined
+      : await listPiAvailableModelEntries().catch(() => undefined);
     return {
       ...view,
+      ...(availableModels ? { availableModels } : {}),
       ...(compaction.provider
         ? { compactionProvider: compaction.provider, compactionModel: compaction.model }
         : {}),

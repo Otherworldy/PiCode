@@ -8,6 +8,8 @@ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { SettingsScopeBadge } from "@/settings/SettingsScopeBadge.js";
 
 interface PluginConfigControlsProps {
+  disabled: boolean;
+  hasChanges: boolean;
   getValue: (
     plugin: ZCodePluginInfo,
     key: string,
@@ -17,18 +19,18 @@ interface PluginConfigControlsProps {
   onClearOption?: (pluginId: string, key: string, clear: boolean) => void;
   onSave: (plugin: ZCodePluginInfo) => void;
   onSetDraft: (pluginId: string, key: string, value: string | number | boolean) => void;
-  operationId: string | null;
   plugin: ZCodePluginInfo;
   scope: ZCodePluginScope;
 }
 
 export function PluginConfigControls({
+  disabled,
+  hasChanges,
   getValue,
   isOptionClearPending,
   onClearOption,
   onSave,
   onSetDraft,
-  operationId,
   plugin,
   scope,
 }: PluginConfigControlsProps) {
@@ -37,7 +39,6 @@ export function PluginConfigControls({
   const entries = Object.entries(plugin.userConfig ?? {});
   if (entries.length === 0) return null;
 
-  const isSaving = operationId === `plugin:configure:${plugin.id}`;
   return (
     <div
       className="mt-3 border-t border-border pt-3"
@@ -78,7 +79,7 @@ export function PluginConfigControls({
               aria-label={clearLabel}
               aria-pressed={clearPending}
               title={clearLabel}
-              disabled={isSaving}
+              disabled={disabled}
               onClick={() => onClearOption?.(plugin.id, key, !clearPending)}
             >
               {clearPending ? (
@@ -110,7 +111,7 @@ export function PluginConfigControls({
                     size="sm"
                     className="h-8 min-w-0 flex-1 rounded-lg"
                     value={String(value)}
-                    disabled={isSaving}
+                    disabled={disabled}
                     onChange={(event) => onSetDraft(plugin.id, key, event.target.value)}
                   />
                   <Button
@@ -127,7 +128,7 @@ export function PluginConfigControls({
                         ? "settings.plugins.config.hideSecret"
                         : "settings.plugins.config.showSecret",
                     })}
-                    disabled={isSaving}
+                    disabled={disabled}
                     onClick={() =>
                       setRevealedSecrets((current) => ({
                         ...current,
@@ -149,7 +150,7 @@ export function PluginConfigControls({
                     data-testid="plugin-store-config-input"
                     data-config-key={key}
                     checked={Boolean(value)}
-                    disabled={isSaving}
+                    disabled={disabled}
                     onCheckedChange={(checked) => onSetDraft(plugin.id, key, checked)}
                   />
                   {clearButton}
@@ -163,7 +164,7 @@ export function PluginConfigControls({
                     size="sm"
                     className="h-8 min-w-0 flex-1 rounded-lg"
                     value={String(value)}
-                    disabled={isSaving}
+                    disabled={disabled}
                     onChange={(event) => onSetDraft(plugin.id, key, event.target.value)}
                   />
                   {clearButton}
@@ -181,7 +182,7 @@ export function PluginConfigControls({
             data-plugin-id={plugin.id}
             variant="outline"
             size="lg"
-            disabled={isSaving}
+            disabled={disabled || !hasChanges}
             onClick={() => onSave(plugin)}
           >
             <Save className="size-3.5" aria-hidden="true" />

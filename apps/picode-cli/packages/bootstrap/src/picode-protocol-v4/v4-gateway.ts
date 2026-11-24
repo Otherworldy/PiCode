@@ -2220,6 +2220,12 @@ export class ConversationV4Gateway {
     this.inbox.releaseLiveInput({ sessionId, commandId: input.sourceCommandId });
   }
 
+  /** 仅借用已存在的完整投影。读取历史不能为此创建 publisher 或恢复运行时。 */
+  getPluginHistoryRows(sessionId: string): ConversationSnapshot["rows"]["window"] | undefined {
+    const rows = this.publishers.get(sessionId)?.getSnapshot().rows;
+    return rows?.window.length === rows?.totalCount ? rows?.window : undefined;
+  }
+
   getQueueItem(sessionId: string, queueItemId: string): QueueItem | null {
     const snapshot = this.publishers.get(sessionId)?.getSnapshot();
     const item = snapshot?.queue.items.find((candidate) => candidate.queueItemId === queueItemId);

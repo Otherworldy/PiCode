@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { parseDeliveredConversationSelections } from "@picode/shared";
 import {
   parseCommandEnvelope,
   queueItemSchema,
@@ -193,6 +194,17 @@ function parsedFacts(text: string) {
     ]),
   };
 }
+
+test("places the delivered selection after every other composer context", () => {
+  const { initialInputText } = buildComposerGoalInput("目标", contexts("mixed"));
+  const delivered = parseDeliveredConversationSelections(initialInputText);
+  assert.equal(delivered.status, "delivered");
+  assert.deepEqual(delivered.selections, [{ text: "mixed conversation" }]);
+  const displayed = parsedFacts(initialInputText);
+  assert.equal(displayed.visibleContent, "目标");
+  assert.deepEqual(displayed.conversation, ["mixed conversation"]);
+  assert.deepEqual(displayed.plugin, [["mixed-plugin", "mixed-tool", "mixed plugin context"]]);
+});
 
 test("queued Goal withdrawal freezes objective separately from intact first input and shared refs", () => {
   const { item, target, request } = fixture();

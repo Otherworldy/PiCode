@@ -169,6 +169,76 @@ modules:
       ui: components
     layerOrder: [domain, app, adapters, ui]
     owner: plugin
+  # 插件声明的宿主组件渲染器（原生 UI 契约 v1）：只渲染已授权快照，不持有领域状态。
+  - id: native-plugin-ui
+    roots: [packages/ui/src/native-plugin-ui]
+    managed: true
+    requires: [ui]
+    publicEntrypoints:
+      [packages/ui/src/native-plugin-ui/index.ts, packages/ui/src/native-plugin-ui/contract.ts]
+    layers:
+      domain: domain
+      ui: components
+    layerOrder: [domain, ui]
+    owner: plugin
+
+  # 原生静态会话面板：端口快照到客户端侧栏，不持有宿主授权状态。
+  - id: native-plugin-panel
+    roots: [packages/ui/src/native-plugin-panel]
+    managed: true
+    requires: [ui, native-plugin-ui, shared]
+    publicEntrypoints:
+      [packages/ui/src/native-plugin-panel/index.ts, packages/ui/src/native-plugin-panel/contract.ts]
+    layers:
+      domain: domain
+      adapters: adapters
+      hooks: hooks
+      sidePane: sidePane
+      ui: components
+    layerOrder: [domain, adapters, hooks, sidePane, ui]
+    owner: plugin
+
+  # 原生插件包内隔离页面的客户端宿主：只挂载宿主交付的隔离 origin 文档。
+  - id: native-plugin-page
+    roots: [packages/ui/src/native-plugin-page]
+    managed: true
+    requires: [ui]
+    publicEntrypoints:
+      [packages/ui/src/native-plugin-page/index.ts, packages/ui/src/native-plugin-page/contract.ts]
+    layers:
+      domain: domain
+      ui: components
+    layerOrder: [domain, ui]
+    owner: plugin
+
+  # 窗口 Host 持有的共享项目目录：成员、别名、目录顺序的唯一写入点。
+  - id: project-catalog
+    roots: [packages/services/src/project-catalog]
+    managed: true
+    requires: [services, shared, rpc]
+    publicEntrypoints:
+      [
+        packages/services/src/project-catalog/index.ts,
+        packages/services/src/project-catalog/contract.ts,
+        packages/services/src/project-catalog/node.ts,
+      ]
+    layers: { domain: domain, app: app, adapters: adapters }
+    layerOrder: [domain, app, adapters]
+    owner: conversation
+
+  # 原生插件的会话列表与元数据动作：只经 Task/Session 领域服务的单写入口提交。
+  - id: plugin-session-metadata
+    roots: [packages/services/src/plugin-session-metadata]
+    managed: true
+    requires: [services, shared]
+    publicEntrypoints:
+      [
+        packages/services/src/plugin-session-metadata/index.ts,
+        packages/services/src/plugin-session-metadata/contract.ts,
+      ]
+    layers: { domain: domain, app: app }
+    layerOrder: [domain, app]
+    owner: plugin
 
 global:
   maxFileLines: 400

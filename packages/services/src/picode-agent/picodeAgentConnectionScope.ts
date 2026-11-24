@@ -14,6 +14,7 @@ import {
   type V4ConnectionFlowState,
   type WorkspaceConfigTopicWireCandidate,
 } from "@picode/shared/picode-protocol-v4";
+import { createPiProviderAuthAttachment } from "./piProviderAuthAttachment.js";
 import type {
   IZCodeAgentService,
   ZCodeAgentConversationResyncParams,
@@ -223,7 +224,7 @@ export interface ZCodeAgentConnectionScope {
 export function createZCodeAgentConnectionScope(
   base: IZCodeAgentService,
   context: ZCodeAgentV4ConnectionContext,
-  options: { allowLocalPluginInstall?: boolean } = {},
+  options: { allowLocalPluginInstall?: boolean; allowPiProviderAuth?: boolean } = {},
 ): ZCodeAgentConnectionScope {
   assertConnectionId(context.connectionId);
   const role = context.role ?? "terminal-client";
@@ -646,7 +647,12 @@ export function createZCodeAgentConnectionScope(
         invalidateWorkspaceRuntime(restarted, nextGeneration);
       });
 
+  const auth = createPiProviderAuthAttachment(
+    base, context.connectionId, Boolean(options.allowPiProviderAuth && context.clientMode === "desktop-continuous"),
+  );
   const overrides: Partial<IZCodeAgentService> = {
+    requestPiProviderAuth: auth.requestPiProviderAuth,
+    onPiProviderAuthEvent: auth.onPiProviderAuthEvent,
     async installLocalPlugin(params) {
       assertOpen();
       if (!options.allowLocalPluginInstall) {
@@ -970,6 +976,7 @@ export function createZCodeAgentConnectionScope(
       return enqueueTransportFlowState(state);
     },
     async dispose() {
+      auth.dispose();
       if (disposed) return;
       // close 必须排在已入队 SAT/DRN 之后；即使控制 RPC 失败也继续 owned cleanup。
       await enqueueTransportFlowState("closed").catch(() => {});

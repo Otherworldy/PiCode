@@ -165,22 +165,22 @@ function toolCallsOf(content: unknown): Array<{ id: string; name: string; args?:
   return calls;
 }
 
-function activeEntries(entries: Record<string, unknown>[]): Record<string, unknown>[] {
+function activeEntries(entries: Record<string, unknown>[]) {
   const byId = new Map<string, Record<string, unknown>>();
-  for (const entry of entries) {
-    if (typeof entry.id === "string" && entry.type !== "session") byId.set(entry.id, entry);
-  }
   let leafId: string | undefined;
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index];
-    if (entry && typeof entry.id === "string" && entry.type !== "session") {
-      leafId = entry.id;
-      break;
+  let linked = false;
+  let branchGeneration = 0;
+  for (const entry of entries) {
+    if (typeof entry.id !== "string" || entry.type === "session") continue;
+    // 现代树条目显式记录 null 根；旧线性转录可能完全没有 parentId。
+    if (entry.parentId === null || typeof entry.parentId === "string") {
+      linked = true;
+      if (leafId !== undefined && entry.parentId !== leafId) branchGeneration += 1;
     }
+    byId.set(entry.id, entry);
+    leafId = entry.id;
   }
-  if (!leafId) return entries;
-  const linked = entries.some((entry) => typeof entry.parentId === "string" && entry.parentId);
-  if (!linked) return entries;
+  if (!leafId || !linked) return { entries, branchGeneration };
   const keep = new Set<string>();
   let current = byId.get(leafId);
   while (current && typeof current.id === "string" && !keep.has(current.id)) {
@@ -188,9 +188,12 @@ function activeEntries(entries: Record<string, unknown>[]): Record<string, unkno
     const parentId = current.parentId;
     current = typeof parentId === "string" ? byId.get(parentId) : undefined;
   }
-  return entries.filter(
-    (entry) => entry.type === "session" || (typeof entry.id === "string" && keep.has(entry.id)),
-  );
+  return {
+    entries: entries.filter(
+      (entry) => entry.type === "session" || (typeof entry.id === "string" && keep.has(entry.id)),
+    ),
+    branchGeneration,
+  };
 }
 
 export function readPiJsonl(
@@ -199,8 +202,9 @@ export function readPiJsonl(
 ): {
   summary: PiJsonlSummary | null;
   events: PiHostEvent[];
+  branchGeneration: number;
 } {
-  const entries = activeEntries(linesOf(content));
+  const { entries, branchGeneration } = activeEntries(linesOf(content));
   const now = Date.now();
   let firstAt = 0;
   let headerAt = 0;
@@ -435,7 +439,8 @@ export function readPiJsonl(
   // 冷列表只解析文件头正文；名称由完整的有界元数据扫描给出，null 表示当前分支没有有效名称。
   if (options?.sessionTitle !== undefined) namedTitle = options.sessionTitle ?? undefined;
   // 只有扩展命令输出、还没有用户消息时也要重放这些输出。没有标题不等于没有事件。
-  if (!firstUser && !namedTitle && !subagentTitle) return { summary: null, events };
+  if (!firstUser && !namedTitle && !subagentTitle)
+    return { summary: null, events, branchGeneration };
   const title = namedTitle ?? clipJsonlText(firstUser || subagentTitle, 60);
   const createdAt = headerAt || firstAt || now;
   return {
@@ -452,6 +457,7 @@ export function readPiJsonl(
       ...(lastAssistant ? { lastAssistantPreview: clipJsonlText(lastAssistant, 120) } : {}),
     },
     events,
+    branchGeneration,
   };
 }
 

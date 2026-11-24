@@ -30,6 +30,7 @@ import {
   shouldShowRootStartupLoading,
   shouldOpenFallbackWorkspaceAfterCreate,
 } from "@/lib/rootStartupGate.js";
+import { HostSharedPreferencesSync } from "@/hooks/useHostSharedPreferences.js";
 import { StoreProvider, useZCodeStore } from "@/store/StoreProvider.js";
 import { setMcpStorePlatform } from "@/store/mcpStore.js";
 import { useZCodeSessionStore } from "@/store/picodeSessionStore.js";
@@ -38,6 +39,7 @@ import { isSettingsTab, isWorkspaceTab, type WorkspaceTabState } from "@/store/t
 import { logger } from "@/logger.js";
 import { RootShell } from "@/root/RootShell.js";
 import { RootWorkspaceContent } from "@/root/RootWorkspaceContent.js";
+import { NativePluginSessionPanelDialog } from "@/native-plugin-panel/index.js";
 import { resolveRootWorkspaceShellTarget } from "@/root/rootWorkspaceShellTarget.js";
 import { useRemoteWorkspaceHistory } from "@/root/useRemoteWorkspaceHistory.js";
 import { useRemoteWorkspaceTabLifecycle } from "@/root/useRemoteWorkspaceTabLifecycle.js";
@@ -109,6 +111,8 @@ export function Root(props: RootProps) {
               broadcastService={props.services.broadcastService}
               initialIsRestoringOAuthSession
             >
+              {/* 根层挂一次：主题/任务通知偏好从 Host 所有者读取并跟随权威事件收敛。 */}
+              <HostSharedPreferencesSync />
               <TabStoreProvider>
                 <DiffsWorkerPoolProvider>
                   <AssistantCodeCommentFeatureProvider
@@ -116,6 +120,7 @@ export function Root(props: RootProps) {
                   >
                     <CodingPlanUpgradeDialogProvider>
                       <RootInner {...props} />
+                      <NativePluginSessionPanelDialog />
                     </CodingPlanUpgradeDialogProvider>
                   </AssistantCodeCommentFeatureProvider>
                 </DiffsWorkerPoolProvider>
@@ -844,6 +849,7 @@ function RootInner({
           handleResolveConversationWorkspace={handleResolveConversationWorkspace}
           handleOpenWorkspace={handleOpenWorkspace}
           handleOpenFolderFromWorkspaceMenu={handleOpenFolderFromWorkspaceMenu}
+          onOpenCatalogLocalWorkspace={isDesktop && allowOpenWorkspace ? handleSelectProject : undefined}
           handleOpenRemoteWorkspace={allowRemoteWorkspace ? handleOpenRemoteConnection : undefined}
           handleCreateScratchWorkspace={handleCreateScratchWorkspace}
           remoteConnectionInProgress={remoteConnectionInProgress}

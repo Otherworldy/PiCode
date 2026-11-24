@@ -2,6 +2,7 @@ import type {
   ZCodePluginCapabilityKind,
   ZCodePluginInstallReview,
   ZCodePluginScope,
+  ZCodePluginUiCapabilityRequest,
   ZCodePluginsInstallResult,
 } from "@picode/shared";
 
@@ -28,6 +29,8 @@ export interface PluginGrantPlanEntry {
   capabilities: ZCodePluginCapabilityKind[];
   installDigest: string;
   pluginId: string;
+  /** 成形状 UI 能力申请：ID + 版本 + 作用域，版本与作用域来自宿主目录。 */
+  uiCapabilities?: ZCodePluginUiCapabilityRequest[];
 }
 
 export function readReviewedPlugins(result: ZCodePluginsInstallResult): ZCodePluginInstallReview[] {
@@ -37,26 +40,47 @@ export function readReviewedPlugins(result: ZCodePluginsInstallResult): ZCodePlu
   return result.reviewedPlugins;
 }
 
-/** 有任一插件声明了宿主权限时才需要确认框；无权限声明直接继续安装。 */
+/** 有任一插件声明了宿主权限（含成形状 UI 能力）时才需要确认框。 */
 export function hasReviewPermissions(reviewed: readonly ZCodePluginInstallReview[]): boolean {
-  return reviewed.some((entry) => entry.capabilities.length > 0);
+  return reviewed.some(
+    (entry) => entry.capabilities.length > 0 || (entry.uiCapabilities?.length ?? 0) > 0,
+  );
 }
 
 /**
  * 「安装并授权」只授予来源可授权的能力：canAuthorize=false 的条目仍然展示权限，
  * 但不进授权计划。摘要随授权一起提交，Host 用它核对安装树是否还是被审阅的那一份。
+ * UI 能力按 ID/版本/作用域逐项提交；`available=false` 不影响能否授权——
+ * 授权与运行可用是两件事，但未实现的能力不得被说成可用。
+ * 非本机 Desktop 目标不提交成形状申请（服务端也拒绝），否则一次会被整单拒绝的
+ * v2 载荷会连带把同一插件的 legacy kind 级授权一起死掉。
  */
 export function collectGrantPlan(
   reviewed: readonly ZCodePluginInstallReview[],
+  options: { includeUiCapabilities?: boolean } = {},
 ): PluginGrantPlanEntry[] {
+  const includeUiCapabilities = options.includeUiCapabilities ?? true;
   return reviewed.flatMap((entry) => {
     if (!entry.canAuthorize) return [];
     const capabilities = entry.capabilities.filter(
       (kind) => !entry.unsupportedCapabilities?.includes(kind),
     );
-    return capabilities.length
-      ? [{ capabilities, installDigest: entry.installDigest, pluginId: entry.pluginId }]
+    const uiCapabilities = includeUiCapabilities
+      ? (entry.uiCapabilities ?? []).map(({ id, scope, version }) => ({
+          id,
+          scope,
+          version,
+        }))
       : [];
+    if (capabilities.length === 0 && uiCapabilities.length === 0) return [];
+    return [
+      {
+        capabilities,
+        installDigest: entry.installDigest,
+        pluginId: entry.pluginId,
+        ...(uiCapabilities.length ? { uiCapabilities } : {}),
+      },
+    ];
   });
 }
 

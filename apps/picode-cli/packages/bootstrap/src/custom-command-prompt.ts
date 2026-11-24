@@ -1,4 +1,5 @@
 import {
+  detectUnsupportedDynamicSyntax,
   expandCustomCommandPrompt,
   expandCustomCommandTemplate,
   formatCustomCommandPrompt,
@@ -14,6 +15,7 @@ const CUSTOM_COMMAND_NOT_FOUND_PATTERN = /not found/i;
 const PROMPT_CUSTOM_COMMAND_PATTERN = /^\/([^\s]+)(?:\s+([\s\S]*))?$/;
 
 interface ResolveZCodeCustomCommandPromptOptions extends ListZCodeCustomCommandsOptions {
+  declarativeOnly?: boolean;
   executionPort?: ExecutionPort;
   sessionId?: SessionId;
   signal?: AbortSignal;
@@ -36,6 +38,12 @@ export async function resolveZCodeCustomCommandPrompt(
       ...options,
       name: invocation.name,
     });
+    if (options.declarativeOnly) {
+      const expanded = expandCustomCommandTemplate({ args: invocation.args, command });
+      // 队列交付只能展开静态正文。无法展开的命令原样交给 Pi，避免失败卡住后续队列。
+      if (detectUnsupportedDynamicSyntax(expanded.body)) return undefined;
+      return formatCustomCommandPrompt({ ...expanded, command }).prompt;
+    }
     if (options.executionPort) {
       // 调用 slash command 时先执行并替换输出，避免 unsupported error
       // 在 turn 创建前抛出后让 UI 长时间停在“正在思考”。

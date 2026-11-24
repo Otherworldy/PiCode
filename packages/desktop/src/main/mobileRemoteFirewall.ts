@@ -49,7 +49,7 @@ function isListenPort(port: number): boolean {
 }
 
 /** 旧规则按程序路径放行，开发时路径一对不上就等于没放行。现在只认当前监听端口。 */
-async function enabledRulePort(): Promise<number | null> {
+async function enabledRulePorts(): Promise<string | null> {
   try {
     const { stdout } = await execFileAsync(
       "netsh",
@@ -57,14 +57,20 @@ async function enabledRulePort(): Promise<number | null> {
       { timeout: 5000, windowsHide: true },
     );
     if (!/enabled:\s*yes|已启用:\s*是/i.test(stdout)) return null;
-    const match = stdout.match(/(?:LocalPort|本地端口)\s*:\s*(\d+)/i);
-    return match ? Number(match[1]) : null;
+    const ports = stdout.match(/(?:LocalPort|本地端口)\s*:[ \t]*([^\r\n]+)/i)?.[1];
+    return ports
+      ? ports
+          .trim()
+          .split(/\s*,\s*/)
+          .sort()
+          .join(",")
+      : null;
   } catch {
     return null;
   }
 }
 
-async function replaceWithPortRule(port: number): Promise<void> {
+async function replaceWithPortRule(ports: string): Promise<void> {
   await execFileAsync(
     "netsh",
     ["advfirewall", "firewall", "delete", "rule", `name=${FIREWALL_RULE_NAME}`],
@@ -81,7 +87,7 @@ async function replaceWithPortRule(port: number): Promise<void> {
       "dir=in",
       "action=allow",
       "protocol=TCP",
-      `localport=${port}`,
+      `localport=${ports}`,
       "enable=yes",
       "profile=any",
     ],
@@ -89,10 +95,10 @@ async function replaceWithPortRule(port: number): Promise<void> {
   );
 }
 
-async function replaceWithPortRuleElevated(port: number): Promise<void> {
+async function replaceWithPortRuleElevated(ports: string): Promise<void> {
   const inner = [
     `netsh advfirewall firewall delete rule name="${FIREWALL_RULE_NAME}"`,
-    `netsh advfirewall firewall add rule name="${FIREWALL_RULE_NAME}" dir=in action=allow protocol=TCP localport=${port} enable=yes profile=any`,
+    `netsh advfirewall firewall add rule name="${FIREWALL_RULE_NAME}" dir=in action=allow protocol=TCP localport=${ports} enable=yes profile=any`,
   ].join("\n");
   const encoded = Buffer.from(inner, "utf16le").toString("base64");
   const launcher = `Start-Process -FilePath powershell.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-EncodedCommand','${encoded}'`;
@@ -105,19 +111,25 @@ async function replaceWithPortRuleElevated(port: number): Promise<void> {
 /** 本机访问不经过入站防火墙。局域网只放行这次配对正在听的 TCP 端口，不记录地址或口令。 */
 export async function ensureWindowsMobileRemoteFirewall(
   port: number,
+  pagePort?: number,
 ): Promise<MobileRemoteFirewallState> {
   if (process.platform !== "win32") return "allowed";
-  if (!isListenPort(port)) return "blocked";
-  if ((await enabledRulePort()) === port) return "allowed";
+  if (!isListenPort(port) || (pagePort !== undefined && !isListenPort(pagePort))) return "blocked";
+  // 两个端口共用一个规则；依次替换会让应用端口覆盖刚放行的资源端口。
+  const ports = [...new Set(pagePort === undefined ? [port] : [port, pagePort])]
+    .map(String)
+    .sort()
+    .join(",");
+  if ((await enabledRulePorts()) === ports) return "allowed";
   try {
-    await replaceWithPortRule(port);
+    await replaceWithPortRule(ports);
     return "allowed";
   } catch {
     try {
-      await replaceWithPortRuleElevated(port);
+      await replaceWithPortRuleElevated(ports);
     } catch {
       return "blocked";
     }
-    return (await enabledRulePort()) === port ? "allowed" : "blocked";
+    return (await enabledRulePorts()) === ports ? "allowed" : "blocked";
   }
 }

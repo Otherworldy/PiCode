@@ -1,4 +1,19 @@
 import { IGenUiService } from "@picode/services";
+import {
+  PLUGIN_PLATFORM_SELECTION_CHANNEL_COMMANDS,
+  ServiceChannels,
+  ZCODE_NATIVE_PLUGIN_PAGE_CONTROL_STATUS,
+  pluginPlatformOpenHostResultSchema,
+  pluginPlatformOpenWorkspaceFileRequestSchema,
+  pluginPlatformSelectionHandoverRequestSchema,
+  pluginPlatformSelectionTicketOutcomeSchema,
+  pluginPlatformSelectionTicketRequestSchema,
+  pluginScopedPlatformIntentResultSchema,
+  zcodeNativePluginPageControlResultSchema,
+  zcodeNativePluginPageSettingsDeliverySchema,
+  zcodeNativePluginPageSettingsTargetSchema,
+  zcodeNativePluginPageTargetSchema,
+} from "@picode/shared";
 import { ProxyChannel, type IChannelClient } from "@picode/rpc";
 import {
   IFileService,
@@ -8,6 +23,8 @@ import {
   ISystemService,
   ITerminalService,
   ISettingService,
+  IProjectCatalogActionsService,
+  IProjectCatalogReadService,
   ICredentialService,
   IBroadcastService,
   IZCodeTaskService,
@@ -46,6 +63,13 @@ import {
   type IServiceAccessor,
 } from "@picode/services";
 
+export interface RemoteServiceAccessOptions {
+  projectCatalog?: boolean;
+  nativePluginPages?: boolean;
+  /** 每条已认证附件的原生插件文件选择（票据 + 交接）；只有 local 附件提供。 */
+  nativePluginPlatformSelection?: boolean;
+}
+
 /**
  * RemoteServiceAccess — 通过 ChannelClient 自动创建类型安全的服务代理
  *
@@ -59,6 +83,10 @@ export class RemoteServiceAccess implements IServiceAccessor {
   readonly systemService: ISystemService;
   readonly terminalService: ITerminalService;
   readonly settingService: ISettingService;
+  readonly projectCatalogReadService?: IProjectCatalogReadService;
+  readonly projectCatalogActionsService?: IProjectCatalogActionsService;
+  readonly nativePluginPageService?: IServiceAccessor["nativePluginPageService"];
+  readonly nativePluginPlatformSelectionService?: IServiceAccessor["nativePluginPlatformSelectionService"];
   readonly credentialService: ICredentialService;
   readonly broadcastService: IBroadcastService;
   readonly zcodeTaskService: IZCodeTaskService;
@@ -99,7 +127,103 @@ export class RemoteServiceAccess implements IServiceAccessor {
   readonly feedbackService: IFeedbackService;
   readonly promptAttachmentTransferService: IPromptAttachmentTransferService;
 
-  constructor(channelClient: IChannelClient) {
+  constructor(channelClient: IChannelClient, options?: RemoteServiceAccessOptions) {
+    if (options?.nativePluginPages) {
+      const channel = channelClient.getChannel(ServiceChannels.NativePluginPages);
+      this.nativePluginPageService = {
+        async requestSettings(rawTarget) {
+          const target = zcodeNativePluginPageSettingsTargetSchema.safeParse(rawTarget);
+          if (!target.success) throw new Error("Plugin page is not available");
+          await channel.call("settings", target.data);
+        },
+        onHostSettings(instanceId) {
+          const target = zcodeNativePluginPageSettingsTargetSchema.safeParse({
+            action: "subscribe",
+            instanceId,
+          });
+          if (!target.success) throw new Error("Plugin page is not available");
+          return (listener) =>
+            channel.listen<unknown>(
+              "hostSettings",
+              target.data.instanceId,
+            )((value) => {
+              const delivery = zcodeNativePluginPageSettingsDeliverySchema.safeParse(value);
+              if (delivery.success) listener(delivery.data);
+              else if (
+                value &&
+                typeof value === "object" &&
+                "status" in value &&
+                value.status === "closed" &&
+                Object.keys(value).length === 1
+              ) {
+                listener({ status: "closed" });
+              }
+            });
+        },
+        async control(rawTarget) {
+          const target = zcodeNativePluginPageTargetSchema.safeParse(rawTarget);
+          if (!target.success) throw new Error("Plugin page is not available");
+          const result = zcodeNativePluginPageControlResultSchema.safeParse(
+            await channel.call("control", target.data),
+          );
+          if (
+            !result.success ||
+            result.data.status !== ZCODE_NATIVE_PLUGIN_PAGE_CONTROL_STATUS[target.data.kind]
+          ) {
+            throw new Error("Plugin page is not available");
+          }
+          return result.data;
+        },
+      };
+    }
+    if (options?.nativePluginPlatformSelection) {
+      const channel = channelClient.getChannel(ServiceChannels.NativePluginPlatformSelection);
+      this.nativePluginPlatformSelectionService = {
+        async ticket(rawRequest) {
+          const request = pluginPlatformSelectionTicketRequestSchema.safeParse(rawRequest);
+          if (!request.success) throw new Error("Plugin file selection is not available");
+          const outcome = pluginPlatformSelectionTicketOutcomeSchema.safeParse(
+            await channel.call(PLUGIN_PLATFORM_SELECTION_CHANNEL_COMMANDS.ticket, request.data),
+          );
+          if (!outcome.success) throw new Error("Plugin file selection is not available");
+          return outcome.data;
+        },
+        async handover(rawRequest) {
+          const request = pluginPlatformSelectionHandoverRequestSchema.safeParse(rawRequest);
+          if (!request.success) throw new Error("Plugin file selection is not available");
+          const receipt = pluginScopedPlatformIntentResultSchema.safeParse(
+            await channel.call(PLUGIN_PLATFORM_SELECTION_CHANNEL_COMMANDS.handover, request.data),
+          );
+          // 回执就是共享 select-file 帧：形状不合约时丢弃，不编造一个「已选中」。
+          if (!receipt.success) throw new Error("Plugin file selection is not available");
+          return receipt.data;
+        },
+        async open(rawRequest) {
+          const request = pluginPlatformOpenWorkspaceFileRequestSchema.safeParse(rawRequest);
+          if (!request.success) throw new Error("Plugin file opening is not available");
+          const result = pluginPlatformOpenHostResultSchema.safeParse(
+            await channel.call(PLUGIN_PLATFORM_SELECTION_CHANNEL_COMMANDS.open, request.data),
+          );
+          if (
+            !result.success ||
+            (result.data.status === "resolved" &&
+              (result.data.reference.referenceId !== request.data.referenceId ||
+                result.data.reference.source !== "workspace"))
+          ) {
+            throw new Error("Plugin file opening is not available");
+          }
+          return result.data;
+        },
+      };
+    }
+    if (options?.projectCatalog) {
+      this.projectCatalogReadService = ProxyChannel.toService<IProjectCatalogReadService>(
+        channelClient.getChannel(IProjectCatalogReadService.channelName),
+      );
+      this.projectCatalogActionsService = ProxyChannel.toService<IProjectCatalogActionsService>(
+        channelClient.getChannel(IProjectCatalogActionsService.channelName),
+      );
+    }
     this.fileService = ProxyChannel.toService<IFileService>(
       channelClient.getChannel(IFileService.channelName),
     );

@@ -1,8 +1,9 @@
 /* eslint-disable max-lines -- GitPane 当前集中承载来源切换、diff 懒加载、展开状态和文件变更查找联动；后续拆分需按 Git 面板功能边界单独推进。 */
+import { NativePluginSections } from "@/NativePluginSections.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { GitChangeSourceId, GitDiffResult } from "@picode/shared";
-import { TID_GIT_PANE } from "@picode/shared";
+import { isRemoteWorkspaceIdentity, TID_GIT_PANE } from "@picode/shared";
 import { cn } from "@/components/lib/utils.js";
 import { Button } from "@/components/ui/button.js";
 import { FileTextIcon, RefreshCw } from "lucide-react";
@@ -71,7 +72,12 @@ export function GitPane({
   onRefresh: () => void;
   onRevealFileInTree?: (path: string) => void;
 }) {
-  const { gitService } = useServices();
+  const { gitService, nativePluginPageService } = useServices();
+  const pluginWorkspace = useMemo(() => ({
+    workspacePath,
+    ...(workspaceIdentity ? { workspaceIdentity } : {}),
+    ...(workspaceRemoteSessionId ? { remoteSessionId: workspaceRemoteSessionId } : {}),
+  }), [workspaceIdentity, workspacePath, workspaceRemoteSessionId]);
   const { intl } = useZCodeIntl();
   const theme = useZCodeStore((state) => state.theme);
   const codePreviewSettings = useZCodeStore((state) => state.codePreviewSettings);
@@ -477,6 +483,9 @@ export function GitPane({
         </div>
       </div>
 
+      {nativePluginPageService && !workspaceRemoteSessionId && !isRemoteWorkspaceIdentity(workspaceIdentity ?? "") && (
+        <NativePluginSections key={JSON.stringify(pluginWorkspace)} service={nativePluginPageService} workspace={pluginWorkspace} slot="workspace.git.actions" />
+      )}
       <div className="min-h-0 flex-1">
         {currentChanges.length > 0 ? (
           <div ref={changeListScrollRef} className="h-full min-h-0 w-full overflow-auto">

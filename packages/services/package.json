@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "1.64.0",
+    "@picode/plugin-sdk": "workspace:*",
     "@picode/provider": "workspace:*",
     "@picode/provider-node": "workspace:*",
     "@picode/rpc": "workspace:*",

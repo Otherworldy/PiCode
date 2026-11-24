@@ -1,13 +1,21 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { grantPluginCapabilities, listInstalledPluginRecords, readPluginCapabilityGrants } from "@picode/adapters/plugins";
+import {
+  getPluginDataDir,
+  grantPluginCapabilities,
+  listInstalledPluginRecords,
+  readPluginCapabilityGrants,
+  withPluginStorageLock,
+} from "@picode/adapters/plugins";
 import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE } from "@picode/contracts";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { after, describe, it } from "node:test";
 import {
+  configureZCodePlugin,
   installZCodeLocalPlugin,
   listZCodePlugins,
+  resetZCodePluginConfig,
   setZCodePluginEnabled,
   uninstallZCodeMarketplacePlugin,
 } from "./plugins.js";
@@ -54,6 +62,51 @@ async function isolatedOptions(): Promise<{
 }
 
 describe("bootstrap local plugin install", () => {
+  it("queues configure and reset behind a mutation of the same plugin storage", async () => {
+    const { configPath, options } = await isolatedOptions();
+    const sourceRoot = await writePluginDir(await tempDir("picode-local-config-"), {
+      name: "sample",
+      version: "1.0.0",
+    });
+    await installZCodeLocalPlugin({ ...options, path: sourceRoot });
+    const pluginId = "sample@picode-local";
+    const storageRoot = options.pluginStorageRoot;
+    assert.ok(storageRoot);
+
+    let notifyEntered!: () => void;
+    let unblock!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      notifyEntered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    const previous = withPluginStorageLock(storageRoot, async () => {
+      notifyEntered();
+      await gate;
+    });
+    await entered;
+    const configured = configureZCodePlugin({ ...options, pluginId, options: { region: "us" } });
+    const reset = resetZCodePluginConfig({ ...options, pluginId });
+    try {
+      const finished = await Promise.race([
+        Promise.all([configured, reset]).then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 150)),
+      ]);
+      assert.equal(finished, false);
+      assert.equal(
+        JSON.parse(await readFile(configPath, "utf8")).plugins.enabledPlugins[pluginId],
+        true,
+      );
+    } finally {
+      unblock();
+      await Promise.all([previous, configured, reset]);
+    }
+    const final = JSON.parse(await readFile(configPath, "utf8")).plugins ?? {};
+    assert.equal(final.enabledPlugins?.[pluginId], undefined);
+    assert.equal(final.options?.[pluginId], undefined);
+  });
+
   it("installs a local directory as <name>@picode-local and enables it by default", async () => {
     const { configPath, options } = await isolatedOptions();
     assert.ok(options.workingDirectory);
@@ -117,13 +170,70 @@ describe("bootstrap local plugin install", () => {
     await grantPluginCapabilities({
       capabilities: ["ask"],
       storageRoot,
-      target: { officialMarketplace: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE, record, rootPath: record.installPath },
+      target: {
+        officialMarketplace: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+        record,
+        rootPath: record.installPath,
+      },
     });
 
     assert.ok(await uninstallZCodeMarketplacePlugin({ ...options, pluginId: record.id }));
     await installZCodeLocalPlugin({ ...options, path: sourceRoot });
     assert.equal(readPluginCapabilityGrants(storageRoot).plugins[record.id], undefined);
   });
+
+  for (const keepData of [true, undefined]) {
+    it(`retains configuration and private data only when requested (${keepData})`, async () => {
+      const { configPath, options } = await isolatedOptions();
+      const storageRoot = options.pluginStorageRoot;
+      assert.ok(storageRoot);
+      const sourceRoot = await writePluginDir(await tempDir("picode-local-src-"), {
+        name: "sample",
+        version: "1.0.0",
+      });
+      const pluginId = "sample@picode-local";
+      await installZCodeLocalPlugin({ ...options, path: sourceRoot });
+      await writeFile(
+        configPath,
+        JSON.stringify({
+          plugins: {
+            enabledPlugins: { [pluginId]: false },
+            options: { [pluginId]: { color: "blue" } },
+          },
+        }),
+      );
+      const dataDir = getPluginDataDir(storageRoot, pluginId);
+      await mkdir(dataDir, { recursive: true });
+      const dataPath = join(dataDir, "fixture.json");
+      await writeFile(dataPath, "{}");
+      const [record] = listInstalledPluginRecords(storageRoot);
+      assert.ok(record);
+      await grantPluginCapabilities({
+        capabilities: ["ask"],
+        storageRoot,
+        target: {
+          officialMarketplace: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+          record,
+          rootPath: record.installPath,
+        },
+      });
+
+      assert.ok(await uninstallZCodeMarketplacePlugin({ ...options, pluginId, keepData }));
+
+      const uninstalled = JSON.parse(await readFile(configPath, "utf8"));
+      assert.equal(uninstalled.plugins?.enabledPlugins?.[pluginId], undefined);
+      const expected = keepData ? { color: "blue" } : undefined;
+      assert.deepEqual(uninstalled.plugins?.options?.[pluginId], expected);
+      if (keepData) assert.equal(await readFile(dataPath, "utf8"), "{}");
+      else await assert.rejects(readFile(dataPath), { code: "ENOENT" });
+
+      const reinstalled = await installZCodeLocalPlugin({ ...options, path: sourceRoot });
+      assert.equal(reinstalled.installedPlugins[0]?.enabled, true);
+      const config = JSON.parse(await readFile(configPath, "utf8"));
+      assert.deepEqual(config.plugins?.options?.[pluginId], expected);
+      assert.equal(readPluginCapabilityGrants(storageRoot).plugins[pluginId], undefined);
+    });
+  }
 
   it("reports an invalid package as a diagnostic and leaves no install behind", async () => {
     const { options } = await isolatedOptions();

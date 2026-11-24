@@ -13,6 +13,7 @@ import {
   PlugIcon,
   NotepadTextIcon,
   PaletteIcon,
+  PuzzleIcon,
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react";
@@ -270,6 +271,10 @@ export function SidePaneTabIcon({ tab }: { tab: WorkspaceSidePaneTab }) {
   if (tab.type === "plugin-ui") {
     return <PlugIcon className="size-3.5" />;
   }
+  // 原生组件面板不用 PlugIcon：那是 MCP Apps 页面语言，避免两种渲染器在图标上混淆。
+  if (tab.type === "native-plugin-panel") {
+    return <PuzzleIcon className="size-3.5" />;
+  }
   if (tab.type === "selection-side-chat") {
     return <MessageSquareTextIcon className="size-3.5" />;
   }
@@ -500,6 +505,10 @@ export function getSidePaneTabTitle(
 
   if (tab.type === "plugin-ui") {
     return tab.title.trim() || formatMessage({ id: "sidePane.pluginUi" });
+  }
+
+  if (tab.type === "native-plugin-panel") {
+    return tab.title.trim() || formatMessage({ id: "sidePane.pluginPanel" });
   }
 
   return tab.source.title || formatMessage({ id: "codeViewer.title" });

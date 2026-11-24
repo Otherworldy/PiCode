@@ -29,6 +29,7 @@ const pnpmRunEnv = {
 // 两条路径统一从这一份有序清单派生，避免后续新增 workspace 依赖时再次漂移。
 const cliWorkspaceBuilds = [
   { packageName: "@picode/shared-types", packageDir: "shared-types" },
+  { packageName: "@picode/plugin-sdk", packageDir: "plugin-sdk" },
   { packageName: "@picode/contracts", packageDir: "contracts" },
   { packageName: "@picode/core", packageDir: "core" },
   { packageName: "@picode/pi-host", packageDir: "pi-host" },

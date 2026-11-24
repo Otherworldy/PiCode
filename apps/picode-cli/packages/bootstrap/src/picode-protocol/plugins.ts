@@ -1,5 +1,7 @@
 import {
-  PLUGIN_CAPABILITY_PROTOCOL_VERSION,
+  PLUGIN_CAPABILITY_PROTOCOL_VERSIONS,
+  PLUGIN_CAPABILITY_PROTOCOL_VERSION_MAX,
+  PLUGIN_UI_CAPABILITY_PROTOCOL_VERSION,
   zcodePluginsCapabilitiesParamsSchema,
   zcodePluginsConfigureParamsSchema,
   zcodePluginsGrantCapabilitiesParamsSchema,
@@ -20,6 +22,7 @@ import {
   zcodePluginsRestoreBuiltinParamsSchema,
   type ZCodeAvailablePluginSummary,
   type ZCodeInstalledPluginSummary,
+  type ZCodeInstalledPluginSummaryWithIdentity,
   type ZCodePluginComponentGroup,
   type ZCodePluginDiagnostic,
   type ZCodePluginInfo,
@@ -48,6 +51,7 @@ import {
   getZCodePluginsOverview,
   installZCodeLocalPlugin,
   installZCodeMarketplacePlugin,
+  projectZCodePluginSettings,
   removeZCodePluginMarketplace,
   resolveZCodePlugins,
   resetZCodePluginConfig,
@@ -56,6 +60,7 @@ import {
   uninstallZCodeMarketplacePlugin,
   updateZCodePluginMarketplace,
   validateZCodePlugin,
+  type ZCodePluginSettingsProjection,
 } from "../plugins.js";
 import { listInstalledPluginRecords } from "@picode/adapters/plugins";
 import {
@@ -63,16 +68,22 @@ import {
   grantPluginCapabilities,
   readPluginCapabilityGrants,
   resolveCapabilitySourceKind,
+  resolvePluginInstallIdentity,
+  resolvePluginUiCapabilityStates,
   revokePluginCapabilities,
   type InstalledPluginRecord,
+  type PluginInstallReview,
+  type PluginSettingsScope,
 } from "@picode/adapters/plugins";
 import {
-  contributionKinds,
   isCapabilitySourceEligible,
+  legacyCapabilityKinds,
   PLUGIN_CONTRIBUTION_HOST_READY,
+  projectDeclaredUiCapabilities,
   ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
   type PluginCapabilityGrantRecord,
   type PluginCapabilitySourceKind,
+  type PluginUiCapabilityGrantRequest,
 } from "@picode/contracts";
 import { withPluginStorageLock } from "../lib/plugin-storage-lock.js";
 import { getCliStorageRoot, getPluginStorageRoot } from "../app/paths.js";
@@ -131,6 +142,26 @@ function toPluginInfo(plugin: PluginMetadata, configResult?: ConfigResult): ZCod
     ...(rootSource ? { rootSource } : {}),
     ...(enabledSource ? { enabledSource } : {}),
     ...(optionSources && Object.keys(optionSources).length > 0 ? { optionSources } : {}),
+  };
+}
+
+/**
+ * 把设置视图的投影叠回列表 DTO：配置值与逐键来源只来自已保存的非敏感值。
+ * `userConfig` 声明、组件、来源等其它字段保持既有投影不变。
+ */
+function applyPluginSettingsProjection(
+  info: ZCodePluginInfo,
+  projection: ZCodePluginSettingsProjection,
+): ZCodePluginInfo {
+  const { configuredOptions: _configuredOptions, optionSources: _optionSources, ...rest } = info;
+  return {
+    ...rest,
+    ...(Object.keys(projection.configuredOptions).length > 0
+      ? { configuredOptions: projection.configuredOptions }
+      : {}),
+    ...(Object.keys(projection.optionSources).length > 0
+      ? { optionSources: projection.optionSources }
+      : {}),
   };
 }
 
@@ -244,7 +275,32 @@ export async function listPlugins(
     logger: context.logger,
     workingDirectory: params.workspace.workspacePath,
   });
-  const plugins = outcome.plugins.map((plugin) => toPluginInfo(plugin, configResult));
+  // 接管原生设置的本地包：值从设置视图投影（不含敏感值、默认值与信封版本）。
+  const pluginStorageRoot = resolvePluginStorageRoot(params.workspace.workspacePath);
+  const installRecords = listInstalledPluginRecords(pluginStorageRoot);
+  const settingsScope: PluginSettingsScope = params.configScope === "user" ? "user" : "workspace";
+  const plugins = await Promise.all(
+    outcome.plugins.map(async (plugin) => {
+      const info = toPluginInfo(plugin, configResult);
+      const projection = await projectZCodePluginSettings({
+        ...(context.deps?.env ? { env: context.deps.env } : {}),
+        configResult,
+        diagnostics: outcome.diagnostics,
+        installRecords,
+        logger: context.logger,
+        plugin,
+        plugins: outcome.plugins,
+        pluginStorageRoot,
+        scope: settingsScope,
+        ...(params.workspace.workspaceIdentity !== undefined
+          ? { workspaceIdentity: params.workspace.workspaceIdentity }
+          : {}),
+        workspacePath: params.workspace.workspacePath,
+        workingDirectory: params.workspace.workspacePath,
+      });
+      return projection ? applyPluginSettingsProjection(info, projection) : info;
+    }),
+  );
   return {
     plugins: [
       ...plugins,
@@ -299,7 +355,7 @@ export async function getPluginsOverview(
   return {
     marketplaces: overview.marketplaces.map(toMarketplaceSummary),
     availablePlugins: overview.availablePlugins.map(toAvailablePluginSummary),
-    installedPlugins: overview.installedPlugins.map(toInstalledPluginSummary),
+    installedPlugins: overview.installedPlugins.map((plugin) => toInstalledPluginSummary(plugin)),
     restorableBuiltins: overview.restorableBuiltins.map(toAvailablePluginSummary),
     diagnostics: overview.diagnostics.map(toPluginDiagnostic),
     capability: { supported: true },
@@ -368,6 +424,7 @@ export async function installPlugin(
   abortSignal?: AbortSignal,
 ): Promise<ZCodePluginsInstallResult> {
   const params = parseParams(zcodePluginsInstallParamsSchema, rawParams);
+  const installProtocol = resolveInstallProtocol(params.protocolVersion);
   const pluginStorageRoot = resolvePluginStorageRoot(params.workspace.workspacePath);
   const result = await withPluginStorageLock(pluginStorageRoot, async () =>
     installZCodeMarketplacePlugin({
@@ -383,7 +440,9 @@ export async function installPlugin(
   );
   return {
     dependencyClosure: result.dependencyClosure,
-    installedPlugins: result.installedPlugins.map(toInstalledPluginSummary),
+    installedPlugins: result.installedPlugins.map((plugin) =>
+      toInstalledPluginSummary(plugin, installProtocol.withInstallIdentity),
+    ),
     diagnostics: result.diagnostics.map(toPluginDiagnostic),
     ...(result.reviewedPlugins ? { reviewedPlugins: result.reviewedPlugins } : {}),
   };
@@ -395,6 +454,7 @@ export async function installLocalPlugin(
   abortSignal?: AbortSignal,
 ): Promise<ZCodePluginsInstallResult> {
   const params = parseParams(zcodePluginsInstallLocalParamsSchema, rawParams);
+  const installProtocol = resolveInstallProtocol(params.protocolVersion);
   const result = await installZCodeLocalPlugin({
     abortSignal,
     logger: context.logger,
@@ -404,15 +464,65 @@ export async function installLocalPlugin(
   });
   return {
     dependencyClosure: result.dependencyClosure,
-    installedPlugins: result.installedPlugins.map(toInstalledPluginSummary),
+    installedPlugins: result.installedPlugins.map((plugin) =>
+      toInstalledPluginSummary(plugin, installProtocol.withInstallIdentity),
+    ),
     diagnostics: result.diagnostics.map(toPluginDiagnostic),
-    ...(result.reviewedPlugins ? { reviewedPlugins: result.reviewedPlugins } : {}),
+    ...(result.reviewedPlugins
+      ? { reviewedPlugins: result.reviewedPlugins.map(toInstallReview) }
+      : {}),
   };
 }
 
 /**
- * 协议层的预览摘要与适配器结构一致；显式投影而不是直接传递，避免两端字段漂移。
- * `preview` 字面量原样下发：宿主只在此次调用里计算，不保存任何待提交状态。
+ * 安装回执的版本协商：缺省或 v1 保持旧回应形状；v2 才带上安装实例身份。
+ * 不认识的版本明确报错，不用旧形状假装成功。
+ */
+function resolveInstallProtocol(requestedVersion: number | undefined): {
+  withInstallIdentity: boolean;
+} {
+  const negotiated = negotiatedCapability(requestedVersion);
+  if (!negotiated.supported) {
+    throw new ProtocolRequestError(-32000, "Plugin install protocol version is not supported", {
+      reasonCode: "protocol_version_unsupported",
+    });
+  }
+  return {
+    withInstallIdentity: negotiated.protocolVersion >= PLUGIN_UI_CAPABILITY_PROTOCOL_VERSION,
+  };
+}
+
+/**
+ * 预览摘要的协议投影：适配器结构带内部字段（如 `access`），协议只下发 UI 需要的部分。
+ * `uiCapabilities.available` 就是宿主真实情况，不因用户确认而改变。
+ */
+function toInstallReview(entry: PluginInstallReview): ZCodePluginInstallReview {
+  return {
+    canAuthorize: entry.canAuthorize,
+    capabilities: [...entry.capabilities],
+    installDigest: entry.installDigest,
+    pluginId: entry.pluginId,
+    ...(entry.unsupportedCapabilities?.length
+      ? { unsupportedCapabilities: [...entry.unsupportedCapabilities] }
+      : {}),
+    ...(entry.uiCapabilities?.length
+      ? {
+          uiCapabilities: entry.uiCapabilities.map((capability) => ({
+            available: capability.available,
+            contributionIds: [...capability.contributionIds],
+            id: capability.id,
+            required: capability.required,
+            scope: capability.scope,
+            version: capability.version,
+          })),
+        }
+      : {}),
+  };
+}
+
+/**
+ * 回传的用户确认：适配器提交时只核对 `pluginId` 与 `installDigest`，
+ * 因此这里只保留这两项与能力列表，不把预览时的状态带回写路径。
  */
 function toInstallReviewParam(
   review: "preview" | ZCodePluginInstallReview[],
@@ -437,6 +547,8 @@ export async function uninstallPlugin(
     pluginId: params.pluginId,
     pluginName: params.pluginName,
     removeCache: params.removeCache,
+    // 显式卸载的保留数据选项：缺省不传，等价于彻底清除。
+    keepData: params.keepData,
     workingDirectory: params.workspace.workspacePath,
   });
   return {
@@ -476,7 +588,7 @@ export async function updatePlugin(
         scope: record.scope,
         workingDirectory: params.workspace.workspacePath,
       });
-      installedPlugins.push(...result.installedPlugins.map(toInstalledPluginSummary));
+      installedPlugins.push(...result.installedPlugins.map((plugin) => toInstalledPluginSummary(plugin)));
       dependencyClosure.push(...result.dependencyClosure);
       diagnostics.push(...result.diagnostics.map(toPluginDiagnostic));
     }
@@ -510,7 +622,11 @@ export async function configurePlugin(
     logger: context.logger,
     options: params.options,
     pluginId: params.pluginId,
+    credentialOptionKeys: params.credentialOptionKeys,
     scope: params.scope,
+    ...(params.workspace.workspaceIdentity !== undefined
+      ? { workspaceIdentity: params.workspace.workspaceIdentity }
+      : {}),
     workingDirectory: params.workspace.workspacePath,
   });
   return { pluginId: params.pluginId, diagnostics: [] };
@@ -631,22 +747,27 @@ function toAvailablePluginSummary(input: {
   };
 }
 
-function toInstalledPluginSummary(input: {
-  id: string;
-  name: string;
-  marketplace: string;
-  description?: string;
-  version?: string;
-  enabled: boolean;
-  scope: "user" | "workspace";
-  installPath?: string;
-  installedAt?: string;
-  componentTypes?: string[];
-  hookDetails?: ZCodeInstalledPluginSummary["hookDetails"];
-  updateStatus?: "none" | "update-available" | "version-changed";
-  latestVersion?: string;
-  listing?: ZCodeInstalledPluginSummary["listing"];
-}): ZCodeInstalledPluginSummary {
+function toInstalledPluginSummary(
+  input: {
+    id: string;
+    name: string;
+    marketplace: string;
+    description?: string;
+    version?: string;
+    enabled: boolean;
+    scope: "user" | "workspace";
+    installPath?: string;
+    installedAt?: string;
+    /** 该次安装实际落盘的实例身份；只在安装回执的 v2 形状里下发。 */
+    installIdentity?: string;
+    componentTypes?: string[];
+    hookDetails?: ZCodeInstalledPluginSummary["hookDetails"];
+    updateStatus?: "none" | "update-available" | "version-changed";
+    latestVersion?: string;
+    listing?: ZCodeInstalledPluginSummary["listing"];
+  },
+  withInstallIdentity = false,
+): ZCodeInstalledPluginSummaryWithIdentity {
   return {
     id: input.id,
     name: input.name,
@@ -657,6 +778,9 @@ function toInstalledPluginSummary(input: {
     scope: input.scope,
     ...(input.installPath ? { installPath: input.installPath } : {}),
     ...(input.installedAt ? { installedAt: input.installedAt } : {}),
+    ...(withInstallIdentity && input.installIdentity
+      ? { installIdentity: input.installIdentity }
+      : {}),
     ...(input.componentTypes ? { componentTypes: input.componentTypes } : {}),
     ...(input.hookDetails ? { hookDetails: input.hookDetails } : {}),
     ...(input.updateStatus ? { updateStatus: input.updateStatus } : {}),
@@ -681,14 +805,23 @@ function negotiatedCapability(requestedVersion: number | undefined): {
   protocolVersion: number;
   reason?: string;
 } {
-  if (requestedVersion === undefined || requestedVersion === PLUGIN_CAPABILITY_PROTOCOL_VERSION) {
-    return { protocolVersion: PLUGIN_CAPABILITY_PROTOCOL_VERSION, supported: true };
+  // 缺省按 v1：旧客户端不带版本号，必须继续拿到原来的 kind 级投影。
+  if (requestedVersion === undefined) {
+    return { protocolVersion: PLUGIN_CAPABILITY_PROTOCOL_VERSIONS[0] ?? 1, supported: true };
+  }
+  if (PLUGIN_CAPABILITY_PROTOCOL_VERSIONS.includes(requestedVersion)) {
+    return { protocolVersion: requestedVersion, supported: true };
   }
   return {
-    protocolVersion: PLUGIN_CAPABILITY_PROTOCOL_VERSION,
+    protocolVersion: PLUGIN_CAPABILITY_PROTOCOL_VERSION_MAX,
     reason: "protocol_version_unsupported",
     supported: false,
   };
+}
+
+/** 身份 key 统一为 `workspaceIdentity?.trim() || workspacePath`（见 AGENTS.md）。 */
+function toWorkspaceKey(workspace: { workspaceIdentity?: string; workspacePath: string }): string {
+  return workspace.workspaceIdentity?.trim() || workspace.workspacePath;
 }
 
 function tryInstallDigest(rootPath: string): string | undefined {
@@ -706,14 +839,22 @@ function toCapabilityState(input: {
   record?: InstalledPluginRecord;
   grant?: PluginCapabilityGrantRecord;
   installDigest?: string;
+  protocolVersion: number;
+  workspaceKey: string;
 }): ZCodePluginCapabilityState {
   const contributions = input.plugin.contributions ?? [];
   const sourceKind: PluginCapabilitySourceKind | undefined = input.record
     ? resolveCapabilitySourceKind(input.record, ZCODE_OFFICIAL_PLUGIN_MARKETPLACE)
     : input.grant?.sourceKind;
   const eligible = sourceKind ? isCapabilitySourceEligible(sourceKind) : false;
+  // v2 起：安装、启用、授权、可用四个维度分开投影。
+  const modern = input.protocolVersion >= PLUGIN_UI_CAPABILITY_PROTOCOL_VERSION;
+  const installIdentity = input.record
+    ? resolvePluginInstallIdentity(input.record)
+    : (input.grant?.ui?.installIdentity ?? undefined);
   const capabilities: ZCodePluginCapabilityState["capabilities"] = [];
-  for (const kind of contributionKinds(contributions)) {
+  // kind 级项目：`ui` 不进这个集合，它走下面的成形状授权。
+  for (const kind of legacyCapabilityKinds(contributions)) {
     const entries = contributions.filter((contribution) => contribution.kind === kind);
     const granted = input.grant?.capabilities.includes(kind) ?? false;
     let state: ZCodePluginCapabilityState["capabilities"][number]["state"];
@@ -732,14 +873,35 @@ function toCapabilityState(input: {
       requestedVersion: Math.max(...entries.map((contribution) => contribution.version)),
       required: entries.some((contribution) => contribution.required),
       state,
+      ...(modern ? { available: PLUGIN_CONTRIBUTION_HOST_READY.has(kind) } : {}),
     });
   }
+  const uiCapabilities = modern
+    ? resolvePluginUiCapabilityStates({
+        declarations: projectDeclaredUiCapabilities(contributions).declarations,
+        ...(input.grant?.ui ? { grant: input.grant.ui } : {}),
+        ...(input.installDigest ? { installDigest: input.installDigest } : {}),
+        ...(installIdentity ? { installIdentity } : {}),
+        eligible,
+        workspaceKey: input.workspaceKey,
+      }).map(({ declaration, state }) => ({
+        available: declaration.available,
+        contributionIds: [...declaration.contributionIds],
+        id: declaration.id,
+        required: declaration.required,
+        scope: declaration.scope,
+        state,
+        version: declaration.version,
+      }))
+    : undefined;
   return {
     pluginId: input.plugin.id,
     epoch: input.grant?.epoch ?? 0,
     ...(sourceKind ? { sourceKind } : {}),
     ...(input.installDigest ? { installDigest: input.installDigest } : {}),
+    ...(modern && installIdentity ? { installIdentity } : {}),
     capabilities,
+    ...(uiCapabilities ? { uiCapabilities } : {}),
   };
 }
 
@@ -779,6 +941,7 @@ export async function getPluginCapabilities(
   const target = resolveCapabilityTarget(context, params.workspace.workspacePath, params.pluginId);
   const capability = negotiatedCapability(params.protocolVersion);
   if (!capability.supported) return { capability, plugins: [] };
+  const workspaceKey = toWorkspaceKey(params.workspace);
   const plugins = target.plugins.map((plugin) => {
     const record = target.records.get(plugin.id);
     const grant = target.grants.plugins[plugin.id];
@@ -788,7 +951,9 @@ export async function getPluginCapabilities(
       ...(grant ? { grant } : {}),
       ...(installDigest ? { installDigest } : {}),
       plugin,
+      protocolVersion: capability.protocolVersion,
       ...(record ? { record } : {}),
+      workspaceKey,
     });
   });
   return { capability, plugins };
@@ -802,8 +967,20 @@ export async function grantPluginCapabilitiesCommand(
   const params = parseParams(zcodePluginsGrantCapabilitiesParamsSchema, rawParams);
   const capability = negotiatedCapability(params.protocolVersion);
   if (!capability.supported) return { capability, diagnostics: [] };
+  // UI 能力授权只在 v2 形状上存在；v1 带 ui 字段一律拒绝，不能静默降级成 kind 授权。
+  if (
+    params.uiCapabilities?.length &&
+    capability.protocolVersion < PLUGIN_UI_CAPABILITY_PROTOCOL_VERSION
+  ) {
+    throw new ProtocolRequestError(
+      -32000,
+      "Shaped UI capability grants require protocol version 2",
+      { reasonCode: "plugin_capability_unsupported", pluginId: params.pluginId },
+    );
+  }
   abortSignal?.throwIfAborted();
   const workspacePath = params.workspace.workspacePath;
+  const workspaceKey = toWorkspaceKey(params.workspace);
   const config = createPluginConfigView(context, workspacePath, undefined);
   const storageRoot = getPluginStorageRoot(
     getCliStorageRoot(resolvePath(config.config.storage.dir)),
@@ -821,10 +998,11 @@ export async function grantPluginCapabilitiesCommand(
           pluginId: params.pluginId,
         });
       }
-      const requested = params.capabilities.find(
+      const contributions = plugin.contributions ?? [];
+      const requested = (params.capabilities ?? []).find(
         (kind) =>
           !PLUGIN_CONTRIBUTION_HOST_READY.has(kind) ||
-          !plugin.contributions?.some((contribution) => contribution.kind === kind),
+          !contributions.some((contribution) => contribution.kind === kind),
       );
       if (requested) {
         throw new ProtocolRequestError(-32000, `Native capability is not supported: ${requested}`, {
@@ -832,15 +1010,40 @@ export async function grantPluginCapabilitiesCommand(
           pluginId: params.pluginId,
         });
       }
+      const uiRequest = resolveUiGrantRequest({
+        contributions,
+        pluginId: params.pluginId,
+        requested: params.uiCapabilities,
+      });
+      if (uiRequest && (!params.expectedInstallDigest || !params.expectedInstallIdentity)) {
+        // 成形状授权必须同时带上审阅时的摘要与安装实例身份；缺一个就无法证明是同一代安装。
+        throw new ProtocolRequestError(
+          -32000,
+          "Shaped UI capability grants require the reviewed install digest and identity",
+          { reasonCode: "plugin_capability_stale_install", pluginId: params.pluginId },
+        );
+      }
       const result = await grantPluginCapabilities({
-        capabilities: params.capabilities,
-        expectedInstallDigest: params.expectedInstallDigest,
+        ...(params.capabilities ? { capabilities: params.capabilities } : {}),
+        ...(params.expectedInstallDigest
+          ? { expectedInstallDigest: params.expectedInstallDigest }
+          : {}),
         storageRoot,
         target: {
           officialMarketplace: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
           record,
           rootPath: plugin.rootPath || record.installPath,
         },
+        ...(uiRequest && params.expectedInstallDigest && params.expectedInstallIdentity
+          ? {
+              ui: {
+                capabilities: uiRequest,
+                expectedInstallDigest: params.expectedInstallDigest,
+                expectedInstallIdentity: params.expectedInstallIdentity,
+                workspaceKey,
+              },
+            }
+          : {}),
       });
       return {
         capability,
@@ -848,7 +1051,9 @@ export async function grantPluginCapabilitiesCommand(
           grant: result.record,
           installDigest: result.record.installDigest,
           plugin,
+          protocolVersion: capability.protocolVersion,
           record,
+          workspaceKey,
         }),
         diagnostics: [],
       };
@@ -877,18 +1082,38 @@ export async function revokePluginCapabilitiesCommand(
   const params = parseParams(zcodePluginsRevokeCapabilitiesParamsSchema, rawParams);
   const capability = negotiatedCapability(params.protocolVersion);
   if (!capability.supported) return { capability, diagnostics: [] };
+  // 成形状撤销只存在于 v2；v1 带 uiCapabilityIds 一律拒绝，不能按 kind 语义静默处理。
+  if (
+    params.uiCapabilityIds !== undefined &&
+    capability.protocolVersion < PLUGIN_UI_CAPABILITY_PROTOCOL_VERSION
+  ) {
+    throw new ProtocolRequestError(
+      -32000,
+      "Shaped UI capability revokes require protocol version 2",
+      { reasonCode: "plugin_capability_unsupported", pluginId: params.pluginId },
+    );
+  }
   abortSignal?.throwIfAborted();
   const target = resolveCapabilityTarget(context, params.workspace.workspacePath, params.pluginId);
   const record = target.records.get(params.pluginId);
   const plugin = target.plugins[0];
+  const workspaceKey = toWorkspaceKey(params.workspace);
   const revoked = await withPluginStorageLock(target.storageRoot, async () => {
     const result = await revokePluginCapabilities({
       ...(params.capabilities ? { capabilities: params.capabilities } : {}),
+      ...(params.uiCapabilityIds ? { uiCapabilityIds: params.uiCapabilityIds } : {}),
       pluginId: params.pluginId,
       storageRoot: target.storageRoot,
+      // 成形状授权按目标工作区结算：撤一个目标不能连带清掉其他工作区的授权。
+      workspaceKey,
     });
     // 持久化成功后必须结算会话，即使管理请求已取消。
-    if (result.record) {
+    // 只撤成形状 UI 能力时还没有会话绑定可结算（执行侧绑定属于 task 1.3），
+    // 不动 ask/status 的现有绑定。
+    if (
+      result.record &&
+      (params.capabilities !== undefined || params.uiCapabilityIds === undefined)
+    ) {
       context.piHost?.revokePluginCapabilities(
         params.pluginId,
         target.storageRoot,
@@ -897,6 +1122,9 @@ export async function revokePluginCapabilitiesCommand(
     }
     return result;
   });
+  if (params.uiCapabilityIds?.length) {
+    await context.nativePluginRuntime?.revalidateRevokedGrants(params.pluginId, target.storageRoot);
+  }
   abortSignal?.throwIfAborted();
   if (!plugin) return { capability, diagnostics: [] };
   const installDigest =
@@ -909,8 +1137,43 @@ export async function revokePluginCapabilitiesCommand(
       ...(revoked.record ? { grant: revoked.record } : {}),
       ...(installDigest ? { installDigest } : {}),
       plugin,
+      protocolVersion: capability.protocolVersion,
       ...(record ? { record } : {}),
+      workspaceKey,
     }),
     diagnostics: [],
   };
+}
+
+/**
+ * 校验成形状 UI 能力申请：ID 必须在公开目录里、版本与作用域必须与目录一致，
+ * 且必须是本插件的 `kind: "ui"` 条目真正声明过的。任何一项不满足都拒绝整次授权。
+ */
+function resolveUiGrantRequest(input: {
+  contributions: readonly NonNullable<PluginMetadata["contributions"]>[number][];
+  pluginId: string;
+  requested: readonly { id: string; scope: string; version: number }[] | undefined;
+}): PluginUiCapabilityGrantRequest[] | undefined {
+  if (!input.requested?.length) return undefined;
+  const declared = new Map(
+    projectDeclaredUiCapabilities(input.contributions).declarations.map((capability) => [
+      capability.id,
+      capability,
+    ]),
+  );
+  return input.requested.map((requested) => {
+    const capability = declared.get(requested.id);
+    if (
+      !capability ||
+      capability.version !== requested.version ||
+      capability.scope !== requested.scope
+    ) {
+      throw new ProtocolRequestError(
+        -32000,
+        `Native capability is not declared by this plugin: ${requested.id}`,
+        { reasonCode: "plugin_capability_unsupported", pluginId: input.pluginId },
+      );
+    }
+    return { id: capability.id, scope: capability.scope, version: capability.version };
+  });
 }

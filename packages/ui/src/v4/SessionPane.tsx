@@ -134,6 +134,10 @@ import type { ConversationDropTargetController } from "@/v4/composer/conversatio
 import { shouldIgnoreEscapeForStopGeneration } from "@/v4/composer/escapeStop.js";
 import { ConversationDraftEmptyState } from "@/v4/ConversationDraftEmptyState.js";
 import { ConversationHeader, type PaneWorkspaceBadge } from "@/v4/ConversationHeader.js";
+import {
+  NativePluginMessageActionsProvider,
+  NativePluginSessionHeaderItems,
+} from "@/native-plugin-panel/index.js";
 import { ConversationQueuePanel } from "@/v4/ConversationQueuePanel.js";
 import { projectPendingGuideQueue } from "@/v4/pendingGuideProjection.js";
 import { ConversationQuotaBanner } from "@/v4/ConversationQuotaBanner.js";
@@ -4932,6 +4936,13 @@ export function SessionPane({
           onClosePane={onClosePane}
           workspaceBadge={workspaceBadge}
         />
+        {/* 会话页头的插件入口条（`session.header`）：没有贡献时整条不渲染，pane 高度不变。 */}
+        <NativePluginSessionHeaderItems
+          workspacePath={workspacePath}
+          workspaceIdentity={workspaceIdentity}
+          remoteSessionId={remoteSessionId ?? undefined}
+          sessionId={sessionId}
+        />
 
         <div
           ref={conversationLayoutContainerRef}
@@ -4959,6 +4970,7 @@ export function SessionPane({
               workspacePath={workspacePath}
               gitWorkspacePath={gitWorkspacePath}
               workspaceIdentity={workspaceIdentity}
+              remoteSessionId={remoteSessionId ?? undefined}
               gitSummary={gitSummary}
               gitDirtyFileCount={gitDirtyFileCount}
               gitWorktreeReviewSourceId={gitWorktreeReviewSourceId}
@@ -5036,121 +5048,132 @@ export function SessionPane({
               onReconnect={handleRetrySubscribe}
             />
           ) : (
-            <SessionPluginReferenceIconBoundary
-              enabled={pluginReferenceIconsEnabled}
-              remoteSessionId={remoteSessionId}
+            <NativePluginMessageActionsProvider
+              remoteSessionId={remoteSessionId ?? undefined}
               sessionId={sessionId}
               workspaceIdentity={workspaceIdentity}
               workspacePath={workspacePath}
             >
-              <ConversationTimeline
-                scrollToBottomActionRef={timelineScrollToBottomRef}
-                scrollToQueryActionRef={timelineScrollToQueryRef}
-                selectionPanelLayoutContainerRef={conversationLayoutContainerRef}
-                rows={timelineSnapshot?.rows.window ?? []}
-                pendingGuides={timelineSnapshot ? pendingGuideProjection?.pendingGuides : []}
-                onCancelPendingGuide={
-                  !readOnly && !selectionSideChat && sessionId ? handleDeleteQueueItem : undefined
-                }
-                apiRetry={timelineSnapshot?.control.apiRetry ?? null}
-                totalCount={timelineSnapshot?.rows.totalCount ?? 0}
-                sessionKey={sessionId ?? "draft"}
-                scrollMemoryKey={timelineScrollMemoryKey}
-                rowContext={rowContext}
-                onFork={forkActionsEnabled ? handleFork : undefined}
-                onRetry={retryActionsEnabled ? handleRetry : undefined}
-                onFeedbackChange={
-                  !readOnly && !selectionSideChat && sessionId ? handleAssistantFeedback : undefined
-                }
-                onEdit={editActionsEnabled ? handleEdit : undefined}
-                canLoadOlder={timelineSnapshot ? hasOlderRows(timelineSnapshot) : false}
-                loadingOlder={timelineSnapshot ? state.loadingOlder : false}
-                onLoadOlder={handleLoadOlder}
-                bottomDock={conversationBottomDock}
-                hideTurnNavigator={shareActive && shareInSelectionStage}
-                backgroundScrollLocked={resolveConversationShareBackgroundScrollLocked({
-                  partialShareActive: shareActive,
-                  stage: shareDraft?.stage ?? "selection",
-                  view: shareDraft?.view,
-                })}
-                headerSlot={
-                  // unsupportedRowCount 也要开这个门：整份副本的行都被本 build 跳过时
-                  // rows 为空，但只读块必须留下来显示「需要更新 PiCode」，不能整块消失。
-                  importedShare &&
-                  (importedShare.rows.length > 0 || importedShare.unsupportedRowCount > 0) ? (
-                    <ConversationShareImportNotice
-                      rows={importedShare.rows}
-                      unsupportedRowCount={importedShare.unsupportedRowCount}
-                      artifactNames={importedShareArtifactNames}
-                      artifactWorkspaceRelativePaths={importedShareArtifactWorkspaceRelativePaths}
-                      workspacePath={workspacePath}
-                      {...(workspaceIdentity ? { workspaceIdentity } : {})}
-                      {...(remoteSessionId ? { workspaceRemoteSessionId: remoteSessionId } : {})}
-                      locale={locale}
-                      theme={theme}
-                      codePreviewSettings={codePreviewSettings}
-                      onOpenShareUrl={onOpenBrowserUrl ? handleOpenImportedShareUrl : undefined}
-                      onOpenFileLink={onOpenFileLink}
-                      onOpenCodeViewer={onOpenCodeViewer}
-                    />
-                  ) : null
-                }
-                emptyState={
-                  isDraft ? (
-                    <div data-testid={TID_CHAT_EMPTY} className="w-full">
-                      <ConversationDraftEmptyState />
-                    </div>
-                  ) : timelineSnapshot === null ? (
-                    <div
-                      role="status"
-                      data-testid="v4-history-loading"
-                      className="flex h-full min-h-48 items-center justify-center gap-2 text-ui-sm text-foreground-subtle"
-                    >
-                      <ChatLoading loading size="sm" />
-                      {intl.formatMessage({ id: "chat.history.loadingSession" })}
-                    </div>
-                  ) : null
-                }
-                centerEmptyStateWithDock={isDraft}
-                summaryPanelLayout={statusPanelLayout}
-                conversationFindQuery={!isDraft && focused ? conversationFindQuery : ""}
-                conversationFindActiveIndex={!isDraft && focused ? conversationFindActiveIndex : -1}
-                conversationFindNavigationRequestId={
-                  !isDraft && focused ? conversationFindNavigationRequestId : 0
-                }
-                onConversationFindMatchStateChange={
-                  !isDraft && focused ? onConversationFindMatchStateChange : undefined
-                }
-                searchResultHighlightRequest={isDraft ? null : searchResultHighlightRequest}
-                onSearchResultHighlightDone={onSearchResultHighlightDone}
-                sessionPhase={isDraft ? undefined : snapshot?.control.phase}
-                shareSelection={
-                  shareActive &&
-                  shareInSelectionStage &&
-                  shareDraft?.view === "timeline" &&
-                  sessionId
-                    ? {
-                        eligibleRowIds: eligibleShareRowIds,
-                        selectedRowIds: selectedShareRowIds,
-                        onToggle: handleShareSelectionToggle,
-                      }
-                    : undefined
-                }
-                selectionActions={
-                  !isDraft && sessionId && !readOnly && !selectionSideChat
-                    ? {
-                        enabled: resolveConversationSelectionTooltipEnabled({
-                          selectionActionsEnabled: focused && !blockingInteractionId,
-                          partialShareActive: shareActive,
-                        }),
-                        sideActionDisabled: selectionSideActionBlocked,
-                        onAddToCurrentTask: handleAddSelectionToCurrentTask,
-                        onAskInSideChat: handleOpenSelectionSideConversation,
-                      }
-                    : undefined
-                }
-              />
-            </SessionPluginReferenceIconBoundary>
+              <SessionPluginReferenceIconBoundary
+                enabled={pluginReferenceIconsEnabled}
+                remoteSessionId={remoteSessionId}
+                sessionId={sessionId}
+                workspaceIdentity={workspaceIdentity}
+                workspacePath={workspacePath}
+              >
+                <ConversationTimeline
+                  scrollToBottomActionRef={timelineScrollToBottomRef}
+                  scrollToQueryActionRef={timelineScrollToQueryRef}
+                  selectionPanelLayoutContainerRef={conversationLayoutContainerRef}
+                  rows={timelineSnapshot?.rows.window ?? []}
+                  pendingGuides={timelineSnapshot ? pendingGuideProjection?.pendingGuides : []}
+                  onCancelPendingGuide={
+                    !readOnly && !selectionSideChat && sessionId ? handleDeleteQueueItem : undefined
+                  }
+                  apiRetry={timelineSnapshot?.control.apiRetry ?? null}
+                  totalCount={timelineSnapshot?.rows.totalCount ?? 0}
+                  sessionKey={sessionId ?? "draft"}
+                  scrollMemoryKey={timelineScrollMemoryKey}
+                  rowContext={rowContext}
+                  onFork={forkActionsEnabled ? handleFork : undefined}
+                  onRetry={retryActionsEnabled ? handleRetry : undefined}
+                  onFeedbackChange={
+                    !readOnly && !selectionSideChat && sessionId
+                      ? handleAssistantFeedback
+                      : undefined
+                  }
+                  onEdit={editActionsEnabled ? handleEdit : undefined}
+                  canLoadOlder={timelineSnapshot ? hasOlderRows(timelineSnapshot) : false}
+                  loadingOlder={timelineSnapshot ? state.loadingOlder : false}
+                  onLoadOlder={handleLoadOlder}
+                  bottomDock={conversationBottomDock}
+                  hideTurnNavigator={shareActive && shareInSelectionStage}
+                  backgroundScrollLocked={resolveConversationShareBackgroundScrollLocked({
+                    partialShareActive: shareActive,
+                    stage: shareDraft?.stage ?? "selection",
+                    view: shareDraft?.view,
+                  })}
+                  headerSlot={
+                    // unsupportedRowCount 也要开这个门：整份副本的行都被本 build 跳过时
+                    // rows 为空，但只读块必须留下来显示「需要更新 PiCode」，不能整块消失。
+                    importedShare &&
+                    (importedShare.rows.length > 0 || importedShare.unsupportedRowCount > 0) ? (
+                      <ConversationShareImportNotice
+                        rows={importedShare.rows}
+                        unsupportedRowCount={importedShare.unsupportedRowCount}
+                        artifactNames={importedShareArtifactNames}
+                        artifactWorkspaceRelativePaths={importedShareArtifactWorkspaceRelativePaths}
+                        workspacePath={workspacePath}
+                        {...(workspaceIdentity ? { workspaceIdentity } : {})}
+                        {...(remoteSessionId ? { workspaceRemoteSessionId: remoteSessionId } : {})}
+                        locale={locale}
+                        theme={theme}
+                        codePreviewSettings={codePreviewSettings}
+                        onOpenShareUrl={onOpenBrowserUrl ? handleOpenImportedShareUrl : undefined}
+                        onOpenFileLink={onOpenFileLink}
+                        onOpenCodeViewer={onOpenCodeViewer}
+                      />
+                    ) : null
+                  }
+                  emptyState={
+                    isDraft ? (
+                      <div data-testid={TID_CHAT_EMPTY} className="w-full">
+                        <ConversationDraftEmptyState />
+                      </div>
+                    ) : timelineSnapshot === null ? (
+                      <div
+                        role="status"
+                        data-testid="v4-history-loading"
+                        className="flex h-full min-h-48 items-center justify-center gap-2 text-ui-sm text-foreground-subtle"
+                      >
+                        <ChatLoading loading size="sm" />
+                        {intl.formatMessage({ id: "chat.history.loadingSession" })}
+                      </div>
+                    ) : null
+                  }
+                  centerEmptyStateWithDock={isDraft}
+                  summaryPanelLayout={statusPanelLayout}
+                  conversationFindQuery={!isDraft && focused ? conversationFindQuery : ""}
+                  conversationFindActiveIndex={
+                    !isDraft && focused ? conversationFindActiveIndex : -1
+                  }
+                  conversationFindNavigationRequestId={
+                    !isDraft && focused ? conversationFindNavigationRequestId : 0
+                  }
+                  onConversationFindMatchStateChange={
+                    !isDraft && focused ? onConversationFindMatchStateChange : undefined
+                  }
+                  searchResultHighlightRequest={isDraft ? null : searchResultHighlightRequest}
+                  onSearchResultHighlightDone={onSearchResultHighlightDone}
+                  sessionPhase={isDraft ? undefined : snapshot?.control.phase}
+                  shareSelection={
+                    shareActive &&
+                    shareInSelectionStage &&
+                    shareDraft?.view === "timeline" &&
+                    sessionId
+                      ? {
+                          eligibleRowIds: eligibleShareRowIds,
+                          selectedRowIds: selectedShareRowIds,
+                          onToggle: handleShareSelectionToggle,
+                        }
+                      : undefined
+                  }
+                  selectionActions={
+                    !isDraft && sessionId && !readOnly && !selectionSideChat
+                      ? {
+                          enabled: resolveConversationSelectionTooltipEnabled({
+                            selectionActionsEnabled: focused && !blockingInteractionId,
+                            partialShareActive: shareActive,
+                          }),
+                          sideActionDisabled: selectionSideActionBlocked,
+                          onAddToCurrentTask: handleAddSelectionToCurrentTask,
+                          onAskInSideChat: handleOpenSelectionSideConversation,
+                        }
+                      : undefined
+                  }
+                />
+              </SessionPluginReferenceIconBoundary>
+            </NativePluginMessageActionsProvider>
           )}
         </div>
       </div>

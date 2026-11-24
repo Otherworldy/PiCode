@@ -1,0 +1,958 @@
+/**
+ * 运行时 runner 装配（task 1.4）验收：真实安装记录 + 真实授权库存 + 真实私有安装视图 +
+ * 真实 `.mjs` 子进程。
+ *
+ * 覆盖：
+ * - 贡献声明与入口只从绑定所属装配代次捕获的私有副本读取，调用方不能自带清单；
+ * - `generationSnapshotForBinding` 按绑定工作区取代次；
+ * - 同版本重导入后旧装配代次不能再用新副本启动；
+ * - 清单声明的能力之外，未签发的能力不进入已授予集合；
+ * - 授权复核是「主绑定 + 动作要求」：主绑定被回收后，动作能力仍有效也不再写帧、不再交付结果；
+ * - 动作要求只能由同一附件、同一 owner 租约、同一次装配签发的绑定补上；
+ * - `app.settings.read` 只在 app 作用域、同一已签发绑定与授权都在时才经私有请求读取；
+ *   入参严格为空、读取前后各复核一次，注入读端口不改变 `session.read` 路径；
+ * - 子进程只执行捕获副本里的入口，不跟随安装树后续改写。
+ *
+ * 运行（仓库根目录）：
+ * `pnpm exec tsx --test apps/picode-cli/packages/bootstrap/src/picode-protocol/native-plugin-runtime-runner.test.ts`
+ */
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import {
+  computePluginInstallDigest,
+  grantPluginCapabilities,
+  listInstalledPluginRecords,
+  resetPluginInstallViews,
+  resolvePluginInstallIdentity,
+  revokePluginCapabilities,
+  type InstalledPluginRecord,
+} from "@picode/adapters/plugins";
+import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE } from "@picode/contracts";
+import { zcodeProtocolMethods, type PluginHostPreferencesSnapshot } from "@picode/shared";
+import type {
+  NativePluginGrantTarget,
+  NativePluginScope,
+  NativePluginUiRunnerOptions,
+} from "@picode/pi-host";
+import {
+  NativePluginRuntimeAuthority,
+  resolveHostPluginStorageRoot,
+} from "./native-plugin-runtime-authority.js";
+import {
+  createNativePluginHostPreferencesReader,
+  type NativePluginHostPreferencesReader,
+} from "./native-plugin-host-preferences.js";
+import { createNativePluginRuntimeUiRunner } from "./native-plugin-runtime-runner.js";
+
+const WORKSPACE_KEY = "D:/work/runner-demo";
+const OTHER_WORKSPACE_KEY = "D:/work/runner-demo-other";
+const PLUGIN_NAME = "runner-demo";
+const MARKETPLACE = "fixture-market";
+const CAPABILITY = { id: "plugin.settings.read", scope: "workspace", version: 1 } as const;
+const SIBLING_CAPABILITY = { id: "session.list", scope: "workspace", version: 1 } as const;
+const TARGET: NativePluginGrantTarget = {
+  family: "capability",
+  id: CAPABILITY.id,
+  version: CAPABILITY.version,
+};
+const APP_SETTINGS_CAPABILITY = { id: "app.settings.read", scope: "app", version: 1 } as const;
+const APP_SETTINGS_TARGET: NativePluginGrantTarget = {
+  family: "capability",
+  id: APP_SETTINGS_CAPABILITY.id,
+  version: APP_SETTINGS_CAPABILITY.version,
+};
+const HISTORY_CAPABILITY = { id: "session.read", scope: "session", version: 1 } as const;
+const HISTORY_TARGET: NativePluginGrantTarget = {
+  family: "capability",
+  id: HISTORY_CAPABILITY.id,
+  version: HISTORY_CAPABILITY.version,
+};
+const SESSION_ID = "session-host-read";
+const WORKER_ENTRY = "worker.mjs";
+const SNAPSHOT: PluginHostPreferencesSnapshot = {
+  contractVersion: 1,
+  revision: 7,
+  values: {
+    "appearance.locale": "system",
+    "appearance.theme": "zai-dark",
+    "notifications.task.enabled": true,
+    "notifications.task.soundEnabled": false,
+  },
+};
+
+const silentLogger = {
+  child: () => silentLogger,
+  debug: () => undefined,
+  error: () => undefined,
+  info: () => undefined,
+  warn: () => undefined,
+};
+
+interface Harness {
+  authority: NativePluginRuntimeAuthority;
+  installPath: string;
+  pluginId: string;
+  pluginStorage: string;
+  otherWorkspacePath: string;
+  reimportGeneration: (generation: string) => Promise<void>;
+  workspacePath: string;
+}
+
+function workerScript(version: string): string {
+  return `
+import { createInterface } from "node:readline";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+
+export async function main() {
+  send({ type: "ready", version: 1 });
+  const lines = createInterface({ input: process.stdin });
+  for await (const line of lines) {
+    const frame = JSON.parse(line);
+    switch (frame.type) {
+      case "call":
+        send({
+          type: "result",
+          version: 1,
+          id: frame.id,
+          output: { action: frame.action, input: frame.input ?? null, version: ${JSON.stringify(version)} },
+        });
+        break;
+      case "shutdown":
+        process.exit(0);
+    }
+  }
+}
+
+const entry = process.argv[1];
+if (entry && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))) {
+  await main();
+}
+`;
+}
+
+/**
+ * 写受管清单。默认面板只声明主能力、`ping` 只要求主能力；需要「动作要求另一个能力」的
+ * 场景（主绑定与动作绑定不同源）由测试改这两处声明。
+ */
+async function writeManifest(
+  installPath: string,
+  contributions: { capabilities: readonly string[]; actionRequires: readonly string[] } = {
+    actionRequires: [CAPABILITY.id],
+    capabilities: [CAPABILITY.id],
+  },
+  extraEntries: readonly unknown[] = [],
+): Promise<void> {
+  await mkdir(join(installPath, ".picode-plugin"), { recursive: true });
+  await writeFile(
+    join(installPath, ".picode-plugin", "plugin.json"),
+    JSON.stringify({
+      contributions: {
+        entries: [
+          {
+            actions: [
+              {
+                access: "read",
+                id: "ping",
+                requires: [...contributions.actionRequires],
+                title: "Ping",
+              },
+            ],
+            capabilities: [...contributions.capabilities],
+            id: "panel",
+            kind: "ui",
+            page: { entry: "ui/index.html" },
+            renderer: "page",
+            runner: WORKER_ENTRY,
+            scope: CAPABILITY.scope,
+            slot: "settings.page",
+            version: 1,
+          },
+          {
+            capabilities: [SIBLING_CAPABILITY.id],
+            id: "sibling",
+            kind: "ui",
+            page: { entry: "ui/index.html" },
+            renderer: "page",
+            scope: SIBLING_CAPABILITY.scope,
+            slot: "settings.page",
+            version: 1,
+          },
+          ...extraEntries,
+        ],
+        schemaVersion: 1,
+      },
+      name: PLUGIN_NAME,
+      version: "1.0.0",
+    }),
+  );
+}
+
+async function writeInstallTree(input: {
+  installPath: string;
+  workerVersion: string;
+}): Promise<void> {
+  await mkdir(join(input.installPath, "ui"), { recursive: true });
+  await writeManifest(input.installPath);
+  await writeFile(
+    join(input.installPath, "ui", "index.html"),
+    "<!doctype html><title>runner</title>",
+  );
+  await writeFile(join(input.installPath, WORKER_ENTRY), workerScript(input.workerVersion));
+}
+
+async function writeRecords(pluginStorage: string, records: readonly InstalledPluginRecord[]) {
+  await mkdir(pluginStorage, { recursive: true });
+  await writeFile(
+    join(pluginStorage, "installed_plugins.json"),
+    JSON.stringify({ plugins: records, version: 1 }),
+  );
+}
+
+async function writeWorkspaceConfig(workspacePath: string, pluginId: string): Promise<void> {
+  await mkdir(join(workspacePath, ".PiCode"), { recursive: true });
+  await writeFile(
+    join(workspacePath, ".PiCode", "config.json"),
+    JSON.stringify({ plugins: { enabledPlugins: { [pluginId]: true } } }),
+  );
+}
+
+async function createHarness(root: string): Promise<Harness> {
+  const workspacePath = join(root, "workspace");
+  const otherWorkspacePath = join(root, "workspace-b");
+  const storageRoot = join(root, "store");
+  const env = {
+    HOME: join(root, "home"),
+    PI_CODING_AGENT_DIR: join(root, "agent"),
+    USERPROFILE: join(root, "home"),
+    ZCODE_DESKTOP_HOME_DIR: join(root, "home"),
+    ZCODE_STORAGE_DIR: storageRoot,
+  };
+  await Promise.all([
+    mkdir(env.HOME, { recursive: true }),
+    mkdir(env.PI_CODING_AGENT_DIR, { recursive: true }),
+  ]);
+  const pluginStorage = resolveHostPluginStorageRoot({ env, workingDirectory: workspacePath });
+  const pluginId = `${PLUGIN_NAME}@${MARKETPLACE}`;
+  const installPath = join(root, "installs", PLUGIN_NAME);
+  await writeInstallTree({ installPath, workerVersion: "captured" });
+  const record = (generation: string): InstalledPluginRecord => ({
+    id: pluginId,
+    installGeneration: generation,
+    installPath,
+    installedAt: new Date(0).toISOString(),
+    marketplace: MARKETPLACE,
+    name: PLUGIN_NAME,
+    scope: "user",
+    source: { source: "url", type: "zip" },
+    version: "1.0.0",
+  });
+  await Promise.all([
+    writeRecords(pluginStorage, [record("generation-1")]),
+    writeWorkspaceConfig(workspacePath, pluginId),
+    writeWorkspaceConfig(otherWorkspacePath, pluginId),
+  ]);
+  const authority = new NativePluginRuntimeAuthority({
+    env,
+    logger: silentLogger as never,
+    storageRoot: pluginStorage,
+  });
+  return {
+    authority,
+    installPath,
+    otherWorkspacePath,
+    pluginId,
+    pluginStorage,
+    async reimportGeneration(generation) {
+      await writeRecords(pluginStorage, [record(generation)]);
+    },
+    workspacePath,
+  };
+}
+
+async function grantShapedCapability(harness: Harness, workspaceKey = WORKSPACE_KEY) {
+  const [record] = listInstalledPluginRecords(harness.pluginStorage);
+  assert.ok(record, "expected an installed plugin record");
+  return grantPluginCapabilities({
+    storageRoot: harness.pluginStorage,
+    target: {
+      officialMarketplace: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+      record,
+      rootPath: harness.installPath,
+    },
+    ui: {
+      capabilities: [CAPABILITY, SIBLING_CAPABILITY, APP_SETTINGS_CAPABILITY, HISTORY_CAPABILITY],
+      expectedInstallDigest: computePluginInstallDigest(harness.installPath),
+      expectedInstallIdentity: resolvePluginInstallIdentity(record),
+      workspaceKey,
+    },
+  });
+}
+
+function prepare(
+  harness: Harness,
+  workspaceKey = WORKSPACE_KEY,
+  workspacePath = harness.workspacePath,
+): Promise<void> {
+  return harness.authority.prepare({ workspaceKey, workspacePath });
+}
+
+function attach(harness: Harness, workspaceKey = WORKSPACE_KEY) {
+  return harness.authority.clientAttachments.attachClient({
+    connectionGeneration: 1,
+    attachmentId: `desktop-${workspaceKey}`,
+    kind: "desktop",
+    profile: "desktop-continuous",
+    workspaceKey,
+  });
+}
+
+function issueBinding(harness: Harness, workspaceKey = WORKSPACE_KEY, scope?: NativePluginScope) {
+  return harness.authority.issueBinding({
+    attachmentId: `desktop-${workspaceKey}`,
+    pluginId: harness.pluginId,
+    scope: scope ?? { kind: "workspace", workspaceKey },
+    target: TARGET,
+  });
+}
+
+async function withHarness(run: (harness: Harness) => Promise<void>): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), "picode-native-plugin-runner-"));
+  const harness = await createHarness(root);
+  try {
+    await run(harness);
+  } finally {
+    await harness.authority.dispose();
+    await resetPluginInstallViews();
+    await rm(root, { force: true, recursive: true });
+  }
+}
+
+test("runner uses the contribution and entry captured for the binding generation", async () => {
+  await withHarness(async (harness) => {
+    await grantShapedCapability(harness);
+    await prepare(harness);
+    attach(harness);
+    const binding = issueBinding(harness);
+    const generation = harness.authority.generationSnapshotForBinding(binding);
+    assert.ok(generation);
+
+    // 装配后改写安装树：runner 仍必须从同一份私有副本的清单与入口启动。
+    await writeFile(join(harness.installPath, WORKER_ENTRY), workerScript("changed"));
+    const runtime = await createNativePluginRuntimeUiRunner({
+      bindings: [binding],
+      contributionId: "panel",
+      owner: harness.authority,
+    });
+    try {
+      assert.equal(runtime.binding.contribution.runner, WORKER_ENTRY);
+      assert.equal(runtime.binding.installViewId, binding.viewId);
+      assert.deepEqual(runtime.binding.grantedCapabilities, [CAPABILITY.id]);
+      assert.deepEqual(await runtime.runner.invoke("ping", { value: 1 }), {
+        action: "ping",
+        input: { value: 1 },
+        version: "captured",
+      });
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("runner uses the assembly generation of the binding's workspace", async () => {
+  await withHarness(async (harness) => {
+    await grantShapedCapability(harness, OTHER_WORKSPACE_KEY);
+    // 只为另一个工作区装配：按插件 ID 取「当前代次」会落空，按绑定工作区才拿得到。
+    await prepare(harness, OTHER_WORKSPACE_KEY, harness.otherWorkspacePath);
+    attach(harness, OTHER_WORKSPACE_KEY);
+    const binding = issueBinding(harness, OTHER_WORKSPACE_KEY);
+    const runtime = await createNativePluginRuntimeUiRunner({
+      bindings: [binding],
+      contributionId: "panel",
+      owner: harness.authority,
+    });
+    try {
+      assert.ok(harness.authority.generationSnapshotForBinding(binding));
+      assert.deepEqual(await runtime.runner.invoke("ping", { value: 2 }), {
+        action: "ping",
+        input: { value: 2 },
+        version: "captured",
+      });
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("runner rejects a contribution that is not in the captured copy", async () => {
+  await withHarness(async (harness) => {
+    await grantShapedCapability(harness);
+    await prepare(harness);
+    attach(harness);
+    const binding = issueBinding(harness);
+    await assert.rejects(
+      createNativePluginRuntimeUiRunner({
+        bindings: [binding],
+        contributionId: "shadow",
+        owner: harness.authority,
+      }),
+      (error) => (error as { code?: unknown }).code === "plugin_runner_authority_rejected",
+    );
+  });
+});
+
+test("runner rejects bindings whose captured copy is no longer the assembled generation", async () => {
+  await withHarness(async (harness) => {
+    await grantShapedCapability(harness);
+    await prepare(harness);
+    attach(harness);
+    const binding = issueBinding(harness);
+    assert.ok(harness.authority.generationSnapshotForBinding(binding));
+
+    // 记录换代但 owner 还没重新装配：新副本不能冒充旧代次。
+    await harness.reimportGeneration("generation-2");
+    await assert.rejects(
+      createNativePluginRuntimeUiRunner({
+        bindings: [binding],
+        contributionId: "panel",
+        owner: harness.authority,
+      }),
+      (error) => (error as { code?: unknown }).code === "plugin_runner_authority_rejected",
+    );
+  });
+});
+
+test("runner distinguishes a rebuilt copy with the same install identity", async () => {
+  await withHarness(async (harness) => {
+    await grantShapedCapability(harness);
+    await prepare(harness);
+    attach(harness);
+    const binding = issueBinding(harness);
+    const generation = harness.authority.generationSnapshotForBinding(binding);
+    assert.ok(generation);
+
+    // owner 仍持有旧副本租约时清空视图缓存：下一次取得会按同一安装代次重建一份新副本，
+    // viewId 不变但 copyId 不同。runner 必须按 copyId 拒绝，不能把新副本当旧声明。
+    await resetPluginInstallViews();
+    await assert.rejects(
+      createNativePluginRuntimeUiRunner({
+        bindings: [binding],
+        contributionId: "panel",
+        owner: harness.authority,
+      }),
+      (error) => (error as { code?: unknown }).code === "plugin_runner_authority_rejected",
+    );
+  });
+});
+
+test("runner only grants capabilities declared by the selected contribution", async () => {
+  await withHarness(async (harness) => {
+    await grantShapedCapability(harness);
+    await prepare(harness);
+    attach(harness);
+    // 同一作用域里还有另一个 UI 贡献的已签发能力绑定：它不能进入这个 runner 的已授予集合。
+    const binding = issueBinding(harness);
+    const sibling = harness.authority.issueBinding({
+      attachmentId: `desktop-${WORKSPACE_KEY}`,
+      pluginId: harness.pluginId,
+      scope: { kind: "workspace", workspaceKey: WORKSPACE_KEY },
+      target: { family: "capability", id: SIBLING_CAPABILITY.id, version: 1 },
+    });
+    assert.equal(sibling.target.family, "capability");
+    const runtime = await createNativePluginRuntimeUiRunner({
+      bindings: [binding, sibling],
+      contributionId: "panel",
+      owner: harness.authority,
+    });
+    try {
+      assert.deepEqual(runtime.binding.grantedCapabilities, [CAPABILITY.id]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+function issueSiblingBinding(harness: Harness, attachmentId = `desktop-${WORKSPACE_KEY}`) {
+  return harness.authority.issueBinding({
+    attachmentId,
+    pluginId: harness.pluginId,
+    scope: { kind: "workspace", workspaceKey: WORKSPACE_KEY },
+    target: { family: "capability", id: SIBLING_CAPABILITY.id, version: 1 },
+  });
+}
+
+test("runner re-verifies the primary binding before sending and delivering a result", async () => {
+  await withHarness(async (harness) => {
+    // 动作只要求另一个能力：主绑定（面板自身的能力）不再是动作要求里的那一份。
+    await writeManifest(harness.installPath, {
+      actionRequires: [SIBLING_CAPABILITY.id],
+      capabilities: [CAPABILITY.id, SIBLING_CAPABILITY.id],
+    });
+    await grantShapedCapability(harness);
+    await prepare(harness);
+    attach(harness);
+    const primary = issueBinding(harness);
+    const action = issueSiblingBinding(harness);
+    const runtime = await createNativePluginRuntimeUiRunner({
+      bindings: [primary, action],
+      contributionId: "panel",
+      // 子进程保持存活：后续调用不再靠 spawn 前复核兜底。
+      options: { idleStopMs: 60_000 },
+      owner: harness.authority,
+    });
+    try {
+      assert.deepEqual(runtime.binding.grantedCapabilities, [
+        CAPABILITY.id,
+        SIBLING_CAPABILITY.id,
+      ]);
+      // 主绑定有效时先跑一次：子进程启动并交付结果。
+      assert.deepEqual(await runtime.runner.invoke("ping"), {
+        action: "ping",
+        input: null,
+        version: "captured",
+      });
+      assert.equal(runtime.runner.stats.children, 1);
+      // 主绑定被回收（页面实例关闭），动作能力自己的绑定与授权仍然有效。
+      assert.equal(harness.authority.authority.releaseBinding(primary.bindingId), true);
+      harness.authority.authority.verifyBinding(action);
+      // 子进程已就绪，不会再有 spawn 前复核：写帧前与交付前都必须复核主绑定。
+      await assert.rejects(
+        runtime.runner.invoke("ping"),
+        (error) => (error as { code?: unknown }).code === "plugin_authority_binding",
+      );
+      assert.equal(runtime.runner.stats.children, 1);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("runner rejects an action binding issued for another attachment, lease or assembly", async () => {
+  await withHarness(async (harness) => {
+    await grantShapedCapability(harness);
+    await prepare(harness);
+    attach(harness);
+    const primary = issueBinding(harness);
+    // 同一工作区的第二条连接：作用域与安装代次都相同，只有附件不同。
+    harness.authority.clientAttachments.attachClient({
+      attachmentId: `mobile-${WORKSPACE_KEY}`,
+      connectionGeneration: 1,
+      kind: "mobile",
+      profile: "web-remote-replayable",
+      workspaceKey: WORKSPACE_KEY,
+    });
+    const otherAttachment = issueSiblingBinding(harness, `mobile-${WORKSPACE_KEY}`);
+    await assert.rejects(
+      createNativePluginRuntimeUiRunner({
+        bindings: [primary, otherAttachment],
+        contributionId: "panel",
+        owner: harness.authority,
+      }),
+      (error) => (error as { code?: unknown }).code === "plugin_runner_authority_rejected",
+    );
+
+    // 另一份 owner 租约、另一次装配同样不能用来补动作要求。
+    const sibling = issueSiblingBinding(harness);
+    await assert.rejects(
+      createNativePluginRuntimeUiRunner({
+        bindings: [primary, { ...sibling, lease: { ...sibling.lease, leaseId: "lease:other" } }],
+        contributionId: "panel",
+        owner: harness.authority,
+      }),
+      (error) => (error as { code?: unknown }).code === "plugin_runner_authority_rejected",
+    );
+    await assert.rejects(
+      createNativePluginRuntimeUiRunner({
+        bindings: [primary, { ...sibling, assemblyId: "assembly:other" }],
+        contributionId: "panel",
+        owner: harness.authority,
+      }),
+      (error) => (error as { code?: unknown }).code === "plugin_runner_authority_rejected",
+    );
+  });
+});
+
+/** app 作用域设置贡献：只声明读已提交偏好，没有写入口。 */
+function appSettingsContribution() {
+  return {
+    actions: [
+      {
+        access: "read",
+        id: "readPreferences",
+        requires: [APP_SETTINGS_CAPABILITY.id],
+        title: "Read preferences",
+      },
+    ],
+    capabilities: [APP_SETTINGS_CAPABILITY.id],
+    id: "app-settings",
+    kind: "ui",
+    page: { entry: "ui/index.html" },
+    renderer: "page",
+    runner: WORKER_ENTRY,
+    scope: APP_SETTINGS_CAPABILITY.scope,
+    slot: "app.page",
+    version: 1,
+  };
+}
+
+/** 会话作用域历史贡献：runner 原有的 `session.read` 路径。 */
+function historyContribution() {
+  return {
+    actions: [
+      {
+        access: "read",
+        id: "readHistory",
+        requires: [HISTORY_CAPABILITY.id],
+        title: "Read history",
+      },
+    ],
+    capabilities: [HISTORY_CAPABILITY.id],
+    id: "history",
+    kind: "ui",
+    page: { entry: "ui/index.html" },
+    renderer: "page",
+    runner: WORKER_ENTRY,
+    scope: HISTORY_CAPABILITY.scope,
+    slot: "session.panel",
+    version: 1,
+  };
+}
+
+/**
+ * 子进程每收到一个动作就向 Host 发一次 hostRead：能力由动作名决定（`ping` 故意请求
+ * app 作用域的能力），入参照抄调用方给的动作入参，结果把状态原样回给 Host。
+ */
+function hostReadWorkerScript(): string {
+  return `
+import { createInterface } from "node:readline";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+const CAPABILITIES = { ping: "app.settings.read", readPreferences: "app.settings.read", readHistory: "session.read" };
+
+export async function main() {
+  send({ type: "ready", version: 1 });
+  let action = null;
+  for await (const line of createInterface({ input: process.stdin })) {
+    const frame = JSON.parse(line);
+    switch (frame.type) {
+      case "call":
+        action = frame.action;
+        send({
+          type: "hostRead",
+          version: 1,
+          id: frame.id,
+          sequence: 1,
+          capability: CAPABILITIES[frame.action],
+          ...(frame.input === undefined ? {} : { input: frame.input }),
+        });
+        break;
+      case "hostReadResult":
+        send({
+          type: "result",
+          version: 1,
+          id: frame.id,
+          output: { action, status: frame.status, output: frame.output === undefined ? null : frame.output },
+        });
+        break;
+      case "shutdown":
+        process.exit(0);
+    }
+  }
+}
+
+const entry = process.argv[1];
+if (entry && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))) {
+  await main();
+}
+`;
+}
+
+/** 清单与入口都必须在装配（`prepare`）之前落地：runner 只读捕获的那一份副本。 */
+async function installHostReadWorker(harness: Harness, entries: readonly unknown[]): Promise<void> {
+  await writeManifest(harness.installPath, undefined, entries);
+  await writeFile(join(harness.installPath, WORKER_ENTRY), hostReadWorkerScript());
+}
+
+/** 有界等待：读取没被调用时让用例失败，而不是挂住整个测试进程。 */
+function withinTest<T>(promise: Promise<T>, why: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_resolve, reject) => {
+      setTimeout(() => reject(new Error(`timed out waiting for ${why}`)), 5_000).unref();
+    }),
+  ]);
+}
+
+async function prepareAppSettingsRunner(
+  harness: Harness,
+  readHostPreferences: NativePluginHostPreferencesReader | undefined,
+  options?: NativePluginUiRunnerOptions,
+) {
+  await installHostReadWorker(harness, [appSettingsContribution()]);
+  await grantShapedCapability(harness);
+  await prepare(harness);
+  attach(harness);
+  const binding = harness.authority.issueBinding({
+    attachmentId: `desktop-${WORKSPACE_KEY}`,
+    pluginId: harness.pluginId,
+    scope: { kind: "app" },
+    target: APP_SETTINGS_TARGET,
+  });
+  const runtime = await createNativePluginRuntimeUiRunner({
+    bindings: [binding],
+    contributionId: "app-settings",
+    owner: harness.authority,
+    ...(readHostPreferences ? { readHostPreferences } : {}),
+    ...(options ? { options } : {}),
+  });
+  return { binding, runtime };
+}
+
+test("runner reads committed Host preferences through the injected private request", async () => {
+  await withHarness(async (harness) => {
+    const signals: AbortSignal[] = [];
+    const requests: unknown[] = [];
+    const reader = createNativePluginHostPreferencesReader({
+      async requestClient(method, params, schema, options) {
+        requests.push({ method, params });
+        if (options?.signal) signals.push(options.signal);
+        const response = schema.safeParse({ status: "available", snapshot: SNAPSHOT });
+        if (!response.success) throw new Error("Invalid test transport response");
+        return response.data;
+      },
+    });
+    const { runtime } = await prepareAppSettingsRunner(harness, reader);
+    try {
+      assert.deepEqual(runtime.binding.grantedCapabilities, [APP_SETTINGS_CAPABILITY.id]);
+      assert.deepEqual(await runtime.runner.invoke("readPreferences"), {
+        action: "readPreferences",
+        output: SNAPSHOT,
+        status: "ok",
+      });
+      assert.equal(signals.length, 1);
+      assert.deepEqual(requests, [{
+        method: zcodeProtocolMethods.nativePluginRequestHostPreferences,
+        params: {},
+      }]);
+      // 读取带自己的取消信号：调用被取消时 CLI 侧等待同步放弃。
+      assert.ok(signals[0] instanceof AbortSignal);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("runner rejects a non-empty Host preferences input without reading", async () => {
+  await withHarness(async (harness) => {
+    let reads = 0;
+    const { runtime } = await prepareAppSettingsRunner(harness, async () => {
+      reads += 1;
+      return SNAPSHOT;
+    });
+    try {
+      // 参数是严格空对象：带附件、工作区或任意字段的请求都不进入读取。
+      for (const input of [{ attachment: "other" }, { workspaceKey: WORKSPACE_KEY }, "help", null]) {
+        assert.deepEqual(await runtime.runner.invoke("readPreferences", input), {
+          action: "readPreferences",
+          output: null,
+          status: "unavailable",
+        });
+      }
+      // 省略入参按空对象处理。
+      assert.deepEqual(await runtime.runner.invoke("readPreferences"), {
+        action: "readPreferences",
+        output: SNAPSHOT,
+        status: "ok",
+      });
+      assert.equal(reads, 1);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("runner replies unavailable when the Host preferences read fails", async () => {
+  await withHarness(async (harness) => {
+    const { runtime } = await prepareAppSettingsRunner(harness, async () => {
+      throw new Error("Host shared preferences are unavailable");
+    });
+    try {
+      // 未初始化 / 未接入对插件是同一件事：不交付值，也不透传失败原因。
+      assert.deepEqual(await runtime.runner.invoke("readPreferences"), {
+        action: "readPreferences",
+        output: null,
+        status: "unavailable",
+      });
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("runner re-verifies the settings binding before delivering a read", async () => {
+  await withHarness(async (harness) => {
+    let releaseRead: (snapshot: PluginHostPreferencesSnapshot) => void = () => undefined;
+    let markEntered: () => void = () => undefined;
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve;
+    });
+    const { binding, runtime } = await prepareAppSettingsRunner(harness, () => {
+      markEntered();
+      return new Promise<PluginHostPreferencesSnapshot>((resolve) => {
+        releaseRead = resolve;
+      });
+    });
+    try {
+      const invoked = runtime.runner.invoke("readPreferences");
+      await withinTest(entered, "the Host preferences read");
+      // 读取期间的回收/换代：迟到快照不能写回子进程，也不能改借别的绑定。
+      assert.equal(harness.authority.authority.releaseBinding(binding.bindingId), true);
+      releaseRead(SNAPSHOT);
+      await assert.rejects(
+        invoked,
+        (error) => (error as { code?: unknown }).code === "plugin_authority_binding",
+      );
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("runner rejects the read when the settings grant is revoked during the await", async () => {
+  await withHarness(async (harness) => {
+    let releaseRead: (snapshot: PluginHostPreferencesSnapshot) => void = () => undefined;
+    let markEntered: () => void = () => undefined;
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve;
+    });
+    const { runtime } = await prepareAppSettingsRunner(harness, () => {
+      markEntered();
+      return new Promise<PluginHostPreferencesSnapshot>((resolve) => {
+        releaseRead = resolve;
+      });
+    });
+    try {
+      const invoked = runtime.runner.invoke("readPreferences");
+      await withinTest(entered, "the Host preferences read");
+      await revokePluginCapabilities({
+        pluginId: harness.pluginId,
+        storageRoot: harness.pluginStorage,
+        uiCapabilityIds: [APP_SETTINGS_CAPABILITY.id],
+        workspaceKey: WORKSPACE_KEY,
+      });
+      releaseRead(SNAPSHOT);
+      await assert.rejects(
+        invoked,
+        (error) => (error as { code?: unknown }).code === "plugin_authority_revoked",
+      );
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("runner leaves the Host preferences path closed without an injected read port", async () => {
+  await withHarness(async (harness) => {
+    const { runtime } = await prepareAppSettingsRunner(harness, undefined);
+    try {
+      // 没接入就不宣告可用：子进程拿到 denied，而不是默认值或空快照。
+      assert.deepEqual(await runtime.runner.invoke("readPreferences"), {
+        action: "readPreferences",
+        output: null,
+        status: "denied",
+      });
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("runner denies a Host preferences read from a non app-scoped runner", async () => {
+  await withHarness(async (harness) => {
+    await writeFile(join(harness.installPath, WORKER_ENTRY), hostReadWorkerScript());
+    await grantShapedCapability(harness);
+    await prepare(harness);
+    attach(harness);
+    // 工作区作用域的面板：即使注入了读端口，也不能借用 app 作用域的偏好。
+    const binding = issueBinding(harness);
+    let reads = 0;
+    const runtime = await createNativePluginRuntimeUiRunner({
+      bindings: [binding],
+      contributionId: "panel",
+      owner: harness.authority,
+      readHostPreferences: async () => {
+        reads += 1;
+        return SNAPSHOT;
+      },
+    });
+    try {
+      assert.deepEqual(await runtime.runner.invoke("ping"), {
+        action: "ping",
+        output: null,
+        status: "denied",
+      });
+      assert.equal(reads, 0);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("runner keeps session.read dispatch when Host preferences are injected", async () => {
+  await withHarness(async (harness) => {
+    await installHostReadWorker(harness, [historyContribution()]);
+    await grantShapedCapability(harness);
+    const releaseScope = harness.authority.openSessionScope({
+      reason: "open",
+      sessionId: SESSION_ID,
+      workspaceKey: WORKSPACE_KEY,
+      workspacePath: harness.workspacePath,
+    });
+    try {
+      await harness.authority.waitForAssembly();
+      attach(harness);
+      const binding = harness.authority.issueBinding({
+        attachmentId: `desktop-${WORKSPACE_KEY}`,
+        pluginId: harness.pluginId,
+        scope: { kind: "session", sessionId: SESSION_ID, workspaceKey: WORKSPACE_KEY },
+        target: HISTORY_TARGET,
+      });
+      const historyInputs: unknown[] = [];
+      let preferenceReads = 0;
+      const runtime = await createNativePluginRuntimeUiRunner({
+        bindings: [binding],
+        contributionId: "history",
+        owner: harness.authority,
+        readHostPreferences: async () => {
+          preferenceReads += 1;
+          return SNAPSHOT;
+        },
+        readSessionHistory: (_binding, input) => {
+          historyInputs.push(input);
+          return { total: 3 };
+        },
+      });
+      try {
+        // 注入偏好读端口不改变历史读取：两条路径各自路由，不互相回退。
+        assert.deepEqual(await runtime.runner.invoke("readHistory", { op: "overview" }), {
+          action: "readHistory",
+          output: { total: 3 },
+          status: "ok",
+        });
+        assert.deepEqual(historyInputs, [{ op: "overview" }]);
+        assert.equal(preferenceReads, 0);
+      } finally {
+        await runtime.dispose();
+      }
+    } finally {
+      releaseScope?.();
+    }
+  });
+});

@@ -1,3 +1,38 @@
+import { piProviderAuthClients } from "./piProviderAuthAttachment.js";
+import { nativePluginAttachmentClients } from "./nativePluginAttachment.js";
+import { respondToNativePluginHostPreferencesRequest, respondToNativePluginHostPreferencesWrite } from "./nativePluginHostPreferences.js";
+import { respondToNativePluginWorkspaceGitRequest, type NativePluginWorkspaceGitReader } from "./nativePluginWorkspaceGit.js";
+import {
+  respondToNativePluginWorkspaceFilesReadRequest,
+  type NativePluginWorkspaceFilesReader,
+} from "./nativePluginWorkspaceFiles.js";
+import {
+  respondToNativePluginWorkspaceTodoCompleteRequest,
+  respondToNativePluginWorkspaceTodosRequest,
+  type NativePluginWorkspaceTodoCompleteWriter,
+  type NativePluginWorkspaceTodosReader,
+} from "./nativePluginWorkspaceTodos.js";
+import {
+  respondToNativePluginWorkspaceAutomationsRequest,
+  type NativePluginWorkspaceAutomationsReader,
+} from "./nativePluginWorkspaceAutomations.js";
+import {
+  respondToNativePluginWorkspaceChangesRequest,
+  type NativePluginWorkspaceChangesPort,
+} from "./nativePluginWorkspaceChanges.js";
+import {
+  respondToNativePluginProjectsRequest,
+  type NativePluginProjectsReader,
+} from "./nativePluginProjects.js";
+import {
+  respondToNativePluginSessionListRequest,
+  type NativePluginSessionListReader,
+} from "./nativePluginSessionList.js";
+import {
+  respondToNativePluginSessionMetadataWriteRequest,
+  type NativePluginSessionMetadataWritePort,
+} from "./nativePluginSessionMetadataWrite.js";
+import { failClosedNativePluginSessionPanel } from "./nativePluginPanel.js";
 import { ensureAppDataDir } from "@picode/shared/node";
 import { publishPiModelCatalog } from "#src/picode-agent/piModelCatalog.js";
 import { zcodeMcpUiSamplingResultSchema } from "@picode/shared";
@@ -291,10 +326,12 @@ import {
 import { createBackgroundSessionEventCoalescer } from "#src/picode-agent/picodeSessionEventCoalescer.js";
 import { AutomationService } from "#src/session/automationService.js";
 import { AutomationRepo } from "#src/session/automationRepo.js";
+import type { WorkspaceTaskChangeSource } from "#src/workspaceTaskChange.js";
 import { TaskIndexRepo } from "#src/session/taskIndexRepo.js";
 import { ZCodeAgentMcpStatusModeUnsupportedError } from "#src/picode-agent/picodeAgentErrors.js";
 import { ZCodeAgentProcessManager } from "./picodeAgentProcessManager.js";
 import type { ZCodeAgentProcessManagerOptions } from "./picodeAgentProcessManager.js";
+import type { PluginHostPreferencesSnapshotReader, PluginHostPreferencesWriter } from "#src/setting/pluginHostPreferences.js";
 import type { IOffPeakTaskService } from "#src/session/offPeakTask.js";
 import {
   ZCodeProtocolRequestTimeoutError,
@@ -936,6 +973,60 @@ interface CreateZCodeAgentServiceOptions extends Omit<
       trusted: boolean;
     }>;
   };
+  /**
+   * 私有 stdio `nativePlugin/requestHostPreferences` 的读取端口：只有持有本窗口设置事实的
+   * 桌面窗口 Host 装配注入。缺省（独立 CLI、standalone server、desktop-attached-remote）
+   * 一律回答不可用，不允许用本进程设置冒充桌面窗口 Host。
+   */
+  readPluginHostPreferences?: PluginHostPreferencesSnapshotReader;
+  writePluginHostPreferences?: PluginHostPreferencesWriter;
+  readPluginWorkspaceGit?: NativePluginWorkspaceGitReader;
+  /** 私有 stdio `nativePlugin/readWorkspaceFiles` 的读取端口；缺省一律不可用。 */
+  readPluginWorkspaceFiles?: NativePluginWorkspaceFilesReader;
+  /**
+   * 私有 stdio `nativePlugin/readWorkspaceTodos` / `nativePlugin/readWorkspaceAutomations` 的读取端口
+   * （OpenSpec 4.4 的只读接线）：待办与自动化的唯一所有者分别是服务集合的 `ITodoService` 与本服务
+   * 内的 `AutomationService`，装配方只把「本进程是不是窗口 Host 的读方」接上。缺省（独立 CLI、
+   * standalone server、远端/SSH）一律回答不可用。
+   */
+  readPluginWorkspaceTodos?: NativePluginWorkspaceTodosReader;
+  /**
+   * 自动化领域共享提交总线（OpenSpec 4.4 的跨进程接线）。desktop Host 注入与待办分区的
+   * automation hub 源；仓库提交后经它转发给 Host 桥。缺省时仅保留实例内信号，不伪造跨进程源。
+   */
+  workspaceTaskChangeSource?: WorkspaceTaskChangeSource;
+  /**
+   * 私有 stdio `nativePlugin/completeWorkspaceTodo` 的唯一写端口（OpenSpec 4.4 的待办完成动作）：
+   * 完成是独立 write 授权，只有本窗口托管工作区的 `ITodoService` 能提交。缺省（独立 CLI、
+   * standalone server、远端/SSH）一律回答不可用。
+   */
+  completePluginWorkspaceTodo?: NativePluginWorkspaceTodoCompleteWriter;
+  readPluginWorkspaceAutomations?: NativePluginWorkspaceAutomationsReader;
+  /**
+   * 私有 stdio `nativePlugin/readProjects` 的读取端口（OpenSpec 3.1 的插件项目目录读面）：
+   * 唯一所有者是服务集合里由窗口 Host 挂载的项目目录（`getManagedProjectCatalog` 的同一实例）。
+   * 缺省（独立 CLI、standalone server、desktop-attached-remote、远端/SSH）一律回答不可用。
+   */
+  readPluginProjects?: NativePluginProjectsReader;
+  /**
+   * 私有 stdio `nativePlugin/readSessionList` 的读取端口（OpenSpec 3.2 的会话列表读面）：
+   * 元数据唯一所有者仍是服务集合里的 `IZCodeTaskService`，读取经 `plugin-session-metadata`
+   * 适配器与同一个 owner 端口复核作用域，不新建列表状态、也不启动 Agent。缺省（独立 CLI、
+   * standalone server、desktop-attached-remote、远端/SSH）一律回答不可用。
+   */
+  readPluginSessionList?: NativePluginSessionListReader;
+  /**
+   * 私有 stdio `nativePlugin/writeSessionMetadata` 的写端口（OpenSpec 3.2 的单会话元数据写帧）：
+   * 与列表读帧同一套托管复核；写入目标取 Host 托管工作区与 CLI 在区块实例上冻结的会话，
+   * 能力按动作派生，帧里的 `input` 不参与寻址。缺省（独立 CLI、standalone server、
+   * desktop-attached-remote、远端/SSH）一律回答不可用；没有写端口时不按帧内容推断目标或身份。
+   */
+  writePluginSessionMetadata?: NativePluginSessionMetadataWritePort;
+  /**
+   * 私有 stdio `nativePlugin/workspaceChanges` 的有界变更监听端口；缺省一律不可用。
+   * 订阅按授权实例（受信 stdio client）持有，client 释放时由 `wireClient` 的 disposables 回收。
+   */
+  subscribePluginWorkspaceChanges?: NativePluginWorkspaceChangesPort;
   /** desktop-local Host 注入；只消费已校验、已去重的 live session event。 */
   cuaOperationStateReporter?: CuaOperationStateReporter;
   onCuaPipSessionLifecycle?: (
@@ -1077,7 +1168,11 @@ export function createZCodeAgentService(
         })
       : undefined;
   // AutomationRepo 也持有 tasks-index.sqlite 连接，disposeAll 需一并收口（见下方 disposeAll 注释）
-  const automationRepo = new AutomationRepo();
+  const automationRepo = new AutomationRepo(
+    undefined,
+    undefined,
+    options?.workspaceTaskChangeSource,
+  );
   const automationService = new AutomationService(automationRepo);
   const automationTaskIndexRepo = new TaskIndexRepo();
   const pluginProcessManager = new ZCodeAgentProcessManager({
@@ -2089,6 +2184,225 @@ export function createZCodeAgentService(
         }
       }),
       client.onRequest((request) => {
+        if (request.method === zcodeProtocolMethods.nativePluginReadWorkspaceGit) {
+          const read = options?.readPluginWorkspaceGit;
+          void respondToNativePluginWorkspaceGitRequest({
+            client,
+            requestId: request.id,
+            params: request.params,
+            workspace,
+            ...(read ? { read } : {}),
+            resolveManagedWorkspace() {
+              const active = activeClientsByWorkspaceKey.get(resolveWorkspaceKey(workspace));
+              if (active?.client !== client || client.isDisposed) return undefined;
+              return active.workspace;
+            },
+          });
+          return;
+        }
+        // 同一套托管复核：文件读取的游标归授权实例（本 client 附件）所有，交付前再核对一次。
+        if (request.method === zcodeProtocolMethods.nativePluginReadWorkspaceFiles) {
+          const read = options?.readPluginWorkspaceFiles;
+          void respondToNativePluginWorkspaceFilesReadRequest({
+            client,
+            requestId: request.id,
+            params: request.params,
+            workspace,
+            ...(read ? { read } : {}),
+            resolveManagedWorkspace() {
+              const active = activeClientsByWorkspaceKey.get(resolveWorkspaceKey(workspace));
+              if (active?.client !== client || client.isDisposed) return undefined;
+              return active.workspace;
+            },
+          });
+          return;
+        }
+        if (request.method === zcodeProtocolMethods.nativePluginWriteHostPreferences) {
+          const write = options?.writePluginHostPreferences;
+          void respondToNativePluginHostPreferencesWrite({
+            client, requestId: request.id, params: request.params, workspace, ...(write ? { write } : {}),
+          });
+          return;
+        }
+        // 待办与自动化：同一套托管复核；读取目标只取 Host 侧托管工作区，帧里的路径只用于比对。
+        if (request.method === zcodeProtocolMethods.nativePluginReadWorkspaceTodos) {
+          const read = options?.readPluginWorkspaceTodos;
+          void respondToNativePluginWorkspaceTodosRequest({
+            client,
+            requestId: request.id,
+            params: request.params,
+            workspace,
+            ...(read ? { read } : {}),
+            resolveManagedWorkspace() {
+              const active = activeClientsByWorkspaceKey.get(resolveWorkspaceKey(workspace));
+              if (active?.client !== client || client.isDisposed) return undefined;
+              return active.workspace;
+            },
+          });
+          return;
+        }
+        // 待办完成是独立 write 帧：同一套托管复核，窄 id 进投影，提交前再授权一次。
+        if (request.method === zcodeProtocolMethods.nativePluginCompleteWorkspaceTodo) {
+          const write = options?.completePluginWorkspaceTodo;
+          void respondToNativePluginWorkspaceTodoCompleteRequest({
+            client,
+            requestId: request.id,
+            params: request.params,
+            workspace,
+            ...(write ? { write } : {}),
+            resolveManagedWorkspace() {
+              const active = activeClientsByWorkspaceKey.get(resolveWorkspaceKey(workspace));
+              if (active?.client !== client || client.isDisposed) return undefined;
+              return active.workspace;
+            },
+          });
+          return;
+        }
+        if (request.method === zcodeProtocolMethods.nativePluginReadWorkspaceAutomations) {
+          const read = options?.readPluginWorkspaceAutomations;
+          void respondToNativePluginWorkspaceAutomationsRequest({
+            client,
+            requestId: request.id,
+            params: request.params,
+            workspace,
+            ...(read ? { read } : {}),
+            resolveManagedWorkspace() {
+              const active = activeClientsByWorkspaceKey.get(resolveWorkspaceKey(workspace));
+              if (active?.client !== client || client.isDisposed) return undefined;
+              return active.workspace;
+            },
+          });
+          return;
+        }
+        // 项目目录只读帧（3.1）：帧参数严格为空，目标只取本窗口 Host 挂载的那一个所有者；
+        // 同一套托管复核——该 client 已不是当前工作区主客户端时不读目录。
+        if (request.method === zcodeProtocolMethods.nativePluginReadProjects) {
+          const read = options?.readPluginProjects;
+          void respondToNativePluginProjectsRequest({
+            client,
+            requestId: request.id,
+            params: request.params,
+            workspace,
+            ...(read ? { read } : {}),
+            resolveManagedWorkspace() {
+              const active = activeClientsByWorkspaceKey.get(resolveWorkspaceKey(workspace));
+              if (active?.client !== client || client.isDisposed) return undefined;
+              return active.workspace;
+            },
+            onFailure: ({ error, reason }) =>
+              // 只记分类与错误类型：帧参数、目录成员与工作区路径不进日志。
+              logger.debug(request.trace?.traceId, "原生插件项目目录请求未交付", {
+                reason,
+                ...(error === undefined
+                  ? {}
+                  : { errorName: error instanceof Error ? error.name : typeof error }),
+              }),
+          });
+          return;
+        }
+        // 会话列表只读帧（3.2）：目标只取 Host 侧托管工作区，作用域由适配器的 owner 端口复核；
+        // 同一套托管复核——该 client 已不是当前工作区主客户端时不读列表。
+        if (request.method === zcodeProtocolMethods.nativePluginReadSessionList) {
+          const read = options?.readPluginSessionList;
+          void respondToNativePluginSessionListRequest({
+            client,
+            requestId: request.id,
+            params: request.params,
+            workspace,
+            ...(read ? { read } : {}),
+            resolveManagedWorkspace() {
+              const active = activeClientsByWorkspaceKey.get(resolveWorkspaceKey(workspace));
+              if (active?.client !== client || client.isDisposed) return undefined;
+              return active.workspace;
+            },
+            onFailure: ({ error, reason }) =>
+              // 只记分类与错误类型：帧参数、会话标题与工作区路径不进日志。
+              logger.debug(request.trace?.traceId, "原生插件会话列表请求未交付", {
+                reason,
+                ...(error === undefined
+                  ? {}
+                  : { errorName: error instanceof Error ? error.name : typeof error }),
+              }),
+          });
+          return;
+        }
+        // 选中会话写帧（3.2）：同一套托管复核，目标取 Host 托管工作区与 CLI 冻结的会话；
+        // 该帧没有注册成 RPC，配对浏览器拿不到入口。
+        if (request.method === zcodeProtocolMethods.nativePluginWriteSessionMetadata) {
+          const write = options?.writePluginSessionMetadata;
+          void respondToNativePluginSessionMetadataWriteRequest({
+            client,
+            requestId: request.id,
+            params: request.params,
+            workspace,
+            ...(write ? { write } : {}),
+            resolveManagedWorkspace() {
+              const active = activeClientsByWorkspaceKey.get(resolveWorkspaceKey(workspace));
+              if (active?.client !== client || client.isDisposed) return undefined;
+              return active.workspace;
+            },
+            onFailure: ({ error, reason }) =>
+              // 只记分类与错误类型：帧参数、会话标题与工作区路径不进日志。
+              logger.debug(request.trace?.traceId, "原生插件会话写请求未交付", {
+                reason,
+                ...(error === undefined
+                  ? {}
+                  : { errorName: error instanceof Error ? error.name : typeof error }),
+              }),
+          });
+          return;
+        }
+        // 有界变更监听：subscribe/next/release 三个 step 走同一份托管复核；停等中的 next 只在
+        // 该工作区仍是这个 client 的当下绑定时才交付失效。订阅在 client 释放时随
+        // wireClient 的 disposables 回收，不依赖最后一帧 release 是否发出。
+        if (request.method === zcodeProtocolMethods.nativePluginWorkspaceChanges) {
+          const port = options?.subscribePluginWorkspaceChanges;
+          void respondToNativePluginWorkspaceChangesRequest({
+            client,
+            requestId: request.id,
+            params: request.params,
+            workspace,
+            ...(port ? { port } : {}),
+            resolveManagedWorkspace() {
+              const active = activeClientsByWorkspaceKey.get(resolveWorkspaceKey(workspace));
+              if (active?.client !== client || client.isDisposed) return undefined;
+              return active.workspace;
+            },
+            onFailure: ({ error, reason }) =>
+              // 只记分类与错误类型：帧参数、工作区路径与订阅编号不进日志。
+              logger.debug(request.trace?.traceId, "原生插件工作区变更请求未交付", {
+                reason,
+                ...(error === undefined
+                  ? {}
+                  : { errorName: error instanceof Error ? error.name : typeof error }),
+                workspaceKey: resolveWorkspaceKey(workspace),
+              }),
+          });
+          return;
+        }
+        // 私有 stdio：插件 runner 读取本窗口 Host 已提交的共享偏好。只回答公开快照或不可用，
+        // 不回传校验细节；该帧没有注册成 RPC，渲染器调不到它。
+        if (request.method === zcodeProtocolMethods.nativePluginRequestHostPreferences) {
+          const read = options?.readPluginHostPreferences;
+          void respondToNativePluginHostPreferencesRequest({
+            client,
+            requestId: request.id,
+            params: request.params,
+            workspace,
+            ...(read ? { read } : {}),
+            onFailure: ({ error, reason }) =>
+              // 只记分类与错误类型：参数、偏好值与环境细节不进日志。
+              logger.debug(request.trace?.traceId, "原生插件 Host 偏好请求未交付", {
+                reason,
+                ...(error === undefined
+                  ? {}
+                  : { errorName: error instanceof Error ? error.name : typeof error }),
+                workspaceKey: resolveWorkspaceKey(workspace),
+              }),
+          });
+          return;
+        }
+
         if (request.method === zcodeProtocolMethods.sessionRequestRuntimePreferences) {
           const reportResponseFailure = (error: unknown): void => {
             logger.debug(undefined, "运行时偏好响应发送失败", {
@@ -2801,6 +3115,11 @@ export function createZCodeAgentService(
       client.onClose(() => {
         invalidateWorkspaceClient(resolveWorkspaceKey(workspace), client);
       }),
+      // 变更订阅与本 client 同生灭：stdio 关闭、进程退出或换代后，即使最后一帧 release 没发出，
+      // 也不留下无人回收的 fs watcher 与在途停等。
+      {
+        dispose: () => options?.subscribePluginWorkspaceChanges?.release(client),
+      },
     ];
     clientDisposables.set(client, disposables);
   }
@@ -2894,6 +3213,9 @@ export function createZCodeAgentService(
     const workspaceKey = resolveWorkspaceKey(params);
     activeClientsByWorkspaceKey.delete(workspaceKey);
     interactionPreferenceSyncByWorkspaceKey.delete(workspaceKey);
+    // 已 dispose 的 client 不会再触发 onClose，它的变更订阅必须在这里显式回收，
+    // 否则换代后旧的 fs watcher 会留在变更投影里无人释放。
+    options?.subscribePluginWorkspaceChanges?.release(active.client);
     logger.warn(undefined, "复用的 PiCode Protocol client 已 disposed，清理 stale entry", {
       workspaceKey,
       workspacePath: params.workspacePath,
@@ -3205,7 +3527,7 @@ export function createZCodeAgentService(
     return envelope;
   }
 
-  return {
+  const service: IZCodeAgentService & { disposeAllAndWait(): Promise<void> } = {
     async prepareStorage(params) {
       const client = await processManager.getClient(params);
       wireClient(client, params);
@@ -3658,7 +3980,7 @@ export function createZCodeAgentService(
           workspaceKey: resolveWorkspaceKey(params),
           workspacePath: params.workspacePath,
         });
-        if (presentation.models?.length) {
+        if (presentation.models) {
           publishPiModelCatalog({
             models: presentation.models,
             ...(presentation.defaultProvider
@@ -4189,6 +4511,12 @@ export function createZCodeAgentService(
 
     async resolveSuggestedPluginReference(params: ZCodeAgentResolveSuggestedPluginReferenceParams) {
       return { stableId: params.stableId, status: "unavailable" as const, diagnostics: [] };
+    },
+
+    async requestNativePluginSessionPanel() {
+      // 面板快照必须绑定真实附件与端口身份。base service 与远端 scoped services 没有这层权威，
+      // 入参里的身份字段一律不读、不转发，也不为面板拉起任何进程，因此直接 fail closed。
+      return failClosedNativePluginSessionPanel();
     },
 
     onDynamicPluginOperationProgress(operationId: string) {
@@ -5669,4 +5997,13 @@ export function createZCodeAgentService(
       disposeLocalState();
     },
   };
+  piProviderAuthClients.set(service, getReadOnlyClient);
+  // 原生插件附件同样只经受信 stdio client：按目标工作区打开实际 owner client，
+  // 不为附件另起进程，也不接受页面自报的身份。
+  nativePluginAttachmentClients.set(service, Object.assign(
+    (target: ZCodeWorkspaceRef) => getReadOnlyClient(target, "existing-only"),
+    options?.writePluginHostPreferences ? { hostPreferencesWrite: true as const } : {},
+  ),
+  );
+  return service;
 }

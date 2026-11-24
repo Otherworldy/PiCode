@@ -6,7 +6,12 @@
  */
 import { create } from "zustand";
 import type { IBroadcastService, BroadcastMessage } from "@picode/services";
-import type { OAuthProviderId, UserInfo } from "@picode/shared";
+import type {
+  OAuthProviderId,
+  UserInfo,
+  HostSharedPreferences,
+  HostSharedPreferencesPatch,
+} from "@picode/shared";
 import type { CodingPlanResetType } from "@picode/shared";
 import type { CodePreviewSettings } from "@/lib/codePreviewSettings.js";
 import type {
@@ -95,7 +100,10 @@ function loadPerformanceMode(): boolean {
 export interface ZCodeState {
   /** 当前主题 */
   theme: Theme;
+  /** 用户意图：应用本地运行态并通过唯一提交路径写入 Host 共享偏好。 */
   setTheme: (theme: Theme) => void;
+  /** Host 所有者事件/跨窗口广播：只应用运行态，不写回 Host（避免回环）。 */
+  applyHostSharedPreferences: (preferences: HostSharedPreferences) => void;
 
   /** 当前语言 */
   locale: string;
@@ -213,6 +221,11 @@ export function createZCodeStore(
   broadcastService: IBroadcastService,
   options: {
     initialIsRestoringOAuthSession?: boolean;
+    /**
+     * Host 共享偏好的唯一提交入口。缺省时保持纯本地行为（独立窗口/夹具），
+     * 不声明已同步到 Host。
+     */
+    persistHostSharedPreferences?: (patch: HostSharedPreferencesPatch) => void;
   } = {},
 ) {
   /** 标记：正在应用来自广播的更新，此时不再重复广播（防止循环） */
@@ -221,17 +234,51 @@ export function createZCodeStore(
   let cleanupSystemThemeListener: (() => void) | null = null;
   let syncSystemThemeListener = (_theme: Theme) => {};
 
+  const persistHostSharedPreferences = (patch: HostSharedPreferencesPatch): void => {
+    options.persistHostSharedPreferences?.(patch);
+  };
+
+  /** 只应用主题取值与副作用；不写 Host，供用户意图、广播与所有者事件共用。 */
+  function applyThemePreferenceValue(theme: Theme): void {
+    const normalizedTheme = normalizeThemePreference(theme);
+    writeSafeLocalStorage("zcode-theme", normalizedTheme);
+    syncSystemThemeListener(normalizedTheme);
+    applyTheme(normalizedTheme);
+    useStore.setState({ theme: normalizedTheme });
+  }
+
+  /** 只应用通知偏好与本地缓存镜像；投递与权限判定仍由各端平台决定。 */
+  function applyTaskNotificationPreferences(enabled: boolean, soundEnabled: boolean): void {
+    persistTaskNotificationEnabled(enabled);
+    persistTaskNotificationSoundEnabled(soundEnabled);
+    useStore.setState({ notificationEnabled: enabled, notificationSoundEnabled: soundEnabled });
+  }
+
   const useStore = create<ZCodeState>()((set, get) => ({
     // 默认主题统一收敛到 Zai dark，避免首次启动时 store 与其他主题入口表现不一致。
     // 仍然优先尊重 localStorage 中已保存的用户选择，不覆盖已有偏好。
     theme: normalizeThemePreference((readSafeLocalStorage("zcode-theme") as Theme) || "zai-dark"),
     setTheme: (theme: Theme) => {
       const normalizedTheme = normalizeThemePreference(theme);
-      writeSafeLocalStorage("zcode-theme", normalizedTheme);
-      syncSystemThemeListener(normalizedTheme);
-      applyTheme(normalizedTheme);
-
-      set({ theme: normalizedTheme });
+      if (get().theme === normalizedTheme) return;
+      applyThemePreferenceValue(normalizedTheme);
+      persistHostSharedPreferences({ themePreference: normalizedTheme });
+    },
+    applyHostSharedPreferences: (preferences: HostSharedPreferences) => {
+      // 应用路径必须不写回 Host：同值应用不会触发提交，事件与广播可以安全重复到达。
+      const nextTheme = normalizeThemePreference(preferences.themePreference);
+      if (get().theme !== nextTheme) {
+        applyThemePreferenceValue(nextTheme);
+      }
+      if (
+        get().notificationEnabled !== preferences.taskNotificationEnabled ||
+        get().notificationSoundEnabled !== preferences.taskNotificationSoundEnabled
+      ) {
+        applyTaskNotificationPreferences(
+          preferences.taskNotificationEnabled,
+          preferences.taskNotificationSoundEnabled,
+        );
+      }
     },
 
     locale: readSafeLocalStorage("zcode-locale") || "zh-CN",
@@ -271,14 +318,16 @@ export function createZCodeStore(
 
     notificationEnabled: isTaskNotificationEnabled(),
     setNotificationEnabled: (enabled: boolean) => {
-      persistTaskNotificationEnabled(enabled);
-      set({ notificationEnabled: enabled });
+      if (get().notificationEnabled === enabled) return;
+      applyTaskNotificationPreferences(enabled, get().notificationSoundEnabled);
+      persistHostSharedPreferences({ taskNotificationEnabled: enabled });
     },
 
     notificationSoundEnabled: isTaskNotificationSoundPreferenceEnabled(),
     setNotificationSoundEnabled: (enabled: boolean) => {
-      persistTaskNotificationSoundEnabled(enabled);
-      set({ notificationSoundEnabled: enabled });
+      if (get().notificationSoundEnabled === enabled) return;
+      applyTaskNotificationPreferences(get().notificationEnabled, enabled);
+      persistHostSharedPreferences({ taskNotificationSoundEnabled: enabled });
     },
 
     user: null,
@@ -436,7 +485,8 @@ export function createZCodeStore(
       // 调用对应的 setter，确保副作用（localStorage、DOM）也执行
       const state = useStore.getState();
       if (field === "theme" && typeof msg.payload === "string") {
-        state.setTheme(msg.payload as Theme);
+        // 跨窗口主题广播只镜像运行态；权威收敛由 Host 共享偏好事件负责。
+        applyThemePreferenceValue(msg.payload as Theme);
       } else if (field === "locale" && typeof msg.payload === "string") {
         state.setLocale(msg.payload);
       } else if (field === "uiFontSizePx" && typeof msg.payload === "number") {

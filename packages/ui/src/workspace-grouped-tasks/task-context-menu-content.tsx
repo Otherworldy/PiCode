@@ -10,6 +10,7 @@ import {
 import { toast } from "@/components/ui/toast.js";
 import { useZCodeTaskService } from "@/hooks/usePiCodeTaskService.js";
 import { requestSessionTitleSummary } from "@/sessionTitleSummaryPending.js";
+import { NativePluginSessionPanelMenuItem } from "@/native-plugin-panel/index.js";
 import { TaskGroupColorDot } from "@/workspace-grouped-tasks/colors.js";
 import type { TaskGroupMenuItem } from "@/workspace-grouped-tasks/types.js";
 
@@ -70,6 +71,15 @@ export function GroupedTaskContextMenuContent({
   };
   return (
     <ContextMenuContent className="w-56">
+      <NativePluginSessionPanelMenuItem
+        target={{
+          sessionId: task.taskId,
+          workspacePath: task.workspacePath,
+          ...(task.title ? { title: task.title } : {}),
+          ...(task.workspaceIdentity ? { workspaceIdentity: task.workspaceIdentity } : {}),
+          ...(remoteSessionId ? { remoteSessionId } : {}),
+        }}
+      />
       <ContextMenuSub>
         <ContextMenuSubTrigger disabled={Boolean(disabledReason)} title={disabledReason}>
           {intl.formatMessage({ id: "taskGroup.moveToGroup" })}

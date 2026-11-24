@@ -33,6 +33,7 @@
     "@modelcontextprotocol/client": "2.0.0",
     "@modelcontextprotocol/core": "2.0.0",
     "@modelcontextprotocol/ext-apps": "2.0.0",
+    "@picode/plugin-sdk": "workspace:*",
     "@picode/provider": "workspace:*",
     "@picode/rpc": "workspace:*",
     "@picode/services": "workspace:*",

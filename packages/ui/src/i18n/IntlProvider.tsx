@@ -9,13 +9,20 @@ import {
 } from "react";
 import type { ReactNode } from "react";
 import type { Locale, LocalePreference } from "@picode/shared";
-import { DEFAULT_LOCALE } from "@picode/shared";
+import {
+  DEFAULT_LOCALE,
+  HOST_SHARED_PREFERENCES_CHANGED_BROADCAST_CHANNEL,
+  buildHostSharedPreferencesSettingsPatch,
+  isHostSharedPreferencesInitialized,
+  parseHostSharedPreferencesChangedEvent,
+} from "@picode/shared";
 import type { BroadcastMessage, IBroadcastService, ISettingService } from "@picode/services";
 import {
   readNavigatorLanguage,
   readSafeLocalStorage,
   writeSafeLocalStorage,
 } from "@/lib/browserEnvironment.js";
+import { resolveHostLocale, resolveHostLocalePreference } from "@/lib/hostSharedPreferences.js";
 import zhCN from "./locales/zh-CN.js";
 import enUS from "./locales/en-US.js";
 
@@ -67,27 +74,6 @@ function resolveLocaleBroadcastPayload(payload: unknown): LocaleBroadcastPayload
   }
 
   return null;
-}
-
-function resolveLocalePreferenceFromSettings({
-  storedPreference,
-  settingsLocale,
-  settingsLocalePreference,
-  preferSettingServiceLocale,
-}: {
-  storedPreference: LocalePreference | null;
-  settingsLocale: Locale | undefined;
-  settingsLocalePreference: LocalePreference | undefined;
-  preferSettingServiceLocale: boolean;
-}): LocalePreference | null {
-  if (preferSettingServiceLocale && settingsLocale) {
-    if (settingsLocalePreference === "system") {
-      return settingsLocale;
-    }
-    return settingsLocale;
-  }
-
-  return storedPreference ?? settingsLocalePreference ?? settingsLocale ?? null;
 }
 
 function shouldApplyLocaleBroadcastMessage(
@@ -145,19 +131,19 @@ export function ZCodeIntlProvider({
   settingService,
   broadcastService,
   initialLocale,
-  preferSettingServiceLocale = false,
   resolveSystemLocale: resolveHostSystemLocale,
 }: {
   children: ReactNode;
   settingService?: ISettingService;
   broadcastService?: Pick<IBroadcastService, "send" | "onMessage">;
   initialLocale?: Locale;
-  preferSettingServiceLocale?: boolean;
   resolveSystemLocale?: () => Locale | Promise<Locale>;
 }) {
   const applyingBroadcastRef = useRef(false);
   const ignoredLocalLocaleBroadcastPayloadRef = useRef<LocaleBroadcastPayload | null>(null);
   const localePreferenceOperationSeqRef = useRef(0);
+  /** 共享偏好频道内已应用的 Host 事件 revision，丢弃迟到/重复事件。 */
+  const hostLocaleRevisionRef = useRef(-1);
   const resolveNavigatorSystemLocale = useCallback((): Locale => {
     const language = readNavigatorLanguage();
     if (!language) {
@@ -199,11 +185,14 @@ export function ZCodeIntlProvider({
       // Provider 层不能把持久化 RPC 串成无界等待链。
       // 一次 settingService.update 永久 pending 时，后续语言选择仍要继续尝试落盘；
       // 底层 settingService 负责文件写入顺序，这里只做最新操作校验和错误收口。
+      // 语言偏好与主题/通知共用同一白名单构造器：只有 localePreference（及派生的 locale）受控落盘。
       void settingService
-        ?.update({
-          locale: resolvedLocale,
-          localePreference: preference,
-        })
+        ?.update(
+          buildHostSharedPreferencesSettingsPatch(
+            { localePreference: preference },
+            { resolvedLocale },
+          ),
+        )
         .catch(() => {
           // 持久化失败不阻断 UI 状态和跨窗口广播，下一次语言操作会再次尝试写入。
         });
@@ -220,52 +209,47 @@ export function ZCodeIntlProvider({
       if (disposed || localePreferenceOperationSeqRef.current !== initialOperationSeq) {
         return;
       }
-      const nextPreference = resolveLocalePreferenceFromSettings({
+      const revision = settings.hostSharedPreferencesRevision;
+      if (
+        revision === undefined
+          ? hostLocaleRevisionRef.current >= 0
+          : revision <= hostLocaleRevisionRef.current
+      ) {
+        return;
+      }
+      if (revision !== undefined) hostLocaleRevisionRef.current = revision;
+      const nextPreference = resolveHostLocalePreference({
+        hostInitialized: isHostSharedPreferencesInitialized(settings),
+        hostLocalePreference: settings.localePreference,
         storedPreference: readStoredPreference(),
-        settingsLocale: settings.locale,
-        settingsLocalePreference: settings.localePreference,
-        preferSettingServiceLocale,
       });
       if (disposed) {
         return;
       }
       if (nextPreference) {
-        // 手机远控和桌面连接到同一个 settingService，但手机浏览器本地可能残留
-        // en-US/system 偏好。远控入口必须以桌面 setting.json 为准，否则会出现桌面中文、手机英文。
+        // Host 完成共享偏好初始化后，语言偏好以 Host 值为唯一权威（system 按本机解析）；
+        // 未初始化时保留设备已有偏好，等桌面写入种子后由权威事件覆盖。
         setLocalePreferenceState(nextPreference);
-        if (preferSettingServiceLocale) {
-          persistLocalePreference(nextPreference);
-        }
+        persistLocalePreference(nextPreference);
         if (nextPreference === "system") {
           const resolvedLocale = await resolveSystemLocale();
           if (disposed || localePreferenceOperationSeqRef.current !== initialOperationSeq) {
             return;
           }
+          // 被动同步只应用本机解析的语言，不能让手机重连改写 Host 的设置。
           setSystemLocale(resolvedLocale);
-          if (settings.locale !== resolvedLocale) {
-            // setting.json 里的 locale 是 main 进程菜单、远控等非浏览器上下文的实际语言。
-            // system 模式必须使用宿主系统语言；Electron renderer 的 navigator.language 可能和
-            // macOS app.getLocale() 不一致，直接写回会把中文系统错误持久化成英文。
-            enqueueLocalePreferenceUpdate(initialOperationSeq, resolvedLocale, "system");
-          }
         }
       }
     });
     return () => {
       disposed = true;
     };
-  }, [
-    persistLocalePreference,
-    preferSettingServiceLocale,
-    readStoredPreference,
-    enqueueLocalePreferenceUpdate,
-    resolveSystemLocale,
-    settingService,
-  ]);
+  }, [persistLocalePreference, readStoredPreference, resolveSystemLocale, settingService]);
 
-  const locale = useMemo<Locale>(() => {
-    return localePreference === "system" ? systemLocale : localePreference;
-  }, [localePreference, systemLocale]);
+  const locale = useMemo<Locale>(
+    () => resolveHostLocale(localePreference, systemLocale),
+    [localePreference, systemLocale],
+  );
 
   const setLocalePreference = useCallback(
     (newPreference: LocalePreference) => {
@@ -312,12 +296,43 @@ export function ZCodeIntlProvider({
     [broadcastService, enqueueLocalePreferenceUpdate, persistLocalePreference, resolveSystemLocale],
   );
 
+  /** 应用 Host 所有者广播的语言偏好；应用路径不写回 Host，避免形成写回环。 */
+  const applyHostLocalePreference = useCallback(
+    (preference: LocalePreference) => {
+      setLocalePreferenceState(preference);
+      persistLocalePreference(preference);
+      if (preference !== "system") {
+        return;
+      }
+      void (async () => {
+        // system 由本端系统解析：桌面用宿主语言，手机用浏览器语言。
+        setSystemLocale(await resolveSystemLocale());
+      })();
+    },
+    [persistLocalePreference, resolveSystemLocale],
+  );
+
   useEffect(() => {
     if (!broadcastService) {
       return;
     }
 
     const subscription = broadcastService.onMessage((message) => {
+      if (message.channel === HOST_SHARED_PREFERENCES_CHANGED_BROADCAST_CHANNEL) {
+        const event = parseHostSharedPreferencesChangedEvent(message.payload);
+        if (!event || event.revision <= hostLocaleRevisionRef.current) {
+          return;
+        }
+        // 标记缺失期间语言偏好仍以各端本机值为准：初始化前的普通保存事件不应用，
+        // 也不占用版本，桌面写入种子后的事件才能生效。
+        if (!event.initialized) {
+          return;
+        }
+        hostLocaleRevisionRef.current = event.revision;
+        applyHostLocalePreference(event.preferences.localePreference);
+        return;
+      }
+
       if (
         !shouldApplyLocaleBroadcastMessage(message, {
           ignoredLocalPayload: ignoredLocalLocaleBroadcastPayloadRef.current,
@@ -345,7 +360,7 @@ export function ZCodeIntlProvider({
     });
 
     return () => subscription.dispose();
-  }, [broadcastService, persistLocalePreference]);
+  }, [applyHostLocalePreference, broadcastService, persistLocalePreference]);
 
   const setLocale = useCallback(
     (newLocale: Locale) => {

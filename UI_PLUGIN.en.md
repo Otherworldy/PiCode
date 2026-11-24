@@ -29,7 +29,12 @@ Registration, installation, enabling, and updates follow the ordinary plugin wor
 | Model calls to page tools                | Work with editor state owned by a live page                                                      | `registerTool()` or `onlisttools` + `oncalltool`             |
 | Page state and resource updates          | Retain a page when moving it, restore its view after recreation, and subscribe to server changes | Live page retention, widgetState, and resource subscriptions |
 
-Interactive pages currently run in **local workspaces in PiCode Desktop**. Web, mobile, and remote workspaces retain ordinary MCP tool records; interactive panels are not supported on those paths yet. Plugin pages and Gen UI use different loading and communication protocols, so their APIs are not interchangeable.
+The MCP Apps pages described here run in **local workspaces in PiCode Desktop**. Web, mobile, and remote workspaces retain ordinary MCP tool records. Gen UI, MCP Apps, and PiCode native plugins each use their own page protocol.
+
+A PiCode native plugin ZIP can provide a session panel, capsule, project row, settings section, and standalone page. The fixture covers Windows Electron and paired Web connected to the same window host. See the capability reference and the fixture for supported surfaces and pairing steps.
+
+- [PiCode native plugin capabilities](docs/picode-native-plugin-capabilities.en.md)
+- [Dual-renderer ZIP without MCP](openspec/changes/add-native-plugin-platform/fixtures/native-dual-renderer-zip/README.md)
 
 ## Featured Example: Excalidraw
 
@@ -333,6 +338,8 @@ The following manifest declares a minimal page.
 The server must register the `ui://my-panel/editor.html` resource and return it as `text/html;profile=mcp-app`. To use this panel for a tool result, set `_meta.ui.resourceUri` and `_meta.ui.surface: "editor"` on the tool definition. `_meta.ui.visibility: ["model", "app"]` allows both model and App calls; use `["app"]` for App-only tools. `ui.surfaces` is optional: tool metadata can still provide an inline page without it.
 
 Locate plugin files with `${ZCODE_PLUGIN_ROOT}`, perform workspace file operations under `${ZCODE_PROJECT_DIR}`, and store persistent data under `${ZCODE_PLUGIN_DATA}`. Define user configuration through manifest `userConfig`, then reference it in the server configuration with `${user_config.<key>}`. Pages perform file operations through the server; they do not access the main application's source or Node APIs directly.
+
+`userConfig` has two layers: User is the default, and each workspace can override it per project. `${user_config.<key>}` expands to the effective value for the session's workspace (workspace override, then User value, then manifest default) when the plugin's server configuration is assembled; running sessions keep the values bound at startup and see new ones only after the plugin is reloaded. A field declared `sensitive: true` can only be used in environment-variable sinks, never in arguments, URLs, or other echoable fields.
 
 ## Page API Reference
 

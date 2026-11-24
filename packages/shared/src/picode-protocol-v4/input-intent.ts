@@ -18,8 +18,21 @@ const pluginUiInputSourceSchema = z
     toolCallId: z.string().min(1),
   })
   .strict();
+/**
+ * 原生会话面板提交（task 4.5）：动作由 `session.panel.run` 授权、目标句柄由宿主签发，
+ * 但正文是用户在面板里亲手写或亲手点的。只带可公开的贡献身份；工作区、会话与附件
+ * 属于命令信封和面板句柄，不写进来。
+ */
+const pluginPanelInputSourceSchema = z
+  .object({
+    kind: z.literal("pluginPanel"),
+    pluginId: z.string().min(1),
+    contributionId: z.string().min(1),
+  })
+  .strict();
 export const conversationInputSourceSchema = z.discriminatedUnion("kind", [
   pluginUiInputSourceSchema,
+  pluginPanelInputSourceSchema,
   z
     .object({
       kind: z.literal("genUi"),

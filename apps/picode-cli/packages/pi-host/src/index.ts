@@ -1,4 +1,8 @@
-export type { GoalSessionStorePort, GoalSubmitInput, HostedGoalCapability } from "./goal-capability.js";
+export type {
+  GoalSessionStorePort,
+  GoalSubmitInput,
+  HostedGoalCapability,
+} from "./goal-capability.js";
 export { requestDiagnosticLogLevel, type RequestDiagnostic } from "./request-diagnostics.js";
 export { workspaceKey } from "./identity.js";
 export { EMPTY_PLUGIN_VIEW_REGISTRY, PluginViewRegistry } from "./plugin-adapters/registry.js";
@@ -25,6 +29,7 @@ export {
   setInflightNetworkAbort,
   type ConversationOpenTiming,
   type HostedSession,
+  type PiScopedSessionHistoryRead,
   type PiStoredSession,
   type PiStoredSummary,
   type RegistryOptions,
@@ -48,7 +53,14 @@ export {
   type DelegateProvider,
   type ZCodeModelStreamPort,
 } from "./model-delegate.js";
-export { completePiPrompt, createSdkSessionFactory, listPiCatalog, mutatePiCatalog } from "./session-factory.js";
+export {
+  createProductionPiProviderAuth,
+  completePiPrompt,
+  createSdkSessionFactory,
+  listPiCatalog,
+  mutatePiCatalog,
+} from "./session-factory.js";
+export { createPiProviderAuthOperations } from "./pi-provider-auth-operations.js";
 export { summarizeSessionTitleContent } from "./session-title-live.js";
 export { ensurePiSdk, getPiSdkStatus } from "./pi-sdk.js";
 export { listPiSkills } from "./pi-skills.js";
@@ -89,23 +101,68 @@ export {
 } from "./pi-plugin-update-cache.js";
 export {
   toZcodeSubagentProfile,
+  type NativePluginRuntimeOwnerPort,
   type PiCapabilityPorts,
   type ZcodeSubagentProfile,
 } from "./host-capabilities.js";
 export type { PiMcpCompat, PiMcpRuntimeServer } from "./pi-mcp.js";
 export type { PiDiscoveredModel, PiModelConfigView, PiProviderDraft } from "./model-config-file.js";
 export { gateTool, type ToolPermissionCheck } from "./permission-gate.js";
-export {
-  McpConnectionTap,
-  McpTapRegistry,
-  createTappedTransport,
-} from "./mcp-connection-tap.js";
+export { McpConnectionTap, McpTapRegistry, createTappedTransport } from "./mcp-connection-tap.js";
 export {
   NativePluginCapabilityHost,
   compilePathPattern,
   type NativePluginCapabilityBinding,
   type NativePluginCapabilityHostInput,
 } from "./native-plugin-capabilities.js";
+export {
+  NativePluginAuthority,
+  type AttachmentIssueInput,
+  type NativePluginAuthoritySource,
+} from "./native-plugin-authority.js";
+export {
+  NATIVE_PLUGIN_AUTHORITY_VERSION,
+  NATIVE_PLUGIN_HOST_WIDE_WORKSPACE_KEY,
+  deliveryProfileForKind,
+  pluginScopeCovers,
+  pluginScopeKey,
+  type NativePluginAuthorityDescriptor,
+  type NativePluginAuthorityError,
+  type NativePluginAuthorityErrorCode,
+  type NativePluginAuthorityQuery,
+  type NativePluginBinding,
+  type NativePluginClientAttachment,
+  type NativePluginClientKind,
+  type NativePluginDeliveryProfile,
+  type NativePluginEventFrame,
+  type NativePluginGrantTarget,
+  type NativePluginOwnerLease,
+  type NativePluginScope,
+} from "./native-plugin-authority-contract.js";
+export {
+  NativePluginUiRunner,
+  type NativePluginUiRunnerState,
+} from "./native-plugin-ui-runner.js";
+export {
+  findNativePluginUiAction,
+  pluginRunnerError,
+  type NativePluginUiRunnerAuthorityPort,
+  type NativePluginUiRunnerAuthorizer,
+  type NativePluginUiRunnerBinding,
+  type NativePluginUiRunnerCounters,
+  type NativePluginUiRunnerDiagnostic,
+  type NativePluginUiRunnerError,
+  type NativePluginUiRunnerErrorCode,
+  type NativePluginUiRunnerEventHandler,
+  type NativePluginUiRunnerLease,
+  type NativePluginUiRunnerOptions,
+  type NativePluginUiRunnerResourceLease,
+  type NativePluginUiRunnerResourcePort,
+  type NativePluginUiRunnerSubscribeOptions,
+  type NativePluginUiRunnerWorkspaceChangeEvent,
+  type NativePluginUiRunnerWorkspaceChangesLease,
+  type NativePluginUiRunnerWorkspaceReadCapability,
+} from "./native-plugin-ui-runner-types.js";
 export type {
   CreatePiSession,
   PiHostEvent,

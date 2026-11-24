@@ -72,6 +72,14 @@ import {
 } from "../picode-protocol-legacy-types.js";
 import { zcodeTaskModeSchema } from "../picode-task-mode-schema.js";
 
+export * from "./pi-provider-auth.js";
+export * from "./native-plugin-attachment.js";
+export * from "./native-plugin-panel.js";
+export * from "./native-plugin-session-history.js";
+export * from "./native-plugin-session-selection.js";
+export * from "./native-plugin-page.js";
+export * from "./native-plugin-platform-selection.js";
+
 export {
   hookExecutionProjectionSchema,
   hookInvocationRowSchema,
@@ -2037,6 +2045,16 @@ export const zcodePiModelsMutateParamsSchema = z
 export type ZCodePiModelsMutateParams = z.infer<typeof zcodePiModelsMutateParamsSchema>;
 export const zcodePiModelsMutateResultSchema = z
   .object({
+    availableModels: z
+      .array(
+        z.strictObject({
+          providerId: z.string(),
+          providerName: z.string(),
+          providerApi: z.string(),
+          model: zcodePiProviderModelViewSchema,
+        }),
+      )
+      .optional(),
     providers: z.array(
       z.object({
         id: z.string(),
@@ -3049,6 +3067,17 @@ export const zcodeInstalledPluginSummarySchema = z
   .strict();
 export type ZCodeInstalledPluginSummary = z.infer<typeof zcodeInstalledPluginSummarySchema>;
 
+/**
+ * 安装回执里的已安装插件：v2 追加该次实际落盘的安装实例身份。
+ * 只用于 `plugins/install`、`plugins/installLocal`，不让其他列表伪装成 v2 形状。
+ */
+export const zcodeInstalledPluginSummaryWithIdentitySchema = zcodeInstalledPluginSummarySchema
+  .extend({ installIdentity: z.string().optional() })
+  .strict();
+export type ZCodeInstalledPluginSummaryWithIdentity = z.infer<
+  typeof zcodeInstalledPluginSummaryWithIdentitySchema
+>;
+
 export const zcodePluginsOverviewParamsSchema = z
   .object({
     workspace: zcodeWorkspaceRefSchema,
@@ -3120,6 +3149,28 @@ export const zcodePluginCapabilityKindSchema = z.enum([
 ]);
 export type ZCodePluginCapabilityKind = z.infer<typeof zcodePluginCapabilityKindSchema>;
 
+/** 成形状 UI 授权的作用域，与公开能力目录一致。 */
+export const zcodePluginUiCapabilityScopeSchema = z.enum([
+  "app",
+  "workspace",
+  "session",
+  "resource",
+]);
+export type ZCodePluginUiCapabilityScope = z.infer<typeof zcodePluginUiCapabilityScopeSchema>;
+
+/** 安装审查里的一条 UI 能力申请：`available` 是宿主真实情况，不随申请变化。 */
+export const zcodePluginUiCapabilityReviewSchema = z
+  .object({
+    id: nonEmptyString,
+    version: z.number().int().positive(),
+    scope: zcodePluginUiCapabilityScopeSchema,
+    available: z.boolean(),
+    required: z.boolean(),
+    contributionIds: z.array(nonEmptyString),
+  })
+  .strict();
+export type ZCodePluginUiCapabilityReview = z.infer<typeof zcodePluginUiCapabilityReviewSchema>;
+
 // 安装权限确认的预览摘要：宿主按候选安装树算出，提交时只核对 pluginId + installDigest。
 export const zcodePluginInstallReviewSchema = z
   .object({
@@ -3128,6 +3179,8 @@ export const zcodePluginInstallReviewSchema = z
     installDigest: z.string().regex(/^[a-f0-9]{64}$/u),
     capabilities: z.array(zcodePluginCapabilityKindSchema),
     unsupportedCapabilities: z.array(zcodePluginCapabilityKindSchema).optional(),
+    /** 成形状 UI 能力申请；与顶层 `ui.surfaces` 无关。 */
+    uiCapabilities: z.array(zcodePluginUiCapabilityReviewSchema).optional(),
     // 来源是否允许申请宿主能力；false 时仍可「仅安装」。
     canAuthorize: z.boolean(),
   })
@@ -3144,6 +3197,8 @@ export const zcodePluginsInstallParamsSchema = z
     operationId: nonEmptyString.optional(),
     // `preview` 只返回 reviewedPlugins；摘要列表表示用户在确认后提交，宿主提交前核对。
     review: z.union([z.literal("preview"), z.array(zcodePluginInstallReviewSchema)]).optional(),
+    // v2 起安装回执按插件返回安装实例身份；缺省保持旧回应形状。
+    protocolVersion: z.number().int().positive().optional(),
   })
   .strict();
 // 本地安装只面向 Desktop 本地 Host：path 是本机文件系统路径，远端传输不得把它当远端路径。
@@ -3152,6 +3207,7 @@ export const zcodePluginsInstallLocalParamsSchema = z
     workspace: zcodeWorkspaceRefSchema,
     path: nonEmptyString,
     review: z.union([z.literal("preview"), z.array(zcodePluginInstallReviewSchema)]).optional(),
+    protocolVersion: z.number().int().positive().optional(),
   })
   .strict();
 export type ZCodePluginsInstallLocalParams = z.infer<typeof zcodePluginsInstallLocalParamsSchema>;
@@ -3180,11 +3236,13 @@ export const zcodePluginsUninstallParamsSchema = z
     pluginName: nonEmptyString.optional(),
     marketplace: nonEmptyString.optional(),
     removeCache: z.boolean().optional(),
+    // 显式卸载的保留数据选项：缺省等于彻底清除配置与数据目录，旧调用方不受影响。
+    keepData: z.boolean().optional(),
   })
   .strict();
 export const zcodePluginsInstallResultSchema = z
   .object({
-    installedPlugins: z.array(zcodeInstalledPluginSummarySchema),
+    installedPlugins: z.array(zcodeInstalledPluginSummaryWithIdentitySchema),
     dependencyClosure: z.array(z.string()),
     diagnostics: z.array(zcodePluginDiagnosticSchema),
     // 预览结果：覆盖依赖闭包内每个成员，包含没有能力声明的成员。
@@ -3230,6 +3288,7 @@ export const zcodePluginsConfigureParamsSchema = z
     pluginId: nonEmptyString,
     options: jsonObjectSchema,
     clearOptionKeys: z.array(nonEmptyString).optional(),
+    credentialOptionKeys: z.array(nonEmptyString).min(1).optional(),
     scope: zcodePluginScopeSchema.optional(),
     dryRun: z.boolean().optional(),
   })
@@ -3282,6 +3341,16 @@ export type ZCodePluginsValidateResult = z.infer<typeof zcodePluginsValidateResu
 // ============================================================
 
 export const PLUGIN_CAPABILITY_PROTOCOL_VERSION = 1;
+/**
+ * 成形状 UI 授权的协议版本。只在既有三个方法上追加可选字段：
+ * v1 客户端继续拿到与旧宿主一致的 kind 级投影，v2 客户端额外拿到能力 ID + 版本 + 作用域的授权状态。
+ */
+export const PLUGIN_UI_CAPABILITY_PROTOCOL_VERSION = 2;
+export const PLUGIN_CAPABILITY_PROTOCOL_VERSIONS: readonly number[] = [
+  PLUGIN_CAPABILITY_PROTOCOL_VERSION,
+  PLUGIN_UI_CAPABILITY_PROTOCOL_VERSION,
+];
+export const PLUGIN_CAPABILITY_PROTOCOL_VERSION_MAX = PLUGIN_UI_CAPABILITY_PROTOCOL_VERSION;
 
 export const zcodePluginCapabilityTrustStateSchema = z.enum([
   "granted",
@@ -3308,9 +3377,50 @@ export const zcodePluginCapabilityEntrySchema = z
     requestedVersion: z.number().int().positive(),
     required: z.boolean(),
     state: zcodePluginCapabilityTrustStateSchema,
+    // v2 追加：运行可用性与授权状态分开呈现，未实现的 kind 不得宣称可用。
+    available: z.boolean().optional(),
   })
   .strict();
 export type ZCodePluginCapabilityEntry = z.infer<typeof zcodePluginCapabilityEntrySchema>;
+
+/**
+ * UI 能力授权状态。与 kind 级状态分开维护：这里多了 `review_required`（版本或安装实例变化）
+ * 和 `revoked`（用户显式撤销），不能把两者折叠成一个枚举改变 v1 语义。
+ */
+export const zcodePluginUiCapabilityTrustStateSchema = z.enum([
+  "granted",
+  "pending",
+  "review_required",
+  "revoked",
+  "unsupported",
+  "untrusted_source",
+]);
+export type ZCodePluginUiCapabilityTrustState = z.infer<
+  typeof zcodePluginUiCapabilityTrustStateSchema
+>;
+
+/** Renderer 可提交的 UI 能力申请：只描述能力身份，不含任何可信摘要。 */
+export const zcodePluginUiCapabilityRequestSchema = z
+  .object({
+    id: nonEmptyString,
+    version: z.number().int().positive(),
+    scope: zcodePluginUiCapabilityScopeSchema,
+  })
+  .strict();
+export type ZCodePluginUiCapabilityRequest = z.infer<typeof zcodePluginUiCapabilityRequestSchema>;
+
+export const zcodePluginUiCapabilityEntrySchema = z
+  .object({
+    id: nonEmptyString,
+    version: z.number().int().positive(),
+    scope: zcodePluginUiCapabilityScopeSchema,
+    available: z.boolean(),
+    required: z.boolean(),
+    contributionIds: z.array(nonEmptyString),
+    state: zcodePluginUiCapabilityTrustStateSchema,
+  })
+  .strict();
+export type ZCodePluginUiCapabilityEntry = z.infer<typeof zcodePluginUiCapabilityEntrySchema>;
 
 export const zcodePluginCapabilityStateSchema = z
   .object({
@@ -3319,6 +3429,9 @@ export const zcodePluginCapabilityStateSchema = z
     sourceKind: zcodePluginCapabilitySourceKindSchema.optional(),
     installDigest: z.string().optional(),
     capabilities: z.array(zcodePluginCapabilityEntrySchema),
+    // v2 追加：宿主推导的安装实例身份与成形状 UI 授权。
+    installIdentity: z.string().optional(),
+    uiCapabilities: z.array(zcodePluginUiCapabilityEntrySchema).optional(),
   })
   .strict();
 export type ZCodePluginCapabilityState = z.infer<typeof zcodePluginCapabilityStateSchema>;
@@ -3351,8 +3464,13 @@ export const zcodePluginsGrantCapabilitiesParamsSchema = z
   .object({
     workspace: zcodeWorkspaceRefSchema,
     pluginId: nonEmptyString,
-    capabilities: z.array(zcodePluginCapabilityKindSchema).min(1),
+    // v1：kind 级授权。v2 允许只提交 UI 能力，但两者不能同时缺省。
+    capabilities: z.array(zcodePluginCapabilityKindSchema).min(1).optional(),
+    /** v2：成形状 UI 授权申请。 */
+    uiCapabilities: z.array(zcodePluginUiCapabilityRequestSchema).min(1).max(64).optional(),
     expectedInstallDigest: z.string().optional(),
+    /** v2：用户确认时看到的安装实例身份；安装被替换后必须重新审阅。 */
+    expectedInstallIdentity: z.string().optional(),
     protocolVersion: z.number().int().positive().optional(),
   })
   .strict();
@@ -3373,6 +3491,8 @@ export const zcodePluginsRevokeCapabilitiesParamsSchema = z
     workspace: zcodeWorkspaceRefSchema,
     pluginId: nonEmptyString,
     capabilities: z.array(zcodePluginCapabilityKindSchema).optional(),
+    /** v2：按能力 ID 撤销成形状授权；与 kind 级撤销分开。 */
+    uiCapabilityIds: z.array(nonEmptyString).max(64).optional(),
     protocolVersion: z.number().int().positive().optional(),
   })
   .strict();
@@ -3695,6 +3815,40 @@ export const zcodeProtocolMethods = {
   sessionSetMode: "session/setMode",
   workspaceReadPresentation: "workspace/readPresentation",
   piModelsMutate: "pi/models",
+  piProviderAuth: "pi/providerAuth",
+  piProviderAuthEvent: "pi/providerAuth/event",
+  // 原生插件客户端附件（task 1.3）：Host→CLI 私有帧，不注册为 MessagePort channel。
+  nativePluginAttachment: "nativePlugin/attachment",
+  nativePluginRequestHostPreferences: "nativePlugin/requestHostPreferences",
+  nativePluginWriteHostPreferences: "nativePlugin/writeHostPreferences",
+  // 私有读帧：插件 runner 的 `workspace.git.read` 投影由已连接工作区的 Host 推导并复核。
+  nativePluginReadWorkspaceGit: "nativePlugin/readWorkspaceGit",
+  // 同一套私有读帧：`workspace.files.read` 的有界列举/搜索/范围，读取目标是 Host 托管工作区。
+  nativePluginReadWorkspaceFiles: "nativePlugin/readWorkspaceFiles",
+  // 待办与自动化的只读帧（task 4.4）：目标仍是 Host 托管工作区，写视图不在这两条帧上。
+  nativePluginReadWorkspaceTodos: "nativePlugin/readWorkspaceTodos",
+  nativePluginReadWorkspaceAutomations: "nativePlugin/readWorkspaceAutomations",
+  // 待办完成写帧（task 4.4）：独立 write 授权，只带工作区绑定与唯一 todo id；commandId 归 CLI。
+  nativePluginCompleteWorkspaceTodo: "nativePlugin/completeWorkspaceTodo",
+  // 项目目录只读帧（task 3.1）：空参数，目标由 Host 从受信附件推导，投影不含任何路径。
+  nativePluginReadProjects: "nativePlugin/readProjects",
+  // 会话列表只读帧（task 3.2）：目标仍是 Host 托管工作区，只交付有界页与分页位置。
+  nativePluginReadSessionList: "nativePlugin/readSessionList",
+  // 选中会话写帧（task 3.2）：只带工作区绑定、动作与本次手势的 commandId，目标由 Host 侧选中会话
+  // 授权给出；commandId 原样透传给适配器的重放记忆。
+  nativePluginWriteSessionMetadata: "nativePlugin/writeSessionMetadata",
+  // 有界变更监听的停等接收（subscribe/next/release）：只回答合并且无路径的失效事件。
+  nativePluginWorkspaceChanges: "nativePlugin/workspaceChanges",
+  nativePluginPageSettings: "nativePlugin/pageSettings",
+  nativePluginPanel: "nativePlugin/panel",
+  nativePluginPage: "nativePlugin/page",
+  // 选择票据签发与交接的 Host→CLI 复核帧（task 4.6）：只复核实例、附件、来源与授权，
+  // 票据与选中项本体留在窗口 Host，不上这条通道。方法名与
+  // `PLUGIN_PLATFORM_SELECTION_TICKET_METHOD` / `PLUGIN_PLATFORM_SELECTION_HANDOVER_METHOD` 同值。
+  nativePluginSelectionTicket: "nativePlugin/selectionTicket",
+  nativePluginHandoverSelectedFile: "nativePlugin/handoverSelectedFile",
+  // 受控打开的独立授权复核帧（task 4.6）：与选择帧同级，只复核实例与连接；引用与路径留在窗口 Host。
+  nativePluginOpenWorkspaceFileAuthorization: "nativePlugin/openWorkspaceFileAuthorization",
   piPlugins: "pi/plugins",
   workspaceHookTrustGrant: "workspace/hooks/trustGrant",
   // 进程级 Account Provider Config 与 workspace 运行目录分离。

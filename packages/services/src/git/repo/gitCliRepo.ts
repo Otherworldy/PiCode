@@ -1,7 +1,7 @@
 /* eslint-disable max-lines */
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type {
   GitBranchMutationAction,
   GitBranchMutationIssue,
@@ -27,6 +27,7 @@ import {
   DEFAULT_GIT_PUSH_OUTPUT_BYTES,
   DEFAULT_GIT_PUSH_TIMEOUT_MS,
   getGitNullDevicePath,
+  isPathInWorkspaceScope,
   normalizeGitPath,
   normalizeWorkspaceInRepoPath,
 } from "../config.js";
@@ -1429,6 +1430,36 @@ export function createGitCliRepo(options?: { commandProvider?: GitCommandProvide
         maxOutputBytes: DEFAULT_GIT_OUTPUT_BYTES,
       });
       return { ok: false as const, message: message || "merge failed" };
+    },
+
+    async readPluginPatch({ workspacePath, path, staged, maxBytes }) {
+      const unavailable = () => toUnavailableDiff(path, "Workspace patch unavailable.");
+      if (!path || path.includes("\\") || path.includes(":") ||
+          path.split("/").some((segment) => !segment || segment === "." || segment === "..") ||
+          !Number.isSafeInteger(maxBytes) || maxBytes < 1) return unavailable();
+      const resolution = await this.resolveRepository(workspacePath);
+      if (!resolution.isGitAvailable || !resolution.isRepository) return unavailable();
+      const root = await realpath(workspacePath);
+      const selected = resolve(root, path);
+      // Git 的字面目录选择器仍会递归。先拒绝目录与符号链接，再确认物理父目录仍是选中目录。
+      const parent = await realpath(dirname(selected)).catch(() => undefined);
+      if (!parent || relative(dirname(selected), parent) !== "") return unavailable();
+      const entry = await lstat(selected).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+        return undefined;
+      });
+      if (entry && !entry.isFile()) return unavailable();
+      const repoPath = normalizeGitPath(relative(resolution.repoRoot, selected));
+      if (!repoPath || repoPath === ".." || repoPath.startsWith("../") || isAbsolute(repoPath) ||
+          !isPathInWorkspaceScope(repoPath, resolution.workspaceInRepoPath)) return unavailable();
+      const diff = await commandProvider.run({
+        cwd: resolution.repoRoot,
+        args: ["--literal-pathspecs", "diff", ...(staged ? ["--cached"] : []),
+          "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--", repoPath],
+        timeoutMs: DEFAULT_GIT_DIFF_TIMEOUT_MS,
+        maxOutputBytes: Math.min(maxBytes, DEFAULT_GIT_DIFF_BYTES),
+      });
+      return toDiffResult(path, diff);
     },
 
     async getDiff(params: GitDiffQuery): Promise<GitDiffResult> {

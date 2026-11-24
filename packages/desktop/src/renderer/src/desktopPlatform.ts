@@ -1,14 +1,22 @@
-import { DesktopCommandIds, buildLocalMediaPreviewUrl, type IPlatformService } from "@picode/shared";
+import {
+  DesktopCommandIds,
+  buildLocalMediaPreviewUrl,
+  type IPlatformService,
+} from "@picode/shared";
 
 import { desktopBrowserPlatformBridge } from "./desktopBrowserPlatformBridge.js";
 import { createDesktopPluginSandboxPlatform } from "./plugin-sandbox/desktopPluginSandboxPlatform.js";
 
 export function createDesktopPlatform(options: {
   isLocalDevelopmentRuntime: boolean;
+  nativePluginPageOrigin?: string;
 }): IPlatformService {
   return {
     canSelectFilePath: true,
     pluginSandbox: createDesktopPluginSandboxPlatform(),
+    ...(options.nativePluginPageOrigin && {
+      resolveNativePluginPageOrigin: async () => options.nativePluginPageOrigin,
+    }),
     createLocalMediaPreviewUrl: buildLocalMediaPreviewUrl,
     isLocalDevelopmentRuntime: options.isLocalDevelopmentRuntime,
     selectDirectory: () => window.zcode.selectDirectory(),

@@ -27,6 +27,12 @@ import { wslUserSchema } from "./wslUserValidation.js";
 import { zcodeAgentProviderSchema } from "./picode-agent-policy.js";
 import { errorAttributionSchema } from "./picode-protocol-v4/snapshot.js";
 import { zcodeTaskModeSchema } from "./picode-task-mode-schema.js";
+import { zcodeNativePluginPageReadSchema } from "./picode-protocol/native-plugin-page.js";
+import { windowWorkspaceCatalogSchema } from "./mobileRemote.js";
+import {
+  workspaceTaskChangeDomainSchema,
+  workspaceTaskChangeFrameSchema,
+} from "./workspace-task-change.js";
 
 export {
   appSettingsPatchSchema,
@@ -134,6 +140,47 @@ export const broadcastMessageSchema = z.object({
   payload: z.unknown(),
   sourceWindowId: z.number().int().optional(),
 });
+
+/**
+ * Host → main / main → Host 的工作区失效私有帧（desktop-local）。
+ * 严格对象：多一个字段整帧无效，且载荷永远只有 domain + workspaceKey。
+ */
+export const hostWorkspaceTaskChangePublishMessageSchema = z.strictObject({
+  type: z.literal("workspace-task-change-publish"),
+  domain: workspaceTaskChangeDomainSchema,
+  workspaceKey: workspaceTaskChangeFrameSchema.shape.workspaceKey,
+});
+export type HostWorkspaceTaskChangePublishMessage = z.infer<
+  typeof hostWorkspaceTaskChangePublishMessageSchema
+>;
+
+export const hostWorkspaceTaskChangeDeliverMessageSchema = z.strictObject({
+  type: z.literal("workspace-task-change-deliver"),
+  domain: workspaceTaskChangeDomainSchema,
+  workspaceKey: workspaceTaskChangeFrameSchema.shape.workspaceKey,
+});
+export type HostWorkspaceTaskChangeDeliverMessage = z.infer<
+  typeof hostWorkspaceTaskChangeDeliverMessageSchema
+>;
+
+/** scheduler(utilityProcess) ↔ main 的私有帧；语义与 Host 帧相同，只是走 parentPort。 */
+export const schedulerWorkspaceTaskChangePublishMessageSchema = z.strictObject({
+  type: z.literal("workspace-task-change-publish"),
+  domain: workspaceTaskChangeDomainSchema,
+  workspaceKey: workspaceTaskChangeFrameSchema.shape.workspaceKey,
+});
+export type SchedulerWorkspaceTaskChangePublishMessage = z.infer<
+  typeof schedulerWorkspaceTaskChangePublishMessageSchema
+>;
+
+export const schedulerWorkspaceTaskChangeDeliverMessageSchema = z.strictObject({
+  type: z.literal("workspace-task-change-deliver"),
+  domain: workspaceTaskChangeDomainSchema,
+  workspaceKey: workspaceTaskChangeFrameSchema.shape.workspaceKey,
+});
+export type SchedulerWorkspaceTaskChangeDeliverMessage = z.infer<
+  typeof schedulerWorkspaceTaskChangeDeliverMessageSchema
+>;
 
 export const remoteAssetDirsSchema = z.object({
   mockCdnDir: z.string().optional(),
@@ -468,7 +515,25 @@ export type HostResourceUsageSnapshotRequestMessage = z.infer<
   typeof hostResourceUsageSnapshotRequestMessageSchema
 >;
 
+export const hostNativePluginPageResourceRequestSchema = z
+  .strictObject({
+    type: z.literal("native-plugin-page-resource-request"),
+    delivery: z.enum(["desktop", "mobile"]),
+    attachmentId: z.string().min(1).max(512).optional(),
+    generation: z.number().int().positive(),
+    request: zcodeNativePluginPageReadSchema,
+  })
+  .refine(({ delivery, attachmentId }) => (delivery === "mobile") === (attachmentId !== undefined));
+export type HostNativePluginPageResourceRequest = z.infer<
+  typeof hostNativePluginPageResourceRequestSchema
+>;
+
 export const hostIncomingMessageSchema = z.discriminatedUnion("type", [
+  hostNativePluginPageResourceRequestSchema,
+  z.strictObject({
+    type: z.literal("project-catalog-window-workspaces"),
+    workspaces: windowWorkspaceCatalogSchema,
+  }),
   z
     .object({ type: z.literal("database-startup-control"), control: databaseStartupControlSchema })
     .strict(),
@@ -503,6 +568,7 @@ export const hostIncomingMessageSchema = z.discriminatedUnion("type", [
   hostPluginSandboxRegisterResultMessageSchema,
   hostCuaPipFocusChangedMessageSchema,
   hostProviderProvisioningExecuteMessageSchema,
+  hostWorkspaceTaskChangeDeliverMessageSchema,
 ]);
 
 export const hostRemoteWorkspaceConnectedResponseSchema = z
@@ -955,6 +1021,7 @@ export const hostResponseMessageSchema = z.discriminatedUnion("type", [
   hostOffPeakRunResultResponseSchema,
   hostCronSchedulerWakeRequestResponseSchema,
   hostOffPeakSchedulerWakeRequestResponseSchema,
+  hostWorkspaceTaskChangePublishMessageSchema,
 ]);
 
 export const zcodeTaskPersistStatusSchema = z.enum(["running", "completed", "error"]);

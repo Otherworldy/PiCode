@@ -22,6 +22,11 @@ import {
   registerLocalMediaPreviewScheme,
 } from "./localMediaPreviewProtocol.js";
 import {
+  NATIVE_PLUGIN_PAGE_PRIVILEGED_SCHEME,
+  createNativePluginPageProtocolHandler,
+  installNativePluginPageProtocol,
+} from "./nativePluginPageProtocol.js";
+import {
   bindDesktopPet,
   disposeDesktopPet,
   editDesktopPetBubble,
@@ -53,6 +58,7 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  MessageChannelMain,
   nativeImage,
   protocol,
   session,
@@ -186,7 +192,10 @@ import {
   installPluginSandboxHost,
 } from "./pluginSandbox/index.js";
 
-registerLocalMediaPreviewScheme(protocol, [PLUGIN_SANDBOX_PRIVILEGED_SCHEME]);
+registerLocalMediaPreviewScheme(protocol, [
+  PLUGIN_SANDBOX_PRIVILEGED_SCHEME,
+  NATIVE_PLUGIN_PAGE_PRIVILEGED_SCHEME,
+]);
 const localMediaPreviewPathRegistry = createLocalMediaPreviewPathRegistry();
 
 // e2e 由 Chromedriver 管理远程调试端口；如果这里继续固定到 9229，
@@ -579,6 +588,10 @@ const windowsCuaOperationIndicator = createWindowsCuaOperationIndicator({
 
 // 常驻 cron scheduler 进程句柄；app ready 后拉起，退出前销毁。
 let cronScheduler: CronSchedulerHandle | null = null;
+// Host → main 的领域失效只在这里转给 scheduler；scheduler 未就绪时自然丢弃，不缓存。
+broadcastHub.setWorkspaceTaskChangeSink((change) =>
+  cronScheduler?.publishWorkspaceTaskChange(change),
+);
 // host → main 的定时任务派发结果，转交给 scheduler 结算。经模块变量转发以避免 spawn 顺序耦合。
 function forwardCronRunResult(
   result: Parameters<CronSchedulerHandle["handleCronRunResult"]>[0],
@@ -1297,6 +1310,19 @@ app.whenReady().then(async () => {
     isPathAuthorized: (path) =>
       localMediaPreviewPathRegistry.isAuthorized(path) || isDesktopPetMediaPath(path),
   });
+  // 原生插件页面：只按 window-<webContentsId> 选窗口，资源由该窗口 Host 一次性端口交付。
+  installNativePluginPageProtocol(
+    session.defaultSession.protocol,
+    createNativePluginPageProtocolHandler({
+      getWindowUrl: (webContentsId) => {
+        const target = webContents.fromId(webContentsId);
+        return target && !target.isDestroyed() ? target.getURL() : undefined;
+      },
+      getHostProcess: (webContentsId) => windowHostProcessMap.get(webContentsId),
+      createMessageChannel: () => new MessageChannelMain(),
+      logger,
+    }),
+  );
   bindDesktopPet({
     logger,
     petRootDir: resolveDesktopPetRootDir({
@@ -1393,6 +1419,9 @@ app.whenReady().then(async () => {
         resolveDispatchHost: resolveCronDispatchHost,
         // keep-awake 已改为纯设置驱动；计数上报保留给后续诊断/配额用途，不再联动 blocker。
         onOffPeakActiveCountChanged: () => {},
+        // scheduler 自己的 AutomationRepo 提交后，经 main 广播给全部本地 Host。
+        onWorkspaceTaskChange: (change) =>
+          broadcastHub.publishWorkspaceTaskChangeFromScheduler(change),
       });
     } catch (error) {
       logger.error("[cron-scheduler] failed to spawn scheduler process:", error);

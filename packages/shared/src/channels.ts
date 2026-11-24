@@ -82,6 +82,12 @@ export const ServiceChannels = {
   ZCodeTask: "zcode-task",
   /** 窗口 Host 聚合 workspace/task 投影与列表写路由 */
   WindowController: "window-controller",
+  /** 窗口 Host 持有的共享项目目录（成员、别名、目录顺序） */
+  ProjectCatalog: "project-catalog",
+  ProjectCatalogActions: "project-catalog-actions",
+  NativePluginPages: "native-plugin-pages",
+  /** 每条已认证附件的原生插件文件选择（票据 + 交接）；只有 local 附件登记。 */
+  NativePluginPlatformSelection: "native-plugin-platform-selection",
   /** PiCode Protocol agent 服务 */
   ZCodeAgent: "zcode-agent",
   /** PiCode session 应用服务 */
@@ -508,6 +514,8 @@ export const HostMessageTypes = {
   Dispose: "dispose",
   /** 广播消息中转 */
   Broadcast: "broadcast",
+  /** main → host：跨进程工作区任务失效（desktop-local 专用私有帧） */
+  WorkspaceTaskChangeDeliver: "workspace-task-change-deliver",
   /** main → host：跨窗口原子 claim 结果 */
   BroadcastClaimResult: "broadcast-claim-result",
   /** main → host：task realtime invalidation delivery */
@@ -538,6 +546,8 @@ export const HostMessageTypes = {
   BrowserExecuteResult: "browser-execute-result",
   /** main → host：本地视频 canonical path 授权结果 */
   LocalMediaPreviewPathAuthorizeResult: "local-media-preview-path-authorize-result",
+  NativePluginPageResourceRequest: "native-plugin-page-resource-request",
+  ProjectCatalogWindowWorkspaces: "project-catalog-window-workspaces",
   /** main → host：插件 UI 沙箱登记结果（PluginSandboxRegisterResultPayload） */
   PluginSandboxRegisterResult: "plugin-sandbox-register-result",
   /** Main → Host：全局前台 ZCode 窗口派生的 producer focus fact。 */
@@ -583,6 +593,8 @@ export const HostResponseTypes = {
   RemoteWorkspaceAcquired: "remote-workspace-acquired",
   /** 广播消息 */
   Broadcast: "broadcast",
+  /** host → main：跨进程工作区任务失效（desktop-local 专用私有帧） */
+  WorkspaceTaskChangePublish: "workspace-task-change-publish",
   /** host → main：申请跨窗口原子 claim */
   BroadcastClaimRequest: "broadcast-claim-request",
   /** host → main：把临时 claim reservation 提交为永久 claim */

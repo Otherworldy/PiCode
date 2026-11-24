@@ -1,12 +1,27 @@
 import { readFile } from "node:fs/promises";
 import {
-  contributionKinds,
+  legacyCapabilityKinds,
   parsePluginContributions,
   PLUGIN_CONTRIBUTION_HOST_READY,
-  type PluginContributionKind,
+  projectDeclaredUiCapabilities,
+  type PluginLegacyCapabilityKind,
+  type PluginUiScopeKind,
 } from "@picode/contracts";
 import { findPluginManifestPath, isRecord } from "./helpers.js";
 import { computePluginInstallDigestAsync } from "./install-digest.js";
+
+/**
+ * 安装审查里的一条成形状 UI 能力申请。不含宿主内部字段（如读写等级）：
+ * 审查只回答「这个插件申请了什么、当前是否可用」。
+ */
+export interface PluginUiCapabilityReview {
+  id: string;
+  version: number;
+  scope: PluginUiScopeKind;
+  available: boolean;
+  required: boolean;
+  contributionIds: string[];
+}
 
 /**
  * 安装权限确认的预览摘要：宿主在提交安装前按候选安装树算出的身份。
@@ -16,8 +31,14 @@ export interface PluginInstallReview {
   pluginId: string;
   /** 规范化安装树 sha256（小写十六进制）。 */
   installDigest: string;
-  capabilities: PluginContributionKind[];
-  unsupportedCapabilities?: PluginContributionKind[];
+  // 旧投影：`ui` 不进 kind 级授权集合，见 contracts 的 capability-projection。
+  capabilities: PluginLegacyCapabilityKind[];
+  unsupportedCapabilities?: PluginLegacyCapabilityKind[];
+  /**
+   * 成形状 UI 能力申请：按能力 ID + 契约版本 + 作用域列项。
+   * `available` 就是宿主当前的真实情况；未实现的 ID 不得展示成可用。
+   */
+  uiCapabilities?: PluginUiCapabilityReview[];
   /** 来源是否允许申请宿主能力；不可授权时仍可「仅安装」。 */
   canAuthorize: boolean;
 }
@@ -44,7 +65,7 @@ export async function reviewPluginInstallTree(input: {
   rootPath: string;
 }): Promise<PluginInstallReview> {
   const installDigest = await computePluginInstallDigestAsync(input.rootPath);
-  const capabilities = await readDeclaredCapabilityKinds(input.rootPath);
+  const { capabilities, uiCapabilities } = await readDeclaredCapabilities(input.rootPath);
   const unsupportedCapabilities = capabilities.filter(
     (kind) => !PLUGIN_CONTRIBUTION_HOST_READY.has(kind),
   );
@@ -53,22 +74,42 @@ export async function reviewPluginInstallTree(input: {
     installDigest,
     capabilities,
     ...(unsupportedCapabilities.length ? { unsupportedCapabilities } : {}),
+    ...(uiCapabilities.length ? { uiCapabilities } : {}),
     canAuthorize: input.canAuthorize,
   };
 }
 
-async function readDeclaredCapabilityKinds(rootPath: string): Promise<PluginContributionKind[]> {
+async function readDeclaredCapabilities(rootPath: string): Promise<{
+  capabilities: PluginLegacyCapabilityKind[];
+  uiCapabilities: PluginUiCapabilityReview[];
+}> {
   const manifestPath = findPluginManifestPath(rootPath);
-  if (!manifestPath) return [];
+  if (!manifestPath) return { capabilities: [], uiCapabilities: [] };
   let parsed: unknown;
   try {
     parsed = JSON.parse(await readFile(manifestPath, "utf8")) as unknown;
   } catch {
     // 预览不承担清单校验失败的报告职责：读不出来就按没有能力声明处理。
-    return [];
+    return { capabilities: [], uiCapabilities: [] };
   }
-  if (!isRecord(parsed)) return [];
-  return contributionKinds(parsePluginContributions({ raw: parsed.contributions }).contributions);
+  if (!isRecord(parsed)) return { capabilities: [], uiCapabilities: [] };
+  const contributions = parsePluginContributions({
+    raw: parsed.contributions,
+  }).contributions;
+  return {
+    capabilities: legacyCapabilityKinds(contributions),
+    // 显式投影：审查只要能力身份与可用性，不把宿主内部字段（如读写等级）带进预览。
+    uiCapabilities: projectDeclaredUiCapabilities(contributions).declarations.map(
+      ({ available, contributionIds, id, required, scope, version }) => ({
+        available,
+        contributionIds,
+        id,
+        required,
+        scope,
+        version,
+      }),
+    ),
+  };
 }
 
 /** 提交前的依赖闭包核对：成员集合必须与预览一致，缺失/新增都算漂移。 */

@@ -131,6 +131,7 @@ import { ConversationFileRewindDialog } from "@/v4/ConversationFileRewindDialog.
 import { ConversationUserInputBody } from "@/v4/ConversationUserInputBody.js";
 import { ConversationUserInputContent } from "@/v4/ConversationUserInputContent.js";
 import { ConversationHookDetailsAction } from "@/v4/ConversationHookDetailsAction.js";
+import { NativePluginMessageActionItems } from "@/native-plugin-panel/index.js";
 import { ConversationTurnUsagePill } from "@/v4/ConversationTurnUsagePill.js";
 import { formatModelChangeLabel } from "@/v4/composer/modelTriggerDisplay.js";
 import { formatMessageTimeLabel } from "@/v4/messageTimeLabel.js";
@@ -1729,6 +1730,15 @@ const UserInputRowView = memo(function UserInputRowView({
             }
           />
         ) : null}
+        {/* 会话消息操作栏（`session.message.actions`）：插件入口跟在既有操作按钮之后，
+            桌面沿行 hover／focus 揭示、无 hover 的窄屏常显，不新增第二套可见性规则。 */}
+        <NativePluginMessageActionItems
+          messageId={row.entityId}
+          remoteSessionId={context.workspaceRemoteSessionId}
+          sessionId={context.sessionId ?? null}
+          workspaceIdentity={context.workspaceIdentity}
+          workspacePath={context.workspacePath}
+        />
       </MessageActions>
       <SummaryInstructionsDialog
         open={rewindCustom}
@@ -1775,6 +1785,10 @@ export const ConversationAssistantTextActions = memo(function ConversationAssist
   turnId,
   onFork,
   onFeedbackChange,
+  workspacePath,
+  workspaceIdentity,
+  workspaceRemoteSessionId,
+  sessionId,
   className,
 }: {
   rowId: number;
@@ -1788,6 +1802,11 @@ export const ConversationAssistantTextActions = memo(function ConversationAssist
   onFork?: (target: ConversationRowTarget) => void;
   onRetry?: (target: ConversationRowTarget) => void;
   onFeedbackChange?: AssistantFeedbackHandler;
+  /** 消息操作栏挂载点所需的最小会话目标（与行 context 同一来源，按值传入以保持 memo）。 */
+  workspacePath?: string;
+  workspaceIdentity?: string;
+  workspaceRemoteSessionId?: string;
+  sessionId?: string | null;
   className?: string;
 }) {
   const { intl, locale } = useZCodeIntl();
@@ -1898,6 +1917,15 @@ export const ConversationAssistantTextActions = memo(function ConversationAssist
         >
           <TrendingUpDownIcon className="size-3.5" />
         </MessageAction>
+      ) : null}
+      {entityId && workspacePath ? (
+        <NativePluginMessageActionItems
+          messageId={entityId}
+          remoteSessionId={workspaceRemoteSessionId}
+          sessionId={sessionId ?? null}
+          workspaceIdentity={workspaceIdentity}
+          workspacePath={workspacePath}
+        />
       ) : null}
       {turnId && hookInvocations ? (
         <ConversationHookDetailsAction rows={hookInvocations} turnId={turnId} />
@@ -2093,6 +2121,10 @@ const AssistantTextRowView = memo(function AssistantTextRowView({
           usage={context.turnUsage}
           turnId={context.turnId}
           onFeedbackChange={onFeedbackChange ?? context.onFeedbackChange}
+          sessionId={context.sessionId}
+          workspaceIdentity={context.workspaceIdentity}
+          workspacePath={context.workspacePath}
+          workspaceRemoteSessionId={context.workspaceRemoteSessionId}
           className="mt-3"
         />
       ) : null}

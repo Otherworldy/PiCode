@@ -128,6 +128,9 @@ export function PluginsSection({
     const tab = workspaceTabs.find((candidate) => workspaceKey(candidate) === selectedScopeKey);
     return tab ? { kind: "workspace", key: workspaceKey(tab), tab } : { kind: "user", key: "user" };
   }, [selectedScopeKey, workspaceTabs]);
+  // 插件页的 User / Workspace 两个视图共用这一个作用域所有者：列表 DTO、配置读取与保存
+  // 都按这里的选择下发 configScope，Pi 与 PiCode 都不自建第二份作用域状态。
+  const pluginConfigScope = selectedScopeKey === "user" ? "user" : "workspace";
   const openPluginStoreForSelectedScope = useCallback(
     (_returnScopeKey?: string, intent?: "add-marketplace") => {
       // Workspace 是已安装 Plugin 的配置视图，不提供 Marketplace 入口；市场只在 User
@@ -284,6 +287,7 @@ export function PluginsSection({
             workspaceIdentity={target.workspaceIdentity}
             remoteSessionId={target.remoteSessionId}
             remoteTarget={remoteTarget}
+            configScope={pluginConfigScope}
             view={view}
             onViewChange={setView}
             kind={kind}

@@ -46,6 +46,10 @@ import {
   unregisterHostProcess,
 } from "./resourceManagerWindow.js";
 import type { TaskRealtimeBus } from "./taskRealtimeBus.js";
+import {
+  NATIVE_PLUGIN_PAGE_SCHEME,
+  NATIVE_PLUGIN_PAGE_WINDOW_HOST_PREFIX,
+} from "./nativePluginPageProtocol.js";
 
 export interface WindowBootstrapOptions {
   restoreSession?: boolean;
@@ -118,6 +122,7 @@ export function loadWindow(
   );
 
   if (page === "index") {
+    query.nativePluginPageOrigin = `${NATIVE_PLUGIN_PAGE_SCHEME}://${NATIVE_PLUGIN_PAGE_WINDOW_HOST_PREFIX}${win.webContents.id}`;
     const partial = getMainLaunchPartialMarks();
     query[LAUNCH_MARKS_QUERY_KEY] = serializeLaunchMarks({
       ...partial,
@@ -497,7 +502,6 @@ export function spawnHostProcess(
       });
       return;
     }
-
   });
 
   const shouldAttachRealtimeHost = options?.taskRealtime != null;

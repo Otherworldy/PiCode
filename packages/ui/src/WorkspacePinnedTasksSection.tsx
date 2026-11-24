@@ -1,16 +1,19 @@
 /* eslint-disable max-lines -- pinned 列表现在同时承载本地查询、远端主动注入结果和任务操作分发，先集中保持交互一致。 */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import type { ZCodeTaskMeta } from "@picode/shared";
+import type { WorkspacePurpose, ZCodeTaskMeta } from "@picode/shared";
 import { toast } from "@/components/ui/toast.js";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu.js";
 import { useGlobalTaskList } from "@/hooks/useGlobalTaskList.js";
 import { useLocalWorkspaceScopes } from "@/hooks/useLocalWorkspaceScopes.js";
+import { useTaskRowPointerContextTarget } from "@/hooks/useTaskRowPointerContextTarget.js";
 import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { buildTaskWorkspaceKey } from "@/lib/taskQueryCache.js";
 import { compareZCodeTaskListItems } from "@/lib/taskListOrdering.js";
 import { resolveTaskFileTreeTargetFromTabs } from "@/lib/taskFileTreeTarget.js";
+import { SessionRowNativePluginSections } from "@/native-plugin-sections/SessionRowNativePluginSections.js";
+import { findSessionRowItemKey } from "@/native-plugin-sections/sessionRow.js";
 import { MemoTaskItem, TaskListItemContextMenuContent } from "@/TaskListItem.js";
 import { TaskRenameDialog } from "@/TaskRenameDialog.js";
 import { useZCodeSessionStore } from "@/store/picodeSessionStore.js";
@@ -89,6 +92,8 @@ export function WorkspacePinnedTasksSection({
   const [pendingArchiveItemKey, setPendingArchiveItemKey] = useState<string | null>(null);
   const [renamingItemKey, setRenamingItemKey] = useState<string | null>(null);
   const [contextMenuItemKey, setContextMenuItemKey] = useState<string | null>(null);
+  const { pointerTargetHandlers, takePointerContextTarget, clearPointerContextTarget } =
+    useTaskRowPointerContextTarget();
   const [renameDraft, setRenameDraft] = useState("");
   const [showAllTasks, setShowAllTasks] = useState(false);
   const collapsedLimit = 20;
@@ -154,6 +159,28 @@ export function WorkspacePinnedTasksSection({
   const canToggleExpanded = total > collapsedLimit;
   const sectionTitle = intl.formatMessage({ id: "taskList.pinnedSection" });
   const activeWorkspaceKey = buildTaskWorkspaceKey(activeWorkspacePath, activeWorkspaceIdentity);
+  const workspacePurposeByKey = useMemo(() => {
+    const map = new Map<string, WorkspacePurpose | undefined>();
+    for (const tab of workspaceTabs) {
+      map.set(
+        buildTaskWorkspaceKey(tab.workspacePath, tab.workspaceIdentity),
+        tab.workspacePurpose,
+      );
+    }
+    return map;
+  }, [workspaceTabs]);
+  // 置顶任务不会同时出现在 timeline/purpose 列表里，这里再按第一个 active 行保证只挂一次。
+  const sessionRowItemKey = useMemo(
+    () =>
+      findSessionRowItemKey({
+        items,
+        activeWorkspaceKey,
+        activeTaskId,
+        itemKey: (item) =>
+          buildPinnedItemKey(item.workspacePath, item.taskId, item.workspaceIdentity),
+      }),
+    [activeTaskId, activeWorkspaceKey, items],
+  );
   const itemByKey = useMemo(() => {
     const nextItemByKey = new Map<string, ZCodeTaskMeta>();
     for (const item of items) {
@@ -528,10 +555,18 @@ export function WorkspacePinnedTasksSection({
         onOpenChange={(open) => {
           if (!open) {
             setContextMenuItemKey(null);
+            clearPointerContextTarget();
+            return;
+          }
+          // 触屏长按由 Radix 的 pointerdown 定时器直接打开菜单，不派发 contextmenu，
+          // 行的 onContextMenu 因此拿不到目标；这里补上按下时记录的行。
+          const pointerTarget = takePointerContextTarget();
+          if (pointerTarget && findItemByKey(pointerTarget.itemKey)) {
+            openPinnedItemContextMenu(pointerTarget.itemKey);
           }
         }}
       >
-        <ContextMenuTrigger asChild>
+        <ContextMenuTrigger asChild {...pointerTargetHandlers}>
           <ul className="space-y-0.5">
             {items.map((item) => {
               const itemKey = buildPinnedItemKey(
@@ -544,34 +579,50 @@ export function WorkspacePinnedTasksSection({
                 return null;
               }
               const handlers = getPinnedTaskItemHandlers(itemKey);
+              const isActive =
+                // 同路径远端 workspace 可能包含相同 taskId，选中态必须按 workspaceIdentity 隔离。
+                buildTaskWorkspaceKey(item.workspacePath, item.workspaceIdentity) ===
+                  activeWorkspaceKey && item.taskId === activeTaskId;
               return (
-                <MemoTaskItem
-                  key={itemKey}
-                  workspacePath={item.workspacePath}
-                  remoteSessionId={
-                    item.workspaceIdentity
-                      ? remoteSessionIdByWorkspaceIdentity[item.workspaceIdentity]
-                      : undefined
-                  }
-                  task={item}
-                  isPinned
-                  isActive={
-                    // 同路径远端 workspace 可能包含相同 taskId，选中态必须按 workspaceIdentity 隔离。
-                    buildTaskWorkspaceKey(item.workspacePath, item.workspaceIdentity) ===
-                      activeWorkspaceKey && item.taskId === activeTaskId
-                  }
-                  onSelectTask={handlers.onSelectTask}
-                  onArchiveTaskInline={handlers.onArchiveTaskInline}
-                  onCancelArchiveConfirm={handleCancelArchiveConfirm}
-                  isArchiveConfirming={pendingArchiveItemKey === itemKey}
-                  onTogglePinTask={handlers.onTogglePinTask}
-                  onStartRenameTask={handlers.onStartRenameTask}
-                  onArchiveTask={handlers.onArchiveTask}
-                  onMarkTaskAsUnread={handlers.onMarkTaskAsUnread}
-                  onOpenTaskContextMenu={handlers.onOpenTaskContextMenu}
-                  onOpenFileTree={onOpenFileTree ? handlers.onOpenFileTree : undefined}
-                  intl={intl}
-                />
+                <Fragment key={itemKey}>
+                  <MemoTaskItem
+                    workspacePath={item.workspacePath}
+                    remoteSessionId={
+                      item.workspaceIdentity
+                        ? remoteSessionIdByWorkspaceIdentity[item.workspaceIdentity]
+                        : undefined
+                    }
+                    task={item}
+                    isPinned
+                    isActive={isActive}
+                    onSelectTask={handlers.onSelectTask}
+                    onArchiveTaskInline={handlers.onArchiveTaskInline}
+                    onCancelArchiveConfirm={handleCancelArchiveConfirm}
+                    isArchiveConfirming={pendingArchiveItemKey === itemKey}
+                    onTogglePinTask={handlers.onTogglePinTask}
+                    onStartRenameTask={handlers.onStartRenameTask}
+                    onArchiveTask={handlers.onArchiveTask}
+                    onMarkTaskAsUnread={handlers.onMarkTaskAsUnread}
+                    onOpenTaskContextMenu={handlers.onOpenTaskContextMenu}
+                    onOpenFileTree={onOpenFileTree ? handlers.onOpenFileTree : undefined}
+                    intl={intl}
+                  />
+                  {itemKey === sessionRowItemKey ? (
+                    <SessionRowNativePluginSections
+                      activeTask={{
+                        taskId: item.taskId,
+                        workspacePath: item.workspacePath,
+                        workspaceIdentity: item.workspaceIdentity,
+                        remoteSessionId: item.workspaceIdentity
+                          ? remoteSessionIdByWorkspaceIdentity[item.workspaceIdentity]
+                          : undefined,
+                      }}
+                      workspacePurpose={workspacePurposeByKey.get(
+                        buildTaskWorkspaceKey(item.workspacePath, item.workspaceIdentity),
+                      )}
+                    />
+                  ) : null}
+                </Fragment>
               );
             })}
           </ul>

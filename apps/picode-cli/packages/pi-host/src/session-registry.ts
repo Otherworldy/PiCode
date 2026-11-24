@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { copyFile, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import type { NativePluginToolBinding } from "@picode/contracts";
@@ -38,7 +38,12 @@ import { HostQueue } from "./host-queue.js";
 import { workspaceKey } from "./identity.js";
 import { readPiJsonl, shouldApplyStoredSessionTitle } from "./jsonl-history.js";
 import { readStoredSessionTitle } from "./jsonl-title-reader.js";
-import { readSessionHeaderId, sessionFileNameMatches } from "./session-file-lookup.js";
+import {
+  readScopedHistoryFile,
+  readSessionHeader,
+  readSessionHeaderId,
+  sessionFileNameMatches,
+} from "./session-file-lookup.js";
 import {
   deliverPlannotatorSessionUrl,
   forgetPlannotatorSessionUrls,
@@ -255,7 +260,25 @@ export type PiStoredSession = {
   workspacePath: string;
   /** 磁盘上的分叉来源；冷打开时用它恢复 parentSessionId。 */
   parentSessionId?: string;
+  /** 限定冷读（`readScopedSessionHistory`）时带上原文；普通查找不挂整份转录。 */
+  content?: string;
 };
+
+/** 工作区限定冷读的结果。`missing` 表示该工作区没有这个会话，IO 失败则抛出。 */
+export type PiScopedSessionHistoryRead =
+  | {
+      status: "found";
+      sessionId: string;
+      sessionFile: string;
+      /** 限定查找的工作区 key（不是 header cwd）。 */
+      identity: string;
+      /** header 的会话 cwd；worktree 会话与 identity 不同。 */
+      workspacePath: string;
+      /** header 的创建时间；没有 header 时为 null。 */
+      createdAt: number | null;
+      content: string;
+    }
+  | { status: "missing" };
 
 /** 冷打开一次的三段耗时。已在注册表里的会话不产生这条。 */
 export interface ConversationOpenTiming {
@@ -279,6 +302,7 @@ export interface HistoryHydrationTiming {
 export interface RegistryOptions {
   storageRoot: string;
   createSession: CreatePiSession;
+  resolveDeclarativeCommand?: (cwd: string, text: string) => Promise<string | undefined>;
   /** 冷打开完成后调用一次。缺省不打日志。 */
   onConversationOpenTiming?: (timing: ConversationOpenTiming) => void;
   profile?: DeliveryProfileName;
@@ -358,6 +382,15 @@ function nativeSessionDir(cwd: string, root: string): string {
 
 function fileStem(file: string): string {
   return file.replace(/\.jsonl$/u, "");
+}
+
+/** 本地路径比较口径与 `pi-subagent-index` 一致：`resolve` 后 Windows 忽略大小写。 */
+function sameLocalPath(left: string, right: string): boolean {
+  const leftPath = resolve(left);
+  const rightPath = resolve(right);
+  return process.platform === "win32"
+    ? leftPath.toLowerCase() === rightPath.toLowerCase()
+    : leftPath === rightPath;
 }
 
 /**
@@ -481,6 +514,7 @@ async function readFileHead(path: string, maxBytes: number): Promise<SessionFile
 
 export class HostSessionRegistry {
   private readonly sessions = new Map<string, HostedSession>();
+  private readonly nativePluginScopeReleases = new WeakMap<HostedSession, () => void>();
   private readonly children = new Map<string, Set<string>>();
   private readonly toolChecks = new Map<string, ToolPermissionCheck>();
   private readonly nativeToolInvocations = new Map<AbortController, NativePluginToolBinding>();
@@ -856,17 +890,64 @@ export class HostSessionRegistry {
     };
   }
 
-  private async findScopedSubagentParent(sessionId: string, identity: string) {
+  /**
+   * 原生插件冷历史的工作区限定读取。
+   *
+   * 只走 `findScopedSubagentParent` 的两个限定目录，不回落全库 `find`，不建会话记录、
+   * 不启动 runtime。legacy 目录名是身份的 base64url 编码，目录命中即归属；原生目录名是
+   * 路径折叠（`/`、`\`、`:` 都换成 `-`），必须再用 header `cwd` 核对归属，否则撞名的另一个
+   * 工作区能读到不属于它的转录。远端身份不读本地 JSONL。
+   */
+  async readScopedSessionHistory(input: {
+    sessionId: string;
+    identity: string;
+  }): Promise<PiScopedSessionHistoryRead> {
+    const identity = input.identity.trim();
+    // 空身份不能当工作区；远端（含旧版远端目录名）没有可以交付的本地转录。
+    if (!identity || isRemoteWorkspaceIdentity(identity)) return { status: "missing" };
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,199}$/u.test(input.sessionId)) return { status: "missing" };
+    const located = await this.findScopedSubagentParent(input.sessionId, identity, {
+      strict: true,
+    });
+    const content = located?.content;
+    if (!located || content === undefined) return { status: "missing" };
+    const header = readSessionHeader(content);
+    const cwd = header?.cwd?.trim();
+    // 列在旧远端路径下的转录同样不交付。
+    if (cwd && isRemoteWorkspaceIdentity(cwd)) return { status: "missing" };
+    const hostedDir = join(this.options.storageRoot, "pi-host-sessions", encodeKey(identity));
+    if (!sameLocalPath(dirname(located.sessionFile), hostedDir)) {
+      // 原生目录名不可逆：只有 header cwd 与限定身份指向同一个本地路径才有归属证明。
+      if (!cwd || !sameLocalPath(cwd, identity)) return { status: "missing" };
+    }
+    return {
+      status: "found",
+      sessionId: input.sessionId,
+      sessionFile: located.sessionFile,
+      // 身份仍取限定查找的 key；header cwd 单独返回，worktree 会话不得改挂到另一个身份。
+      identity,
+      workspacePath: cwd ?? identity,
+      createdAt: header?.timestamp ?? null,
+      content,
+    };
+  }
+
+  private async findScopedSubagentParent(
+    sessionId: string,
+    identity: string,
+    options: { strict?: boolean } = {},
+  ) {
     const key = encodeKey(identity);
     const hosted = await this.readStored(
       join(this.options.storageRoot, "pi-host-sessions", key, `${sessionId}.jsonl`),
       sessionId,
       key,
       true,
+      options.strict,
     );
     if (hosted) return hosted;
     const folder = nativeSessionDir(identity, nativeSessionsRoot(this.options.nativeSessionsRoot));
-    return await this.findJsonlInDir(folder, sessionId, basename(folder), false);
+    return await this.findJsonlInDir(folder, sessionId, basename(folder), false, options.strict);
   }
 
   async find(sessionId: string): Promise<PiStoredSession | null> {
@@ -1024,6 +1105,16 @@ export class HostSessionRegistry {
     hosted.capabilities = initialPolicies;
     owner = hosted;
     const registered = await this.register(hosted, input.priorReadMs ?? 0);
+    // 真实会话登记成功后才占作用域租约：插件绑定只在 Host 手里有活会话时才能签发。
+    const releaseNativePluginScope =
+      this.options.capabilities?.nativePluginRuntimeOwner?.openSessionScope({
+        reason: "open",
+        sessionId: registered.hosted.sessionId,
+        workspaceKey: registered.hosted.identity,
+        workspacePath: registered.hosted.workspacePath,
+      });
+    if (releaseNativePluginScope)
+      this.nativePluginScopeReleases.set(registered.hosted, releaseNativePluginScope);
     this.options.onConversationOpenTiming?.({
       sessionId: registered.hosted.sessionId,
       readJsonlMs: registered.readJsonlMs,
@@ -1133,26 +1224,32 @@ export class HostSessionRegistry {
     sessionId: string,
     dir: string,
     decodeDir: boolean,
+    strict = false,
   ): Promise<PiStoredSession | null> {
     let entries: string[] = [];
     try {
+      if (strict && !(await lstat(folder)).isDirectory())
+        throw new Error("Invalid Pi history directory");
       entries = await readdir(folder);
-    } catch {
+    } catch (error) {
+      if (strict && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return null;
     }
     const jsonl = entries.filter((entry) => entry.endsWith(".jsonl"));
     for (const file of jsonl) {
       if (!sessionFileNameMatches(file, sessionId)) continue;
-      const hit = await this.readStored(join(folder, file), sessionId, dir, decodeDir);
+      const hit = await this.readStored(join(folder, file), sessionId, dir, decodeDir, strict);
       if (hit) return hit;
     }
     for (const file of jsonl) {
       if (sessionFileNameMatches(file, sessionId)) continue;
       const sessionFile = join(folder, file);
+      if (strict && !(await lstat(sessionFile).catch(() => undefined))?.isFile()) continue;
       const probe = await readSessionHeaderId(sessionFile);
       if (probe.status === "miss") continue;
+      if (strict && probe.status === "unknown") continue;
       if (probe.status === "id" && probe.id !== sessionId) continue;
-      const hit = await this.readStored(sessionFile, sessionId, dir, decodeDir);
+      const hit = await this.readStored(sessionFile, sessionId, dir, decodeDir, strict);
       if (hit) return hit;
     }
     return null;
@@ -1187,7 +1284,21 @@ export class HostSessionRegistry {
     sessionId: string,
     dir: string,
     decodeDir: boolean,
+    strict = false,
   ): Promise<PiStoredSession | null> {
+    // 限定冷读不能把 IO 失败读成「没有历史」：除文件消失外一律上抛。
+    if (strict) {
+      const content = await readScopedHistoryFile(sessionFile);
+      if (content === null) return null;
+      const header = readSessionHeader(content);
+      // 文件名只是定位索引，不能替代实际转录的会话身份。
+      if (!header?.id) throw new Error("Invalid Pi history header");
+      if (header.id !== sessionId) return null;
+      const identity = decodeDir
+        ? Buffer.from(dir, "base64url").toString("utf8")
+        : (header.cwd ?? dir);
+      return { sessionFile, sessionId, identity, workspacePath: header.cwd ?? identity, content };
+    }
     const content = await readFile(sessionFile, "utf8").catch(() => "");
     if (!content) return null;
     const summary = readPiJsonl(content).summary;
@@ -1195,7 +1306,8 @@ export class HostSessionRegistry {
     const headerId = summary.sessionId;
     const stem = fileStem(sessionFile.split(/[\\/]/u).pop() ?? "");
     if (stem !== sessionId && headerId !== sessionId) return null;
-    const parentSessionId = sessionIdFromParentReference(summary.parentSession);
+    const parentSessionId = sessionIdFromParentReference(summary?.parentSession);
+    const cwd = summary.cwd;
     let identity = dir;
     if (decodeDir) {
       try {
@@ -1204,13 +1316,13 @@ export class HostSessionRegistry {
         identity = dir;
       }
     } else {
-      identity = summary.cwd ?? dir;
+      identity = cwd ?? dir;
     }
     return {
       sessionId,
       sessionFile,
       identity,
-      workspacePath: summary.cwd ?? identity,
+      workspacePath: cwd ?? identity,
       ...(parentSessionId && parentSessionId !== sessionId ? { parentSessionId } : {}),
     };
   }
@@ -1423,6 +1535,7 @@ export class HostSessionRegistry {
           }
         },
       },
+      (text) => this.options.resolveDeclarativeCommand?.(meta.cwd, text) ?? Promise.resolve(undefined),
     );
     const goal = new HostedGoalController({
       sessionId: meta.sessionId,
@@ -2120,6 +2233,18 @@ export class HostSessionRegistry {
             hosted.capabilities?.dispose();
             hosted.capabilities = nextPolicies;
             meta.nativeTools.lifetime = new AbortController();
+            // 重载可能换了插件集合或安装代次：会话作用域换代，代次按当前安装重装配。
+            const previous = this.nativePluginScopeReleases.get(hosted);
+            const release = this.options.capabilities?.nativePluginRuntimeOwner?.openSessionScope({
+              reason: "reload",
+              sessionId: meta.sessionId,
+              workspaceKey: meta.identity,
+              workspacePath: hosted.workspacePath,
+            });
+            if (release) {
+              previous?.();
+              this.nativePluginScopeReleases.set(hosted, release);
+            }
             publishContext();
           },
         }),
@@ -2404,6 +2529,9 @@ export class HostSessionRegistry {
         if (disposing) return disposing;
         meta.nativeTools.lifetime.abort();
         hosted.capabilities?.dispose();
+        // 会话真正关闭时才归还该会话的原生插件作用域租约（进程退出由 Host 统一收尾）。
+        this.nativePluginScopeReleases.get(hosted)?.();
+        this.nativePluginScopeReleases.delete(hosted);
         goal.dispose();
         memoryExtractionController?.abort();
         flushPendingTitleName();

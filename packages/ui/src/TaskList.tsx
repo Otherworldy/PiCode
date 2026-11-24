@@ -1,15 +1,18 @@
 /* eslint-disable max-lines -- TaskList 同时承接 workspace 列表渲染、行内操作和外部数据源兼容，先集中收口避免 UI 结构漂移。 */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Settings2 } from "lucide-react";
-import type { ZCodeTaskMeta } from "@picode/shared";
+import type { WorkspacePurpose, ZCodeTaskMeta } from "@picode/shared";
 import { TID_TASK_LIST, TID_TASK_EMPTY, TID_TASK_SETTINGS_BUTTON } from "@picode/shared";
 import { Button } from "@/components/ui/button.js";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu.js";
 import { toast } from "@/components/ui/toast.js";
+import { useTaskRowPointerContextTarget } from "@/hooks/useTaskRowPointerContextTarget.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { useZCodeSessionStore } from "@/store/picodeSessionStore.js";
 import { NewTaskButtonGroup } from "@/NewTaskButtonGroup.js";
 import { useTabStore } from "@/store/TabStoreProvider.js";
+import { SessionRowNativePluginSections } from "@/native-plugin-sections/SessionRowNativePluginSections.js";
+import { findSessionRowItemKey } from "@/native-plugin-sections/sessionRow.js";
 import { MemoTaskItem, TaskListItemContextMenuContent } from "@/TaskListItem.js";
 import { TaskListLoadingHint } from "@/TaskListLoadingHint.js";
 import { TaskRenameDialog } from "@/TaskRenameDialog.js";
@@ -35,6 +38,7 @@ export const TaskList = memo(function TaskList({
   activeTaskId,
   sortBy = "manual",
   isWorkspaceActive = true,
+  workspacePurpose,
   onSelectTask,
   showCreateButton = true,
   showFooter = true,
@@ -56,6 +60,7 @@ export const TaskList = memo(function TaskList({
   activeTaskId: string | null;
   sortBy?: "manual" | "created" | "updated";
   isWorkspaceActive?: boolean;
+  workspacePurpose?: WorkspacePurpose;
   onSelectTask: (taskId: string) => void;
   showCreateButton?: boolean;
   showFooter?: boolean;
@@ -80,6 +85,8 @@ export const TaskList = memo(function TaskList({
   const [pendingArchiveTaskId, setPendingArchiveTaskId] = useState<string | null>(null);
   const [renamingTaskId, setRenamingTaskId] = useState<string | null>(null);
   const [contextMenuTaskId, setContextMenuTaskId] = useState<string | null>(null);
+  const { pointerTargetHandlers, takePointerContextTarget, clearPointerContextTarget } =
+    useTaskRowPointerContextTarget();
   const [renameDraft, setRenameDraft] = useState("");
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const pendingArchiveTaskIdRef = useRef<string | null>(pendingArchiveTaskId);
@@ -311,6 +318,17 @@ export const TaskList = memo(function TaskList({
         : [...tasks].sort((left, right) => compareZCodeTaskListItems(left, right, sortBy));
     return orderedTasks;
   }, [sortBy, tasks]);
+  // 会话行区块只跟第一个 active 行挂一次，重复行（例如置顶与分组同时渲染）不会各挂一份。
+  const sessionRowTaskId = useMemo(
+    () =>
+      findSessionRowItemKey({
+        items: visibleSourceTasks,
+        activeWorkspaceKey: buildTaskWorkspaceKey(workspacePath, workspaceIdentity),
+        activeTaskId: isWorkspaceActive ? activeTaskId : null,
+        itemKey: (task) => task.taskId,
+      }),
+    [activeTaskId, isWorkspaceActive, visibleSourceTasks, workspaceIdentity, workspacePath],
+  );
   useEffect(() => {
     if (!pendingArchiveTaskId) {
       return;
@@ -354,28 +372,38 @@ export const TaskList = memo(function TaskList({
 
   function renderTaskItem(task: (typeof visibleSourceTasks)[number]) {
     const isPinned = pinnedTaskIdSet.has(task.taskId);
+    const isActive = task.taskId === sessionRowTaskId &&
+      buildTaskWorkspaceKey(task.workspacePath, task.workspaceIdentity) ===
+        buildTaskWorkspaceKey(workspacePath, workspaceIdentity);
     return (
-      <MemoTaskItem
-        key={task.taskId}
-        workspacePath={workspacePath}
-        remoteSessionId={remoteSessionId}
-        task={task}
-        isPinned={isPinned}
-        isActive={isWorkspaceActive && task.taskId === activeTaskId}
-        isMobileActive={false}
-        onSelectTask={handleSelectTaskItem}
-        onArchiveTaskInline={handleArchiveTaskFromInline}
-        onCancelArchiveConfirm={handleCancelArchiveConfirm}
-        isArchiveConfirming={pendingArchiveTaskId === task.taskId}
-        onTogglePinTask={handleTogglePinTask}
-        onStartRenameTask={handleStartRenameTask}
-        onArchiveTask={handleArchiveTask}
-        onMarkTaskAsUnread={handleMarkTaskAsUnread}
-        onOpenTaskContextMenu={handleOpenTaskContextMenu}
-        actionsDisabled={Boolean(readOnlyReason)}
-        actionsDisabledReason={readOnlyReason}
-        intl={intl}
-      />
+      <Fragment key={task.taskId}>
+        <MemoTaskItem
+          workspacePath={workspacePath}
+          remoteSessionId={remoteSessionId}
+          task={task}
+          isPinned={isPinned}
+          isActive={isActive}
+          isMobileActive={false}
+          onSelectTask={handleSelectTaskItem}
+          onArchiveTaskInline={handleArchiveTaskFromInline}
+          onCancelArchiveConfirm={handleCancelArchiveConfirm}
+          isArchiveConfirming={pendingArchiveTaskId === task.taskId}
+          onTogglePinTask={handleTogglePinTask}
+          onStartRenameTask={handleStartRenameTask}
+          onArchiveTask={handleArchiveTask}
+          onMarkTaskAsUnread={handleMarkTaskAsUnread}
+          onOpenTaskContextMenu={handleOpenTaskContextMenu}
+          actionsDisabled={Boolean(readOnlyReason)}
+          actionsDisabledReason={readOnlyReason}
+          intl={intl}
+        />
+        {isActive ? (
+          <SessionRowNativePluginSections
+            activeTask={{ taskId: task.taskId, workspacePath, workspaceIdentity, remoteSessionId }}
+            workspacePurpose={workspacePurpose}
+          />
+        ) : null}
+      </Fragment>
     );
   }
 
@@ -443,10 +471,26 @@ export const TaskList = memo(function TaskList({
               onOpenChange={(open) => {
                 if (!open) {
                   setContextMenuTaskId(null);
+                  clearPointerContextTarget();
+                  return;
+                }
+                // 触屏长按由 Radix 的 pointerdown 定时器直接打开菜单，不派发 contextmenu，
+                // 行的 onContextMenu 因此拿不到目标；这里补上按下时记录的行。
+                const pointerTarget = takePointerContextTarget();
+                if (!pointerTarget) {
+                  return;
+                }
+                const pointerTask = visibleSourceTasks.find(
+                  (task) =>
+                    `${buildTaskWorkspaceKey(task.workspacePath, task.workspaceIdentity)}:${task.taskId}` ===
+                    pointerTarget.itemKey,
+                );
+                if (pointerTask) {
+                  handleOpenTaskContextMenu(pointerTask.taskId);
                 }
               }}
             >
-              <ContextMenuTrigger asChild>
+              <ContextMenuTrigger asChild {...pointerTargetHandlers}>
                 <ul className="space-y-0.5">{visibleSourceTasks.map(renderTaskItem)}</ul>
               </ContextMenuTrigger>
               {contextMenuTask ? (

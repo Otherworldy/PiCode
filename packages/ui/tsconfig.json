@@ -20,6 +20,7 @@
   "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.d.ts", "src/**/*.json"],
   // ui 里也直接用了 rpc 的类型；补上工程引用后，ui 不会再把 rpc 源码当成自己的输入重新检查。
   "references": [
+    { "path": "../../apps/picode-cli/packages/plugin-sdk" },
     { "path": "../provider" },
     { "path": "../shared" },
     { "path": "../services" },

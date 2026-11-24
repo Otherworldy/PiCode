@@ -160,7 +160,8 @@ export async function installLocalPlugin(
         updatedAt: now,
         version: pluginPackage.version,
       };
-      await upsertInstalledPluginRecord({ record, storageRoot: input.storageRoot });
+      // 安装代次由写入 helper 生成，返回值就是落盘的那一代：返回值不得与安装记录不一致。
+      record = await upsertInstalledPluginRecord({ record, storageRoot: input.storageRoot });
     } catch (error) {
       let rollbackError: unknown;
       try {

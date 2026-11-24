@@ -27,6 +27,14 @@ export {
 
 export { createFileService } from "./file/fileService.js";
 export {
+  createNodePluginFileReferenceStorage,
+  createNodePluginFileReferenceWorkspacePort,
+} from "./file/nativePluginFileReferenceStorage.js";
+export type {
+  CreateNodePluginFileReferenceStorageOptions,
+  CreateNodePluginFileReferenceWorkspacePortOptions,
+} from "./file/nativePluginFileReferenceStorage.js";
+export {
   attributeHostProcessTree,
   createProcessResourceSampler,
   createProcessResourceTableReader,
@@ -88,6 +96,10 @@ export {
 } from "./setting/settingService.js";
 export { createCredentialService } from "./credential/credentialService.js";
 export { createBroadcastService } from "./broadcast/broadcastService.js";
+export {
+  createWorkspaceTaskChangeDomainHubs,
+  type WorkspaceTaskChangeDomainHubs,
+} from "./workspaceTaskChangeBridge.js";
 export { createZCodeAgentService } from "./picode-agent/picodeAgentService.js";
 export { createZCodeTaskServiceAdapter } from "./picode-agent/picodeTaskServiceAdapter.js";
 export { createZCodeSessionService } from "./picode-session/picodeSessionService.js";
@@ -208,6 +220,20 @@ export {
 } from "./storage/adapters/rootsResolver.js";
 export { createFsVolumeProbe } from "./storage/adapters/volumeProbe.js";
 export { runStorageScan } from "./storage/adapters/inProcessScanRunner.js";
+// 项目目录：窗口 Host 挂载时注入既有设置服务作为首次初始化来源与登记校验来源。
+export {
+  createProjectCatalogChangeFeed,
+  exposeProjectCatalogActionsChannel,
+  exposeProjectCatalogReadChannel,
+  mountProjectCatalog,
+  resolveProjectCatalogFilePath,
+  shouldMountProjectCatalog,
+} from "./project-catalog/node.js";
+export type {
+  MountProjectCatalogOptions,
+  ProjectCatalogChangeFeed,
+} from "./project-catalog/node.js";
+export { IProjectCatalogReadService, IProjectCatalogService } from "./project-catalog/contract.js";
 export { createCodingPlanSubscriptionService } from "./coding-plan-subscription/codingPlanSubscriptionService.js";
 export { createClientConfigService } from "./client-config/clientConfigService.js";
 export { createClientScenesService } from "./client-scenes/clientScenesService.js";
@@ -295,6 +321,7 @@ import { IGitCheckpointService } from "./git/gitCheckpoint.js";
 import { ISystemService } from "./system/system.js";
 import { ITerminalService } from "./terminal/terminal.js";
 import { ISettingService } from "./setting/setting.js";
+import { guardHostSharedPreferencesInitialization } from "./setting/hostSharedPreferencesInitialization.js";
 import { ICredentialService } from "./credential/credential.js";
 import { IBroadcastService } from "./broadcast/broadcast.js";
 import { IZCodeTaskService } from "./session/picodeTaskService.js";
@@ -323,6 +350,7 @@ import { IMcpSyncService } from "./mcp-sync/mcpSync.js";
 import { IPluginSyncService } from "./plugin-sync/pluginSync.js";
 import { IPluginsService } from "./plugins/plugins.js";
 import { IPluginManagementService } from "./plugins/pluginManagement.js";
+import { guardPluginManagementShapedMutations } from "./plugins/pluginCapabilityMutationScope.js";
 import { ISubagentsService } from "./subagents/subagents.js";
 import { ICommandsService } from "./commands/commands.js";
 import { IHooksService } from "./hooks/hooks.js";
@@ -334,6 +362,8 @@ import { createFileService } from "./file/fileService.js";
 import { createMediaPreviewService } from "./media-preview/mediaPreview.js";
 import type { WorkspaceFileSearchFilter } from "./file/workspaceFileMentionFilter.js";
 import { createGitService } from "./git/gitService.js";
+import { createPluginGitReader } from "./git/pluginGitRead.js";
+import { createGitCliRepo } from "./git/repo/gitCliRepo.js";
 import { GitCommitMessageGenerator } from "./git/gitCommitMessageGenerator.js";
 import { createGitCheckpointService } from "./git/gitCheckpointService.js";
 import { createSystemService } from "./system/systemService.js";
@@ -341,9 +371,25 @@ import { createTerminalService } from "./terminal/terminalService.js";
 import { createSettingServiceWithMigrations } from "./setting/settingService.js";
 import { createLegacyTeamOrganizationResolver } from "./model-provider/legacyTeamOrganizationResolver.js";
 import { createObservableSettingService } from "./setting/observableSettingService.js";
+import { createPluginHostPreferencesSnapshotReader, createPluginHostPreferencesWriter } from "./setting/pluginHostPreferences.js";
+import { bindHostSharedPreferencesBroadcast } from "./setting/hostSharedPreferencesBroadcast.js";
 import { createCredentialService } from "./credential/credentialService.js";
 import { createBroadcastService } from "./broadcast/broadcastService.js";
+import { guardReservedBroadcastChannels } from "./broadcast/reservedBroadcastChannels.js";
+export { guardHostSharedPreferencesInitialization } from "./setting/hostSharedPreferencesInitialization.js";
 import { createZCodeAgentService } from "./picode-agent/picodeAgentService.js";
+import { createPluginWorkspaceFilesReader } from "./picode-agent/nativePluginWorkspaceFiles.js";
+import {
+  createPluginTodoCompleteWriter,
+  createPluginTodoReadReader,
+} from "./picode-agent/nativePluginWorkspaceTodos.js";
+import { createPluginProjectsReadReader } from "./picode-agent/nativePluginProjects.js";
+import { createPluginSessionListReadReader } from "./picode-agent/nativePluginSessionList.js";
+import { createNativePluginSessionMetadataWriteDispatcher } from "./picode-agent/nativePluginSessionMetadataWrite.js";
+import type { PluginTaskMetadataTaskPort } from "./plugin-session-metadata/index.js";
+import type { IProjectCatalogReadService } from "./project-catalog/contract.js";
+import { createPluginAutomationReadReader } from "./picode-agent/nativePluginWorkspaceAutomations.js";
+import type { PluginAutomationProjectionPort } from "./session/nativePluginAutomationProjection.js";
 import type { ZCodeAgentCommandResolver } from "./picode-agent/picodeAgentProcessManager.js";
 import { resolveZCodeAgentPresentationSurface } from "./picode-agent/picodeAgentPresentationSurface.js";
 import { createZCodeTaskServiceAdapter } from "./picode-agent/picodeTaskServiceAdapter.js";
@@ -352,6 +398,12 @@ import { createZCodeTaskIndexSyncer } from "./picode-agent/picodeTaskIndexSyncer
 import { TaskIndexRepo } from "./session/taskIndexRepo.js";
 import type { SessionMessageSendRequested } from "#src/session/sessionMailbox.js";
 import { createFileWatcherService } from "./fileWatcher/fileWatcherService.js";
+import { createWorkspaceChangeObservation } from "./fileWatcher/workspaceChangeObservation.js";
+import {
+  createWorkspaceTaskChangeDomainHubs,
+  type WorkspaceTaskChangeDomainHubs,
+} from "./workspaceTaskChangeBridge.js";
+import { createPluginWorkspaceChangesPort } from "./picode-agent/nativePluginWorkspaceChanges.js";
 import { createOAuthService } from "./oauth/oauthService.js";
 import { isCurrentOAuthCredentialRequest } from "#src/oauth/oauthUnauthorizedRequest.js";
 import { createOAuthProviderLogoutHandler } from "./oauth/oauthProviderLogout.js";
@@ -444,8 +496,18 @@ import {
   buildAgentRuntimeEnv,
 } from "./runtime-tools/agentProxyEnv.js";
 import { ensureAppCaCert } from "./runtime-tools/appCaCert.js";
-import { buildHelperOpenArgs, isCuaLocalDevelopmentRuntime } from "@picode/picode-cua/broker/server";
+import {
+  buildHelperOpenArgs,
+  isCuaLocalDevelopmentRuntime,
+} from "@picode/picode-cua/broker/server";
 import { createServiceLogger, type ServiceLogger } from "#src/logger/serviceLogger.js";
+import type { IProjectCatalogService } from "./project-catalog/contract.js";
+import {
+  createProjectCatalogChangeFeed,
+  mountProjectCatalog,
+  shouldMountProjectCatalog,
+  type MountProjectCatalogOptions,
+} from "./project-catalog/node.js";
 
 const todoAlignLogger = createServiceLogger("todo-align");
 import { IOffPeakTaskService } from "./session/offPeakTask.js";
@@ -667,6 +729,11 @@ const providerProvisioningTriggerDisposers = new WeakMap<
 // （stdioDesktopPresentationSurface 单测稳定复现），Linux 的 unlink-while-open 语义掩盖了泄漏。
 // 与其它侧表一样按 ServiceCollection 登记并在 dispose 时统一 close。
 const sharedSqliteRepos = new WeakMap<ServiceCollection, ReadonlyArray<{ close(): void }>>();
+/** 本进程自建的领域 hub；desktop Host 注入的那份由注入方释放。 */
+const ownedWorkspaceTaskChangeDomains = new WeakMap<
+  ServiceCollection,
+  WorkspaceTaskChangeDomainHubs
+>();
 const accountRequestAuthServices = new WeakMap<ServiceCollection, IAccountRequestAuthService>();
 export type OffPeakRequestAuthBuilder = (
   ticketId: string,
@@ -694,6 +761,28 @@ export function getOffPeakRequestAuthBuilder(
   return offPeakRequestAuthBuilders.get(services);
 }
 const managedHostApiNetworkTransports = new WeakMap<ServiceCollection, HostApiNetworkTransport>();
+// 共享偏好广播订阅跟着 Host 服务集合生命周期释放，避免 services 重建后旧订阅继续转发。
+const hostSharedPreferencesBroadcastDisposers = new WeakMap<ServiceCollection, () => void>();
+// 窗口 Host 私有所有者；不能放进自动导出 RPC 方法的 ServiceCollection。
+const managedProjectCatalogs = new WeakMap<ServiceCollection, IProjectCatalogService>();
+
+export function getManagedProjectCatalog(
+  services: ServiceCollection,
+): IProjectCatalogService | undefined {
+  return managedProjectCatalogs.get(services);
+}
+
+function disposeManagedProjectCatalog(services: ServiceCollection): void {
+  managedProjectCatalogs.get(services)?.dispose();
+  managedProjectCatalogs.delete(services);
+}
+
+export function registerHostSharedPreferencesBroadcastForDispose(
+  services: ServiceCollection,
+  dispose: () => void,
+): void {
+  hostSharedPreferencesBroadcastDisposers.set(services, dispose);
+}
 
 export function registerManagedCuaHelperHostForDispose(
   services: ServiceCollection,
@@ -1351,6 +1440,7 @@ export function createLocalServices(options: {
   ) => void;
   serviceAuthorityMode?: ServiceAuthorityMode;
   cuaProductMcpServerResolver?: CuaProductMcpServerResolver;
+  readProjectCatalogWindowWorkspaces?: MountProjectCatalogOptions["readWindowWorkspaces"];
   agentRuntimeContext?: {
     getDeviceMid?: () => string | undefined;
     runtimeSurface?: "desktop_local_host" | "remote_workspace_host";
@@ -1385,8 +1475,16 @@ export function createLocalServices(options: {
   };
   /** Windows desktop-local Host 的 CUA turn 状态投影；其它 authority 会在装配层拒绝。 */
   cuaOperationStateReporter?: CuaOperationStateReporter;
+  /**
+   * desktop Host 注入的待办/自动化 hub 装配：Host 负责跨进程发布与接收，服务集合只注入
+   * 对应提交源。不传时本进程自建（没有跨进程发布），保持实例内信号与 fail-closed。
+   */
+  workspaceTaskChangeDomains?: WorkspaceTaskChangeDomainHubs;
 }): ServiceCollection {
   const isDesktopAttachedRemote = options?.serviceAuthorityMode === "desktop-attached-remote";
+  const workspaceTaskChangeDomains =
+    options?.workspaceTaskChangeDomains ?? createWorkspaceTaskChangeDomainHubs();
+  const ownsWorkspaceTaskChangeDomains = options?.workspaceTaskChangeDomains === undefined;
   // host / remote server 以前直接沿用当前进程环境启动后续服务。
   // GUI 启动的 desktop、SSH/WSL/Docker 拉起的 remote server 往往拿不到用户 login shell 里的 PATH，
   // 导致 bun 这类只在 shell profile 里追加的命令在 PiCode Agent/终端里不可见。
@@ -2126,6 +2224,23 @@ export function createLocalServices(options: {
   // OffPeakTaskService 单例在下方 DI register IIFE 中创建（晚于 agent service）；
   // 用前向引用 holder 惰性绑定——offPeak/create 协议请求只会发生在服务集合装配完成后。
   let offPeakTaskServiceForAgent: OffPeakTaskService | undefined;
+  // 待办服务同样晚于 agent service 创建（它依赖 tasks-index 仓储）；私有只读帧
+  // `nativePlugin/readWorkspaceTodos` 与写帧 `nativePlugin/completeWorkspaceTodo` 在装配完成前
+  // 回答不可用，不伪造空列表。读端口只持有 `list`，写端口另外绑定 `complete`。
+  let pluginTodoReadPort: Pick<ITodoService, "list"> | undefined;
+  let pluginTodoWritePort: Pick<ITodoService, "list" | "complete"> | undefined;
+  // 自动化定义与运行台账的唯一所有者是 agent service 内的 AutomationService，这里只把它的
+  // 公开读取方法接成投影端口，不新建第二份状态。
+  let pluginAutomationReadPort: PluginAutomationProjectionPort | undefined;
+  // 项目目录所有者同样晚于 agent service 创建（挂载时要读设置服务）；私有只读帧
+  // `nativePlugin/readProjects` 在装配完成前回答不可用，不伪造空目录。变更订阅复用同一个实例的
+  // `onChanged`（不另建第二份提交源）。
+  let pluginProjectCatalogReadPort:
+    | Pick<IProjectCatalogReadService, "getSnapshot" | "onChanged">
+    | undefined;
+  // 会话列表（3.2）同样晚于 agent service：任务元数据的唯一所有者是 `IZCodeTaskService`，
+  // 私有只读帧 `nativePlugin/readSessionList` 在装配完成前回答不可用，不伪造空列表。
+  let pluginSessionListTaskPort: PluginTaskMetadataTaskPort | undefined;
   // desktop-attached-remote 装配不暴露 Off-Peak 工具面（远程不在支持范围）。
   const offPeakToolWiring =
     options?.serviceAuthorityMode === "desktop-attached-remote"
@@ -2134,11 +2249,65 @@ export function createLocalServices(options: {
           resolveOffPeakClientConfig: () => codingPlanSubscriptionService.getOffPeakClientConfig(),
           resolveOffPeakTaskService: () => offPeakTaskServiceForAgent,
         };
+  const gitRepo = createGitCliRepo();
+  // 监听服务先于 agent 服务创建：私有 stdio `nativePlugin/workspaceChanges` 要复用同一个
+  // IFileWatcherService 实例，不能为插件另建一套 fs.watch。
+  const fileWatcherService = createFileWatcherService();
   const zcodeAgentService = createZCodeAgentService({
     ...(agentAccountProviderConfigSource
       ? { accountProviderConfigSource: agentAccountProviderConfigSource }
       : {}),
     accountRequestAuthService,
+    // 自动化 hub 的唯一实例：desktop Host 注入跨进程源，独立 CLI/server 不传时保留实例内信号。
+    workspaceTaskChangeSource: workspaceTaskChangeDomains.automationSource,
+    // 私有 stdio `nativePlugin/requestHostPreferences`：只有桌面窗口 Host 把本窗口设置事实
+    // 投影成公开快照；独立 CLI、standalone server 与 remote/SSH Host 不注入 = 一律不可用。
+    ...(options?.serviceAuthorityMode === "desktop-local"
+      ? {
+          readPluginHostPreferences: createPluginHostPreferencesSnapshotReader(settingService),
+          writePluginHostPreferences: createPluginHostPreferencesWriter(settingService),
+          readPluginWorkspaceGit: createPluginGitReader(gitRepo),
+          // 同一个窗口 Host 托管面：适配器按授权实例持有，游标不跨附件延续。
+          readPluginWorkspaceFiles: createPluginWorkspaceFilesReader(),
+          // 有界变更监听（4.3/4.4）：`workspace.changed` 复用本窗口的 IFileWatcherService；
+          // 两个领域事件分别接同一份 hub，远端失效经 Host 桥回灌后与本地提交走同一个扇出。
+          // 没有注入 hub 的其它装配不会创建观察端口，保持 fail-closed。
+          subscribePluginWorkspaceChanges: createPluginWorkspaceChangesPort(
+            createWorkspaceChangeObservation({
+              watcher: fileWatcherService,
+              feeds: () => ({
+                "workspace.todos.changed": workspaceTaskChangeDomains.todos,
+                "workspace.automations.changed": workspaceTaskChangeDomains.automations,
+                // 项目目录提交（3.1）：同一个窗口目录所有者的 `onChanged`，不另建提交源。
+                ...(pluginProjectCatalogReadPort
+                  ? { "projects.changed": createProjectCatalogChangeFeed(pluginProjectCatalogReadPort) }
+                  : {}),
+              }),
+            }),
+          ),
+          // 只读帧（4.4）：目标只取 Host 侧托管工作区，读帧不放行写视图。
+          readPluginWorkspaceTodos: createPluginTodoReadReader(() => pluginTodoReadPort),
+          // 完成是独立 write 帧（4.4）：同一个待办服务，经包装保留方法接收者。
+          completePluginWorkspaceTodo: createPluginTodoCompleteWriter(() => pluginTodoWritePort),
+          readPluginWorkspaceAutomations: createPluginAutomationReadReader(
+            () => pluginAutomationReadPort,
+          ),
+          // 项目目录只读帧（3.1）：同一个窗口目录实例，不另建投影副本。
+          readPluginProjects: createPluginProjectsReadReader(() => pluginProjectCatalogReadPort),
+          // 会话列表只读帧（3.2）：只读投影沿用 `plugin-session-metadata` 适配器与同一个领域
+          // 所有者，作用域绑定在窗口 Host 的工作区上，分页仍在适配器内。
+          readPluginSessionList: createPluginSessionListReadReader(
+            () => pluginSessionListTaskPort,
+          ),
+          // 选中会话写帧（3.2）：只注入领域单写派发。目标会话与一次性 commandId 由 CLI 在打开区块
+          // 实例时冻结后随帧给出，能力按动作派生；Host 不按环境推断选中行，也不拿载荷当授权。
+          writePluginSessionMetadata: {
+            write: createNativePluginSessionMetadataWriteDispatcher({
+              resolveTasks: () => pluginSessionListTaskPort,
+            }),
+          },
+        }
+      : {}),
     ...(modelSelectionReadinessSource ? { modelSelectionReadinessSource } : {}),
     authorizeLocalMediaPreviewPath: options?.authorizeLocalMediaPreviewPath,
     ...offPeakToolWiring,
@@ -2321,6 +2490,13 @@ export function createLocalServices(options: {
   type TodoSessionFact = { sessionId: string; running: boolean };
   let alignTodos: ((sessions: readonly TodoSessionFact[]) => void) | undefined;
   const pendingTodoSessions: TodoSessionFact[] = [];
+  // 自动化读取端口：定义与运行台账的唯一所有者是 agent service 内的 AutomationService，这里只把
+  // 它的公开读取方法接成投影端口（私有帧 `nativePlugin/readWorkspaceAutomations`）。
+  pluginAutomationReadPort = {
+    list: (scope) => zcodeAgentService.listAutomations(scope),
+    listRuns: (automationId, scope) =>
+      zcodeAgentService.listAutomationRuns({ automationId, ...scope }),
+  };
   const zcodeTaskIndexSyncer = createZCodeTaskIndexSyncer({
     agentService: zcodeAgentService,
     taskIndexRepo,
@@ -2381,6 +2557,7 @@ export function createLocalServices(options: {
     logger: createServiceLogger("git-commit-message"),
   });
   const gitService = createGitService({
+    repo: gitRepo,
     commitMessageGenerator: gitCommitMessageGenerator,
   });
   // task wrapper 由 PiCode task service adapter 提供；核心 session 状态由 PiCode agent server 维护。
@@ -2392,6 +2569,8 @@ export function createLocalServices(options: {
     cuaProductMcpServerResolver,
     onSessionDeleted: rememberTodoSessionRemoved,
   });
+  // 会话列表只读帧的目标工作区、分页与投影都取同一个领域所有者，不复制列表状态。
+  pluginSessionListTaskPort = zcodeTaskService;
   const oauthService = createOAuthService(credentialService, {
     apiClient,
     onProviderLogout: handleOAuthProviderLogout,
@@ -2483,6 +2662,14 @@ export function createLocalServices(options: {
   // 注册链上的懒工厂（如 OffPeak）会各自创建 tasks-index sqlite repo；先收集到本数组，
   // services 集合建好后在 return 前统一登记进 sharedSqliteRepos 侧表
   const sqliteReposToClose: Array<{ close(): void }> = [];
+  const projectCatalog = shouldMountProjectCatalog(options?.serviceAuthorityMode)
+    ? mountProjectCatalog({
+        settings: settingService,
+        readWindowWorkspaces: options?.readProjectCatalogWindowWorkspaces,
+      })
+    : undefined;
+  // 只有挂载了窗口目录的 Host 才把同一实例接给私有只读帧；其它装配保持 undefined。
+  pluginProjectCatalogReadPort = projectCatalog;
   const services = new ServiceCollection()
     .register(IFileService, fileService)
     .register(IMediaPreviewService, mediaPreviewService)
@@ -2490,16 +2677,23 @@ export function createLocalServices(options: {
     .register(IGitCheckpointService, gitCheckpointService)
     .register(ISystemService, systemService)
     .register(ITerminalService, createTerminalService({ settingService }))
-    .register(ISettingService, settingService)
+    .register(
+      ISettingService,
+      options?.serviceAuthorityMode === "desktop-local"
+        ? settingService
+        : guardHostSharedPreferencesInitialization(settingService),
+    )
     .register(ICredentialService, credentialService)
-    .register(IBroadcastService, broadcastService)
+    // RPC 暴露给 Renderer 与配对手机的是客户端侧实例：Host 权威频道（共享偏好）
+    // 只能由下面的 Host 所有者实例发出，客户端发同一频道会在转发前被拒绝。
+    .register(IBroadcastService, guardReservedBroadcastChannels(broadcastService))
     .register(IZCodeTaskService, zcodeTaskService)
     .register(IZCodeAgentService, zcodeAgentService)
     .register(IZCodeSessionService, zcodeSessionService)
     .register(ICuaPermissionService, cuaPermissionService)
     .register(ICuaPipSessionService, cuaPipSessionService)
     .register(IConversationShareService, conversationShareService)
-    .register(IFileWatcherService, createFileWatcherService())
+    .register(IFileWatcherService, fileWatcherService)
     .register(IOAuthService, oauthService)
     .register(
       IUsageStatsService,
@@ -2620,17 +2814,24 @@ export function createLocalServices(options: {
     // 设置页插件管理薄服务——plugins/* 旧协议词的 host 侧唯一消费点。
     .register(
       IPluginManagementService,
-      createPluginManagementService({
-        zcodeAgentService:
-          options.serviceAuthorityMode === "desktop-local"
-            ? zcodeAgentService
-            : {
-                ...zcodeAgentService,
-                async installLocalPlugin() {
-                  throw new Error("Local plugin installation is only available on the local Desktop Host");
+      guardPluginManagementShapedMutations(
+        createPluginManagementService({
+          zcodeAgentService:
+            options.serviceAuthorityMode === "desktop-local"
+              ? zcodeAgentService
+              : {
+                  ...zcodeAgentService,
+                  async installLocalPlugin() {
+                    throw new Error(
+                      "Local plugin installation is only available on the local Desktop Host",
+                    );
+                  },
                 },
-              },
-      }),
+        }),
+        // 独立 Web Host 与 Desktop 远端不是本机桌面：成形状（v2）能力授权
+        // 只能由本机 Desktop 附件提交，legacy kind 级保持原语义。
+        { localHost: options.serviceAuthorityMode === "desktop-local" },
+      ),
     )
     .register(ISubagentsService, subagentsService)
     .register(ICommandsService, createCommandsService({ isDesktopRuntime: true }))
@@ -2653,6 +2854,11 @@ export function createLocalServices(options: {
     )
     .register(IPromptAttachmentTransferService, createLocalPromptAttachmentTransferService());
 
+  // 完整目录所有者含真实路径、移除和生命周期操作，只能在 Host 内取用。
+  if (projectCatalog) {
+    managedProjectCatalogs.set(services, projectCatalog);
+  }
+
   // 即使初始配置关闭也必须登记 lifecycle disposer：terminal fence 需要早于任意延迟 setting/acquire
   // 恢复，不能把"当前还没有 Helper"误当成"不需要生命周期所有者"。dispose 时串行 stop host。
   registerManagedCuaHelperHostForDispose(services, {
@@ -2661,6 +2867,12 @@ export function createLocalServices(options: {
     },
   });
   registerHostApiNetworkTransportForDispose(services, hostApiNetworkTransport);
+  // 共享偏好事实由 settingService 持有；这里只把提交后的权威事件接到广播，
+  // 桌面窗口与配对手机从同一频道收敛，不额外缓存第二份偏好。
+  registerHostSharedPreferencesBroadcastForDispose(
+    services,
+    bindHostSharedPreferencesBroadcast({ settingService, broadcastService }),
+  );
   // disposer 注册完成后才排预热。若 createLocalServices 中途抛错，不能留下一个无人持有、却会在当前
   // 调用栈结束后才创建的高权限 Helper；若返回后立即 dispose，terminal fence 会先于 acquire 生效。
   // Helper 懒启动：不预热——Helper 由 SDK 首次 CUA 调用拉起（spawn env 注入
@@ -2710,8 +2922,9 @@ export function createLocalServices(options: {
 
   // 见 sharedSqliteRepos 声明处注释：登记全部 tasks-index sqlite 句柄，dispose 链统一关闭
   sqliteReposToClose.push(taskIndexRepo);
-  const todoRepo = new TodoRepo();
+  const todoRepo = new TodoRepo(undefined, workspaceTaskChangeDomains.todoSource);
   sqliteReposToClose.push(todoRepo);
+  // 提交后发布、按工作区键绑定、只有 revision：私有帧 `workspace.todos.changed` 用同一个 hub。
   const todoService = new TodoService(todoRepo, gitService, {
     async create(input) {
       const ack = await zcodeAgentService.sendConversationCommandV4({
@@ -2778,13 +2991,21 @@ export function createLocalServices(options: {
   for (const sessionId of pendingRemovedSessionIds.splice(0))
     void noteTodoSessionRemoved(sessionId);
   services.register(ITodoService, todoService);
+  // 同一份待办服务就是私有帧的读写方：没有第二份缓存或影子行。
+  pluginTodoReadPort = todoService;
+  pluginTodoWritePort = todoService;
   sharedSqliteRepos.set(services, sqliteReposToClose);
+  if (ownsWorkspaceTaskChangeDomains) {
+    ownedWorkspaceTaskChangeDomains.set(services, workspaceTaskChangeDomains);
+  }
   return services;
 }
 
 /** 仅给同一事件账号返回当前 PiCode JWT；不缓存、不修改登录凭据。 */
 
 export function disposeServiceResources(services: ServiceCollection): void {
+  ownedWorkspaceTaskChangeDomains.get(services)?.dispose();
+  ownedWorkspaceTaskChangeDomains.delete(services);
   (
     services.getOptional(IGenUiService) as (IGenUiService & { dispose?(): void }) | undefined
   )?.dispose?.();
@@ -2818,10 +3039,15 @@ export function disposeServiceResources(services: ServiceCollection): void {
   for (const dispose of providerProvisioningTriggerDisposers.get(services) ?? []) dispose();
   providerProvisioningTriggerDisposers.delete(services);
   providerProvisioningSources.delete(services);
+  hostSharedPreferencesBroadcastDisposers.get(services)?.();
+  hostSharedPreferencesBroadcastDisposers.delete(services);
+  disposeManagedProjectCatalog(services);
   managedHostApiNetworkTransports.get(services)?.dispose();
 }
 
 export async function disposeServiceResourcesAndWait(services: ServiceCollection): Promise<void> {
+  ownedWorkspaceTaskChangeDomains.get(services)?.dispose();
+  ownedWorkspaceTaskChangeDomains.delete(services);
   (
     services.getOptional(IGenUiService) as (IGenUiService & { dispose?(): void }) | undefined
   )?.dispose?.();
@@ -2857,6 +3083,9 @@ export async function disposeServiceResourcesAndWait(services: ServiceCollection
   for (const dispose of providerProvisioningTriggerDisposers.get(services) ?? []) dispose();
   providerProvisioningTriggerDisposers.delete(services);
   providerProvisioningSources.delete(services);
+  hostSharedPreferencesBroadcastDisposers.get(services)?.();
+  hostSharedPreferencesBroadcastDisposers.delete(services);
+  disposeManagedProjectCatalog(services);
   await managedHostApiNetworkTransports
     .get(services)
     ?.disposeAndWait()

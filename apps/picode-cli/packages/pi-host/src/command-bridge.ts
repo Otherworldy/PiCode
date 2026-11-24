@@ -125,6 +125,7 @@ export class CommandBridge {
     private readonly applyModel?: (selection: SubmissionModel) => Promise<boolean | void>,
     private readonly noteAttachments?: (attachments: AttachmentRef[]) => void,
     private readonly extensionCommands?: ExtensionCommandRunner,
+    private readonly resolveDeclarativeCommand?: (text: string) => Promise<string | undefined>,
   ) {}
 
   cancelGuide(queueItemId: string): boolean {
@@ -203,7 +204,8 @@ export class CommandBridge {
       }
       if (!input.requireIdle && (busy || input.delivery === "queue")) return this.enqueue(input);
       await this.useModel(input.modelSelection);
-      const kind = await this.promptNow("prompt", input.text, input.attachments, false, undefined, {
+      const text = await this.expandDeclarativeCommand(input.text);
+      const kind = await this.promptNow("prompt", text, input.attachments, false, undefined, {
         sourceCommandId: input.commandId,
         clientId: input.clientId,
       });
@@ -284,7 +286,8 @@ export class CommandBridge {
               }
             : undefined,
         );
-        await this.promptNow("prompt", item.text, item.attachments, false, undefined, {
+        const text = await this.expandDeclarativeCommand(item.text);
+        await this.promptNow("prompt", text, item.attachments, false, undefined, {
           sourceCommandId: item.sourceCommandId,
           clientId: item.clientId,
         });
@@ -358,6 +361,12 @@ export class CommandBridge {
       throw new Error("pi prompt rejected");
     }
     return "prompt";
+  }
+
+  private async expandDeclarativeCommand(text: string): Promise<string> {
+    // 在真实投递时才展开。排队期间撤权后，旧的命令正文不得送到 Pi。
+    if (!text.trimStart().startsWith("/")) return text;
+    return (await this.resolveDeclarativeCommand?.(text)) ?? text;
   }
 
   private async useModel(selection: SubmissionModel | undefined): Promise<void> {

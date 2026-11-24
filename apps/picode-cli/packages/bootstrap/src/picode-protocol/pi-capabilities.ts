@@ -354,6 +354,15 @@ export function createPiCapabilityPorts(
   getContext: () => ZCodeProtocolAgentServerContext,
 ): PiCapabilityPorts {
   return {
+    /**
+     * 原生插件运行时 owner 的会话生命周期端口：直接转给本进程唯一的 owner。
+     * 没有 owner（存储根解析失败或尚未装配）时不提供，链路保持不可用。
+     */
+    nativePluginRuntimeOwner: {
+      openSessionScope(input) {
+        return getContext().nativePluginRuntime?.openSessionScope(input);
+      },
+    },
     async listSubagents(cwd) {
       const context = getContext();
       const configResult = createConfig({

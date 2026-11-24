@@ -71,11 +71,20 @@ export function readMobileRemoteToken(request: IncomingMessage, url: URL): strin
   return null;
 }
 
-/** 扫码进入：下发持久 cookie，并把手机送到移动端页面。 */
-export function sendMobileRemotePairCookieRedirect(
+export function sendMobileRemoteJson(
   response: ServerResponse,
-  token: string,
+  status: number,
+  body: unknown,
 ): void {
+  response.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  response.end(JSON.stringify(body));
+}
+
+/** 扫码进入：下发持久 cookie，并把手机送到移动端页面。 */
+export function sendMobileRemotePairCookieRedirect(response: ServerResponse, token: string): void {
   response.writeHead(302, {
     Location: "/mobile",
     "Set-Cookie": `${MOBILE_REMOTE_PAIR_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${MOBILE_REMOTE_PAIR_COOKIE_MAX_AGE_SECONDS}`,

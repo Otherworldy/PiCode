@@ -63,9 +63,35 @@ function service(id: string) {
 const open = (pluginService: IPluginManagementService, remoteSessionId: string) =>
   store
     .getState()
-    .initialize({ ...workspace, pluginService, remoteSessionId, configScope: "user" });
+    .initialize({ localDesktopHost: false, ...workspace, pluginService, remoteSessionId, configScope: "user" });
 
 beforeEach(() => store.setState(store.getInitialState(), true));
+
+describe("plugin capability grant boundary", () => {
+  it("keeps the local Desktop flag with the target binding", async () => {
+    const { api } = service("host");
+    // 成形状授权只在本机 Desktop 目标上存在：标志跟着目标绑定，切换目标会重算。
+    await store.getState().initialize({
+      localDesktopHost: true,
+      ...workspace,
+      pluginService: api,
+      configScope: "user",
+    });
+    expect(store.getState().localDesktopHost).toBe(true);
+    await store.getState().initialize({
+      localDesktopHost: false,
+      ...workspace,
+      pluginService: api,
+      remoteSessionId: "attachment-B",
+      configScope: "user",
+    });
+    expect(store.getState().localDesktopHost).toBe(false);
+    // 缺省失败关闭：没有明确声明的调用方拿不到成形状授权入口。
+    await store.setState(store.getInitialState(), true);
+    await store.getState().initialize({ ...workspace, pluginService: api, configScope: "user" });
+    expect(store.getState().localDesktopHost).toBe(false);
+  });
+});
 
 describe("plugin inventory Host ownership", () => {
   it("rejects a late overview after the same workspace attaches to another Host", async () => {

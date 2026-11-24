@@ -1,4 +1,4 @@
-import { ensureAppDataDir } from "@picode/shared/node";
+import { ensureAppDataDir, withFileLock } from "@picode/shared/node";
 import { access, readFile, mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -12,6 +12,8 @@ import {
   appSettingsSchema,
   formatLogPrefix,
   formatZodError,
+  HOST_SHARED_PREFERENCE_SETTING_KEYS,
+  isHostSharedPreferencesInitialized,
 } from "@picode/shared";
 import type { ISettingService } from "./setting.js";
 import { normalizeSettingsPatch } from "#src/setting/normalizeSettingsPatch.js";
@@ -61,8 +63,8 @@ function getSettingsFile() {
   return join(getSettingsDir(), "setting.json");
 }
 
-function defaultSettings(): AppSettings {
-  return appSettingsSchema.parse({});
+function defaultSettingsResult(): ReadSettingsResult {
+  return { settings: appSettingsSchema.parse({}), needsMigrationPersist: false };
 }
 
 function buildCorruptSettingsBackupPath(settingsFile: string): string {
@@ -109,9 +111,20 @@ function shouldPersistSettingsMigrations(rawValue: unknown): boolean {
   );
 }
 
+type HostSharedPreferenceSettingKey = (typeof HOST_SHARED_PREFERENCE_SETTING_KEYS)[number];
+
+function readPreSeedPreferenceKeys(raw: unknown): HostSharedPreferenceSettingKey[] {
+  if (!raw || typeof raw !== "object" || !("hostSharedPreferencesPreSeedKeys" in raw)) return [];
+  const keys = raw.hostSharedPreferencesPreSeedKeys;
+  return Array.isArray(keys)
+    ? HOST_SHARED_PREFERENCE_SETTING_KEYS.filter((key) => keys.includes(key))
+    : [];
+}
+
 interface ReadSettingsResult {
   settings: AppSettings;
   needsMigrationPersist: boolean;
+  preSeedPreferenceKeys?: readonly HostSharedPreferenceSettingKey[];
 }
 
 async function readSettingsWithMeta(): Promise<ReadSettingsResult> {
@@ -139,10 +152,7 @@ async function readSettingsWithMeta(): Promise<ReadSettingsResult> {
       }
       if (rawValue === undefined) {
         await quarantineCorruptSettingsFile(settingsFile, lastParseError);
-        return {
-          settings: defaultSettings(),
-          needsMigrationPersist: false,
-        };
+        return defaultSettingsResult();
       }
     }
     const result = appSettingsSchema.safeParse(migrateLegacyAccountConnectionSettings(rawValue));
@@ -151,15 +161,13 @@ async function readSettingsWithMeta(): Promise<ReadSettingsResult> {
         "read failed schema validation, returning defaults. error:",
         formatZodError(result.error),
       );
-      return {
-        settings: defaultSettings(),
-        needsMigrationPersist: false,
-      };
+      return defaultSettingsResult();
     }
     debugLog("read result:", JSON.stringify(result.data));
     return {
       settings: result.data,
       needsMigrationPersist: shouldPersistSettingsMigrations(rawValue),
+      preSeedPreferenceKeys: readPreSeedPreferenceKeys(rawValue),
     };
   } catch (err) {
     if (
@@ -169,50 +177,52 @@ async function readSettingsWithMeta(): Promise<ReadSettingsResult> {
       (err as { code?: string }).code === "ENOENT"
     ) {
       debugLog("settings file missing, using defaults");
-      return {
-        settings: defaultSettings(),
-        needsMigrationPersist: false,
-      };
+      return defaultSettingsResult();
     }
 
     // 文件解析失败等异常兜底返回默认值
     log("read failed, returning defaults. error:", err);
-    return {
-      settings: defaultSettings(),
-      needsMigrationPersist: false,
-    };
+    return defaultSettingsResult();
   }
-}
-
-async function readSettings(): Promise<AppSettings> {
-  return (await readSettingsWithMeta()).settings;
 }
 
 async function writeSettings(
   settings: AppSettings,
   shouldCommit: () => boolean = () => true,
-  runExclusiveCommit: (commit: () => Promise<void>) => Promise<void> = (commit) => commit(),
   enterCommitPhase: () => void = () => undefined,
   commitAccountSelection = false,
+  updatedSharedPreferenceKeys: readonly HostSharedPreferenceSettingKey[] = [],
 ): Promise<void> {
   const settingsDir = getSettingsDir();
   const settingsFile = getSettingsFile();
   // Windows 下测试只改了 HOME，模块顶层常量如果在导入时就把 homedir() 固化，
   // 后续读写仍会串到真实用户目录。这里改成每次按当前环境解析配置路径，保证本地和测试都稳定。
-  log("writing settings to:", settingsFile, JSON.stringify(settings));
+  log("writing settings to:", settingsFile);
   maybeThrowInjectedFsFault({ operation: "mkdir", path: settingsDir });
   await mkdir(settingsDir, { recursive: true });
   if (!shouldCommit()) return;
   maybeThrowInjectedFsFault({ operation: "writeFile", path: settingsFile });
   const raw = await readLegacyAccountConnectionSettingsFile(settingsFile);
   const rollbackFields = retainLegacyAccountConnectionFields(raw);
-  const persisted = { ...rollbackFields, ...settings };
+  // 初始化前的用户意图必须随普通设置重写保留，且不能把旧文件或 schema 的默认值当作已保存。
+  const preSeedPreferenceKeys = isHostSharedPreferencesInitialized(settings)
+    ? []
+    : [...new Set([...readPreSeedPreferenceKeys(raw), ...updatedSharedPreferenceKeys])];
+  const persisted = {
+    ...rollbackFields,
+    ...settings,
+    ...(preSeedPreferenceKeys.length > 0
+      ? { hostSharedPreferencesPreSeedKeys: preSeedPreferenceKeys }
+      : {}),
+  };
   // 旧 Team 尚待 OAuth 补组织时，schema 的默认 {} 不是用户的新选择。
   // 普通偏好保存必须保留新字段缺席；只有迁移提交或用户显式选连接才结束旧导入。
   if (!commitAccountSelection && readIncompleteLegacyTeamConnections(raw).length > 0) {
     delete persisted.providerFamilyConnectionSelections;
   }
   await atomicWriteText(settingsFile, JSON.stringify(persisted, null, 2), {
+    // 所有写入都由 enqueueSettingsWrite 持有同一跨进程锁，不能为 rename 再加锁。
+    useFileLock: false,
     beforeRename: () => {
       if (!shouldCommit()) {
         // 提交前超时的旧写只能清理临时文件，不能晚到 rename 覆盖新语言偏好。
@@ -220,11 +230,6 @@ async function writeSettings(
       }
       enterCommitPhase();
     },
-    runRename: (renameFile) =>
-      runExclusiveCommit(async () => {
-        if (!shouldCommit()) throw new Error("stale settings write skipped before atomic rename");
-        await renameFile();
-      }),
   });
   log("write done");
 }
@@ -241,14 +246,7 @@ export function createSettingServiceWithMigrations(): {
   ) => Promise<readonly ProviderFamilyDomain[]>;
 } {
   let updateQueue = Promise.resolve();
-  let commitQueue = Promise.resolve();
   let writeQueueGeneration = 0;
-
-  const runSettingsCommit = async (commit: () => Promise<void>) => {
-    const queued = commitQueue.then(commit, commit);
-    commitQueue = queued.catch(() => {});
-    await queued;
-  };
 
   const enqueueSettingsWrite = async (
     runUpdate: (shouldCommit: () => boolean, enterCommitPhase: () => void) => Promise<void>,
@@ -257,7 +255,12 @@ export function createSettingServiceWithMigrations(): {
       const currentGeneration = ++writeQueueGeneration;
       const shouldCommit = () => currentGeneration === writeQueueGeneration;
       return withSettingsWriteQueueTimeout(
-        (enterCommitPhase) => runUpdate(shouldCommit, enterCommitPhase),
+        (enterCommitPhase) =>
+          // 文件锁覆盖读、条件判定、合并及提交，避免其他窗口在读和写之间覆盖设置。
+          withFileLock(getSettingsFile(), async () => {
+            if (!shouldCommit()) return;
+            await runUpdate(shouldCommit, enterCommitPhase);
+          }),
         () => {
           if (writeQueueGeneration === currentGeneration) {
             writeQueueGeneration += 1;
@@ -291,16 +294,21 @@ export function createSettingServiceWithMigrations(): {
 
         // 初始化原因：旧版设置可能已把无法区分来源的默认值落盘；升级后按 schema 统一迁移一次。
         // 迁移写盘必须进入 updateQueue，并在队列内重读最新文件，避免覆盖并发保存的其他设置。
-        await writeSettings(latest.settings, shouldCommit, runSettingsCommit, enterCommitPhase);
+        await writeSettings(latest.settings, shouldCommit, enterCommitPhase);
       });
 
-      return readSettings();
+      return (await readSettingsWithMeta()).settings;
     },
 
     async update(patch: Partial<AppSettings>, expectedAccountSettings): Promise<void> {
       const runUpdate = async (shouldCommit: () => boolean, enterCommitPhase: () => void) => {
         const validatedPatch = appSettingsPatchSchema.parse(normalizeSettingsPatch(patch));
-        const current = await readSettings();
+        const { settings: current, preSeedPreferenceKeys } = await readSettingsWithMeta();
+        const isInitialization = validatedPatch.hostSharedPreferencesVersion !== undefined;
+        if (isInitialization && isHostSharedPreferencesInitialized(current)) {
+          // 迟到的桌面迁移种子不能覆盖其他窗口初始化后保存的偏好。
+          return;
+        }
         if (expectedAccountSettings) {
           // 账号查询期间用户可能已手动切换。必须在同一写队列内校验，不能靠调用方先读再写。
           const expected = appSettingsPatchSchema.parse(expectedAccountSettings);
@@ -312,9 +320,21 @@ export function createSettingServiceWithMigrations(): {
             throw new Error("Account connection settings changed");
           }
         }
+        const updatedSharedPreferenceKeys = HOST_SHARED_PREFERENCE_SETTING_KEYS.filter((key) =>
+          Object.hasOwn(validatedPatch, key),
+        );
+        if (isInitialization && preSeedPreferenceKeys) {
+          // 首个种子也可能晚于用户保存；已保存的语言偏好连同解析值一起保留。
+          for (const key of preSeedPreferenceKeys) delete validatedPatch[key];
+          if (preSeedPreferenceKeys.includes("localePreference")) delete validatedPatch.locale;
+        }
         const merged = appSettingsSchema.parse({
           ...current,
           ...validatedPatch,
+          // 版本和共享偏好在同一个落盘事务提交，跨窗口比较的是同一序列。
+          ...(updatedSharedPreferenceKeys.length > 0
+            ? { hostSharedPreferencesRevision: (current.hostSharedPreferencesRevision ?? 0) + 1 }
+            : {}),
         });
 
         // 打开工作区后会几乎同时写 recentProjects 和 lastWorkspaceSession。
@@ -328,9 +348,9 @@ export function createSettingServiceWithMigrations(): {
         await writeSettings(
           merged,
           shouldCommit,
-          runSettingsCommit,
           enterCommitPhase,
           Object.hasOwn(patch, "providerFamilyConnectionSelections"),
+          isInitialization ? [] : updatedSharedPreferenceKeys,
         );
       };
 
@@ -423,7 +443,6 @@ export function createSettingServiceWithMigrations(): {
           await writeSettings(
             { ...migrated, providerFamilyConnectionSelections: selections },
             shouldCommit,
-            runSettingsCommit,
             enterCommitPhase,
             true,
           );

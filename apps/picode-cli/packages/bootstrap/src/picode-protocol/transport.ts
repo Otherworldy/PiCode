@@ -88,6 +88,53 @@ function isSettingsCatalogRead(message: ZCodeProtocolMessage): boolean {
   );
 }
 
+/**
+ * 面板动作调用是长活 runner 调用：让它进串行队列就会把同一连接上的 detach 与面板 close 挡在
+ * 后面，用户关掉面板也停不下子进程。只旁路 `invoke`；list/open/close 仍走原有 FIFO，
+ * 其它方法（含附件帧）语义不变。
+ *
+ * 这里只读未校验载荷里的 `operation.kind` 作分派提示，真正的形状校验仍由 server 侧 schema 完成。
+ */
+function isRunnerPanelInvoke(message: ZCodeProtocolMessage): boolean {
+  if (!("method" in message)) return false;
+  if (message.method !== zcodeProtocolMethods.nativePluginPanel) return false;
+  const params = (message as { params?: unknown }).params;
+  if (typeof params !== "object" || params === null) return false;
+  const operation = (params as { operation?: unknown }).operation;
+  if (typeof operation !== "object" || operation === null) return false;
+  return (operation as { kind?: unknown }).kind === "invoke";
+}
+
+/**
+ * 页面设置帧由 CLI 侧的实例注册表独占排序：如果等串行队列，模型回合会把 ACK 挡在后面，
+ * 一帧在途槽位就再也放不出来。注册表的四个动作都是同步完成的，旁路不会改变到达顺序；
+ * 其它方法的 FIFO 语义不变。
+ */
+function isNativePluginPageSettings(message: ZCodeProtocolMessage): boolean {
+  return (
+    "id" in message &&
+    "method" in message &&
+    message.method === zcodeProtocolMethods.nativePluginPageSettings
+  );
+}
+
+/**
+ * 面板快照的失效观察（`observe` / `await`）是停等请求：`await` 会在有界窗口内挂起。
+ * 让它进串行队列就会把自己的 detach、会话 close 与面板 close 一并挡在后面，所以与 runner
+ * `invoke` 一样旁路；挂起本身由 CLI 侧的观察注册表限为一个窗口并受 `holdMs` 约束。
+ * 这里只读未校验载荷里的 `operation.kind` 作分派提示，形状校验仍在 server 侧 schema。
+ */
+function isNativePluginPanelObservation(message: ZCodeProtocolMessage): boolean {
+  if (!("method" in message)) return false;
+  if (message.method !== zcodeProtocolMethods.nativePluginPanel) return false;
+  const params = (message as { params?: unknown }).params;
+  if (typeof params !== "object" || params === null) return false;
+  const operation = (params as { operation?: unknown }).operation;
+  if (typeof operation !== "object" || operation === null) return false;
+  const kind = (operation as { kind?: unknown }).kind;
+  return kind === "observe" || kind === "await";
+}
+
 interface ZCodeProtocolNdjsonConnectionOptions {
   signal?: AbortSignal;
   clearPostResponseMessages?: () => void;
@@ -269,6 +316,11 @@ export class ZCodeProtocolNdjsonConnection {
       });
       return;
     }
+    // 授权操作由独立的 workspace owner 管理，取消不能等待会话队列。
+    if ("id" in message && "method" in message && message.method === zcodeProtocolMethods.piProviderAuth) {
+      void this.handleMessage(message).catch(() => this.fail(new Error("Pi provider auth transport failed")));
+      return;
+    }
     const directoryRead =
       "id" in message &&
       "method" in message &&
@@ -357,9 +409,8 @@ export class ZCodeProtocolNdjsonConnection {
     let decoded: unknown;
     try {
       decoded = JSON.parse(line);
-    } catch (error) {
+    } catch {
       this.options.logger?.warn("PiCode Protocol JSON parse failed", {
-        error: error instanceof Error ? error.message : String(error),
         event: "zcode_protocol.parse.failed",
         module: "bootstrap.zcode_protocol",
         status: "failed",
@@ -394,6 +445,14 @@ export class ZCodeProtocolNdjsonConnection {
       (message.method === zcodeProtocolMethods.sessionStop ||
         message.method === zcodeProtocolMethods.workspaceCancelGenerateText ||
         MCP_APP_CONCURRENT_METHODS.has(message.method) ||
+        isRunnerPanelInvoke(message) ||
+        // 页面资源读和区块动作各有自己的限额，不占用 close/detach 所在的普通队列。
+        (message.method === zcodeProtocolMethods.nativePluginPage &&
+          typeof message.params === "object" &&
+          message.params !== null &&
+          ["read", "invokeSection"].includes(String((message.params as { kind?: unknown }).kind))) ||
+        isNativePluginPageSettings(message) ||
+        isNativePluginPanelObservation(message) ||
         isSettingsCatalogRead(message))
     );
   }

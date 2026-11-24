@@ -19,7 +19,7 @@ import type {
   DropAnimation,
 } from "@dnd-kit/core";
 import type { ZCodeGroupedTaskView, ZCodeTaskGroupColor } from "@picode/services";
-import { OFF_PEAK_DEFAULT_GROUP_ID, type ZCodeTaskMeta } from "@picode/shared";
+import { OFF_PEAK_DEFAULT_GROUP_ID, type WorkspacePurpose, type ZCodeTaskMeta } from "@picode/shared";
 import { createPortal } from "react-dom";
 import { cn } from "@/components/lib/utils.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
@@ -916,6 +916,13 @@ export function WorkspaceGroupedTasksSection({
     [workspaceServiceLookup],
   );
 
+  const getTaskWorkspacePurpose = useCallback(
+    (task: ZCodeTaskMeta): WorkspacePurpose | undefined =>
+      workspaceTabByKey.get(buildTaskWorkspaceKey(task.workspacePath, task.workspaceIdentity))
+        ?.workspacePurpose,
+    [workspaceTabByKey],
+  );
+
   const handleOpenTaskFileTree = useCallback(
     (task: ZCodeTaskMeta) => {
       const target = resolveTaskFileTreeTargetFromTabs(task, workspaceTabs);
@@ -1556,6 +1563,7 @@ export function WorkspaceGroupedTasksSection({
             activeTaskId={activeTaskId}
             getTaskRemoteSessionId={getTaskRemoteSessionId}
             getTaskWorkspaceLabel={getTaskWorkspaceLabel}
+            getTaskWorkspacePurpose={getTaskWorkspacePurpose}
             onSelectTask={onSelectTask}
             onCloseTask={handleCloseTask}
             onOpenFileTree={onOpenFileTree ? handleOpenTaskFileTree : undefined}
@@ -1596,6 +1604,7 @@ export function WorkspaceGroupedTasksSection({
           groups={groups}
           remoteSessionId={getTaskRemoteSessionId(node.task)}
           workspaceLabel={getTaskWorkspaceLabel(node.task)}
+          workspacePurpose={getTaskWorkspacePurpose(node.task)}
           activeWorkspacePath={activeWorkspacePath}
           activeWorkspaceIdentity={activeWorkspaceIdentity}
           activeTaskId={activeTaskId}
@@ -1623,6 +1632,7 @@ export function WorkspaceGroupedTasksSection({
       draftWorkspaceLabel,
       getTaskRemoteSessionId,
       getTaskWorkspaceLabel,
+      getTaskWorkspacePurpose,
       groupedDraftTask?.placement,
       groups,
       handleCloseGroupedDraftTask,

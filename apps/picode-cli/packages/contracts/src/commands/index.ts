@@ -24,6 +24,7 @@ export type CustomCommandDiagnosticCode =
 
 export interface CustomCommandRoot {
   path: string;
+  declarativeNames?: readonly string[];
   plugin?: HookPluginContext;
   scope: CustomCommandScope;
   source: CustomCommandSource;

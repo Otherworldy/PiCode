@@ -10,6 +10,7 @@ export interface WorkspaceFileTreeProps {
   workspaceRemoteSessionId?: string;
   revealPath?: string;
   temporaryExternalDirectory?: boolean;
+  showNativePluginSections?: boolean;
   canOpenLocalFileManager?: boolean;
   activePreviewPath?: string | null;
   onClose: () => void;

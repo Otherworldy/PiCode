@@ -6,7 +6,9 @@ import type {
   HookEventName,
   HookMatcherConfig,
   HookPluginContext,
+  PluginCapabilityGrantRecord,
   PluginConfig,
+  PluginContribution,
   PluginDiagnostic,
   PluginDiscoverRequest,
   PluginHookDetail,
@@ -42,6 +44,12 @@ import { loadPluginMcpServerDefinitions, resolvePluginMcpServers } from "./mcp.j
 import { claimMcpNamespaces } from "./mcp-namespace.js";
 import { parsePluginUiSurfaces } from "./ui-surfaces.js";
 import { parsePluginContributionsForPlugin } from "./contributions.js";
+import {
+  applyCommandMetadataFrontmatter,
+  createContributionCommandGrantReader,
+  materializeContributionCommandRoot,
+  normalizeGeneratedCommandName,
+} from "./contribution-commands.js";
 import { listPluginHookSources } from "./hook-sources.js";
 import { enumeratePluginComponents } from "./plugin-components.js";
 import {
@@ -99,20 +107,42 @@ export {
 
 export { getPluginSourceDiagnosticCode } from "./source-errors.js";
 
+/** 安装写入与安装视图捕获共用的串行边界，见模块注释。 */
+export { withPluginStorageLock } from "./plugin-storage-lock.js";
+
 export {
   forgetPluginCapabilityGrants,
   grantPluginCapabilities,
   PLUGIN_CAPABILITY_GRANTS_FILE,
   readPluginCapabilityGrants,
   resolveCapabilitySourceKind,
+  resolvePluginInstallIdentity,
+  resolvePluginUiCapabilityStates,
   revokePluginCapabilities,
   writePluginCapabilityGrants,
   type PluginCapabilityGrantError,
   type PluginCapabilityGrantResult,
   type PluginCapabilityGrantTarget,
+  type PluginUiGrantInput,
 } from "./capability-grants.js";
 
-export { computePluginInstallDigest, computePluginInstallDigestAsync } from "./install-digest.js";
+export {
+  computePluginInstallDigest,
+  computePluginInstallDigestAsync,
+  digestPluginInstallEntries,
+  type PluginInstallCopyLimits,
+  type PluginInstallTreeEntry,
+} from "./install-digest.js";
+
+export {
+  getPluginInstallView,
+  invalidatePluginInstallView,
+  normalizePluginAssetPath,
+  resetPluginInstallViews,
+  type PluginInstallView,
+  type PluginInstallViewError,
+  type PluginInstallViewErrorCode,
+} from "./install-view.js";
 
 export {
   installLocalPlugin,
@@ -137,6 +167,9 @@ export {
 } from "./install-review.js";
 
 export { parsePluginContributionsForPlugin } from "./contributions.js";
+
+/** 插件设置与私有存储（含敏感字段的凭据端口）。 */
+export * from "./settings/index.js";
 
 export {
   comparePluginUpdate,
@@ -185,6 +218,10 @@ export class NodePluginAdapter implements PluginPort {
     const plugins: PluginMetadata[] = [];
     const seen = new Set<string>();
     const skillRoots: SkillRoot[] = [];
+    // 声明式 command 贡献的授权库存按需读取：没有插件声明 command 就不读盘，一次发现内只读一次。
+    const commandGrants = createContributionCommandGrantReader(
+      request.storageRoot || this.options.storageRoot,
+    );
     let priority = FIRST_PLUGIN_PRIORITY;
 
     for (const candidate of candidates) {
@@ -222,6 +259,14 @@ export class NodePluginAdapter implements PluginPort {
       // 未启用插件的内置 MCP 就会在管理页完全不可见。这里先读取声明名给 UI 只读展示，
       // 实际 runtime 注入仍只使用 enabled 分支解析出的 component.mcpServers。
       const mcpServerDefinitions = loadPluginMcpServerDefinitions({ diagnostics, loaded });
+      const declaredMcpServerNames = Object.keys(mcpServerDefinitions);
+      // 贡献声明与启用态无关地解析（诊断随清单解析投影到同一插件，按 code 判定），
+      // 其中 kind: "command" 的条目要过授权门槛后才物化成命令。
+      const contributions = parsePluginContributionsForPlugin({
+        declaredMcpServerNames,
+        diagnostics,
+        loaded,
+      });
       const hooksRunnable = canRunPluginHooks(loaded);
       const hookInspection = inspectPluginHooks({
         dataPath,
@@ -231,6 +276,8 @@ export class NodePluginAdapter implements PluginPort {
       });
       const component = enabled
         ? resolveEnabledComponents({
+            commandGrants,
+            contributions,
             dataPath,
             diagnostics,
             env: request.env ?? {},
@@ -263,7 +310,6 @@ export class NodePluginAdapter implements PluginPort {
       mergeHookEvents(hooks, component.hooks);
       skillRoots.push(...component.skillRoots);
       commandRoots.push(...component.commandRoots);
-      const declaredMcpServerNames = Object.keys(mcpServerDefinitions);
       plugins.push(
         createPluginMetadata(
           loaded,
@@ -280,7 +326,7 @@ export class NodePluginAdapter implements PluginPort {
             loaded,
             ownedServerNames: new Set(claimed),
           }),
-          parsePluginContributionsForPlugin({ loaded, declaredMcpServerNames, diagnostics }),
+          contributions,
         ),
       );
     }
@@ -419,6 +465,8 @@ function createPluginMetadata(
 }
 
 function resolveEnabledComponents(input: {
+  commandGrants: (pluginId: string) => PluginCapabilityGrantRecord | undefined;
+  contributions: readonly PluginContribution[];
   dataPath: string;
   diagnostics: PluginDiagnostic[];
   env: Record<string, string | undefined>;
@@ -433,8 +481,20 @@ function resolveEnabledComponents(input: {
   mkdirSync(input.dataPath, { recursive: true });
 
   const skillRoots = resolveSkillRoots(input, input.priority);
+  const commandRoots = resolveCommandRoots(input, input.priority + 1);
+  // 声明式命令排在既有命令根之后（commands/ 目录 < 顶层 manifest.commands < 声明式）：
+  // 只在拿到 command 授权且安装摘要一致时生成，且只补名字，不顶替同名既有命令。
+  const contributionCommandRoot = materializeContributionCommandRoot({
+    contributions: input.contributions,
+    dataPath: input.dataPath,
+    diagnostics: input.diagnostics,
+    grant: input.commandGrants(input.loaded.id),
+    loaded: input.loaded,
+    priority: input.priority + 3,
+  });
+  if (contributionCommandRoot) commandRoots.push(contributionCommandRoot);
   return {
-    commandRoots: resolveCommandRoots(input, input.priority + 1),
+    commandRoots,
     hooks: input.hookEvents,
     hookDetails: input.hookDetails,
     mcpServers: resolvePluginMcpServers({
@@ -890,48 +950,8 @@ function materializeCommandMetadataRoot(
     : null;
 }
 
-function normalizeGeneratedCommandName(name: string): string | null {
-  const normalized = name.trim().replace(/^\/+/, "").toLowerCase();
-  if (!/^[a-z0-9][a-z0-9_:-]{0,63}$/.test(normalized)) return null;
-  return normalized;
-}
-
 function trimRelativePrefix(path: string): string {
   return path.replace(/^\.\//, "");
-}
-
-function applyCommandMetadataFrontmatter(
-  markdown: string,
-  metadata: Record<string, unknown>,
-): string {
-  const frontmatter = new Map<string, string>();
-  if (typeof metadata.description === "string" && metadata.description.trim()) {
-    frontmatter.set("description", metadata.description.trim());
-  }
-  if (typeof metadata.argumentHint === "string" && metadata.argumentHint.trim()) {
-    frontmatter.set("argument-hint", metadata.argumentHint.trim());
-  }
-  if (typeof metadata.model === "string" && metadata.model.trim()) {
-    frontmatter.set("model", metadata.model.trim());
-  }
-  if (Array.isArray(metadata.allowedTools)) {
-    const allowedTools = metadata.allowedTools
-      .filter((tool): tool is string => typeof tool === "string" && tool.trim().length > 0)
-      .map((tool) => tool.trim());
-    if (allowedTools.length > 0) frontmatter.set("allowed-tools", allowedTools.join(", "));
-  }
-  if (frontmatter.size === 0) return markdown;
-  const body = stripMarkdownFrontmatter(markdown).trimStart();
-  return `---\n${Array.from(frontmatter, ([key, value]) => `${key}: ${value}`).join("\n")}\n---\n\n${body}`;
-}
-
-function stripMarkdownFrontmatter(markdown: string): string {
-  const normalized = markdown.replace(/^\uFEFF/, "");
-  if (!normalized.startsWith("---")) return markdown;
-  const lines = normalized.split(/\r?\n/);
-  if (lines[0]?.trim() !== "---") return markdown;
-  const endIndex = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
-  return endIndex > 0 ? lines.slice(endIndex + 1).join("\n") : markdown;
 }
 
 function scanOfficialCache(

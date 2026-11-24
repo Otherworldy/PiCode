@@ -15,6 +15,9 @@ interface UsePluginUninstallInput {
 interface PluginUninstallController {
   pendingPlugin: ZCodePluginInfo | ZCodeInstalledPluginSummary | null;
   uninstalling: boolean;
+  /** 保留配置与数据的选项；每次打开确认框时默认不勾选。 */
+  keepData: boolean;
+  setKeepData: (keepData: boolean) => void;
   requestUninstall: (pluginId: string) => void;
   cancelUninstall: () => void;
   confirmUninstall: () => Promise<void>;
@@ -33,6 +36,8 @@ export function usePluginUninstall({
 }: UsePluginUninstallInput): PluginUninstallController {
   const uninstallPlugin = usePluginManagementStore((state) => state.uninstallPlugin);
   const [pendingId, setPendingId] = useState<string | null>(null);
+  // 保留数据是破坏性卸载的例外，必须由用户每次显式选择：不落盘、不记忆上次选择。
+  const [keepData, setKeepData] = useState(false);
 
   const pendingPlugin = useMemo(() => {
     if (!pendingId) return null;
@@ -46,20 +51,31 @@ export function usePluginUninstall({
   const uninstalling = pendingId !== null && operationId === `plugin:uninstall:${pendingId}`;
 
   const requestUninstall = useCallback((pluginId: string) => {
+    setKeepData(false);
     setPendingId(pluginId);
   }, []);
 
   const cancelUninstall = useCallback(() => {
+    setKeepData(false);
     setPendingId(null);
   }, []);
 
   const confirmUninstall = useCallback(async () => {
     if (!pendingId) return;
     // 失败由插件页展示，保留安装行及其重试入口；不能触发成功后的能力刷新。
-    const removed = await uninstallPlugin(pendingId, pluginService);
+    const removed = await uninstallPlugin(pendingId, pluginService, undefined, keepData);
+    setKeepData(false);
     setPendingId(null);
     if (removed) await onAfterUninstall();
-  }, [pluginService, onAfterUninstall, pendingId, uninstallPlugin]);
+  }, [pluginService, onAfterUninstall, pendingId, keepData, uninstallPlugin]);
 
-  return { pendingPlugin, uninstalling, requestUninstall, cancelUninstall, confirmUninstall };
+  return {
+    pendingPlugin,
+    uninstalling,
+    keepData,
+    setKeepData,
+    requestUninstall,
+    cancelUninstall,
+    confirmUninstall,
+  };
 }

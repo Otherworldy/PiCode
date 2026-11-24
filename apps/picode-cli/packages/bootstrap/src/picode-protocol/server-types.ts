@@ -34,6 +34,7 @@ import type { V4InteractionRegistry } from "../picode-protocol-v4/interaction-re
 import type { HostSessionRegistry, ZCodeModelStreamPort } from "@picode/pi-host";
 import type { ConversationV4Gateway } from "../picode-protocol-v4/v4-gateway.js";
 import type { SessionResidentPool, SessionResidentPoolOptions } from "./session-resident-pool.js";
+import type { NativePluginRuntimeAuthority } from "./native-plugin-runtime-authority.js";
 
 export interface ParamsSchema<T> {
   parse(input: unknown): T;
@@ -142,6 +143,11 @@ export interface ZCodeProtocolAgentServerContext {
   // 构造顺序问题（gateway 闭包持有 context）用可选字段收口，server 构造完立即赋值。
   v4Gateway?: ConversationV4Gateway;
   piHost?: HostSessionRegistry;
+  /**
+   * 本进程唯一的原生插件运行时授权 owner（安装代次视图 + 作用域租约）。
+   * 由 server 构造时创建、shutdown 时释放；没有它时原生插件链路保持不可用。
+   */
+  nativePluginRuntime?: NativePluginRuntimeAuthority;
   browserControlPort?: BrowserControlPort;
   // v4 前向命令 resolveInteraction 与反向请求（permission/AskUserQuestion）的汇合点。
   // broker 注册 deferred、v4 命令面投递应答（同一实例经 binder 注入 V4CommandCoreHost）。

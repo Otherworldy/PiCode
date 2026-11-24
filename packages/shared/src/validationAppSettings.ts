@@ -11,6 +11,7 @@ import {
   embeddedBrowserViewportPreferenceSchema,
 } from "./browser-use/command-metadata.js";
 import { providerFamilyConnectionSelectionSettingsSchema } from "./provider-family-connection-selection.js";
+import { HOST_THEME_PREFERENCES } from "./host-shared-preferences.js";
 
 const nonEmptyStringSchema = z.string().trim().min(1);
 
@@ -397,6 +398,13 @@ const appSettingsObjectSchema = z.object({
   // 快捷键用户覆盖（语义校验在 ui/src/shortcuts 生效表阶段容错，schema 只管形状）
   shortcutBindings: z.record(z.string(), z.array(z.string())).optional(),
   localePreference: localePreferenceSchema.default("system"),
+  // Host 共享偏好：主题、任务通知偏好只在 Host 设置服务落盘，并随初始化标记共享到配对设备。
+  // 不设默认值，避免默认值把「Host 尚未初始化」误判成已有用户选择。
+  themePreference: z.enum(HOST_THEME_PREFERENCES).optional(),
+  taskNotificationEnabled: z.boolean().optional(),
+  taskNotificationSoundEnabled: z.boolean().optional(),
+  hostSharedPreferencesVersion: z.number().int().nonnegative().optional(),
+  hostSharedPreferencesRevision: z.number().int().nonnegative().optional(),
   terminalInheritSystemProfile: z.boolean().default(true),
   terminalFontFamily: nonEmptyStringSchema.optional(),
   integratedTerminalShell: integratedTerminalShellSelectionSchema.optional(),
@@ -487,6 +495,10 @@ export const appSettingsPatchSchema = z.object({
   locale: localeSchema.optional(),
   shortcutBindings: z.record(z.string(), z.array(z.string())).optional(),
   localePreference: localePreferenceSchema.optional(),
+  themePreference: z.enum(HOST_THEME_PREFERENCES).optional(),
+  taskNotificationEnabled: z.boolean().optional(),
+  taskNotificationSoundEnabled: z.boolean().optional(),
+  hostSharedPreferencesVersion: z.number().int().nonnegative().optional(),
   terminalInheritSystemProfile: z.boolean().optional(),
   terminalFontFamily: nonEmptyStringSchema.optional(),
   integratedTerminalShell: integratedTerminalShellSelectionSchema.optional(),

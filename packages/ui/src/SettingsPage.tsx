@@ -636,6 +636,22 @@ export function SettingsPage({
   );
   const services = useServices();
   const localHostServices = useBaseWorkspaceServices();
+  const [modelSettingsHome, setModelSettingsHome] = useState("");
+  useEffect(() => {
+    if (activeSection !== "modelProvider" || !isDesktop || localModelProviderConnectivityWorkspacePath) {
+      return;
+    }
+    let active = true;
+    void localHostServices.systemService.info().then(
+      ({ homedir }) => {
+        if (active) setModelSettingsHome(homedir);
+      },
+      () => undefined,
+    );
+    return () => {
+      active = false;
+    };
+  }, [activeSection, isDesktop, localHostServices, localModelProviderConnectivityWorkspacePath]);
   const { settings: sharedSettings, update: updateSharedSettings } = useSettings();
   const [terminalInheritSystemProfile, setTerminalInheritSystemProfile] = useState(true);
   const [terminalFontFamily, setTerminalFontFamily] = useState("");
@@ -1282,7 +1298,12 @@ export function SettingsPage({
                           <ServiceProvider services={localHostServices}>
                             {/* Pi 模型目录是本机 ~/.pi/agent 事实；远端 workspace 也读本地 Host。 */}
                             <PiModelCatalogSection
-                              workspacePath={activeWorkspacePath ?? captionWorkspacePath ?? ""}
+                              showProviderAuth={Boolean(isDesktop)}
+                              workspacePath={
+                                isDesktop
+                                  ? localModelProviderConnectivityWorkspacePath || modelSettingsHome
+                                  : (activeWorkspacePath ?? captionWorkspacePath ?? "")
+                              }
                             />
                           </ServiceProvider>
                         ) : activeSection === "systemPrompt" ? (

@@ -60,12 +60,25 @@ import {
   ICuaPipSessionService,
   ITerminalService,
   IFileWatcherService,
+  guardPluginManagementShapedMutations,
   createZCodeAgentConnectionScope,
+  isLocalDesktopAttachment,
+  createNativePluginAttachment,
+  createPluginHostPreferencesSnapshotReader,
+  projectPluginHostPreferencesEvent,
+  nativePluginAttachmentClients,
+  withNativePluginAttachment,
+  withNativePluginSessionPanelRequest,
   type ZCodeAgentV4ClientMode,
+  type ObservableSettingService,
   collectServiceMemoryDiagnostics,
 } from "@picode/services";
 import {
   createLocalServices,
+  exposeProjectCatalogActionsChannel,
+  exposeProjectCatalogReadChannel,
+  getManagedProjectCatalog,
+  guardHostSharedPreferencesInitialization,
   getOffPeakRequestAuthBuilder,
   disposeServiceResources,
   disposeServiceResourcesAndWait,
@@ -90,6 +103,8 @@ import {
 import {
   HostMessageTypes,
   HostResponseTypes,
+  PLUGIN_PLATFORM_SELECTION_CHANNEL_COMMANDS,
+  ServiceChannels,
   ZCODE_VERSION,
   formatLogPrefix,
   formatZCodeHostProcessName,
@@ -99,6 +114,7 @@ import {
   isOffPeakTicketExpiredError,
   isRemoteWorkspaceIdentity,
   resolveWorkspaceKey,
+  type WindowWorkspaceCatalogEntry,
   formatModelPickerValue,
   type ZCodePromptAttachment,
   type ZCodeStreamEvent,
@@ -130,6 +146,7 @@ import type {
 import type { RemoteTarget } from "@picode/shared";
 import { wrapElectronPort } from "./electronPort.js";
 import { createTaskRealtimeBridgeForHostInit } from "./taskRealtimeBridge.js";
+import { createWorkspaceTaskChangeHostBridge } from "./workspaceTaskChangeBridge.js";
 import { resolveRpcLogLevel } from "./rpcLogLevel.js";
 import { createHostWorkspaceTaskTracker } from "./hostWorkspaceTaskTracker.js";
 import {
@@ -160,6 +177,9 @@ import {
   materializeRemotePromptAttachments,
 } from "./remotePromptAttachments.js";
 import { createWindowHostAttachmentRegistry } from "./windowHostAttachmentRegistry.js";
+import { createNativePluginPageRoutes } from "./nativePluginPageRoutes.js";
+import { createNativePluginPlatformSelectionForAttachment } from "./nativePluginPlatformSelection.js";
+import { createNativePluginPlatformSelectionService } from "./nativePluginPlatformSelectionService.js";
 import { scopeConversationShareServiceForAttachment } from "./conversationShareAttachmentService.js";
 import {
   createWindowRemoteConnectionRegistry,
@@ -372,7 +392,18 @@ const logger = {
   error: (...args: unknown[]) => writeHostLog("error", ...args),
 };
 
-const cronAutomationRepo = new AutomationRepo();
+/**
+ * desktop-local 的领域 hub：Host 是跨进程私有帧的所有者。待办源注入服务集合的 TodoRepo，
+ * 自动化源同时注入 Host cron 台账与 agent 服务的 AutomationRepo；两个领域各一条源。
+ * publish 直接把窄帧发给 main；main 未注册或已退出时发送失败也只影响这一次失效。
+ */
+const workspaceTaskChangeBridge = createWorkspaceTaskChangeHostBridge({ parentPort, logger });
+
+const cronAutomationRepo = new AutomationRepo(
+  undefined,
+  undefined,
+  workspaceTaskChangeBridge.domains.automationSource,
+);
 const cronRunSubscriptions = new Map<string, { dispose(): void }>();
 
 // ---- 闲时任务（off-peak）派发：与 cron 并行的独立链路（表/消息/常量互不复用）----
@@ -1572,6 +1603,7 @@ console.error = (...args: unknown[]) => {
 let databaseStartup: ReturnType<typeof createHostDatabaseStartup> | undefined;
 const pendingStartupAttachments = new Map<string, () => void>();
 let activeServices: ServiceCollection | null = null;
+let projectCatalogWindowWorkspaces: readonly WindowWorkspaceCatalogEntry[] = [];
 let activeHostApiNetworkTransport: HostApiNetworkTransport | null = null;
 /** 本地 host services 的资源遥测订阅；远端连接的订阅由各自的 connection handle 持有。 */
 // 资源管理器采样只在 main 请求时执行一次，Host 不维护任何周期定时器。
@@ -2045,6 +2077,8 @@ function scopeConnectionOwnedResources(params: {
   };
 }
 
+const nativePluginPageRoutes = createNativePluginPageRoutes();
+
 function exposeServicesOnMessagePort(
   port: Electron.MessagePortMain,
   services: ServiceCollection,
@@ -2052,6 +2086,7 @@ function exposeServicesOnMessagePort(
   clientMode: ZCodeAgentV4ClientMode = "desktop-continuous",
   attachmentScope: WindowHostAttachmentScope = { kind: "local" },
   capabilities?: HostRemoteConnectionCapabilities,
+  attachment?: { attachmentId: string; connectionGeneration: number },
 ): ExposedServicePortHandle {
   const wrappedPort = wrapElectronPort(port);
   const protocol = new MessagePortProtocol(wrappedPort);
@@ -2062,13 +2097,110 @@ function exposeServicesOnMessagePort(
   const rawServer = new ChannelServer(protocol, "host", 1000, deferInit);
   const server = new LoggingChannelServer(rawServer, logRpc);
   const agentService = services.getOptional(IZCodeAgentService);
-  const allowLocalPluginInstall =
-    attachmentScope.kind === "local" && clientMode === "desktop-continuous";
+  // 手机远控复用本机 Host，但附件不是本机桌面：安装路径与成形状能力授权都只能由桌面附件提交。
+  const allowLocalPluginInstall = isLocalDesktopAttachment({
+    attachmentScopeKind: attachmentScope.kind,
+    clientMode,
+  });
+  // 原生插件客户端附件：每个端口一个 facade，身份全部由 Host 选择（Main 的 attachmentId、
+  // registry 的实际连接代次、该连接的 clientMode），Renderer 拿不到 attach 入口。
+  // 远端 workspace 的 scoped services 没有本机受信 client，因此不建 facade：该作用域
+  // 不交付任何原生资源，也不会拿本机授权去冒充远端 Host。
+  const nativePluginAttachment =
+    agentService &&
+    attachmentScope.kind === "local" &&
+    nativePluginAttachmentClients.has(agentService) &&
+    attachment
+      ? createNativePluginAttachment({
+          attachmentId: attachment.attachmentId,
+          base: agentService,
+          clientKind: clientMode === "desktop-continuous" ? "desktop" : "mobile",
+          connectionGeneration: attachment.connectionGeneration,
+        })
+      : undefined;
+  const settingService = services.getOptional(ISettingService);
+  const observableSettings = settingService as Partial<ObservableSettingService> | undefined;
+  const nativePageSettingsSource =
+    settingService && typeof observableSettings?.onDidChangeHostSharedPreferences === "function"
+      ? {
+          read: createPluginHostPreferencesSnapshotReader(settingService),
+          subscribe: (
+            listener: (
+              event: NonNullable<ReturnType<typeof projectPluginHostPreferencesEvent>>,
+            ) => void,
+          ) =>
+            (observableSettings as ObservableSettingService).onDidChangeHostSharedPreferences(
+              (event) => {
+                const payload = projectPluginHostPreferencesEvent(event);
+                if (payload) listener(payload);
+              },
+            ),
+        }
+      : undefined;
+  const nativePluginPages = nativePluginAttachment
+    ? nativePluginPageRoutes.attach(
+        clientMode === "desktop-continuous" ? "desktop" : "mobile",
+        nativePluginAttachment,
+        nativePageSettingsSource,
+      )
+    : undefined;
+  // 原生插件文件选择（OpenSpec task 4.6）：每个端口一份选择合成器。作用域与实例复核只由本端口的
+  // 附件 facade 与 CLI 私有帧回答，`hostId` 只来成功 attach 的回执；端口关闭时与附件一起回收
+  // 尚未消费的票据与引用。它不宣告 `select-file` 可用，也不新增插件可见帧。
+  const nativePluginPlatformSelection = nativePluginAttachment
+    ? createNativePluginPlatformSelectionForAttachment({ attachment: nativePluginAttachment })
+    : undefined;
+  // 合成器唯一的 Renderer/配对手机入口：两个命令，身份全部来自本端口的附件 facade。
+  // 远端 workspace 与未配对连接不建附件，因此也没有这条通道。
+  const nativePluginPlatformSelectionService =
+    nativePluginAttachment && nativePluginPlatformSelection
+      ? createNativePluginPlatformSelectionService({
+          attachment: {
+            attachmentId: nativePluginAttachment.attachmentId,
+            clientKind: nativePluginAttachment.clientKind,
+            connectionGeneration: nativePluginAttachment.connectionGeneration,
+          },
+          selection: nativePluginPlatformSelection,
+        })
+      : undefined;
+  if (nativePluginPlatformSelectionService) {
+    const platformSelectionService = nativePluginPlatformSelectionService;
+    server.registerChannel(ServiceChannels.NativePluginPlatformSelection, {
+      call: async <T>(_context: string, command: string, target?: unknown): Promise<T> => {
+        if (command === PLUGIN_PLATFORM_SELECTION_CHANNEL_COMMANDS.ticket) {
+          return (await platformSelectionService.ticket(target)) as T;
+        }
+        if (command === PLUGIN_PLATFORM_SELECTION_CHANNEL_COMMANDS.handover) {
+          return (await platformSelectionService.handover(target)) as T;
+        }
+        if (command === PLUGIN_PLATFORM_SELECTION_CHANNEL_COMMANDS.open) {
+          return (await platformSelectionService.open(target)) as T;
+        }
+        throw new Error("Unknown native plugin platform selection command");
+      },
+      listen: () => {
+        throw new Error("The native plugin platform selection channel has no events");
+      },
+    });
+  }
+  if (nativePluginPages) {
+    server.registerChannel(ServiceChannels.NativePluginPages, {
+      call: async <T>(_context: string, command: string, target?: unknown): Promise<T> => {
+        if (command === "settings") return (await nativePluginPages.settings(target)) as T;
+        if (command !== "control") throw new Error("Unknown native plugin page command");
+        return (await nativePluginPages.control(target)) as T;
+      },
+      listen: <T>(_context: string, event: string, target?: unknown) => {
+        if (event !== "hostSettings") throw new Error("Unknown native plugin page event");
+        return nativePluginPages.onHostSettings(target) as import("@picode/rpc").Event<T>;
+      },
+    });
+  }
   const connectionScope = agentService
     ? createZCodeAgentConnectionScope(
         agentService,
         { connectionId: `host-rpc-${randomUUID()}`, clientMode },
-        { allowLocalPluginInstall },
+        { allowLocalPluginInstall, allowPiProviderAuth: allowLocalPluginInstall },
       )
     : undefined;
   services.register(IWindowControllerService, windowHostControllerRuntime.service);
@@ -2076,15 +2208,52 @@ function exposeServicesOnMessagePort(
   const overrides = new Map<string, unknown>([
     [IWindowControllerService.channelName, controllerAttachment],
   ]);
+  if (settingService) {
+    overrides.set(
+      ISettingService.channelName,
+      guardHostSharedPreferencesInitialization(settingService, {
+        attachmentScopeKind: attachmentScope.kind,
+        clientMode,
+      }),
+    );
+  }
   const pluginManagement = services.getOptional(IPluginManagementService);
   if (pluginManagement && !allowLocalPluginInstall) {
-    // 手机复用本机 Host 的服务，安装路径仍只能由本机桌面连接提交。
-    overrides.set(IPluginManagementService.channelName, {
-      ...pluginManagement,
-      async installLocalPlugin() {
-        throw new Error("Local plugin installation is only available on the local Desktop Host");
-      },
-    } satisfies typeof pluginManagement);
+    // 手机复用本机 Host 的服务：安装路径与成形状（v2）能力授权仍只能由本机桌面连接提交。
+    // legacy kind 级授权、安装与配置管理保持原语义，不能用“新能力不可用”把整个插件页关掉。
+    overrides.set(
+      IPluginManagementService.channelName,
+      guardPluginManagementShapedMutations(
+        {
+          ...pluginManagement,
+          async installLocalPlugin() {
+            throw new Error(
+              "Local plugin installation is only available on the local Desktop Host",
+            );
+          },
+        },
+        { localHost: false },
+      ) satisfies typeof pluginManagement,
+    );
+  }
+  if (pluginManagement && nativePluginAttachment) {
+    // 该端口为某个工作区解析插件能力时登记该工作区的原生插件附件：身份全部来自 Host
+    // （Main 的 attachmentId、registry 的实际连接代次、clientMode），附件跟着该工作区的
+    // 实际 owner client 走，不新增 Renderer 可调的入口。失败只记诊断，不影响调用结果。
+    const attachmentTarget =
+      (overrides.get(IPluginManagementService.channelName) as
+        | typeof pluginManagement
+        | undefined) ?? pluginManagement;
+    overrides.set(
+      IPluginManagementService.channelName,
+      withNativePluginAttachment(attachmentTarget, nativePluginAttachment, (workspace, outcome) => {
+        if (outcome.status === "attached") return;
+        // 远端 workspace、无运行时 owner 等情形都落到这里：记录 code，不据此宣告任何能力可用。
+        logger.info(
+          `native plugin attachment unavailable, workspaceKey=${workspace.workspaceIdentity?.trim() || workspace.workspacePath}, code=${outcome.code}`,
+        );
+      }),
+    );
   }
   // 远端媒体必须按 attachment 的 clientMode 选择数据面：桌面使用 Host loopback Range，手机保持 inline。
   const remoteMediaPreviewProxy =
@@ -2102,7 +2271,16 @@ function exposeServicesOnMessagePort(
     );
   }
   if (connectionScope) {
-    overrides.set(IZCodeAgentService.channelName, connectionScope.service);
+    // 静态原生会话面板（`session.panel`）：只有本机端口有 facade 身份。闭包把该端口的
+    // attachmentId 与 registry 的实际连接代次注入私有帧，Renderer 只能提交严格 target。
+    overrides.set(
+      IZCodeAgentService.channelName,
+      nativePluginAttachment
+        ? withNativePluginSessionPanelRequest(connectionScope.service, (params) =>
+            nativePluginAttachment.requestPanel(params),
+          )
+        : connectionScope.service,
+    );
   }
   const conversationShareService = services.getOptional(IConversationShareService);
   if (conversationShareService) {
@@ -2121,6 +2299,11 @@ function exposeServicesOnMessagePort(
   // 自己知道哪些 id 是它创建的。
   const connectionOwnedResources = scopeConnectionOwnedResources({ services, overrides });
   services.exposeOnChannelServer(server, overrides);
+  // 远端 scoped 集合没有窗口目录。两条频道都只投递到窗口 Host 的同一所有者。
+  const projectCatalog =
+    attachmentScope.kind === "local" ? getManagedProjectCatalog(services) : undefined;
+  exposeProjectCatalogReadChannel(server, projectCatalog);
+  exposeProjectCatalogActionsChannel(server, projectCatalog);
   let disposed = false;
   let flowUpdateChain = Promise.resolve();
   const forwardFlowState = (state: "saturated" | "drained" | "closed") => {
@@ -2147,6 +2330,16 @@ function exposeServicesOnMessagePort(
       disposed = true;
       flowStateDisposable.dispose();
       controllerAttachment.dispose();
+      // 先按同一实际连接代次断开本端口的原生插件附件，再释放服务端口：
+      // 旧端口迟到的 detach 在 CLI 侧按代次被拒，不会撤销新连接的附件与绑定。
+      nativePluginPages?.dispose();
+      nativePluginAttachment?.dispose();
+      // 选择服务与组合器是同一份状态：服务 dispose 就回收本端口的票据与引用。
+      void (nativePluginPlatformSelectionService ?? nativePluginPlatformSelection)
+        ?.dispose()
+        .catch((error: unknown) => {
+          logger.warn("failed to dispose native plugin platform selection", error);
+        });
       void remoteMediaPreviewProxy?.dispose().catch((error: unknown) => {
         logger.warn("failed to dispose remote media preview proxy", error);
       });
@@ -2189,8 +2382,19 @@ const windowHostAttachmentRegistry = createWindowHostAttachmentRegistry<
       capabilities: windowRemoteConnectionRegistry.resolveScopedCapabilities(scope),
     };
   },
-  expose: ({ port, services, clientMode, scope, capabilities }) =>
-    exposeServicesOnMessagePort(port, services, false, clientMode, scope, capabilities),
+  expose: ({
+    port,
+    services,
+    clientMode,
+    scope,
+    capabilities,
+    attachmentId,
+    connectionGeneration,
+  }) =>
+    exposeServicesOnMessagePort(port, services, false, clientMode, scope, capabilities, {
+      attachmentId,
+      connectionGeneration,
+    }),
 });
 
 function logWindowHostTopology(reason: string): void {
@@ -2217,11 +2421,13 @@ async function disposeHostResources(reason: string): Promise<HostShutdownResult>
     );
   }
   hasDisposedHostResources = true;
+  projectCatalogWindowWorkspaces = [];
 
   disposeHostResourcesInFlight = (async () => {
     logger.info(`disposing host resources, reason=${reason}`);
 
     pluginSandboxRegistrationBridge.dispose();
+    workspaceTaskChangeBridge.dispose();
     hostMemoryDiagnostics.stop();
     disposeAttachedServicePorts();
     windowHostControllerRuntime.dispose();
@@ -2291,6 +2497,7 @@ function disposeHostResourcesBestEffort(reason: string): void {
 
   logger.info(`disposing host resources, reason=${reason}`);
   pluginSandboxRegistrationBridge.dispose();
+  workspaceTaskChangeBridge.dispose();
   disposeAttachedServicePorts();
   windowHostControllerRuntime.dispose();
   for (const key of Array.from(cronRunSubscriptions.keys())) {
@@ -2379,6 +2586,15 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
 
   const msg = result.data;
   const port = e.ports[0];
+  if (msg.type === HostMessageTypes.ProjectCatalogWindowWorkspaces) {
+    if (!hasDisposedHostResources) projectCatalogWindowWorkspaces = msg.workspaces;
+    return;
+  }
+  if (msg.type === HostMessageTypes.WorkspaceTaskChangeDeliver) {
+    // 只回灌对应领域 hub；没有 hub/已释放时 deliver 返回 false，不缓存也不回包。
+    workspaceTaskChangeBridge.deliver(msg);
+    return;
+  }
   if (msg.type === HostMessageTypes.DatabaseStartupControl) {
     if (msg.control.action === "snapshot") databaseStartup?.coordinator.publish();
     else if (msg.control.action === "retry")
@@ -2396,6 +2612,23 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
       // 「host 收到了但服务没注册」分开。
       logger.warn("[cua-pip-session] focus event dropped: service unavailable");
     }
+    return;
+  }
+
+  if (msg.type === HostMessageTypes.NativePluginPageResourceRequest) {
+    if (!port) return;
+    void nativePluginPageRoutes
+      .read(msg.delivery, msg.generation, msg.request, msg.attachmentId)
+      .catch(() => undefined)
+      .then((resource) => {
+        // 对端取消时临时端口可能已经关闭，不把资源失败升级为 Host 未捕获异常。
+        try {
+          port.postMessage(resource ?? null);
+        } catch {
+          port.close();
+        }
+      });
+    // 对端收到一次回包即关闭；Host 不保留此临时资源端口。
     return;
   }
 
@@ -2964,6 +3197,8 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
                 runtimeSurface: "desktop_local_host",
               },
               serviceAuthorityMode: "desktop-local",
+              workspaceTaskChangeDomains: workspaceTaskChangeBridge.domains,
+              readProjectCatalogWindowWorkspaces: () => projectCatalogWindowWorkspaces,
               zcodeAgentSpawnFallbackCwd: msg.agentSpawnFallbackCwd,
               zcodeBuiltinProviderConfigFilePath: msg.zcodeBuiltinProviderConfigFilePath,
               processLifecycleReporter: runtimeProcessLifecycleReporter,

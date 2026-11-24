@@ -45,6 +45,8 @@ export interface ZCodeAgentInstallPluginParams extends ZCodeAgentWorkspaceTarget
   pluginName: string;
   review?: "preview" | ZCodePluginInstallReview[];
   scope?: "user" | "workspace";
+  /** v2 安装回执按插件返回安装实例身份；缺省保持旧回应形状。 */
+  protocolVersion?: number;
 }
 
 export interface ZCodeAgentInstallLocalPluginParams extends ZCodeAgentWorkspaceTarget {
@@ -54,6 +56,7 @@ export interface ZCodeAgentInstallLocalPluginParams extends ZCodeAgentWorkspaceT
    */
   path: string;
   review?: "preview" | ZCodePluginInstallReview[];
+  protocolVersion?: number;
 }
 
 export interface ZCodeAgentPluginCapabilitiesParams extends ZCodeAgentWorkspaceTarget {
@@ -63,14 +66,19 @@ export interface ZCodeAgentPluginCapabilitiesParams extends ZCodeAgentWorkspaceT
 
 export interface ZCodeAgentGrantPluginCapabilitiesParams extends ZCodeAgentWorkspaceTarget {
   pluginId: string;
-  capabilities: import("@picode/shared").ZCodePluginCapabilityKind[];
+  /** v1 kind 级授权；只提交 UI 能力时可缺省。 */
+  capabilities?: import("@picode/shared").ZCodePluginCapabilityKind[];
+  /** v2 成形状 UI 授权申请：能力 ID + 契约版本 + 作用域。 */
+  uiCapabilities?: import("@picode/shared").ZCodePluginUiCapabilityRequest[];
   expectedInstallDigest?: string;
+  expectedInstallIdentity?: string;
   protocolVersion?: number;
 }
 
 export interface ZCodeAgentRevokePluginCapabilitiesParams extends ZCodeAgentWorkspaceTarget {
   pluginId: string;
   capabilities?: import("@picode/shared").ZCodePluginCapabilityKind[];
+  uiCapabilityIds?: string[];
   protocolVersion?: number;
 }
 
@@ -83,6 +91,12 @@ export interface ZCodeAgentUninstallPluginParams extends ZCodeAgentWorkspaceTarg
   pluginId?: string;
   pluginName?: string;
   removeCache?: boolean;
+  /**
+   * 显式选中的「保留配置和数据」：只保留用户配置与插件数据目录，授权仍然清除。
+   * 缺省（含旧客户端不发送该字段）沿用彻底清除；未勾选时不得回传 `false`，
+   * 因为旧 Host 的严格 schema 会拒绝不认识的键。
+   */
+  keepData?: boolean;
 }
 
 export interface ZCodeAgentUpdatePluginParams extends ZCodeAgentWorkspaceTarget {
@@ -99,6 +113,7 @@ export interface ZCodeAgentConfigurePluginParams extends ZCodeAgentWorkspaceTarg
   dryRun?: boolean;
   options: Record<string, unknown>;
   pluginId: string;
+  credentialOptionKeys?: string[];
   scope?: "user" | "workspace";
 }
 

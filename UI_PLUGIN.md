@@ -29,7 +29,12 @@ UI Plugin 给普通插件增加可交互页面。Agent 可以调用工具创建�
 | 模型调用页面工具   | 操作只有活页面才拥有的编辑器状态             | `registerTool()` 或 `onlisttools` + `oncalltool` |
 | 页面状态与资源更新 | 切换位置保留页面，重建恢复视图，订阅服务变化 | 活页面保留、widgetState、资源订阅                |
 
-交互页面目前用于 **PiCode Desktop 的本地工作区**。Web、手机和远程工作区保留普通 MCP 工具记录，不把这些路径视为已经支持交互面板。插件页面与 Gen UI 的加载和通信协议不同，不能混用两者的 API。
+本节的 MCP Apps 交互页面适用于 **PiCode Desktop 的本地工作区**。Web、手机和远程工作区保留普通 MCP 工具记录。Gen UI、MCP Apps 和 PiCode 原生插件各用自己的页面协议。
+
+PiCode 原生插件可用同一个 ZIP 提供会话面板、胶囊、项目行、设置区块与独立页。Windows Electron 和连接到该窗口 Host 的配对 Web 已通过样包验收。样包、可用能力和配对测试步骤见下列文档。
+
+- [PiCode 原生插件能力](docs/picode-native-plugin-capabilities.md)
+- [无 MCP 双渲染器 ZIP](openspec/changes/add-native-plugin-platform/fixtures/native-dual-renderer-zip/README.md)
 
 ## 重点示例：Excalidraw
 
@@ -333,6 +338,8 @@ stdio MCP 服务的 stdout 只输出协议消息，调试日志写 stderr。定�
 服务端需要实际注册 `ui://my-panel/editor.html` 资源并返回 `text/html;profile=mcp-app`。让工具结果使用该面板时，在工具定义中设置 `_meta.ui.resourceUri` 和 `_meta.ui.surface: "editor"`；`_meta.ui.visibility: ["model", "app"]` 允许模型与页面调用，仅页面工具使用 `["app"]`。`ui.surfaces` 可省略，此时仍可通过工具元数据提供内联页面。
 
 插件文件使用 `${ZCODE_PLUGIN_ROOT}` 定位，工作区文件操作使用 `${ZCODE_PROJECT_DIR}`，持久数据使用 `${ZCODE_PLUGIN_DATA}`。用户配置通过清单 `userConfig` 定义，并在服务配置里用 `${user_config.<key>}` 引用。页面通过服务执行文件操作，不直接访问主应用源码或 Node API。
+
+`userConfig` 有 User 与 Workspace 两层：User 是默认层，每个工作区可以按项目覆盖。`${user_config.<key>}` 展开的是当前会话所属工作区的有效值（工作区覆盖 → User 值 → 清单默认值），并在装配插件服务配置时展开；已运行的会话沿用启动时绑定的值，重载插件后才读到新值。声明 `sensitive: true` 的字段只能出现在环境变量 sink，不能写进参数、URL 等可回显位置。
 
 ## 页面 API 速查
 

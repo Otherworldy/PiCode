@@ -13,9 +13,11 @@ import {
   computeAutomationNextRunAt,
   isOneShotAutomation,
   OffPeakTaskRepo,
+  createWorkspaceTaskChangeDomainHubs,
 } from "@picode/services/node";
 import {
   resolveWorkspaceKey,
+  schedulerWorkspaceTaskChangeDeliverMessageSchema,
   type ZCodeAutomation,
   type ZCodeAutomationTrigger,
   type ZCodeAutomationRun,
@@ -35,13 +37,28 @@ const MISFIRE_GRACE_MS = 5 * 60_000;
 
 const { parentPort } = process;
 
+/**
+ * scheduler 的自动化提交总线：运行台账由本进程直接写 AutomationRepo，注入同一个 hub 后才能
+ * 把失效经 main 转给窗口 Host。没有这个 hub 时不发布、不接收，保持 fail-closed。
+ */
+const workspaceTaskChangeDomains = createWorkspaceTaskChangeDomainHubs({
+  publish: (change) => {
+    const message: SchedulerToMainMessage = {
+      type: "workspace-task-change-publish",
+      domain: change.domain,
+      workspaceKey: change.workspaceKey,
+    };
+    parentPort?.postMessage(message);
+  },
+});
+
 type InFlight = {
   automationId: string;
   workspaceKey: string;
   trigger: ZCodeAutomationTrigger;
 };
 
-const repo = new AutomationRepo();
+const repo = new AutomationRepo(undefined, undefined, workspaceTaskChangeDomains.automationSource);
 /** runId → 在途派发上下文；等 main 回报后结算。scheduler 重启丢失时靠 claimDue 的僵尸回收兜底。 */
 const inFlight = new Map<string, InFlight>();
 
@@ -331,6 +348,7 @@ async function settleDispatchResult(
 async function dispose(): Promise<void> {
   if (disposed) return;
   disposed = true;
+  workspaceTaskChangeDomains.dispose();
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = null;
   // 释放本进程仍在途的认领，避免下次启动等到 CLAIM_STALE 才回收。
@@ -411,6 +429,14 @@ parentPort?.on("message", (event: Electron.MessageEvent) => {
   if (msg.type === "scheduler-wake") {
     log("info", `manual run wake requested automation=${msg.automationId}`);
     requestTick();
+    return;
+  }
+  if (msg.type === "workspace-task-change-deliver") {
+    const parsed = schedulerWorkspaceTaskChangeDeliverMessageSchema.safeParse(msg);
+    if (!parsed.success) return;
+    workspaceTaskChangeDomains.deliver(parsed.data);
+    // 自动化定义/台账变过：立即补跑一轮，插件与 Host 不依赖 20 秒轮询。
+    if (parsed.data.domain === "automations") requestTick();
   }
 });
 

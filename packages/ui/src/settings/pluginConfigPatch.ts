@@ -5,6 +5,15 @@ export type PluginOptionDraftValue = string | number | boolean | null;
 interface PluginConfigPatch {
   options: Record<string, string | number | boolean>;
   clearOptionKeys: string[];
+  credentialOptionKeys: string[];
+}
+
+export function canEditPluginUserConfig(input: {
+  localDesktopHost: boolean;
+  hasNativePluginPageService: boolean;
+  isRemoteTarget: boolean;
+}): boolean {
+  return !input.isRemoteTarget && (input.localDesktopHost || input.hasNativePluginPageService);
 }
 
 /**
@@ -18,13 +27,15 @@ export function buildPluginConfigPatch(
   plugin: Pick<ZCodePluginInfo, "userConfig">,
   drafts: Record<string, PluginOptionDraftValue | undefined>,
 ): PluginConfigPatch {
-  const options: Record<string, string | number | boolean> = {};
+  const options: Array<[string, string | number | boolean]> = [];
   const clearOptionKeys: string[] = [];
+  const credentialOptionKeys: string[] = [];
 
   for (const [key, option] of Object.entries(plugin.userConfig ?? {}) as [
     string,
     ZCodePluginUserConfigOption,
   ][]) {
+    if (!Object.hasOwn(drafts, key)) continue;
     const draft = drafts[key];
     if (draft === undefined) continue;
     if (draft === null) {
@@ -35,13 +46,15 @@ export function buildPluginConfigPatch(
     // Sensitive 的空字符串仍表示“不修改已有值”，只有 null 才是显式清除。
     if (option.sensitive && draft === "") continue;
 
-    if (option.type === "number") {
+    if (!option.sensitive && option.type === "number") {
+      if (typeof draft === "string" && draft.trim() === "") continue;
       const numeric = typeof draft === "number" ? draft : Number(draft);
-      if (Number.isFinite(numeric)) options[key] = numeric;
+      if (Number.isFinite(numeric)) options.push([key, numeric]);
       continue;
     }
-    options[key] = draft;
+    if (option.sensitive) credentialOptionKeys.push(key);
+    options.push([key, draft]);
   }
 
-  return { options, clearOptionKeys };
+  return { options: Object.fromEntries(options), clearOptionKeys, credentialOptionKeys };
 }

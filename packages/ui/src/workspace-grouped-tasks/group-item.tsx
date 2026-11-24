@@ -6,6 +6,7 @@ import type { ZCodeGroupedTaskViewNode, ZCodeTaskGroupColor } from "@picode/serv
 import {
   CRON_DEFAULT_GROUP_ID,
   OFF_PEAK_DEFAULT_GROUP_ID,
+  type WorkspacePurpose,
   type ZCodeTaskMeta,
 } from "@picode/shared";
 import { ChevronDownIcon, ChevronRightIcon, MessageCirclePlus } from "lucide-react";
@@ -58,6 +59,7 @@ export function GroupItem({
   activeTaskId,
   getTaskRemoteSessionId,
   getTaskWorkspaceLabel,
+  getTaskWorkspacePurpose,
   onSelectTask,
   onCloseTask,
   onOpenFileTree,
@@ -90,6 +92,7 @@ export function GroupItem({
   activeTaskId: string | null;
   getTaskRemoteSessionId: (task: ZCodeTaskMeta) => string | undefined;
   getTaskWorkspaceLabel: (task: ZCodeTaskMeta) => string;
+  getTaskWorkspacePurpose: (task: ZCodeTaskMeta) => WorkspacePurpose | undefined;
   onSelectTask: (workspacePath: string, taskId: string, workspaceIdentity?: string) => void;
   onCloseTask: (task: ZCodeTaskMeta) => void;
   onOpenFileTree?: (task: ZCodeTaskMeta) => void;
@@ -696,6 +699,7 @@ export function GroupItem({
                     groups={groups}
                     getTaskRemoteSessionId={getTaskRemoteSessionId}
                     getTaskWorkspaceLabel={getTaskWorkspaceLabel}
+                    getTaskWorkspacePurpose={getTaskWorkspacePurpose}
                     activeWorkspacePath={activeWorkspacePath}
                     activeWorkspaceIdentity={activeWorkspaceIdentity}
                     activeTaskId={activeTaskId}
@@ -723,6 +727,7 @@ export function GroupItem({
                       groups={groups}
                       getTaskRemoteSessionId={getTaskRemoteSessionId}
                       getTaskWorkspaceLabel={getTaskWorkspaceLabel}
+                      getTaskWorkspacePurpose={getTaskWorkspacePurpose}
                       activeWorkspacePath={activeWorkspacePath}
                       activeWorkspaceIdentity={activeWorkspaceIdentity}
                       activeTaskId={activeTaskId}

@@ -1,5 +1,8 @@
 import type { IPluginManagementService } from "@picode/services";
-import type { ZCodePluginInstallReview } from "@picode/shared";
+import {
+  PLUGIN_UI_CAPABILITY_PROTOCOL_VERSION,
+  type ZCodePluginInstallReview,
+} from "@picode/shared";
 import { logger } from "@/logger.js";
 import {
   collectGrantPlan,
@@ -63,7 +66,12 @@ async function commitInstall(
   const contextGeneration = get().contextGeneration;
   const isCurrent = () =>
     get().contextGeneration === contextGeneration && get().pluginService === pluginService;
-  const installed =
+  // 成形状授权需要宿主在安装回执里返回安装实例身份，因此只在真的要提交 shaped 时走 v2；
+  // 只安装或只授 kind 级的请求保持旧形状。
+  const installProtocolVersion = grantPlan.some((entry) => (entry.uiCapabilities?.length ?? 0) > 0)
+    ? PLUGIN_UI_CAPABILITY_PROTOCOL_VERSION
+    : undefined;
+  const installedResult =
     pending.source.kind === "marketplace"
       ? await get().installPlugin(
           pending.source.pluginName,
@@ -71,18 +79,44 @@ async function commitInstall(
           pluginService,
           pending.source.scope,
           pending.reviewed,
+          installProtocolVersion,
         )
-      : await get().installLocalPlugin(pending.source.path, pluginService, pending.reviewed);
-  if (!installed || grantPlan.length === 0) return installed;
+      : await get().installLocalPlugin(
+          pending.source.path,
+          pluginService,
+          pending.reviewed,
+          installProtocolVersion,
+        );
+  if (!installedResult) return false;
+  if (grantPlan.length === 0) return true;
+  // 只用这次安装回执里的身份：安装后再读一次最新身份会在重装竞态下授权错代次。
+  const installIdentityById = new Map(
+    installedResult.installedPlugins.map((plugin) => [plugin.id, plugin.installIdentity]),
+  );
   const failures: string[] = [];
   for (const entry of grantPlan) {
     if (!isCurrent()) return false;
+    const installIdentity = installIdentityById.get(entry.pluginId);
+    const uiCapabilities = installIdentity ? entry.uiCapabilities : undefined;
+    if (entry.uiCapabilities?.length && !installIdentity) {
+      failures.push(`${entry.pluginId}: the host did not return the installed plugin identity`);
+    }
+    if (entry.capabilities.length === 0 && !uiCapabilities?.length) continue;
     try {
       const result = await pluginService.grantPluginCapabilities({
         ...workspace,
+        ...(entry.capabilities.length ? { capabilities: entry.capabilities } : {}),
         expectedInstallDigest: entry.installDigest,
-        capabilities: entry.capabilities,
         pluginId: entry.pluginId,
+        // 带成形状 UI 能力时走 v2，并附上安装回执里的实例身份；
+        // 只授予旧 kind 时保持 v1 请求形状不变。
+        ...(uiCapabilities?.length && installIdentity
+          ? {
+              expectedInstallIdentity: installIdentity,
+              protocolVersion: PLUGIN_UI_CAPABILITY_PROTOCOL_VERSION,
+              uiCapabilities,
+            }
+          : {}),
       });
       if (!result.capability.supported) {
         failures.push(`${entry.pluginId}: ${result.capability.reason ?? "unsupported"}`);
@@ -97,6 +131,11 @@ async function commitInstall(
         !entry.capabilities.every((kind) =>
           result.state?.capabilities.some(
             (capability) => capability.kind === kind && capability.state === "granted",
+          ),
+        ) ||
+        !(uiCapabilities ?? []).every((requested) =>
+          result.state?.uiCapabilities?.some(
+            (capability) => capability.id === requested.id && capability.state === "granted",
           ),
         )
       ) {
@@ -202,7 +241,13 @@ export async function commitInstallReview(
   });
   set({ installReviewCommitting: true, error: null, installReviewGrantFailure: null });
   try {
-    const grantPlan = choice === "install-and-grant" ? collectGrantPlan(pending.reviewed) : [];
+    const grantPlan =
+      choice === "install-and-grant"
+        ? collectGrantPlan(pending.reviewed, {
+            // 成形状授权只在目标为本机 Desktop Host 时存在；其他目标只提交 legacy kind 级。
+            includeUiCapabilities: current.localDesktopHost,
+          })
+        : [];
     return await commitInstall(set, get, pluginService, workspace, pending, grantPlan);
   } finally {
     if (get().contextGeneration === current.contextGeneration) {
