@@ -38,6 +38,34 @@ const renameParams = {
 };
 
 describe("nativePlugin/writeSessionMetadata frame", () => {
+  it("discriminates workspace creation without a session target and strictly validates its mode", () => {
+    const create = {
+      workspace: renameParams.workspace,
+      binding: renameParams.binding,
+      commandId: "create-1",
+      action: "session.create",
+    };
+    for (const input of [{}, { mode: "plan" }]) {
+      expect(zcodeNativePluginSessionMetadataWriteParamsSchema.parse({ ...create, input })).toEqual({
+        ...create,
+        input,
+      });
+    }
+    for (const params of [
+      { ...create, input: {}, sessionId: renameParams.sessionId },
+      { ...create, input: {}, sessionId: undefined },
+      { ...create, input: { mode: "unknown" } },
+      { ...create, input: { title: "injected" } },
+      { ...create, input: { sessionId: renameParams.sessionId } },
+      { ...create, input: { workspacePath: "/workspace/beta" } },
+      { ...create, input: null },
+      { ...create, input: {}, action: "session.group" },
+    ]) {
+      expect(zcodeNativePluginSessionMetadataWriteParamsSchema.safeParse(params).success).toBe(false);
+    }
+    expect(NATIVE_PLUGIN_SESSION_METADATA_WRITE_ACTIONS).toContain("session.create");
+  });
+
   it("is a private CLI→Host write method whose only target is the CLI-frozen session", () => {
     expect(zcodeProtocolMethods.nativePluginWriteSessionMetadata).toBe(
       "nativePlugin/writeSessionMetadata",
@@ -266,8 +294,9 @@ describe("nativePlugin/writeSessionMetadata frame", () => {
     }
   });
 
-  it("keeps the wire action list to the admitted single-session writes", () => {
+  it("advertises only the wired metadata write actions", () => {
     expect(NATIVE_PLUGIN_SESSION_METADATA_WRITE_ACTIONS).toEqual([
+      "session.create",
       "session.rename",
       "session.unread",
       "session.pin",

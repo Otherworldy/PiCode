@@ -27,6 +27,7 @@ export interface NativePluginUiRunnerCallRequest {
   capabilities: readonly string[];
   hasInput: boolean;
   hostRead: boolean;
+  hostWrite: boolean;
   input?: unknown;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -42,6 +43,10 @@ interface PendingCall {
   hostReadCount: number;
   hostReadEnabled: boolean;
   hostReadAbort?: AbortController;
+  hostWriteSequence: number;
+  hostWriteCount: number;
+  hostWriteEnabled: boolean;
+  hostWriteAbort?: AbortController;
   onAbort?: () => void;
   signal?: AbortSignal;
   timer?: NodeJS.Timeout;
@@ -87,6 +92,9 @@ export class NativePluginUiRunnerCalls {
       hostReadCount: 0,
       hostReadEnabled: request.hostRead,
       hostReadSequence: 0,
+      hostWriteCount: 0,
+      hostWriteEnabled: request.hostWrite,
+      hostWriteSequence: 0,
       id: `call:${this.sequence}`,
       sent: false,
       signal: request.signal,
@@ -118,6 +126,7 @@ export class NativePluginUiRunnerCalls {
       send: () => (call.sent = this.input.write({
         action: request.actionId,
         ...(request.hostRead ? { hostRead: true } : {}),
+        ...(request.hostWrite ? { hostWrite: true } : {}),
         id: call.id,
         ...(request.hasInput ? { input: request.input } : {}),
         type: "call",
@@ -145,6 +154,23 @@ export class NativePluginUiRunnerCalls {
       enabled: call.hostReadEnabled,
       limitExceeded: call.hostReadCount > PLUGIN_UI_RUNNER_LIMITS.maxHostReadsPerCall,
       signal: (call.hostReadAbort ??= new AbortController()).signal,
+    };
+  }
+
+  /**
+   * 接受一次写在途帧：序号必须严格递增，重复或更小按迟到帧丢弃。
+   * 额度与读分开计，写额度更小（同一 runner 同时只允许一个在途写）。
+   */
+  acceptHostWrite(id: string, sequence: number) {
+    const call = this.calls.get(id);
+    if (!call?.sent || sequence <= call.hostWriteSequence) return undefined;
+    call.hostWriteSequence = sequence;
+    call.hostWriteCount += 1;
+    return {
+      capabilities: call.capabilities,
+      enabled: call.hostWriteEnabled,
+      limitExceeded: call.hostWriteCount > PLUGIN_UI_RUNNER_LIMITS.maxHostWritesPerCall,
+      signal: (call.hostWriteAbort ??= new AbortController()).signal,
     };
   }
 
@@ -185,6 +211,7 @@ export class NativePluginUiRunnerCalls {
     if (this.calls.get(call.id) !== call) return false;
     this.calls.delete(call.id);
     call.hostReadAbort?.abort();
+    call.hostWriteAbort?.abort();
     if (call.timer) {
       clearTimeout(call.timer);
       call.timer = undefined;

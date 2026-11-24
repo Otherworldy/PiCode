@@ -12,6 +12,7 @@ import {
   type PluginContributionKind,
   type PluginContributionsParseResult,
 } from "../contract.js";
+import { linkNavigationPages, PAGE_CONTRIBUTION_ID_SLOT_ERROR } from "../native-ui/parse-navigation.js";
 import { parsePluginUiContribution } from "../native-ui/parse.js";
 import {
   asStringList,
@@ -111,7 +112,13 @@ export function parsePluginContributions(input: {
     contributions.push(contribution);
     seenIndexes.set(contribution.id, index);
   });
-  return { contributions: linkCapsuleBodies({ contributions, push, seenIndexes }), issues };
+  const linked = linkCapsuleBodies({ contributions, push, seenIndexes });
+  return {
+    contributions: linkNavigationPages(linked, (id, message) =>
+      push(seenIndexes.get(id) ?? 0, "plugin_contribution_invalid", `"${id}": ${message}`, "error"),
+    ),
+    issues,
+  };
 }
 
 /**
@@ -189,6 +196,10 @@ function parseEntry(input: {
     return null;
   }
   const kind = raw.kind;
+  if (kind !== "ui" && raw.pageContributionId !== undefined) {
+    push("plugin_contribution_invalid", `"${id}": ${PAGE_CONTRIBUTION_ID_SLOT_ERROR}`, "error");
+    return null;
+  }
   if (kind === "ui" && typeof raw.version !== "number") {
     push("plugin_contribution_invalid", `"${id}": \`version\` must be explicitly declared`, "error");
     return null;

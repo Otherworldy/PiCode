@@ -13,6 +13,7 @@ import {
   zcodeNativePluginPageSettingsDeliverySchema,
   zcodeNativePluginPageSettingsTargetSchema,
   zcodeNativePluginPageTargetSchema,
+  zcodeNativePluginSessionMenuReplySchema,
 } from "@picode/shared";
 import { ProxyChannel, type IChannelClient } from "@picode/rpc";
 import {
@@ -85,6 +86,7 @@ export class RemoteServiceAccess implements IServiceAccessor {
   readonly settingService: ISettingService;
   readonly projectCatalogReadService?: IProjectCatalogReadService;
   readonly projectCatalogActionsService?: IProjectCatalogActionsService;
+  readonly nativePluginSessionMenuService?: IServiceAccessor["nativePluginSessionMenuService"];
   readonly nativePluginPageService?: IServiceAccessor["nativePluginPageService"];
   readonly nativePluginPlatformSelectionService?: IServiceAccessor["nativePluginPlatformSelectionService"];
   readonly credentialService: ICredentialService;
@@ -130,6 +132,19 @@ export class RemoteServiceAccess implements IServiceAccessor {
   constructor(channelClient: IChannelClient, options?: RemoteServiceAccessOptions) {
     if (options?.nativePluginPages) {
       const channel = channelClient.getChannel(ServiceChannels.NativePluginPages);
+      this.nativePluginSessionMenuService = {
+        async list(target) {
+          const raw = await channel.call<unknown>("sessionMenu", { version: 1, kind: "list", target });
+          const reply = zcodeNativePluginSessionMenuReplySchema.safeParse(raw);
+          return reply.success && reply.data.kind === "listed" ? reply.data.entries : [];
+        },
+        async openDetails(request) {
+          const raw = await channel.call<unknown>("sessionMenu", { version: 1, kind: "activate", ...request });
+          const reply = zcodeNativePluginSessionMenuReplySchema.safeParse(raw);
+          if (!reply.success || reply.data.kind !== "details") throw new Error("Plugin details are unavailable");
+          return { pluginId: reply.data.pluginId, installIdentity: reply.data.installIdentity };
+        },
+      };
       this.nativePluginPageService = {
         async requestSettings(rawTarget) {
           const target = zcodeNativePluginPageSettingsTargetSchema.safeParse(rawTarget);

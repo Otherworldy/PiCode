@@ -1,7 +1,8 @@
+import { resolveInstalledPluginStoreTarget, type PluginStoreOpenTarget } from "@/lib/pluginStoreNavigation.js";
 import type {
   PluginStoreModeOrder,
   ZCodeAvailablePluginSummary,
-  ZCodeInstalledPluginSummary,
+  ZCodeInstalledPluginSummaryWithIdentity,
   ZCodePluginInfo,
   ZCodePluginMarketplaceSummary,
   ZCodePluginStoreListing,
@@ -74,10 +75,10 @@ export interface StorePluginItem {
   summary?: ZCodeAvailablePluginSummary;
   /** 运行时信息（仅已发现的已安装插件有）：启用态、组件、manifest 回退字段。 */
   info?: ZCodePluginInfo;
-  installedMeta?: ZCodeInstalledPluginSummary;
+  installedMeta?: ZCodeInstalledPluginSummaryWithIdentity;
 }
 
-export type PluginUpdateStatus = NonNullable<ZCodeInstalledPluginSummary["updateStatus"]>;
+export type PluginUpdateStatus = NonNullable<ZCodeInstalledPluginSummaryWithIdentity["updateStatus"]>;
 
 export function isPluginUpdatePending(
   updateStatus: PluginUpdateStatus | undefined,
@@ -229,7 +230,7 @@ export function buildStoreItems(input: {
   marketplaces: ZCodePluginMarketplaceSummary[];
   marketplaceAvailabilityKnown: boolean;
   availablePlugins: ZCodeAvailablePluginSummary[];
-  installedPlugins: ZCodeInstalledPluginSummary[];
+  installedPlugins: ZCodeInstalledPluginSummaryWithIdentity[];
   plugins: ZCodePluginInfo[];
   restorableBuiltins: ZCodeAvailablePluginSummary[];
 }): StorePluginItem[] {
@@ -424,4 +425,16 @@ export function sortInstalledStripItems(
     if (leftAt !== rightAt) return rightAt.localeCompare(leftAt);
     return compareByName();
   });
+}
+
+export function resolvePluginStoreDetail(
+  target: string | PluginStoreOpenTarget | null,
+  scope: Parameters<typeof resolveInstalledPluginStoreTarget>[1],
+  items: readonly StorePluginItem[],
+): StorePluginItem | null {
+  if (typeof target === "string") return items.find(({ id }) => id === target) ?? null;
+  if (!target) return null;
+  const item = items.find(({ id }) => id === target.pluginId);
+  return item?.installed && !item.restorable && item.installedMeta &&
+    resolveInstalledPluginStoreTarget(target, scope, [item.installedMeta]) ? item : null;
 }

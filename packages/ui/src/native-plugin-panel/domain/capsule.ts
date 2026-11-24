@@ -1,8 +1,9 @@
 import { getPluginUiSlot } from "@picode/plugin-sdk";
-import type {
-  NativePluginCapsuleRef,
-  NativePluginCapsuleSlot,
-  NativePluginPanelRef,
+import {
+  NATIVE_PLUGIN_CAPSULE_SECTION_LIMIT,
+  type NativePluginCapsuleRef,
+  type NativePluginCapsuleSlot,
+  type NativePluginPanelRef,
 } from "../contract.js";
 
 /**
@@ -73,5 +74,21 @@ export function projectNativePluginCapsuleRefs(input: {
     (left, right) =>
       left.pluginId.localeCompare(right.pluginId) ||
       left.contributionId.localeCompare(right.contributionId),
+  );
+}
+
+/**
+ * 胶囊展开后自动显示的独立区块：每条 `session.capsule.section` 贡献一个区块。
+ *
+ * 不需要用户选中入口，也不参与入口到正文的绑定校验；因为每个区块都会自己开一份快照，
+ * 这里按确定性顺序截到 `NATIVE_PLUGIN_CAPSULE_SECTION_LIMIT` 条，不把一次展开变成
+ * 无界的实例预算。上限还低于共享 runner 实例预算，差额留给用户显式打开的入口→正文。
+ */
+export function projectNativePluginCapsuleSections(
+  panels: readonly NativePluginPanelRef[],
+): NativePluginCapsuleRef[] {
+  return projectNativePluginCapsuleRefs({ panels, slot: "session.capsule.section" }).slice(
+    0,
+    NATIVE_PLUGIN_CAPSULE_SECTION_LIMIT,
   );
 }

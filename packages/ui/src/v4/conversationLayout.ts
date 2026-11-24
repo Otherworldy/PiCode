@@ -8,7 +8,7 @@ const CONVERSATION_CONTENT_WITHOUT_STATUS_PANEL_WIDTH_CLASS_NAME =
 const CONVERSATION_STATUS_PANEL_WIDE_OFFSET_CLASS_NAME =
   "@min-[1280px]/conversation:-translate-x-42";
 
-type ConversationStatusPanelResolvedVariant = ChatViewSummaryPanelVariant | "auto";
+export type ConversationStatusPanelResolvedVariant = ChatViewSummaryPanelVariant | "auto";
 
 export function getConversationContentWidthClassName(params: {
   centeredEmptyLayout: boolean;
@@ -26,8 +26,27 @@ export function resolveConversationStatusPanelVariant(params: {
   variantOverride: ConversationStatusPanelResolvedVariant | null;
 }): ConversationStatusPanelResolvedVariant {
   // 自动模式必须保留到 DOM，由 conversation container query 裁决实际形态；
-  // React 不再通过 ResizeObserver 把容器宽度翻译成业务状态。
+  // React 不再通过 ResizeObserver 把容器宽度翻译成业务状态（只看展开区是否真的参与布局，
+  // 见 `isConversationStatusPanelExpanded`）。
   return params.variantOverride ?? "auto";
+}
+
+/**
+ * 状态面板此刻是否真的渲染成展开态。
+ *
+ * `auto` 的收起／展开由 conversation container query 在 CSS 里裁决，React 拿不到开关，
+ * 因此调用方把展开区实测到的宽度传进来：`display: none` 时它就是 0，说明胶囊此刻是窄屏隐藏的
+ * 收起态。插件入口与自动区块只能用这份真实渲染状态开门——否则窄屏上已经隐藏的胶囊仍然
+ * 列举、打开并持有 runner 实例，而用户根本看不到它们。
+ */
+export function isConversationStatusPanelExpanded(params: {
+  variant: ConversationStatusPanelResolvedVariant;
+  /** 自动模式下实测到的展开区宽度（CSS 隐藏时为 0）；显式展开不依赖它。 */
+  autoExpandedWidth: number;
+}): boolean {
+  if (params.variant === "panel") return true;
+  if (params.variant === "auto") return params.autoExpandedWidth > 0;
+  return false;
 }
 
 export function shouldUseConversationStatusPanelInlineLayout(params: {

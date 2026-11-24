@@ -204,9 +204,13 @@ export const cuaAppIdentitySchema = z
   .strict();
 export type CuaAppIdentity = z.infer<typeof cuaAppIdentitySchema>;
 
+// V4 工具行与 Host 消息选择器共用形状，校验不等同于归属证明。
+export const assistantTranscriptMessageIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/u);
+
 export const toolCallRowSchema = z.object({
   ...rowBaseFields,
   kind: z.literal("toolCall"),
+  assistantTranscriptMessageId: assistantTranscriptMessageIdSchema.optional(),
   // 同一模型 response 的正文与工具共享此 ID；optional 兼容旧 snapshot。
   assistantResponseId: z.string().min(1).optional(),
   // 工具共享模型响应的 TTFT；总耗时在响应与工具执行阶段之间切换。

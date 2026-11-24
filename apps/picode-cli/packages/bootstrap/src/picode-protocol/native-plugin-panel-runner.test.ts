@@ -52,6 +52,7 @@ import {
 } from "@picode/shared";
 import { CommandInbox } from "../picode-protocol-v4/command-inbox.js";
 import { attachmentIdFor } from "./native-plugin-attachment.js";
+import { createNativePluginHistoryUpdates, type NativePluginHistoryUpdates } from "./native-plugin-history-updates.js";
 import {
   createProtocolNativePluginPanel,
   type NativePluginPanelOpenedPanel,
@@ -177,6 +178,7 @@ interface Harness {
   pluginStorage: string;
   releasePath: string;
   workspacePath: string;
+  historyUpdates?: NativePluginHistoryUpdates;
 }
 
 interface WorkspaceRef {
@@ -186,7 +188,7 @@ interface WorkspaceRef {
 }
 
 /** 子进程把每次 `call`/`shutdown` 追加到安装副本之外的日志里：用它数真实执行次数。 */
-function runnerScript(input: { logPath: string; releasePath: string }): string {
+function runnerScript(input: { logPath: string; releasePath: string; historyUpdates?: boolean }): string {
   return `
 import { appendFileSync, existsSync, realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -208,7 +210,8 @@ async function waitForRelease(deadlineMs) {
 }
 
 export async function main() {
-  send({ type: "ready", version: 1 });
+  send({ type: "ready", version: 1${input.historyUpdates ? ", sessionHistoryEvents: true" : ""} });
+  if (${input.historyUpdates === true}) log("ready:history");
   const lines = createInterface({ input: process.stdin });
   for await (const line of lines) {
     const frame = JSON.parse(line);
@@ -257,7 +260,16 @@ export async function main() {
         }
         send({ type: "result", version: 1, id: frame.id, output: { action: frame.action } });
         break;
+      case "hostSessionHistoryEvent":
+        log("history-change:" + frame.sequence);
+        send({ type: "hostSessionHistoryEventAck", version: 1, id: frame.id, sequence: frame.sequence });
+        send({ type: "hostRead", version: 1, id: frame.id, historyLeaseId: frame.id, sequence: frame.sequence, capability: "session.read", input: { kind: "page" } });
+        break;
       case "hostReadResult":
+        if (frame.id.startsWith("history:")) {
+          log("history-requery:" + frame.status);
+          break;
+        }
         log("content:" + frame.status + ":" + JSON.stringify(frame.output ?? null));
         log("selection:" + frame.status + ":" + JSON.stringify(frame.output ?? null));
         log("history:" + frame.status + ":" + String(frame.output?.totalEntries ?? ""));
@@ -283,6 +295,7 @@ async function writeInstallTree(input: {
   logPath: string;
   releasePath: string;
   history?: boolean;
+  historyUpdates?: boolean;
   selection?: boolean;
   content?: boolean;
   input?: boolean;
@@ -447,6 +460,7 @@ async function writeInstallTree(input: {
             runner: RUNNER_ENTRY,
             scope: "session",
             slot: "session.panel",
+            ...(input.historyUpdates ? { subscriptions: ["session.history.changed"] } : {}),
             title: "Live panel",
             version: 1,
             view: runnerView({
@@ -465,7 +479,7 @@ async function writeInstallTree(input: {
   );
   await writeFile(
     join(input.installPath, RUNNER_ENTRY),
-    runnerScript({ logPath: input.logPath, releasePath: input.releasePath }),
+    runnerScript(input),
   );
 }
 
@@ -481,7 +495,7 @@ async function createHarness(
   root: string,
   readHistory?: Parameters<typeof createProtocolNativePluginPanel>[1],
   readContent?: Parameters<typeof createProtocolNativePluginPanel>[2],
-  panelOptions: { input?: boolean; submitSessionInput?: NativePluginPanelSessionInputPort } = {},
+  panelOptions: { input?: boolean; submitSessionInput?: NativePluginPanelSessionInputPort; historyUpdates?: boolean } = {},
   readSelection?: Parameters<typeof createProtocolNativePluginPanel>[6],
 ): Promise<Harness> {
   const workspacePath = join(root, "workspace");
@@ -505,6 +519,7 @@ async function createHarness(
   await writeInstallTree({
     content: readContent !== undefined,
     history: readHistory !== undefined,
+    historyUpdates: panelOptions.historyUpdates,
     input: panelOptions.input,
     installPath,
     logPath,
@@ -535,8 +550,16 @@ async function createHarness(
     logger: silentLogger as never,
     storageRoot: pluginStorage,
   });
+  const historyUpdates = panelOptions.historyUpdates ? createNativePluginHistoryUpdates({
+    authority: authority.authority,
+    activeSession: (sessionId) => sessionId === SESSION_ID
+      ? { workspaceKey: workspaceKey(WORKSPACE_IDENTITY, workspacePath) }
+      : undefined,
+    eventSupported: () => true,
+  }) : undefined;
   return {
     authority,
+    historyUpdates,
     installPath,
     logPath,
     panel: createProtocolNativePluginPanel(
@@ -547,6 +570,9 @@ async function createHarness(
       panelOptions.submitSessionInput,
       undefined,
       readSelection,
+      undefined,
+      undefined,
+      historyUpdates,
     ),
     pluginId,
     pluginStorage,
@@ -724,7 +750,7 @@ async function withHarness(
   run: (harness: Harness) => Promise<void>,
   readHistory?: Parameters<typeof createProtocolNativePluginPanel>[1],
   readContent?: Parameters<typeof createProtocolNativePluginPanel>[2],
-  panelOptions: { input?: boolean; submitSessionInput?: NativePluginPanelSessionInputPort } = {},
+  panelOptions: { input?: boolean; submitSessionInput?: NativePluginPanelSessionInputPort; historyUpdates?: boolean } = {},
   readSelection?: Parameters<typeof createProtocolNativePluginPanel>[6],
 ): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "picode-native-plugin-panel-runner-"));
@@ -785,6 +811,41 @@ test("opens a live display-only snapshot without sharing the side pane handle", 
       });
       assert.equal(invokedReceipt(expectOk(response)).outcome, "ok");
     },
+  );
+});
+
+test("grant revocation aborts a lease requery without waiting for the next notification", async () => {
+  const read = Promise.withResolvers<unknown>();
+  let signal: AbortSignal | undefined;
+  await withHarness(
+    async (harness) => { await grantUi(harness, [VIEW_CAPABILITY, RUN_CAPABILITY, HISTORY_CAPABILITY]); },
+    async (harness) => {
+      const ref = attachPort(harness);
+      openSession(harness);
+      await openRunnerPanel(harness, ref);
+      await waitForCallFrame(harness, "ready:history");
+      assert.ok(harness.historyUpdates?.publish(SESSION_ID));
+      await waitForCallFrame(harness, "history-change:1");
+      await waitForLog(harness, () => signal !== undefined);
+      assert.ok(signal);
+      await revokePluginCapabilities({
+        pluginId: harness.pluginId,
+        storageRoot: harness.pluginStorage,
+        uiCapabilityIds: [HISTORY_CAPABILITY.id],
+        workspaceKey: ref.workspaceKey,
+      });
+      await harness.authority.revalidateRevokedGrants(harness.pluginId, harness.pluginStorage);
+      assert.equal(signal.aborted, true);
+      read.resolve({ kind: "page", page: { entries: [] } });
+      await harness.authority.dispose();
+      assert.deepEqual((await readLog(harness)).filter((line) => line.startsWith("history-requery:")), []);
+    },
+    (_binding, _input, abortSignal) => {
+      signal = abortSignal;
+      return read.promise;
+    },
+    undefined,
+    { historyUpdates: true },
   );
 });
 
@@ -1345,6 +1406,73 @@ test("refuses actions outside the published contract without touching the runner
       }
       // 未接纳的动作不启动进程，也不产生任何子进程帧。
       assert.deepEqual(await readLog(harness), []);
+    },
+  );
+});
+
+test("excludes composer context IDs from Host actions even with conflicting routes", async () => {
+  const submitted: string[] = [];
+  const instances = new NativePluginPanelRunnerInstances(undefined, undefined, undefined, {
+    submitSessionInput: async ({ commandId }) => {
+      submitted.push(commandId);
+      return { commandId, revisionAtDecision: 1, status: "accepted" };
+    },
+  });
+  await withHarness(
+    async (harness) => { await grantUi(harness, [VIEW_CAPABILITY, RUN_CAPABILITY]); },
+    async (harness) => {
+      const ref = attachPort(harness);
+      openSession(harness);
+      await openRunnerPanel(harness, ref);
+      const contribution = harness.authority.listAssembledContributions(ref.workspaceKey)
+        .find(({ pluginId }) => pluginId === harness.pluginId)?.contributions
+        .find((entry): entry is PluginUiContribution => isPluginUiContribution(entry) && entry.id === RUNNER_PANEL_ID);
+      assert.ok(contribution);
+      const owner = {
+        attachmentId: attachmentIdFor("host-port-1", ref),
+        runtime: harness.authority,
+        sessionId: SESSION_ID,
+        workspaceKey: ref.workspaceKey,
+      };
+      // 直接送入已类型化视图，测试 Host 准入的独立防线，而不是清单解析器。
+      const opened = instances.open({
+        ...owner,
+        contribution,
+        pluginId: harness.pluginId,
+        scope: { kind: "session", sessionId: SESSION_ID, workspaceKey: ref.workspaceKey },
+        view: {
+          items: [
+            { action: "run", title: "Run", type: "button" },
+            { items: [
+              { action: "run", adds: "composer-context", text: "Local rules", title: "Add", type: "button" },
+              { action: "slow", adds: "composer-context", text: "Local notes", title: "Add", type: "button" },
+            ], type: "list" },
+            { action: "slow", submits: "session-input", text: "Send now", title: "Send", type: "button" },
+            { action: "fail", title: "Fail", type: "button" },
+          ],
+          type: "list",
+        },
+      });
+      assert.equal(opened.status, "opened");
+      assert.deepEqual(opened.block.enabledActionIds, ["fail", "hold"]);
+      for (const actionId of ["run", "slow"]) {
+        const commandId = `local-${actionId}`;
+        assert.deepEqual(await instances.invoke({ ...owner, actionId, commandId, instanceId: opened.block.instanceId }), {
+          code: "plugin_panel_action_not_enabled", commandId, outcome: "rejected", status: "invoked",
+        });
+      }
+      assert.deepEqual(submitted, []);
+      assert.deepEqual(await readLog(harness), []);
+
+      const command = { ...owner, commandId: "host-command", instanceId: opened.block.instanceId };
+      const settled = await instances.invoke({ ...command, actionId: "fail" });
+      assert.deepEqual(settled, {
+        code: "plugin_runner_failed", commandId: command.commandId, outcome: "error", status: "invoked",
+      });
+      assert.deepEqual(await instances.invoke({ ...command, actionId: "run" }), {
+        code: "plugin_panel_action_not_enabled", commandId: command.commandId, outcome: "rejected", status: "invoked",
+      });
+      assert.deepEqual(await calls(harness), ["call:fail:null"]);
     },
   );
 });

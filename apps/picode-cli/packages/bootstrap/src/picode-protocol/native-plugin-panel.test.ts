@@ -112,6 +112,23 @@ const CAPSULE_BODY = {
   version: 1,
   view: { text: CAPSULE_BODY_ID, type: "text" },
 } as const;
+/**
+ * 胶囊展开后自动显示的独立区块：同一胶囊面板、同一份授权，只是第三个挂载点。
+ * 它不需要 `bodyContributionId` 绑定，也不能被当成入口或正文。
+ */
+const CAPSULE_SECTION_ID = "capsule-section";
+const CAPSULE_SECTION = {
+  actions: [],
+  capabilities: [PANEL_CAPABILITY.id],
+  id: CAPSULE_SECTION_ID,
+  kind: "ui",
+  renderer: "native",
+  scope: "session",
+  slot: "session.capsule.section",
+  title: "Capsule section",
+  version: 1,
+  view: { text: CAPSULE_SECTION_ID, type: "text" },
+} as const;
 
 /**
  * 会话页头与输入工具栏的入口组（见 docs/specs/picode-native-plugin-session-header-composer.md）：
@@ -188,6 +205,52 @@ const MESSAGE_ACTION_RUNNER = {
 /** 校验口回答的行为：`unverified` 表示这条消息不属于本会话。 */
 type MessageProbe = { status: "verified"; messageId: string } | { status: "unverified"; messageId: string };
 
+/**
+ * 工具附页（`session.tool.detail`）：同样只接受静态贡献。冻结的（消息，工具调用）由 Host
+ * 用消息归属证明与工具元数据投影复合证明
+ * （见 docs/specs/picode-native-plugin-session-tool-detail.md）。
+ */
+const TOOL_DETAIL_ID = "tool-detail";
+const TOOL_DETAIL = {
+  actions: [],
+  capabilities: [PANEL_CAPABILITY.id],
+  id: TOOL_DETAIL_ID,
+  kind: "ui",
+  renderer: "native",
+  scope: "session",
+  slot: "session.tool.detail",
+  title: "Tool detail",
+  version: 1,
+  view: { text: TOOL_DETAIL_ID, type: "text" },
+} as const;
+const TOOL_DETAIL_RUNNER_ID = "tool-detail-runner";
+const TOOL_DETAIL_RUNNER = {
+  actions: [
+    {
+      access: "write",
+      gesture: true,
+      id: "run",
+      requires: [PANEL_CAPABILITY.id, "session.panel.run"],
+      title: "Run",
+    },
+  ],
+  capabilities: [PANEL_CAPABILITY.id, "session.panel.run"],
+  id: TOOL_DETAIL_RUNNER_ID,
+  kind: "ui",
+  renderer: "native",
+  runner: "ui/panel.mjs",
+  scope: "session",
+  slot: "session.tool.detail",
+  title: "Tool detail runner",
+  version: 1,
+  view: { text: TOOL_DETAIL_RUNNER_ID, type: "text" },
+} as const;
+type ToolProbe = (
+  input: { messageId: string; sessionId: string; toolCallId: string; workspaceKey: string },
+) => Promise<
+  { status: "verified"; messageId: string; toolCallId: string } | { status: "unverified" }
+>;
+
 /** 第二份独立安装：另一个插件 ID 与安装目录，用来验证跨插件的列举顺序。 */
 const SECOND_PLUGIN_NAME = "aaa-panel-demo";
 const SECOND_MARKETPLACE = "fixture-market-aaa";
@@ -218,10 +281,13 @@ interface HarnessOptions {
   readStoredSession?: NativePluginStoredSessionResolver;
   /** 失效观察的停等窗口；用例取短窗口，靠确定性事件而不是长时间等待。 */
   observationHoldMs?: number;
+  scheduleObservationDeadline?: (run: () => void) => () => void;
   /** 选中消息归属证明口；缺省时消息操作栏不可打开。 */
   verifySessionMessage?: (
     input: { messageId: string; sessionId: string; workspaceKey: string },
   ) => Promise<{ status: "verified"; messageId: string } | { status: "unverified" }>;
+  /** 选中工具调用归属证明口；缺省时工具附页不可打开。 */
+  verifySessionTool?: ToolProbe;
   /** 同一附件的观察上限；缺省用共享协议的默认值。 */
   observationMaxPerAttachment?: number;
   view?: Record<string, unknown>;
@@ -415,11 +481,16 @@ async function createHarness(root: string, options: HarnessOptions = {}): Promis
       undefined,
       {
         holdMs: options.observationHoldMs ?? 50,
+        ...(options.scheduleObservationDeadline
+          ? { scheduleDeadline: options.scheduleObservationDeadline }
+          : {}),
         ...(options.observationMaxPerAttachment === undefined
           ? {}
           : { maxPerAttachment: options.observationMaxPerAttachment }),
       },
       options.verifySessionMessage,
+      undefined,
+      options.verifySessionTool,
     ),
     pluginId,
     pluginStorage,
@@ -749,6 +820,45 @@ test("selects capsule extensions by slot without widening the panel grant", asyn
         "plugin_capability_unsupported",
       );
 
+      // 展开后自动显示的独立区块：同一份授权、另一个扩展点，不需要入口到正文的绑定。
+      assert.deepEqual(expectOk(await request({ kind: "list", slot: "session.capsule.section" })), {
+        panels: [
+          {
+            contributionId: CAPSULE_SECTION_ID,
+            pluginId: harness.pluginId,
+            slot: "session.capsule.section",
+            title: "Capsule section",
+          },
+        ],
+        status: "listed",
+      });
+      const openedSection = expectOk(
+        await request({
+          contributionId: CAPSULE_SECTION_ID,
+          kind: "open",
+          pluginId: harness.pluginId,
+          slot: "session.capsule.section",
+        }),
+      );
+      assert.ok(openedSection.status === "opened");
+      assert.equal(openedSection.panel.slot, "session.capsule.section");
+      assert.deepEqual(JSON.parse(openedSection.panel.viewJson), {
+        text: CAPSULE_SECTION_ID,
+        type: "text",
+      });
+      // 展开区块不借用入口或正文的扩展点，也仍然只能按提供的 slot 打开。
+      for (const slot of ["session.capsule.body", "session.capsule.entry", "session.panel"]) {
+        expectError(
+          await request({
+            contributionId: CAPSULE_SECTION_ID,
+            kind: "open",
+            pluginId: harness.pluginId,
+            slot,
+          }),
+          "plugin_capability_unsupported",
+        );
+      }
+
       // 选择器不放宽授权：同一份 session.panel.view 撤销后，胶囊列举与打开同样失效。
       await revokePluginCapabilities({
         pluginId: harness.pluginId,
@@ -760,6 +870,10 @@ test("selects capsule extensions by slot without widening the panel grant", asyn
         panels: [],
         status: "listed",
       });
+      assert.deepEqual(
+        expectOk(await request({ kind: "list", slot: "session.capsule.section" })),
+        { panels: [], status: "listed" },
+      );
       expectError(
         await request({
           contributionId: CAPSULE_ENTRY_ID,
@@ -769,8 +883,17 @@ test("selects capsule extensions by slot without widening the panel grant", asyn
         }),
         "plugin_capability_revoked",
       );
+      expectError(
+        await request({
+          contributionId: CAPSULE_SECTION_ID,
+          kind: "open",
+          pluginId: harness.pluginId,
+          slot: "session.capsule.section",
+        }),
+        "plugin_capability_revoked",
+      );
     },
-    { extraEntries: [CAPSULE_ENTRY, CAPSULE_BODY] },
+    { extraEntries: [CAPSULE_ENTRY, CAPSULE_BODY, CAPSULE_SECTION] },
   );
 });
 
@@ -1055,6 +1178,200 @@ test("refuses the message action surface without a proof port or with a failing 
       {
         extraEntries: [MESSAGE_ACTION],
         ...(verifySessionMessage ? { verifySessionMessage } : {}),
+      },
+    );
+  }
+});
+
+/**
+ * 工具附页（2.1）：打开必须同时带手势冻结的 `messageId` 与 `toolCallId`，Host 用消息归属
+ * 证明与工具元数据投影复合证明。声明 `runner` 的条目在该扩展点上既不列举也不能打开。
+ */
+test("opens a tool detail only for a tool call this session proves", async () => {
+  const verifySessionTool: ToolProbe = async ({ messageId, toolCallId }) =>
+    messageId === "entry-1" && toolCallId === "tool-1"
+      ? { messageId, status: "verified", toolCallId }
+      : { status: "unverified" };
+  await withHarness(
+    async (harness) => {
+      await grantPanelView(harness);
+      const desktop = await openDesktop(harness);
+      const request = (operation: Record<string, unknown>) =>
+        harness.panel.request(
+          frame({ connectionId: desktop.connectionId, operation }, desktop.ref),
+        );
+
+      // 列举不需要目标选择器，也不把声明 runner 的条目算作候选。
+      assert.deepEqual(expectOk(await request({ kind: "list", slot: "session.tool.detail" })), {
+        panels: [
+          {
+            contributionId: TOOL_DETAIL_ID,
+            pluginId: harness.pluginId,
+            slot: "session.tool.detail",
+            title: "Tool detail",
+          },
+        ],
+        status: "listed",
+      });
+
+      const opened = expectOk(
+        await request({
+          contributionId: TOOL_DETAIL_ID,
+          kind: "open",
+          messageId: "entry-1",
+          pluginId: harness.pluginId,
+          slot: "session.tool.detail",
+          toolCallId: "tool-1",
+        }),
+      );
+      assert.ok(opened.status === "opened");
+      assert.equal(opened.panel.slot, "session.tool.detail");
+      // 只展示：没有执行实例，也没有动作授权子集。
+      assert.equal(opened.panel.runner, undefined);
+      assert.deepEqual(JSON.parse(opened.panel.viewJson), { text: TOOL_DETAIL_ID, type: "text" });
+
+      // 别的工具调用、别的消息，或把工具选择器带到消息操作栏：都不交付快照。
+      for (const operation of [
+        {
+          contributionId: TOOL_DETAIL_ID,
+          kind: "open",
+          messageId: "entry-1",
+          pluginId: harness.pluginId,
+          slot: "session.tool.detail",
+          toolCallId: "tool-other",
+        },
+        {
+          contributionId: TOOL_DETAIL_ID,
+          kind: "open",
+          messageId: "entry-other",
+          pluginId: harness.pluginId,
+          slot: "session.tool.detail",
+          toolCallId: "tool-1",
+        },
+      ]) {
+        expectError(await request(operation), "plugin_capability_target_unverified");
+      }
+
+      // 声明 runner 的条目即使目标已证明也不能打开：本扩展点不接受执行贡献。
+      expectError(
+        await request({
+          contributionId: TOOL_DETAIL_RUNNER_ID,
+          kind: "open",
+          messageId: "entry-1",
+          pluginId: harness.pluginId,
+          slot: "session.tool.detail",
+          toolCallId: "tool-1",
+        }),
+        "plugin_capability_unsupported",
+      );
+      // 同一份 session.panel.view 撤销后列举与打开一起失效。
+      await revokePluginCapabilities({
+        pluginId: harness.pluginId,
+        storageRoot: harness.pluginStorage,
+        uiCapabilityIds: [PANEL_CAPABILITY.id],
+        workspaceKey: desktop.ref.workspaceKey,
+      });
+      assert.deepEqual(expectOk(await request({ kind: "list", slot: "session.tool.detail" })), {
+        panels: [],
+        status: "listed",
+      });
+      expectError(
+        await request({
+          contributionId: TOOL_DETAIL_ID,
+          kind: "open",
+          messageId: "entry-1",
+          pluginId: harness.pluginId,
+          slot: "session.tool.detail",
+          toolCallId: "tool-1",
+        }),
+        "plugin_capability_revoked",
+      );
+    },
+    {
+      extraEntries: [TOOL_DETAIL, TOOL_DETAIL_RUNNER],
+      verifySessionTool,
+    },
+  );
+});
+
+test("refuses the tool detail surface without a proof port or with a failing read", async () => {
+  const cases: Array<{
+    code: string;
+    verifySessionMessage?: HarnessOptions["verifySessionMessage"];
+    verifySessionTool?: HarnessOptions["verifySessionTool"];
+  }> = [
+    // 没接复合证明口：消息证明口不能单独打开工具附页。
+    {
+      code: "plugin_capability_unavailable",
+      verifySessionMessage: async ({ messageId }) => ({ messageId, status: "verified" as const }),
+    },
+    // 读失败不当成"没有这次调用"，但也不向客户端交付快照。
+    {
+      code: "plugin_capability_unavailable",
+      verifySessionTool: async () => {
+        throw new Error("transcript unavailable");
+      },
+    },
+    // 证明失败：这次工具调用不属于本会话的这条消息。
+    {
+      code: "plugin_capability_target_unverified",
+      verifySessionTool: async () => ({ status: "unverified" as const }),
+    },
+    // 回执回错了身份：即使 status 是 verified 也不能改投别的目标。
+    {
+      code: "plugin_capability_target_unverified",
+      verifySessionTool: async () => ({
+        messageId: "entry-1",
+        status: "verified" as const,
+        toolCallId: "tool-other",
+      }),
+    },
+  ];
+  for (const testCase of cases) {
+    const { verifySessionMessage, verifySessionTool } = testCase;
+    await withHarness(
+      async (harness) => {
+        await grantPanelView(harness);
+        const desktop = await openDesktop(harness);
+        // 列举只回答"本会话有哪些工具附页贡献"，不需要证明，因此照旧可用。
+        assert.equal(
+          expectOk(
+            await harness.panel.request(
+              frame(
+                {
+                  connectionId: desktop.connectionId,
+                  operation: { kind: "list", slot: "session.tool.detail" },
+                },
+                desktop.ref,
+              ),
+            ),
+          ).status,
+          "listed",
+        );
+        expectError(
+          await harness.panel.request(
+            frame(
+              {
+                connectionId: desktop.connectionId,
+                operation: {
+                  contributionId: TOOL_DETAIL_ID,
+                  kind: "open",
+                  messageId: "entry-1",
+                  pluginId: harness.pluginId,
+                  slot: "session.tool.detail",
+                  toolCallId: "tool-1",
+                },
+              },
+              desktop.ref,
+            ),
+          ),
+          testCase.code,
+        );
+      },
+      {
+        extraEntries: [TOOL_DETAIL],
+        ...(verifySessionMessage ? { verifySessionMessage } : {}),
+        ...(verifySessionTool ? { verifySessionTool } : {}),
       },
     );
   }
@@ -1668,6 +1985,74 @@ test("serves a read-only stored-session snapshot without an owner lease", async 
   );
 });
 
+/**
+ * 胶囊展开区块只在真实展开的活会话里挂载：没有 owner 租约时既不交付，也不进入存储会话证明
+ * （连「这个会话是否存在」都不确认）。其它扩展点的冷面板语义保持原样。
+ */
+test("refuses capsule sections without an owner lease before proving a stored session", async () => {
+  const resolutions: string[] = [];
+  await withHarness(
+    async (harness) => {
+      await grantPanelView(harness);
+      const cold = await attachStoredWorkspace(harness);
+      assert.equal(
+        harness.authority.authority.readLease(sessionScope(cold.ref, STORED_SESSION_ID)),
+        undefined,
+      );
+      const request = (operation: Record<string, unknown>) =>
+        harness.panel.request(
+          frame({ connectionId: cold.connectionId, operation }, cold.ref, STORED_SESSION_ID),
+        );
+
+      // 贡献本身装配完整且已授权：拒绝只来自「没有活会话租约」。
+      expectError(
+        await request({ kind: "list", slot: "session.capsule.section" }),
+        "plugin_capability_detached",
+      );
+      expectError(
+        await request({
+          contributionId: CAPSULE_SECTION_ID,
+          kind: "open",
+          pluginId: harness.pluginId,
+          slot: "session.capsule.section",
+        }),
+        "plugin_capability_detached",
+      );
+      // 两次请求都没有走到冷解析器。
+      assert.deepEqual(resolutions, []);
+
+      // 其它扩展点的冷面板语义不变：同一解析器仍能证明归属并交付只读快照。
+      const listed = expectOk(await request({ kind: "list" }));
+      assert.ok(listed.status === "listed");
+      assert.deepEqual(
+        listed.panels.map((panel) => panel.contributionId),
+        [PANEL_ID],
+      );
+      const opened = expectOk(
+        await request({ contributionId: PANEL_ID, kind: "open", pluginId: harness.pluginId }),
+      );
+      assert.ok(opened.status === "opened");
+      assert.equal(opened.panel.slot, "session.panel");
+      assert.equal(resolutions.length, 2);
+    },
+    {
+      extraEntries: [CAPSULE_SECTION],
+      readStoredSession: (input) => {
+        resolutions.push(`${input.workspaceKey}|${input.sessionId}`);
+        return Promise.resolve({
+          scope: {
+            sessionFile: join(harnessStorePath(input.workspaceKey), `${input.sessionId}.jsonl`),
+            sessionId: input.sessionId,
+            workspaceKey: input.workspaceKey,
+            workspacePath: input.workspaceKey,
+          },
+          status: "verified",
+        });
+      },
+    },
+  );
+});
+
 test("refuses a stored-session snapshot unless the resolution matches this exact scope", async () => {
   // 解析器回答了「另一个会话已确认」：面板仍按本次目标复核，不放大到已验证的会话。
   await withHarness(
@@ -2131,6 +2516,63 @@ test("detects a grant written by another process at the wait boundary", async ()
       assert.notEqual(await observedWatermark(await ports.observe()), watermark);
     },
     { observationHoldMs: 100 },
+  );
+});
+
+test("rejects a display-only composer read on paired Web before the revoked observation settles", async () => {
+  let finishWindow: (() => void) | undefined;
+  await withHarness(
+    async (harness) => {
+      await grantPanelView(harness);
+      const desktop = await openDesktop(harness);
+      const connectionId = "host-port-mobile";
+      harness.authority.clientAttachments.attachClient({
+        attachmentId: attachmentIdFor(connectionId, desktop.ref),
+        connectionGeneration: 1,
+        kind: "mobile",
+        profile: "web-remote-replayable",
+        workspaceKey: desktop.ref.workspaceKey,
+      });
+      const { request } = observationPorts(harness, { connectionId });
+      const selection = {
+        contributionId: COMPOSER_TOOLBAR_ENTRY_ID,
+        pluginId: harness.pluginId,
+        slot: "session.composer.toolbar",
+      };
+      const displayOnlyRead = () => request({ ...selection, displayOnly: true, kind: "open" });
+      const watermark = await observedWatermark(await request({ ...selection, kind: "observe" }));
+      const opened = expectOk(await displayOnlyRead());
+      assert.ok(opened.status === "opened");
+      assert.equal(opened.panel.runner, undefined);
+      let settled = false;
+      const parked = request({ ...selection, kind: "await", watermark }).then((result) => {
+        settled = true;
+        return result;
+      });
+      await flushPending();
+      assert.ok(finishWindow, "wait must be parked before the grant is revoked");
+      // 独立管理进程只对会话进程产生落盘变化，不触发这个 runtime 的关闭事件。
+      await revokePluginCapabilities({
+        pluginId: harness.pluginId,
+        storageRoot: harness.pluginStorage,
+        uiCapabilityIds: [PANEL_CAPABILITY.id],
+        workspaceKey: desktop.ref.workspaceKey,
+      });
+      expectError(await displayOnlyRead(), "plugin_capability_revoked");
+      assert.equal(settled, false);
+      finishWindow();
+      assert.deepEqual(expectOk(await parked), { status: "invalidated" });
+      expectError(await request({ ...selection, kind: "observe" }), "plugin_capability_revoked");
+    },
+    {
+      extraEntries: [COMPOSER_TOOLBAR_ENTRY],
+      scheduleObservationDeadline: (run) => {
+        finishWindow = run;
+        return () => {
+          finishWindow = undefined;
+        };
+      },
+    },
   );
 });
 

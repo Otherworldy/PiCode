@@ -6,6 +6,8 @@ import {
   parsePluginGitReadRequest,
   PLUGIN_GIT_READ_CAPABILITY,
   PLUGIN_UI_WORKSPACE_AUTOMATIONS_READ_CAPABILITY,
+  PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY,
+  PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY,
   PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY,
   PLUGIN_UI_APP_MODELS_READ_CAPABILITY,
   PLUGIN_UI_CONTRACT_VERSION,
@@ -33,6 +35,12 @@ import {
   type NativePluginUiRunnerWorkspaceReadCapability,
 } from "@picode/pi-host";
 import { createPluginHostPreferencesDelivery, NATIVE_PLUGIN_PROJECTS_LIMITS, zcodeNativePluginProjectsPageRequestSchema, zcodeNativePluginProjectsSnapshotParamsSchema, type PluginHostPreferencesEvent, type ZCodeNativePluginProjectsPageRequest, type ZCodeNativePluginWorkspaceChangeEvent, type ZCodeNativePluginWorkspaceSectionSlot } from "@picode/shared";
+import {
+  NATIVE_PLUGIN_PAGE_MAX_NAVIGATION_ENTRIES,
+  type ZCodeNativePluginPageNavigationEntry,
+  type ZCodeNativePluginPageParams,
+} from "@picode/shared";
+import { configureZCodePlugin } from "../plugins.js";
 import { attachmentIdFor, isUnsupportedNativePluginScope } from "./native-plugin-attachment.js";
 import {
   NativePluginPageAssetResolver,
@@ -48,7 +56,7 @@ import { createNativePluginSettingsRunner } from "./native-plugin-settings-runne
 import { createSectionWorkspaceFilesReader, type NativePluginWorkspaceFilesRead } from "./native-plugin-workspace-files.js";
 import { createNativePluginWorkspaceChanges, type WorkspaceChangesPort } from "./native-plugin-workspace-changes.js";
 import type { NativePluginHostPreferencesReader, NativePluginHostPreferencesWriter } from "./native-plugin-host-preferences.js";
-import { parseSectionPatch, parseSectionSessionMetadataInput, parseSectionTodoId, sectionActionTarget, SECTION_DETAIL_RUNNER_TARGET, SECTION_SESSION_METADATA_TARGET, SECTION_TODOS_COMPLETE_TARGET, sessionWriteCapability, SETTINGS_WRITE, workspaceSectionReadCapabilities, type SectionSessionMetadataWrite, type WorkspaceSectionReadCapability } from "./native-plugin-settings-actions.js";
+import { parseSectionPatch, parseSectionSessionCreateInput, parseSectionSessionMetadataInput, parseSectionTodoId, sectionActionTarget, SECTION_DETAIL_RUNNER_TARGET, SECTION_SESSION_CREATE_TARGET, SECTION_SESSION_METADATA_TARGET, SECTION_TODOS_COMPLETE_TARGET, SESSION_CREATE_CAPABILITY, sessionWriteCapability, SETTINGS_WRITE, workspaceSectionReadCapabilities, type SectionSessionCreate, type SectionSessionMetadataWrite, type WorkspaceSectionReadCapability } from "./native-plugin-settings-actions.js";
 
 /**
  * 原生插件独立页面（`app.page`）的 Host 侧实例生命周期（task 2.3 CLI 切片）。
@@ -114,6 +122,8 @@ const ERROR_MESSAGES: Readonly<Record<NativePluginPageInstanceErrorCode, string>
 };
 
 const APP_PAGE_SLOT = "app.page";
+const SETTINGS_PAGE_SLOT = "settings.page";
+type SettingsPageOperation<K> = Extract<ZCodeNativePluginPageParams, { kind: K }>;
 /**
  * 页面实例的展示授权。公开目录当前只有一个 app 作用域、读访问的能力 ID
  * （`app.client.read`），因此本期用它作为「可以加载这个贡献的包内页面」的唯一凭据：
@@ -204,17 +214,15 @@ export interface NativePluginPageOpenInput extends NativePluginPageClientInput {
   memberId?: string | undefined;
 }
 
-/**
- * 会话行单会话写的一次请求。目标（`sessionId`）由实例在打开时冻结，调用方不能自带；
- * `binding` 是本次写绑定的身份，只作 Host 回执记忆的键，不是授权。
- */
-export interface NativePluginSessionMetadataWriteRequest {
-  action: SectionSessionMetadataWrite["action"];
+type SectionSessionWrite =
+  | (SectionSessionCreate & { sessionId?: never })
+  | (SectionSessionMetadataWrite & { sessionId: string });
+
+/** 私有写请求：会话行的目标取自实例，工作区创建不带目标。绑定身份只用于 Host 去重。 */
+export type NativePluginSessionMetadataWriteRequest = SectionSessionWrite & {
   binding: { bindingId: string; generation: number };
   commandId: string;
-  input: unknown;
-  sessionId: string;
-}
+};
 
 /** 私有写帧的有界回执：只在这一次动作确实派发过领域写时出现。 */
 export interface NativePluginPageSectionReceipt {
@@ -372,6 +380,8 @@ export interface NativePluginPageInstancesOptions {
    * 行为，生产路径不能借这个参数放宽任何能力。
    */
   capabilitySupported?(id: string): boolean;
+  /** 仅供隔离测试启用设置页；默认使用公开槽位目录。 */
+  settingsPageSupported?: boolean;
   readSessionList?(workspace: NativePluginPageWorkspace, input: unknown, signal: AbortSignal): Promise<unknown>;
   workspaceChanges?: WorkspaceChangesPort;
   /** 上限只作为构造参数暴露给测试；生产路径用发布的默认值。 */
@@ -449,7 +459,7 @@ type PageInstance = PageOwner & {
     runner: ReturnType<typeof createNativePluginSettingsRunner>;
     bindings: NativePluginBinding[];
   };
-} & ({ entry: string; token: string } | {
+} & ({ entry: string; token: string; settingsPage?: { saving: boolean } } | {
   section: SectionCandidate;
   /**
    * 本实例已消耗的 `commandId` 与那一次的终态：有界去重是 CLI 的职责，
@@ -510,6 +520,7 @@ export class NativePluginPageInstances {
   private readonly readProjects: NativePluginPageInstancesOptions["readProjects"];
   private readonly readProjectsPage: NativePluginPageInstancesOptions["readProjectsPage"];
   private readonly capabilitySupported: (id: string) => boolean;
+  private readonly settingsPageSupported: boolean;
   private readonly readSessionList: NativePluginPageInstancesOptions["readSessionList"];
   private readonly workspaceChanges: ReturnType<typeof createNativePluginWorkspaceChanges> | undefined;
   private readonly unsubscribe: () => void;
@@ -528,6 +539,8 @@ export class NativePluginPageInstances {
     // 唯一可用性来源：公开目录。测试可注入，生产不能放宽。
     this.capabilitySupported = options.capabilitySupported
       ?? ((id) => getPluginUiCapability(id)?.supported === true);
+    this.settingsPageSupported =
+      options.settingsPageSupported ?? (getPluginUiSlot(SETTINGS_PAGE_SLOT)?.supported === true);
     this.readSessionList = options.readSessionList;
     this.workspaceChanges = options.workspaceChanges && createNativePluginWorkspaceChanges(options.workspaceChanges);
     this.limits = {
@@ -552,29 +565,44 @@ export class NativePluginPageInstances {
    * `app.page` 贡献进入结果。逐个签名并复核，撤权、旧代次与缺授权的条目不会出现。
    */
   async list(raw: unknown): Promise<NativePluginPageListOutcome> {
+    const result = await this.listPages(raw, false);
+    return result.status === "error" ? result : { status: "listed", pages: result.pages };
+  }
+
+  listWithNavigation(raw: unknown) {
+    return this.listPages(raw, true);
+  }
+
+  private async listPages(raw: unknown, includeNavigation: boolean) {
     const input = parseClientInput(raw, CLIENT_KEYS);
     if (!input) return failure("plugin_page_instance_invalid");
     const ready = await this.readyOwner(input);
+    if (this.disposed) return failure("plugin_page_instance_unavailable");
     if (ready.status === "error") return ready;
     const { owner } = ready;
 
+    const assembled = this.runtime.listAssembledContributions(owner.workspaceKey);
     const pages: NativePluginPageListing[] = [];
-    for (const candidate of collectCandidates(
-      this.runtime.listAssembledContributions(owner.workspaceKey),
-    )) {
+    const authorizedPages: PageCandidate[] = [];
+    for (const candidate of collectCandidates(assembled)) {
       if (pages.length >= this.limits.maxListedPages) break;
       try {
         withTemporaryBinding(this.runtime, owner, candidate, () => undefined);
       } catch {
         continue;
       }
+      if (includeNavigation) authorizedPages.push(candidate);
       pages.push({
         contributionId: candidate.contributionId,
         pluginId: candidate.pluginId,
         title: candidate.title,
       });
     }
-    return { pages, status: "listed" };
+    return {
+      status: "listedWithNavigation" as const,
+      pages,
+      navigationEntries: includeNavigation ? collectNavigation(assembled, authorizedPages) : [],
+    };
   }
 
   /**
@@ -597,6 +625,77 @@ export class NativePluginPageInstances {
           ...(this.canUseWorkspaceFileIntent(instance, PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY) ? ["open-workspace-file" as const] : []),
         ])
       : failure("plugin_page_instance_unsupported");
+  }
+
+  async listSettingsPages(input: SettingsPageOperation<"listSettingsPages">) {
+    if (!this.settingsPageSupported) return failure("plugin_page_instance_unsupported");
+    const ready = await this.readyOwner(input, true);
+    if (ready.status === "error") return ready;
+    const { owner } = ready;
+    const generations = this.runtime.listAssembledContributions(owner.workspaceKey)
+      .filter(({ pluginId }) => pluginId === input.installedPluginId);
+    const pages: Array<NativePluginPageListing & { viewId: string }> = [];
+    for (const candidate of collectCandidates(generations, SETTINGS_PAGE_SLOT)) {
+      if (pages.length >= this.limits.maxListedPages) break;
+      try {
+        withTemporaryBinding(this.runtime, owner, candidate, () => undefined);
+      } catch {
+        continue;
+      }
+      const { pluginId, contributionId, title, viewId } = candidate;
+      pages.push({ pluginId, contributionId, title, viewId });
+    }
+    return { status: "listedSettingsPages" as const, pages };
+  }
+
+  async openSettingsPage(input: SettingsPageOperation<"openSettingsPage">) {
+    if (!this.settingsPageSupported) return failure("plugin_page_instance_unsupported");
+    const outcome = await this.openSurface({ ...input, pluginId: input.installedPluginId, installedPluginId: undefined }, "page", input.viewId);
+    if (outcome.status === "error") return outcome;
+    const { instance } = outcome;
+    if (!("entry" in instance) || !instance.settingsPage) return failure("plugin_page_instance_unsupported");
+    return {
+      status: "openedSettingsPage" as const,
+      instance: { ...pageHandle(instance, []).instance, viewId: instance.binding.viewId },
+    };
+  }
+
+  async configureSettingsPage(input: SettingsPageOperation<"configureSettingsPage">) {
+    const resolved = this.readOwner(input);
+    if (resolved.status === "error") return resolved;
+    const instance = this.instances.get(input.instanceId);
+    if (!isAttachedInstance(instance, resolved.owner, this.instances) ||
+        !("entry" in instance) || !instance.settingsPage || instance.settingsPage.saving) {
+      return failure("plugin_page_instance_unavailable");
+    }
+    const validateSettingsPage = () => {
+      const current = this.readOwner(input);
+      if (current.status !== "ok" || !isAttachedInstance(instance, current.owner, this.instances) || !this.isLive(instance)) {
+        throw new Error("Plugin settings page is no longer available");
+      }
+    };
+    instance.settingsPage.saving = true;
+    try {
+      // 安装与配置共用写锁。等待锁期间关闭、撤权或重装都不能把提交改投到同 ID 的新安装。
+      validateSettingsPage();
+      await configureZCodePlugin({
+        options: input.options,
+        clearOptionKeys: input.clearOptionKeys,
+        credentialOptionKeys: input.credentialOptionKeys,
+        scope: input.scope,
+        pluginId: instance.pluginId,
+        pluginStorageRoot: this.runtime.storageRoot,
+        env: this.runtime.env,
+        workingDirectory: instance.workspace.workspacePath,
+        workspaceIdentity: instance.workspace.workspaceIdentity,
+        validateSettingsPage,
+      });
+      return { status: "saved" as const };
+    } catch {
+      return failure("plugin_page_instance_unavailable");
+    } finally {
+      instance.settingsPage.saving = false;
+    }
   }
 
   async listSections(input: NativePluginPageClientInput & { pluginId?: string | undefined; slot?: ZCodeNativePluginWorkspaceSectionSlot | undefined; installedPluginId?: string | undefined }) {
@@ -672,9 +771,11 @@ export class NativePluginPageInstances {
     // 会话行的单会话写：目标取实例冻结的选中行，载荷里没有目标字段。
     const sessionWrite = target === SECTION_SESSION_METADATA_TARGET
       ? this.parseSectionSessionWrite(instance, action, input.input)
-      : undefined;
+      : target === SECTION_SESSION_CREATE_TARGET && this.writeSessionMetadata && !instance.sectionRunnerBlocked
+        ? parseSectionSessionCreateInput(instance.section.view, action.id, input.input)
+        : undefined;
     const runnerTarget = target !== undefined && target !== "write" && target !== SECTION_TODOS_COMPLETE_TARGET &&
-      target !== SECTION_SESSION_METADATA_TARGET;
+      target !== SECTION_SESSION_METADATA_TARGET && target !== SECTION_SESSION_CREATE_TARGET;
     const runner = runnerTarget && this.sectionActionAvailable(instance, action)
       ? this.bindSectionRunner(instance)?.runner
       : undefined;
@@ -682,10 +783,15 @@ export class NativePluginPageInstances {
       return result("rejected");
     }
     let writeBinding: NativePluginBinding | undefined;
+    let runBinding: NativePluginBinding | undefined;
     try {
       if (patch) writeBinding = this.issueSectionBinding(instance, SETTINGS_WRITE);
       else if (todoId) writeBinding = this.issueSectionBinding(instance, PLUGIN_UI_WORKSPACE_TODOS_COMPLETE_CAPABILITY);
-      else if (sessionWrite) writeBinding = this.issueSessionWriteBinding(instance, sessionWrite.payload.action, sessionWrite.sessionId);
+      else if (sessionWrite?.action === SESSION_CREATE_CAPABILITY) {
+        [writeBinding, runBinding] = this.issueSessionCreateBindings(instance);
+      } else if (sessionWrite) {
+        writeBinding = this.issueSessionWriteBinding(instance, sessionWrite.action, sessionWrite.sessionId);
+      }
     } catch {
       return result("rejected");
     }
@@ -706,7 +812,7 @@ export class NativePluginPageInstances {
         return settle(result(await this.commitSectionTodo(instance, todoId, writeBinding)));
       } else if (sessionWrite && writeBinding) {
         // 回执只在领域确有过一次派发时出现：`rejected` 且没有回执就是「这一次没跑」。
-        const settledWrite = await this.commitSectionSessionMetadata(instance, sessionWrite, writeBinding, input.commandId);
+        const settledWrite = await this.commitSectionSessionMetadata(instance, sessionWrite, writeBinding, input.commandId, runBinding);
         return settle(result(settledWrite.outcome, false, settledWrite.receipt));
       } else if (!(patch && await this.writeHostPreferences?.(patch))) return settle(result("error"));
       return settle(result(this.isLive(instance) ? "ok" : "rejected"));
@@ -715,6 +821,7 @@ export class NativePluginPageInstances {
     } finally {
       instance.invoking = false;
       if (writeBinding) this.runtime.authority.releaseBinding(writeBinding.bindingId);
+      if (runBinding) this.runtime.authority.releaseBinding(runBinding.bindingId);
     }
   }
 
@@ -740,8 +847,15 @@ export class NativePluginPageInstances {
         if (binding) this.runtime.authority.releaseBinding(binding.bindingId);
       }
     }
-    if (target === "write" && instance.hostPreferencesWrite && this.writeHostPreferences ||
+    if (target === PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY || target === PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY) {
+      if (instance.binding.scope.kind !== "workspace" || !this.capabilitySupported(target) || !instance.section.hasRunner) return false;
+      // 私有存储动作复用下方的执行与读写授权校验，目录禁用时在启动 runner 前收口。
+    }
+    if (target === PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY ||
+        target === PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY ||
+        target === "write" && instance.hostPreferencesWrite && this.writeHostPreferences ||
         target === SECTION_TODOS_COMPLETE_TARGET && this.writeWorkspaceTodo ||
+        target === SECTION_SESSION_CREATE_TARGET && this.writeSessionMetadata && instance.binding.scope.kind === "workspace" ||
         target === SECTION_DETAIL_RUNNER_TARGET && instance.section.hasRunner ||
         target === "settingsRunner" && instance.section.hasRunner ||
         target === "modelsRunner" && instance.section.hasRunner ||
@@ -802,6 +916,17 @@ export class NativePluginPageInstances {
     }
   }
 
+  private issueSessionCreateBindings(instance: PageInstance): [NativePluginBinding, NativePluginBinding] {
+    if (instance.binding.scope.kind !== "workspace") throw new Error("Session creation requires a workspace binding");
+    const run = this.issueSectionBinding(instance, PLUGIN_UI_WORKSPACE_SECTION_RUN_CAPABILITY);
+    try {
+      return [this.issueSectionBinding(instance, SESSION_CREATE_CAPABILITY), run];
+    } catch (error) {
+      this.runtime.authority.releaseBinding(run.bindingId);
+      throw error;
+    }
+  }
+
   /**
    * 直接写帧（`workspace.todos.complete`）的一次提交。
    *
@@ -842,7 +967,7 @@ export class NativePluginPageInstances {
   }
 
   /**
-   * 会话行单会话写的一次提交。
+   * 会话元数据写入的一次提交。创建只使用工作区绑定，会话行写使用冻结目标。
    *
    * 归属、`commandId` 去重与目标冻结都在调用方完成；这里只做「绑定复核 → 一次写帧 → 回执前复核」。
    * 目标会话只取实例冻结的那一行，载荷里没有目标字段；写入期间撤权、换代、会话租约轮换、断开或
@@ -851,14 +976,19 @@ export class NativePluginPageInstances {
    */
   private async commitSectionSessionMetadata(
     instance: Extract<PageInstance, { section: SectionCandidate }>,
-    request: { payload: SectionSessionMetadataWrite; sessionId: string },
+    request: SectionSessionWrite,
     binding: NativePluginBinding,
     commandId: string,
+    runBinding?: NativePluginBinding,
   ): Promise<{ outcome: "ok" | "rejected" | "error"; receipt?: NativePluginPageSectionReceipt }> {
     const write = this.writeSessionMetadata;
     if (!write) return { outcome: "rejected" };
-    try {
+    const verifyBindings = () => {
       this.runtime.authority.verifyBinding(binding);
+      if (runBinding) this.runtime.authority.verifyBinding(runBinding);
+    };
+    try {
+      verifyBindings();
     } catch {
       return { outcome: "rejected" };
     }
@@ -867,11 +997,9 @@ export class NativePluginPageInstances {
     let outcome: unknown;
     try {
       outcome = await write(instance.workspace, {
-        action: request.payload.action,
+        ...request,
         binding: { bindingId: binding.bindingId, generation: binding.generation },
         commandId,
-        input: request.payload.input,
-        sessionId: request.sessionId,
       }, controller.signal);
     } catch {
       // 帧可能已经发出：超时、断开与取消都不证明未派发，只能报终态未确认。
@@ -882,7 +1010,7 @@ export class NativePluginPageInstances {
     const settled = settleSectionSessionWrite(outcome);
     // 回执前复核：撤权、换代、会话租约轮换、断开或关闭期间写下的结果不再交付。
     try {
-      this.runtime.authority.verifyBinding(binding);
+      verifyBindings();
       if (this.isLive(instance)) return settled;
     } catch {
       // 绑定已失效：只允许帧自己声明的「未进入领域」结论继续交付。
@@ -901,7 +1029,7 @@ export class NativePluginPageInstances {
     instance: Extract<PageInstance, { section: SectionCandidate }>,
     action: PluginUiActionDeclaration,
     raw: unknown,
-  ): { payload: SectionSessionMetadataWrite; sessionId: string } | undefined {
+  ): (SectionSessionMetadataWrite & { sessionId: string }) | undefined {
     const capability = sessionWriteCapability(action);
     const sessionId = frozenSessionId(instance);
     if (!capability || !sessionId || !this.writeSessionMetadata) return undefined;
@@ -910,7 +1038,7 @@ export class NativePluginPageInstances {
       return undefined;
     }
     const payload = parseSectionSessionMetadataInput(instance.section.view, action.id, capability, raw);
-    return payload ? { payload, sessionId } : undefined;
+    return payload ? { ...payload, sessionId } : undefined;
   }
 
   /**
@@ -974,13 +1102,13 @@ export class NativePluginPageInstances {
     })).sort((a, b) => a.pluginId.localeCompare(b.pluginId) || a.contributionId.localeCompare(b.contributionId));
   }
 
-  private async openSurface(input: NativePluginPageOpenInput, surface: "page" | "section") {
+  private async openSurface(input: NativePluginPageOpenInput, surface: "page" | "section", settingsViewId?: string) {
     // 已安装插件详情只接受与贡献插件相等的目标；缺目标或目标错位都不签发实例。
     const installedTarget = installedDetailTarget(input);
     if (installedTarget === null || (installedTarget !== undefined && installedTarget !== input.pluginId)) {
       return failure("plugin_page_instance_invalid");
     }
-    const ready = await this.readyOwner(input, Boolean(input.slot));
+    const ready = await this.readyOwner(input, Boolean(input.slot) || settingsViewId !== undefined);
     if (ready.status === "error") return ready;
     const { owner } = ready;
     // 选中会话只在 `session.row` 的打开里冻结：先按本附件工作区 key 核对活动 owner 租约，
@@ -997,7 +1125,10 @@ export class NativePluginPageInstances {
       .find((entry) => entry.pluginId === input.pluginId);
     // 插件没有被装配（未安装、未启用、撤权后退役）：与「贡献不存在」区分开。
     if (!generation) return failure("plugin_page_instance_unavailable");
-    const candidates = surface === "page" ? collectCandidates([generation]) : this.sectionCandidates(owner, input.pluginId, input.slot);
+    if (settingsViewId !== undefined && settingsViewId !== generation.viewId) return failure("plugin_page_instance_stale");
+    const candidates = surface === "page"
+      ? collectCandidates([generation], settingsViewId === undefined ? APP_PAGE_SLOT : SETTINGS_PAGE_SLOT)
+      : this.sectionCandidates(owner, input.pluginId, input.slot);
     const candidate = candidates.find(
       (entry) => entry.contributionId === input.contributionId,
     );
@@ -1007,7 +1138,7 @@ export class NativePluginPageInstances {
     if (existing) {
       // 只在冻结目标一致时复用；换了选中行或选中成员就摘除旧实例再按本次目标签发，不并行留两份。
       if (
-        this.isLive(existing) &&
+        this.isLive(existing) && existing.binding.viewId === candidate.viewId &&
         frozenSessionId(existing) ===
           (selectedSession.status === "frozen" ? selectedSession.sessionId : undefined) &&
         frozenMemberId(existing) ===
@@ -1048,7 +1179,9 @@ export class NativePluginPageInstances {
       contributionId: candidate.contributionId,
       instanceId: randomUUID(),
       pluginId: input.pluginId,
-      ...("entry" in candidate ? { entry: candidate.entry, token: createInstanceToken() } : {
+      ...("entry" in candidate ? { entry: candidate.entry, token: createInstanceToken(),
+        ...(settingsViewId === undefined ? {} : { settingsPage: { saving: false } }),
+      } : {
         section: candidate,
         settledCommands: new Map<string, NativePluginPageSectionResult>(),
         invoking: false,
@@ -1077,11 +1210,7 @@ export class NativePluginPageInstances {
     const owner = this.readOwner(input);
     if (owner.status === "error") return owner;
     const instance = this.instances.get(input.instanceId);
-    if (
-      !instance ||
-      instance.attachmentId !== owner.owner.attachmentId ||
-      instance.workspaceKey !== owner.owner.workspaceKey
-    ) {
+    if (!isAttachedInstance(instance, owner.owner, this.instances)) {
       return failure("plugin_page_instance_detached");
     }
     this.teardown(instance);
@@ -1108,7 +1237,7 @@ export class NativePluginPageInstances {
     const instance = this.instances.get(input.instanceId);
     if (!isAttachedInstance(instance, owner.owner, this.instances)) return denied;
     // 复制只属于页面实例：区块实例没有 `open` 投影，也没有第二条宣告路径。
-    if (!("token" in instance)) return denied;
+    if (!("token" in instance) || instance.settingsPage) return denied;
     if (!this.isLive(instance)) return denied;
     return this.copyTextIntents(instance).length === 0
       ? denied
@@ -1131,7 +1260,7 @@ export class NativePluginPageInstances {
     if (!isAttachedInstance(instance, owner.owner, this.instances)) return undefined;
     if (instance.pluginId !== input.pluginId) return undefined;
     const surface = "section" in instance ? "section" : "page";
-    if (surface !== input.surface) return undefined;
+    if (surface !== input.surface || ("entry" in instance && instance.settingsPage)) return undefined;
     if (!this.isLive(instance)) return undefined;
     if (input.requireOpenDeclaration && (
       !("token" in instance) || !this.declaresPageCapability(instance, PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY)
@@ -1204,7 +1333,7 @@ export class NativePluginPageInstances {
     const resolved = this.readOwner(command);
     if (resolved.status === "error") return unavailable;
     const instance = this.instances.get(command.instanceId);
-    if (!isAttachedInstance(instance, resolved.owner, this.instances)) return unavailable;
+    if (!isAttachedInstance(instance, resolved.owner, this.instances) || ("entry" in instance && instance.settingsPage)) return unavailable;
     switch (command.action) {
       case "subscribe":
         return this.subscribeSettings(instance);
@@ -1231,7 +1360,8 @@ export class NativePluginPageInstances {
       } else if (event.kind === "session" && instance.workspaceKey === event.workspaceKey &&
         frozenSessionId(instance) === event.sessionId) {
         this.teardown(instance);
-      } else if (event.kind === "grantsRevoked" && instance.pluginId === event.pluginId && "section" in instance) {
+      } else if (event.kind === "grantsRevoked" && instance.pluginId === event.pluginId &&
+        ("section" in instance || instance.settingsPage)) {
         if (!this.isLive(instance)) this.teardown(instance);
         else if (instance.settings && !this.verifySettings(instance, instance.settings)) this.closeSettings(instance);
         else if (instance.sectionRunner) {
@@ -1311,6 +1441,7 @@ export class NativePluginPageInstances {
     } else {
       await this.runtime.waitForAssembly();
     }
+    if (this.disposed) return failure("plugin_page_instance_unavailable");
     if (
       this.runtime.authority.readAttachment(owner.attachmentId) !== owner.attachment ||
       this.runtime.clientAttachments.readConnectionGeneration(owner.attachmentId) !==
@@ -1479,6 +1610,17 @@ export class NativePluginPageInstances {
         // 未声明或未授权的读取能力不进入当前 runner。
       }
     }
+    // 插件私有存储（4.1）：只对工作区作用域签发，读写两条授权互不隐含。
+    // 未声明或未授权的能力不进入 runner，也就不会被帧选用。
+    for (const capability of workspaceScoped
+      ? [PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY, PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY]
+      : []) {
+      try {
+        bindings.push(this.issueSectionBinding(instance, capability));
+      } catch {
+        // 没有该授权：私有存储保持不可用。
+      }
+    }
     const readFiles = this.readWorkspaceFiles;
     const filesReader = instance.section.slot === "workspace.files.actions" && readFiles
       ? createSectionWorkspaceFilesReader((raw, signal) => readFiles(instance.workspace, raw, signal))
@@ -1491,9 +1633,18 @@ export class NativePluginPageInstances {
         bindings,
         contributionId: instance.contributionId,
         owner: this.runtime,
+        capabilitySupported: this.capabilitySupported,
         ...(this.readHostPreferences ? { readHostPreferences: this.readHostPreferences } : {}),
         ...(filesReader ? { readWorkspaceFiles: filesReader } : {}),
         ...(sectionReaders.length > 0 ? { workspaceSectionReads: sectionReaders } : {}),
+        ...(workspaceScoped ? {
+          pluginPrivateStorage: {
+            workspacePath: instance.workspace.workspacePath,
+            ...(instance.workspace.workspaceIdentity
+              ? { workspaceIdentity: instance.workspace.workspaceIdentity }
+              : {}),
+          },
+        } : {}),
         ...(workspaceScoped && this.readWorkspaceGit ? {
           readWorkspaceGit: (binding, raw, signal) => {
             const { request } = parsePluginGitReadRequest(raw);
@@ -1737,20 +1888,22 @@ export class NativePluginPageInstances {
  * 且宿主按槽位协商选中的就是它的页面渲染器。`resolveSurfaceEntry` 是资源范围的唯一判定，
  * 这里再与选中的 `page.entry` 交叉核对，避免把别的声明当成入口。
  */
-function resolvePageCandidate(contribution: PluginContribution): Omit<
+function resolvePageCandidate(contribution: PluginContribution, targetSlot: typeof APP_PAGE_SLOT | typeof SETTINGS_PAGE_SLOT): Omit<
   PageCandidate,
   "pluginId" | "viewId"
 > | undefined {
   if (!isPluginUiContribution(contribution)) return undefined;
-  if (contribution.slot !== APP_PAGE_SLOT || contribution.scope !== "app") return undefined;
+  if (contribution.slot !== targetSlot || contribution.scope !== "app") return undefined;
+  if (targetSlot === SETTINGS_PAGE_SLOT && contribution.primary?.renderer !== "page") return undefined;
   if (!contribution.capabilities.includes(APP_PAGE_DISPLAY_CAPABILITY_ID)) return undefined;
-  const slot = getPluginUiSlot(APP_PAGE_SLOT);
+  const slot = getPluginUiSlot(targetSlot);
   if (!slot) return undefined;
   const resolution = resolvePluginUiContribution({
     contribution,
     host: { kindVersion: PLUGIN_UI_KIND_VERSION, renderers: slot.renderers },
   });
-  if (resolution.status === "unsupported" || resolution.declaration.renderer !== "page") {
+  if (resolution.status === "unsupported" || resolution.declaration.renderer !== "page" ||
+      (targetSlot === SETTINGS_PAGE_SLOT && resolution.status !== "ready")) {
     return undefined;
   }
   const entry = resolveSurfaceEntry([contribution], contribution.id);
@@ -1803,11 +1956,12 @@ function settleSectionSessionWrite(outcome: unknown): {
 /** 确定性顺序：与装配/清单遍历顺序无关，目录上限才有稳定含义。 */
 function collectCandidates(
   assembled: readonly AssembledGeneration[],
+  slot: typeof APP_PAGE_SLOT | typeof SETTINGS_PAGE_SLOT = APP_PAGE_SLOT,
 ): PageCandidate[] {
   const candidates: PageCandidate[] = [];
   for (const generation of assembled) {
     for (const contribution of generation.contributions) {
-      const resolved = resolvePageCandidate(contribution);
+      const resolved = resolvePageCandidate(contribution, slot);
       if (!resolved) continue;
       candidates.push({ ...resolved, pluginId: generation.pluginId, viewId: generation.viewId });
     }
@@ -1817,6 +1971,42 @@ function collectCandidates(
       left.pluginId.localeCompare(right.pluginId) ||
       left.contributionId.localeCompare(right.contributionId),
   );
+}
+
+function collectNavigation(
+  assembled: readonly AssembledGeneration[],
+  pages: readonly PageCandidate[],
+): ZCodeNativePluginPageNavigationEntry[] {
+  const entries: ZCodeNativePluginPageNavigationEntry[] = [];
+  for (const { pluginId, viewId, contributions } of assembled) {
+    for (const contribution of contributions) {
+      if (entries.length >= NATIVE_PLUGIN_PAGE_MAX_NAVIGATION_ENTRIES) return entries;
+      if (!isPluginUiContribution(contribution)) continue;
+      const { id, slot, scope, pageContributionId } = contribution;
+      const validScope =
+        (slot === "app.navigation" && scope === "app") ||
+        (slot === "workspace.navigation" && scope === "workspace");
+      if (
+        !pageContributionId ||
+        !validScope ||
+        contribution.version !== PLUGIN_UI_KIND_VERSION ||
+        contribution.primary?.renderer !== "native"
+      ) continue;
+      // 同名页面不能跨插件或代次匹配；只有这次已授权且列出的页面可作为目标。
+      if (!pages.some((page) =>
+        page.pluginId === pluginId && page.viewId === viewId &&
+        page.contributionId === pageContributionId
+      )) continue;
+      entries.push({
+        slot,
+        pluginId,
+        contributionId: id,
+        pageContributionId,
+        title: contribution.title ?? id,
+      });
+    }
+  }
+  return entries;
 }
 
 /**
@@ -1867,7 +2057,7 @@ function displayScope(owner: PageOwner, candidate: PageCandidate | SectionCandid
 function pageHandle(
   instance: Extract<PageInstance, { token: string }>,
   scopedPlatformIntents: NonNullable<NativePluginPageHandle["scopedPlatformIntents"]>,
-): NativePluginPageOpenOutcome {
+): Extract<NativePluginPageOpenOutcome, { status: "opened" }> {
   return {
     instance: {
       contributionId: instance.contributionId,

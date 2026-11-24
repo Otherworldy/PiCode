@@ -102,6 +102,42 @@ it("uses the real attachment identity for page controls and never registers for 
   expect(client.request).toHaveBeenCalledTimes(4);
 });
 
+it("attaches the listed workspace through its existing owner and forwards the selector", async () => {
+  const client = fakeClient((_frame, method) =>
+    method === zcodeProtocolMethods.nativePluginSessionMenu ? [] : { status: "ok" },
+  );
+  const base = {} as IZCodeAgentService;
+  const open = vi.fn(async () => client.client);
+  nativePluginAttachmentClients.set(base, open);
+  const facade = createNativePluginAttachment({
+    base,
+    clientKind: "mobile",
+    attachmentId: "mobile-current",
+    connectionGeneration: 7,
+  });
+  const target = { workspacePath: workspace.workspacePath };
+  const selector = { pluginId: "sample@picode-local", contributionId: "details" };
+  await expect(facade.readSessionMenu(target, selector)).resolves.toEqual([]);
+  expect(client.request.mock.calls.map(([method]) => method)).toEqual([
+    zcodeProtocolMethods.nativePluginAttachment,
+    zcodeProtocolMethods.nativePluginSessionMenu,
+  ]);
+  expect(client.request.mock.calls[1]?.[1]).toEqual({
+    version: 1,
+    workspace: target,
+    selector,
+    connectionAttachmentId: "mobile-current",
+    connectionGeneration: 7,
+  });
+  // 没有既有 owner 时只得到空投影，不启动新的运行时。
+  open.mockRejectedValueOnce(new Error("runtime unavailable"));
+  await expect(facade.readSessionMenu({ ...target, workspaceIdentity: "other" })).resolves.toEqual(
+    [],
+  );
+  expect(client.request).toHaveBeenCalledTimes(2);
+  facade.dispose();
+});
+
 it("rechecks copy-text as a read-only page control on the same attachment", async () => {
   const target = { workspacePath: workspace.workspacePath };
   const client = fakeClient((params, method) => {

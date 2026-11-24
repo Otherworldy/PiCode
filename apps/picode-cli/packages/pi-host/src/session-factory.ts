@@ -753,17 +753,34 @@ export function createSdkSessionFactory(
     // Bug：分叉把 row.entityId 当成树节点。Pi 的节点 id 在 appendMessage 才生成，
     // 而且发生在 message_end 监听者返回之后。不在这里接住，实时会话永远 Entry not found。
     const manager = session.sessionManager;
+    // Pi 的路径在首次写入前就已存在于内存。只有 _persist 成功返回且 flushed 为真才算提交。
+    const hasWrittenSessionFile = () =>
+      manager.isPersisted() &&
+      Boolean(manager.getSessionFile()) &&
+      (manager as unknown as { flushed?: boolean }).flushed === true;
+    const isBranchSelection = (entry: ReturnType<typeof manager.getLeafEntry>) =>
+      entry?.type === "custom" && entry.customType === "picode-branch-selection";
+    const selectedLeafId = () => {
+      let entry = manager.getLeafEntry();
+      while (entry && (entry.type === "label" || isBranchSelection(entry))) {
+        entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined;
+      }
+      return entry?.id;
+    };
     const appendMessage = manager.appendMessage.bind(manager);
-    manager.appendMessage = ((message: { role?: string; picodeInput?: unknown }) => {
+    manager.appendMessage = (message) => {
       inputIdentity.restore(message);
-      const entryId = appendMessage(message as never);
-      if (message?.role === "assistant" || message?.role === "user") {
-        const picodeInput = readPiInputIdentity(message.picodeInput);
+      const entryId = appendMessage(message);
+      if ((message.role === "assistant" || message.role === "user") && hasWrittenSessionFile()) {
+        const picodeInput = readPiInputIdentity((message as { picodeInput?: unknown }).picodeInput);
+        const toolCallIds = message.role === "assistant"
+          ? message.content.filter((part) => part.type === "toolCall").map((call) => call.id)
+          : undefined;
         for (const listener of persistedListeners)
-          listener({ role: message.role, entryId, ...(picodeInput ? { picodeInput } : {}) });
+          listener({ role: message.role, entryId, ...(picodeInput ? { picodeInput } : {}), toolCallIds });
       }
       return entryId;
-    }) as typeof manager.appendMessage;
+    };
     if (!ssh) {
       // Pi 默认不激活 grep/find/ls。fff 这类扩展按原名注册时它们才出现；
       // 扩展卸掉后内置定义还在，这里把没被占用的补进激活列表。
@@ -993,15 +1010,30 @@ export function createSdkSessionFactory(
       },
       summarizeAbandonedBranch: async (captured, options) => {
         assertResourcesReady();
-        return summarizeAbandonedBranch(
+        const result = await summarizeAbandonedBranch(
           session,
           captured as Parameters<typeof summarizeAbandonedBranch>[1],
           options,
         );
+        return { ...result, historyCommitted: Boolean(result.summary) && hasWrittenSessionFile() };
       },
       navigateTree: async (targetId, options) => {
         assertResourcesReady();
-        return session.navigateTree(targetId, options);
+        const before = selectedLeafId();
+        const entryCount = manager.getEntryCount();
+        const result = await session.navigateTree(targetId, options);
+        const leaf = manager.getLeafEntry();
+        // SDK 导航可以只挪内存叶子。确认选择记录是本次追加的，不能用旧叶子或投影变化代替。
+        const changedSelection =
+          (isBranchSelection(leaf) || (leaf?.type === "label" && leaf.targetId === targetId)) &&
+          selectedLeafId() !== before;
+        const selection = result.summaryEntry ?? (changedSelection ? leaf : undefined);
+        const historyCommitted =
+          !result.cancelled &&
+          selection !== undefined &&
+          hasWrittenSessionFile() &&
+          manager.getEntries().slice(entryCount).includes(selection);
+        return { ...result, historyCommitted };
       },
       abortBranchSummary: () => {
         session.abortBranchSummary();
@@ -1032,7 +1064,7 @@ export function createSdkSessionFactory(
           });
           // navigateTree 已经按未裁切的消息刷过模型上下文。这里再刷一次，下一次请求才停在这个工具。
           session.agent.state.messages = manager.buildSessionProjection().messages;
-          return;
+          return hasWrittenSessionFile();
         }
       },
       resolveEntry: (id, hint) => resolveSessionEntry(session.sessionManager, id, hint),

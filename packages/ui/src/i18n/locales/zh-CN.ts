@@ -666,9 +666,11 @@ const zhCN: Record<string, string> = {
   "nativePluginPanel.historyUnavailable": "无法读取已存历史。",
   "nativePluginPanel.capsuleEntry": "在会话状态面板中打开 {pluginId} 的 {title}",
   "nativePluginPanel.capsuleBody": "会话状态面板中的插件内容",
+  "nativePluginPanel.capsuleSection": "会话状态面板中 {pluginId} 的插件区块 {title}",
   "nativePluginPanel.sessionHeaderEntry": "会话页头插件：打开 {pluginId} 的 {title}",
   "nativePluginPanel.composerToolbarEntry": "输入工具栏插件：打开 {pluginId} 的 {title}",
   "nativePluginPanel.messageActionEntry": "消息插件：打开 {pluginId} 的 {title}",
+  "nativePluginPanel.toolDetailEntry": "工具插件：打开 {pluginId} 的 {title}",
   "nativePluginPanel.sessionSlotBody": "{pluginId} 的 {title}",
   "whiteboard.title": "画板",
   "whiteboard.defaultName": "画板",
@@ -4104,6 +4106,9 @@ const zhCN: Record<string, string> = {
   "settings.plugins.uiCapability.state.revoked": "已撤销",
   "settings.plugins.uiCapability.state.unsupported": "不支持",
   "settings.plugins.uiCapability.state.untrusted_source": "来源不可授权",
+  "settings.plugins.uiCapability.session.menu.openDetails": "从会话菜单打开已安装插件详情",
+  "settings.plugins.uiCapability.session.menu.openDetails.description":
+    "在会话菜单中添加入口，用于在当前客户端打开此插件的已安装详情。",
   "settings.plugins.uiCapability.session.panel.view": "展示会话面板",
   "settings.plugins.uiCapability.session.panel.view.description":
     "展示插件声明的面板，不读取会话内容或执行动作。",

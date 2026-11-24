@@ -9,12 +9,14 @@ export function PluginConfigSection({
   operationId,
   scope,
   onSave,
+  requireTrustedSave = false,
 }: {
   plugin: ZCodePluginInfo;
   operationId: string | null;
   /** 当前设置视图的配置层：User 默认值或该工作区的覆盖；清除入口与来源徽标按它判断。 */
   scope: ZCodePluginScope;
   onSave: (patch: ReturnType<typeof buildPluginConfigPatch>) => Promise<boolean>;
+  requireTrustedSave?: boolean;
 }) {
   const { intl } = useZCodeIntl();
   const [drafts, setDrafts] = useState<Record<string, PluginOptionDraftValue | undefined>>({});
@@ -64,7 +66,9 @@ export function PluginConfigSection({
         onClearOption={(_, key, clear) =>
           setDrafts((current) => ({ ...current, [key]: clear ? null : undefined }))
         }
-        onSave={() => void save()}
+        onSave={(_, trusted) => {
+          if (!requireTrustedSave || trusted) void save();
+        }}
       />
       {failed ? (
         <p

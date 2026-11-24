@@ -5,6 +5,10 @@ import type {
   NativePluginPanelSnapshotState,
   ReadColdHistory,
 } from "../contract.js";
+import {
+  withNativePluginComposerContextActions,
+  type DeliverComposerContext,
+} from "../domain/inputContext.js";
 import { selectNativePluginPanelAllowedActions } from "../domain/panelRunner.js";
 import { NativePluginColdHistory } from "./NativePluginColdHistory.js";
 
@@ -32,11 +36,13 @@ function PanelNotice({ message }: { message: string }) {
  * 没有执行端口时同样零授权（fail closed），不靠回调里的拒绝兜底。
  */
 export function NativePluginPanelContent({
+  onAddComposerContext,
   onInvoke,
   onReadHistory,
   snapshot,
   status,
 }: {
+  onAddComposerContext?: DeliverComposerContext | undefined;
   onInvoke?: NativePluginUiInvokeHandler;
   onReadHistory?: ReadColdHistory | undefined;
   snapshot: NativePluginPanelSnapshot | null;
@@ -45,16 +51,21 @@ export function NativePluginPanelContent({
   const { intl } = useZCodeIntl();
 
   if (status === "ready" && snapshot) {
+    const actions = withNativePluginComposerContextActions({
+      view: snapshot.view,
+      plugin: snapshot.panel,
+      allowedActions: onInvoke ? selectNativePluginPanelAllowedActions(snapshot) : NO_ALLOWED_ACTIONS,
+      onInvoke: onInvoke ?? rejectPanelAction,
+      ...(onAddComposerContext ? { add: onAddComposerContext } : {}),
+    });
     return (
       <div
         className="min-h-0 flex-1 overflow-y-auto px-4 py-3"
         data-testid="native-plugin-panel-content"
       >
         <NativePluginUiView
-          allowedActions={
-            onInvoke ? selectNativePluginPanelAllowedActions(snapshot) : NO_ALLOWED_ACTIONS
-          }
-          onInvoke={onInvoke ?? rejectPanelAction}
+          allowedActions={actions.allowedActions}
+          onInvoke={actions.invoke}
           pluginLabel={snapshot.panel.pluginId}
           view={snapshot.view}
         />

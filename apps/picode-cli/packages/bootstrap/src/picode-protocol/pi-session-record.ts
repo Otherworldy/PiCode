@@ -157,7 +157,15 @@ async function bindHostedSessionRecord(
   const unsubscribeDeltas = hosted.onDeltas((deltas) => {
     context.v4Gateway?.ingestPiDeltas(sessionId, deltas);
   });
+  const historyUpdates = context.nativePluginHistoryUpdates;
+  const unsubscribeHistory = historyUpdates
+    ? hosted.onHistoryCommit(() => {
+        // 同 ID 的旧 runtime 可能在交接时完成写入。只接受当前记录的提交。
+        if (context.sessions.get(sessionId) === record) historyUpdates.publish(sessionId);
+      })
+    : undefined;
   record.unsubscribe = () => {
+    unsubscribeHistory?.();
     unsubscribeDeltas();
   };
   const snapshot = hosted.projector.getSnapshot();

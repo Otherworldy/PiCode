@@ -446,11 +446,12 @@ export class ZCodeProtocolNdjsonConnection {
         message.method === zcodeProtocolMethods.workspaceCancelGenerateText ||
         MCP_APP_CONCURRENT_METHODS.has(message.method) ||
         isRunnerPanelInvoke(message) ||
-        // 页面资源读和区块动作各有自己的限额，不占用 close/detach 所在的普通队列。
+        // 页面资源、区块动作和等待安装锁的宿主保存不能挡住 close/detach。
         (message.method === zcodeProtocolMethods.nativePluginPage &&
           typeof message.params === "object" &&
           message.params !== null &&
-          ["read", "invokeSection"].includes(String((message.params as { kind?: unknown }).kind))) ||
+          ["read", "invokeSection", "configureSettingsPage"].includes(String((message.params as { kind?: unknown }).kind))) ||
+        message.method === zcodeProtocolMethods.nativePluginSessionMenu ||
         isNativePluginPageSettings(message) ||
         isNativePluginPanelObservation(message) ||
         isSettingsCatalogRead(message))

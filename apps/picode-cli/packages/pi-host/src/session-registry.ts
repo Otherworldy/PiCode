@@ -229,6 +229,8 @@ export interface HostedSession {
   dismissExtensionNotice(noticeId: string): boolean;
   dispose(): void | Promise<void>;
   onDeltas(listener: (deltas: ConversationDelta[]) => void): () => void;
+  /** 只报告当前活会话新提交的历史变化，无回放、无载荷。 */
+  onHistoryCommit(listener: () => void): () => void;
   onNotify(
     listener: (message: string, notifyType: "info" | "warning" | "error") => void,
   ): () => void;
@@ -1402,6 +1404,10 @@ export class HostSessionRegistry {
       workId: meta.workId,
     });
     const deltaListeners = new Set<(deltas: ConversationDelta[]) => void>();
+    const historyCommitListeners = new Set<() => void>();
+    const publishHistoryCommit = () => {
+      for (const listener of historyCommitListeners) listener();
+    };
     const notifyListeners = new Set<
       (message: string, notifyType: "info" | "warning" | "error") => void
     >();
@@ -1823,8 +1829,9 @@ export class HostSessionRegistry {
           emit(projector.bindPersistedUserEntry(notice.picodeInput, notice.entryId));
           goal.notePersisted(notice.picodeInput, notice.entryId);
         } else if (notice.role === "assistant") {
-          emit(projector.bindPersistedEntry(notice.entryId));
+          emit(projector.bindPersistedEntry(notice.entryId, notice.toolCallIds));
         }
+        publishHistoryCommit();
       }) ?? (() => undefined);
     const titleGate = createSessionFirstGate();
     let pendingTitleName: string | undefined;
@@ -2347,6 +2354,7 @@ export class HostSessionRegistry {
             projector.releaseStop();
           },
           publishContext,
+          publishHistoryCommit,
         }),
       captureAbandonedBranch: (request) => pi.captureAbandonedBranch?.(request),
       summarizeAbandoned: (captured, request) => {
@@ -2354,6 +2362,7 @@ export class HostSessionRegistry {
         emit(projector.noteBranchSummary(true));
         return (async () => {
           let summaryText = "";
+          let historyCommitted = false;
           try {
             const result = await pi.summarizeAbandonedBranch?.(captured, {
               ...(request.customInstructions
@@ -2363,6 +2372,7 @@ export class HostSessionRegistry {
             });
             if (!result || result.cancelled) return;
             summaryText = result.summary?.trim() ?? "";
+            historyCommitted = result.historyCommitted === true;
           } catch (error) {
             console.error("pi-host branch summary failed", error);
           } finally {
@@ -2381,6 +2391,7 @@ export class HostSessionRegistry {
                 row.marker.summary === summaryText,
             );
           if (!alreadyShown) emit(projector.appendBranchSummary(summaryText));
+          if (historyCommitted) publishHistoryCommit();
         })();
       },
       readSessionTree: () => pi.readTree?.() ?? [],
@@ -2467,6 +2478,7 @@ export class HostSessionRegistry {
                 row.marker.summary === summaryText,
             );
           if (summaryText && !alreadyShown) emit(projector.appendBranchSummary(summaryText));
+          if (result?.historyCommitted) publishHistoryCommit();
           return { cancelled: false };
         } finally {
           if (summarize) {
@@ -2542,6 +2554,7 @@ export class HostSessionRegistry {
         stopHistoryWatch();
         unsubscribeLiveSubagents();
         unsubscribeProcesses();
+        historyCommitListeners.clear();
         unsubscribePersisted();
         unsubscribe();
         unregisterBrowser();
@@ -2587,6 +2600,12 @@ export class HostSessionRegistry {
         }
         return () => {
           deltaListeners.delete(listener);
+        };
+      },
+      onHistoryCommit: (listener) => {
+        historyCommitListeners.add(listener);
+        return () => {
+          historyCommitListeners.delete(listener);
         };
       },
       onNotify: (listener) => {

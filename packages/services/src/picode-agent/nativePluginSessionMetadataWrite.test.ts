@@ -2,7 +2,6 @@ import { buildRemoteWorkspaceIdentity, type ZCodeTaskMeta } from "@picode/shared
 import { describe, expect, it } from "vitest";
 import type { PluginTaskMetadataTaskPort } from "#src/plugin-session-metadata/index.js";
 import {
-  NATIVE_PLUGIN_SESSION_METADATA_WRITE_ACTIONS,
   createNativePluginSessionMetadataWriteDispatcher,
   createNativePluginSessionMetadataWriteOwner,
   type NativePluginSessionMetadataWriteBinding,
@@ -215,11 +214,11 @@ describe("createNativePluginSessionMetadataWriteDispatcher", () => {
     ]);
   });
 
-  it("rejects single-session writes that are not part of this slice", async () => {
+  it("rejects writes that are not part of this slice", async () => {
     const fakes = createFakeTasks();
     const dispatcher = createDispatcher(fakes.port);
 
-    for (const action of ["session.create", "session.group", "session.list", "session.unknown"]) {
+    for (const action of ["session.group", "session.list", "session.unknown"]) {
       const result = await write(dispatcher, {
         action,
         grant: createGrant({ capabilities: [action] }),
@@ -232,13 +231,27 @@ describe("createNativePluginSessionMetadataWriteDispatcher", () => {
       });
     }
     expect(fakes.calls).toEqual({});
-    expect(NATIVE_PLUGIN_SESSION_METADATA_WRITE_ACTIONS).toEqual([
-      "session.rename",
-      "session.unread",
-      "session.pin",
-      "session.archive",
-      "session.deleteArchived",
-    ]);
+  });
+
+  it("requires a workspace binding and consumes one gesture before creating", async () => {
+    const fakes = createFakeTasks();
+    let gestures = 0;
+    const bound = createGrant({
+      capabilities: ["session.create"],
+      consumeUserGesture: () => { gestures += 1; return false; },
+    });
+    const dispatcher = createDispatcher(fakes.port);
+    for (const [grant, input, code] of [
+      [bound, {}, "invalid-target"],
+      [{ ...bound, sessionId: undefined }, { title: "injected" }, "invalid-input"],
+      [{ ...bound, sessionId: undefined }, {}, "gesture-missing"],
+    ] as const) {
+      expect(await write(dispatcher, { action: "session.create", grant, input })).toEqual({
+        code, retryable: false, status: "rejected",
+      });
+    }
+    expect(gestures).toBe(1);
+    expect(fakes.calls).toEqual({});
   });
 
   it("requires the reviewed capability of the action", async () => {
@@ -732,6 +745,19 @@ describe("createNativePluginSessionMetadataWriteOwner", () => {
         workspaceKey: "identity-alpha",
       }),
     ).not.toThrow();
+  });
+
+  it("accepts workspace creation only for the exact bound workspace scope", () => {
+    const owner = createNativePluginSessionMetadataWriteOwner();
+    const workspaceBinding = { ...binding, grant: createGrant({ sessionId: undefined }) };
+    expect(owner.authorize(workspaceBinding, { kind: "workspace", workspaceKey: "identity-alpha" })).toBe(true);
+    for (const scope of [
+      { kind: "workspace", workspaceKey: "identity-beta" },
+      { kind: "workspace", workspaceKey: "identity-alpha", sessionId: SESSION_ID },
+      { kind: "session", workspaceKey: "identity-alpha", sessionId: SESSION_ID },
+    ] as const) {
+      expect(() => owner.authorize(workspaceBinding, scope)).toThrow();
+    }
   });
 
   it("re-verifies the binding around prepare and the write", async () => {

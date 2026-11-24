@@ -9,6 +9,7 @@ import {
   type PluginPrivateStorageReceipt,
   type PluginPrivateStorageView,
   type PluginPrivateStorageWriteCall,
+  type PluginSettingsOwnerOptions,
   type PluginSettingsReadCall,
   type PluginSettingsTarget,
 } from "./contract.js";
@@ -70,15 +71,18 @@ export function preparePrivateStorageWrite(input: PluginPrivateStorageWriteCall)
 export async function writePrivateStorage(
   input: PluginPrivateStorageWriteCall & { storageRoot: string },
   authorizeCommit: () => unknown,
+  onCommit?: PluginSettingsOwnerOptions<unknown>["onPrivateStorageCommit"],
 ): Promise<PluginPrivateStorageReceipt> {
+  const target = { pluginId: input.target.pluginId, workspaceKey: workspaceKeyOf(input.target) };
   await updatePluginPrivateStorageDocument(
-    resolvePrivateStorageLocation({
+    resolvePluginPrivateStorageLocation({
+      ...target,
       scope: input.scope,
       storageRoot: input.storageRoot,
-      target: input.target,
     }),
     { set: input.values, ...(input.clear ? { clear: input.clear } : {}) },
     authorizeCommit,
+    input.scope === "workspace" && onCommit ? () => onCommit(target) : undefined,
   );
   return {
     appliedKeys: Object.keys(input.values),

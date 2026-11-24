@@ -9,6 +9,7 @@
 
 import type { Event } from "@picode/rpc";
 import type {
+  ZCodeNativePluginPageNavigationEntry,
   ZCodeNativePluginPageSettingsDelivery,
   ZCodeNativePluginPageSettingsTarget,
 } from "@picode/shared";
@@ -30,6 +31,9 @@ export const NATIVE_PLUGIN_PAGE_CHANNEL_TOKEN_BYTES = 32;
 
 /** 通道令牌形状；宿主把它写进帧文档 URL 的路径段，页面原样回显。 */
 export const NATIVE_PLUGIN_PAGE_CHANNEL_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+/** 已校验的启动入口投影，由现有页面列表解析目标。 */
+export type NativePluginPageNavigationEntry = ZCodeNativePluginPageNavigationEntry;
 
 /**
  * 页面实例绑定：由宿主签发，页面只能通过消息确认自己是谁，不能用消息扩大范围。

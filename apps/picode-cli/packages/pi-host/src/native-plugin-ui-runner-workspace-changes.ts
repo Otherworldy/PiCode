@@ -1,5 +1,5 @@
 /**
- * runner 工作区变更通知的交付队列（4.3 的 runner 切面）。
+ * runner 失效通知的交付队列，供独立的工作区变更和私有存储租约分别使用。
  *
  * 一个租约同一时刻只有一个在途帧：已发未 ACK 期间到达的 revision 只留最新一格，旧值被覆盖，
  * 不排队、不按超时重发。`revision` 是该租约观察到的失效序号，所以重复或迟到的旧值直接丢弃，
@@ -14,7 +14,7 @@
  */
 function parseChange(value: unknown): { revision: number } | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const keys = Object.keys(value);
+  const keys = Reflect.ownKeys(value);
   if (keys.length !== 1 || keys[0] !== "revision") return undefined;
   const revision = (value as { revision: unknown }).revision;
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision <= 0) {

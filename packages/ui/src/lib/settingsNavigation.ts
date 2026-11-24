@@ -38,6 +38,7 @@ const SETTINGS_SECTION_INTENT_KEY = "zcode-settings-section-intent",
   SETTINGS_PLUGIN_SCOPE_KEY_INTENT_KEY = "zcode-settings-plugin-scope-key-intent";
 const SETTINGS_MODEL_PROVIDER_ID_INTENT_KEY = "zcode-settings-model-provider-id-intent";
 const SETTINGS_PLUGIN_STORE_TARGET_INTENT_KEY = "zcode-settings-plugin-store-target-intent";
+let pendingInstalledDetails: PluginStoreOpenTarget | undefined;
 const SETTINGS_SECTION_INTENT_EVENT = "zcode:settings-section-intent",
   SETTINGS_LAST_SECTION_STORAGE_KEY = "zcode-settings-last-section";
 const HIDDEN_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
@@ -242,6 +243,7 @@ export function setPendingSettingsSectionIntent(
   }
 
   const pluginStoreTarget = normalizePluginStoreTarget(options.pluginStoreTarget);
+  pendingInstalledDetails = pluginStoreTarget?.installIdentity ? pluginStoreTarget : undefined;
 
   try {
     window.sessionStorage.setItem(SETTINGS_SECTION_INTENT_KEY, section);
@@ -270,7 +272,7 @@ export function setPendingSettingsSectionIntent(
       window.sessionStorage.removeItem(SETTINGS_MODEL_PROVIDER_ID_INTENT_KEY);
     }
     // 插件页已合并商店入口：目标对象本身（包括空对象）才是“本次从商店进入”的一次性意图。
-    if (pluginStoreTarget) {
+    if (pluginStoreTarget && !pendingInstalledDetails) {
       window.sessionStorage.setItem(
         SETTINGS_PLUGIN_STORE_TARGET_INTENT_KEY,
         JSON.stringify(pluginStoreTarget),
@@ -300,6 +302,7 @@ export function setPendingSettingsSectionIntent(
 }
 
 function clearPendingSettingsSectionIntent(): void {
+  pendingInstalledDetails = undefined;
   if (typeof window === "undefined") {
     return;
   }
@@ -408,11 +411,13 @@ export function clearPendingSettingsPluginOrigin(): void {
  */
 export function readPendingSettingsPluginStoreTarget(): PluginStoreOpenTarget | undefined {
   if (typeof window === "undefined") return undefined;
+  if (pendingInstalledDetails) return pendingInstalledDetails;
   try {
     const raw = window.sessionStorage.getItem(SETTINGS_PLUGIN_STORE_TARGET_INTENT_KEY);
     if (!raw) return undefined;
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return undefined;
+    if ("installIdentity" in parsed) return undefined;
     return normalizePluginStoreTarget(parsed as PluginStoreOpenTarget);
   } catch {
     return undefined;
@@ -421,6 +426,7 @@ export function readPendingSettingsPluginStoreTarget(): PluginStoreOpenTarget | 
 
 export function clearPendingSettingsPluginStoreTarget(): void {
   if (typeof window === "undefined") return;
+  pendingInstalledDetails = undefined;
   try {
     window.sessionStorage.removeItem(SETTINGS_PLUGIN_STORE_TARGET_INTENT_KEY);
   } catch {

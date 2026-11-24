@@ -1,9 +1,13 @@
+import { isRemoteWorkspaceIdentity } from "@picode/shared";
+
 const OPEN_PLUGIN_STORE_EVENT = "zcode:open-plugin-store";
 
 export interface PluginStoreOpenTarget {
   pluginId?: string;
   intent?: "add-marketplace";
   returnScopeKey?: string;
+  /** One-shot details for an attested installed generation. */
+  installIdentity?: string;
   /** 入口所属工作区路径；设置页据此定位要查询的 Host。 */
   workspacePath?: string;
   /** 入口所属工作区身份键；与 workspacePath 一起标识唯一 Host，不能只按路径匹配。 */
@@ -25,6 +29,9 @@ export function normalizePluginStoreTarget(
   const workspaceIdentity = value.workspaceIdentity?.trim();
   return {
     ...(pluginId ? { pluginId } : {}),
+    ...(pluginId && workspacePath && value.installIdentity
+      ? { installIdentity: value.installIdentity }
+      : {}),
     ...(value.intent === "add-marketplace" ? { intent: "add-marketplace" as const } : {}),
     ...(value.returnScopeKey ? { returnScopeKey: value.returnScopeKey } : {}),
     ...(workspacePath ? { workspacePath } : {}),
@@ -71,4 +78,29 @@ export function addPluginStoreOpenListener(
   };
   window.addEventListener(OPEN_PLUGIN_STORE_EVENT, handleOpen);
   return () => window.removeEventListener(OPEN_PLUGIN_STORE_EVENT, handleOpen);
+}
+
+export function resolveInstalledPluginStoreTarget(
+  target: PluginStoreOpenTarget,
+  workspace: {
+    workspacePath: string;
+    workspaceIdentity?: string | undefined;
+    remoteSessionId?: string | null | undefined;
+  },
+  installed: readonly { id: string; installIdentity?: string | undefined }[],
+): string | undefined {
+  if (
+    !target.installIdentity ||
+    !target.workspacePath ||
+    !target.pluginId ||
+    workspace.remoteSessionId ||
+    isRemoteWorkspaceIdentity(workspace.workspaceIdentity ?? "") ||
+    target.workspacePath !== workspace.workspacePath ||
+    (target.workspaceIdentity?.trim() || target.workspacePath) !==
+      (workspace.workspaceIdentity?.trim() || workspace.workspacePath)
+  )
+    return undefined;
+  return installed.find(
+    (item) => item.id === target.pluginId && item.installIdentity === target.installIdentity,
+  )?.id;
 }

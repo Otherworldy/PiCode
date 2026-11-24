@@ -27,7 +27,6 @@ import {
   createNativePluginPageLaunchTracker,
   nativePluginPageScopeKey,
   readNativePluginPagePortId,
-  type NativePluginPageWorkspace,
 } from "../domain/launchTarget.js";
 import {
   createNativePluginPageFrameSource,
@@ -50,6 +49,8 @@ import {
   type PageListItem,
 } from "./NativePluginPageLauncherMenu.js";
 import { NativePluginPageView } from "./NativePluginPageView.js";
+import { listNativePluginPages } from "./nativePluginPageListing.js";
+import { createNativePluginPageRelease } from "./nativePluginPageRelease.js";
 
 export interface NativePluginPageLauncherProps {
   workspacePath: string;
@@ -73,27 +74,6 @@ interface OpenedPage {
   /** `open` 投影宣告 `copy-text`、有活体复核端口且有安全上下文剪贴板时才注入。 */
   copyText: NativePluginPageCopyTextExecutor | undefined;
   openWorkspaceFile: NativePluginPageWorkspaceFileOpen | undefined;
-}
-
-/** 释放句柄：捕获打开它的端口与工作区，恰好提交一次 `close`，不重试。 */
-function createRelease(input: {
-  service: NonNullable<ReturnType<typeof useServices>["nativePluginPageService"]>;
-  workspace: NativePluginPageWorkspace;
-  instanceId: string;
-}): () => void {
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    input.service
-      .control({ instanceId: input.instanceId, kind: "close", workspace: input.workspace })
-      .catch((error: unknown) => {
-        logger.warn("[native-plugin-page] 释放页面实例失败", {
-          error: error instanceof Error ? error.message : String(error),
-          instanceId: input.instanceId,
-        });
-      });
-  };
 }
 
 /**
@@ -137,6 +117,7 @@ export function NativePluginPageLauncher({
   const [notice, setNotice] = useState<NativePluginPageLauncherNotice>(null);
   const [opened, setOpened] = useState<OpenedPage | null>(null);
   const openedRef = useRef<OpenedPage | null>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
   const listTracker = useRef(createNativePluginPageLaunchTracker());
   const openTracker = useRef(createNativePluginPageLaunchTracker());
   const openingRef = useRef(false);
@@ -196,21 +177,15 @@ export function NativePluginPageLauncher({
     const token = listTracker.current.begin();
     setListState({ pages: [], status: "loading" });
     setNotice(null);
-    currentService
-      .control({ kind: "list", workspace: currentWorkspace })
-      .then((result) => {
-        if (!listTracker.current.isCurrent(token)) return;
-        setListState(
-          result.status === "listed"
-            ? { pages: [...result.pages], status: "ready" }
-            : { pages: [], status: "failed" },
-        );
-      })
-      .catch(() => {
-        // 宿主拒绝与读取失败对用户是同一件事：中性说明，不重试、不显示错误码。
-        if (!listTracker.current.isCurrent(token)) return;
-        setListState({ pages: [], status: "failed" });
+    const isCurrent = () => listTracker.current.isCurrent(token);
+    void listNativePluginPages(currentService, currentWorkspace, isCurrent).then((result) => {
+      if (!isCurrent()) return;
+      setListState({
+        status: result ? "ready" : "failed",
+        pages: result?.pages ?? [],
+        navigationEntries: result?.status === "listedWithNavigation" ? result.navigationEntries : [],
       });
+    });
   }, []);
 
   const handleSelect = useCallback(
@@ -224,7 +199,17 @@ export function NativePluginPageLauncher({
         workspace: currentWorkspace,
       } = capabilityRef.current;
       if (!currentResolve || !currentService || !currentWorkspace) return;
-      if (openingRef.current || openedRef.current) return;
+      const currentPage = openedRef.current;
+      if (currentPage) {
+        if (
+          currentPage.binding.pluginId === item.pluginId &&
+          currentPage.binding.contributionId === item.contributionId
+        ) {
+          viewRef.current?.focus();
+        }
+        return;
+      }
+      if (openingRef.current) return;
       const appAncestor = resolveNativePluginPageAppAncestor(readNativePluginPageAppLocation());
       if (!appAncestor) {
         setNotice("unavailable");
@@ -255,7 +240,7 @@ export function NativePluginPageLauncher({
             instance?.pluginId === item.pluginId &&
             instance?.contributionId === item.contributionId;
           const release = instance
-            ? createRelease({
+            ? createNativePluginPageRelease({
                 instanceId: instance.instanceId,
                 service: currentService,
                 workspace: currentWorkspace,
@@ -351,6 +336,7 @@ export function NativePluginPageLauncher({
       copyText={opened.copyText}
       onClose={handleCloseView}
       openWorkspaceFile={opened.openWorkspaceFile}
+      ref={viewRef}
       selectFile={opened.selectFile}
       settingsService={opened.settingsService}
       source={opened.source}
@@ -383,10 +369,16 @@ export function NativePluginPageLauncher({
           align="end"
           className="min-w-0 w-max max-w-[min(20rem,80vw)] [&_[data-slot=dropdown-menu-item]]:pr-6"
           data-testid="native-plugin-page-menu"
+          onCloseAutoFocus={(event) => {
+            if (!viewRef.current) return;
+            event.preventDefault();
+            viewRef.current.focus();
+          }}
         >
           <DropdownMenuLabel>{label}</DropdownMenuLabel>
           <NativePluginPageLauncherMenu
             listState={listState}
+            navigationEntries={listState.navigationEntries}
             notice={notice}
             onSelect={handleSelect}
           />

@@ -106,6 +106,7 @@ import {
   type ZCodeAgentMcpServer,
 } from "@picode/shared";
 import type {
+  ZCodeTaskGroup,
   ZCodeTaskListQuery,
   ZCodeTaskListResult,
   ZCodeWorkspaceEventSubscriptionParams,
@@ -181,6 +182,24 @@ export interface ZCodeTaskUnreadClearPort {
     workspaceIdentity?: string;
     expectedUnreadAt: number;
   }): Promise<{ meta: ZCodeTaskMeta; cleared: boolean }>;
+}
+
+/**
+ * 工作区私有分组的窄端口（插件 `session.group` 的领域侧接入口）。
+ *
+ * 唯一写入口是 `TaskIndexRepo.moveTaskToWorkspacePrivateGroup`：只动本工作区私有组的成员关系，
+ * 不调用全局重排 `applyGroupedTaskViewOrder`，所以它不能挂在 `IZCodeTaskService` 这个 RPC 服务面上，
+ * 而是与 `ZCodeTaskUnreadClearPort` 同形的本地窄端口。分组属于 grouped 结构变更（无单任务 meta），
+ * 因此按既有口径用 `task_meta_changed` 驱动两端重读列表。
+ */
+export interface ZCodeWorkspacePrivateGroupPort {
+  moveTaskToWorkspacePrivateGroup(params: {
+    workspacePath: string;
+    workspaceIdentity?: string;
+    taskId: string;
+    /** 省略表示创建或复用本工作区私有组；显式给出时必须仍是本工作区已存在的私有组。 */
+    groupId?: string;
+  }): Promise<{ group: ZCodeTaskGroup; moved: boolean }>;
 }
 
 interface CreateZCodeTaskServiceAdapterOptions {
@@ -260,7 +279,7 @@ function resolveZCodeAgentCurrentLogFilePath(now = new Date()): string {
 
 export function createZCodeTaskServiceAdapter(
   options: CreateZCodeTaskServiceAdapterOptions,
-): IZCodeTaskService & ZCodeTaskUnreadClearPort {
+): IZCodeTaskService & ZCodeTaskUnreadClearPort & ZCodeWorkspacePrivateGroupPort {
   const errorEmitter = new Emitter<ZCodeError>();
   const taskEmitters = new Map<string, Emitter<ZCodeStreamEvent>>();
   const globalTaskEmitters = new Map<string, Emitter<ZCodeStreamEvent>>();
@@ -1856,10 +1875,12 @@ export function createZCodeTaskServiceAdapter(
     agentService.disposeAll();
   }
 
-  const service: IZCodeTaskService & ZCodeTaskUnreadClearPort & {
-    disposeAll(): void;
-    disposeAllAndWait(): Promise<void>;
-  } = {
+  const service: IZCodeTaskService &
+    ZCodeTaskUnreadClearPort &
+    ZCodeWorkspacePrivateGroupPort & {
+      disposeAll(): void;
+      disposeAllAndWait(): Promise<void>;
+    } = {
     async initialize(params) {
       const result = await options.zcodeAgentService.initialize(params);
       return {
@@ -2524,6 +2545,21 @@ export function createZCodeTaskServiceAdapter(
       for (const scope of params.workspaceScopes ?? []) {
         emitWorkspaceTaskListChanged(scope, undefined, "task_meta_changed");
       }
+    },
+
+    async moveTaskToWorkspacePrivateGroup(params) {
+      const result = await taskIndexRepo.moveTaskToWorkspacePrivateGroup(params);
+      // 成员关系变化不会产生单任务 meta，按既有 grouped 结构变更口径只发 scope 级重读信号
+      // （带 taskId 会被 UI 当成单行 patch，而这里是整份 grouped 结构变化）。
+      emitWorkspaceTaskListChanged(
+        {
+          workspacePath: params.workspacePath,
+          workspaceIdentity: params.workspaceIdentity,
+        },
+        undefined,
+        "task_meta_changed",
+      );
+      return result;
     },
 
     // grouped 视图任务内容由 sessions-index 提供；provider 过滤与 meta 翻译

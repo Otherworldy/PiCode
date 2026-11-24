@@ -1,6 +1,7 @@
 import type { ZCodeContextUsageBreakdownItem } from "@picode/shared";
 import {
   addTurnUsage,
+  assistantTranscriptMessageIdSchema,
   applyConversationDeltas,
   applyConversationDeltasMutable,
   DELIVERY_PROFILES,
@@ -26,7 +27,7 @@ import {
   toolResultText,
 } from "./presentation.js";
 import { createEmptySnapshot, emptyAvailability, emptyCumulativeUsage } from "./snapshot.js";
-import { isControlCommandTitle, visibleUserText } from "./jsonl-history.js";
+import { isControlCommandTitle, toolCallsOf, visibleUserText } from "./jsonl-history.js";
 import { isOpenPlanReviewResult } from "./plan-review-signal.js";
 import type { PiAssistantDelta, PiHostEvent, PiInputIdentity, PiMessageUsage } from "./types.js";
 
@@ -161,6 +162,8 @@ export class PiToV4Projector {
   private completedAssistantResponse: { id: string; durationMs: number } | undefined;
   /** SDK 可不提供消息 ID；这个请求键仅供行级关联，不是持久化树节点。 */
   private assistantResponseId: string | undefined;
+  /** 有些工具直到执行事件才建行，仅保留当前已提交消息的调用集合。 */
+  private persistedAssistantTools: { entryId: string; callIds: ReadonlySet<string> } | undefined;
   /** 步骤按有效内容冻结；旧聚合 firstTokenAt 的判定保持独立。 */
   private responseTtftMs: number | undefined;
   /** 本次请求首个文字/思考增量的到达时刻，用来算首 token 等待。Pi 不提供这个数。 */
@@ -170,15 +173,12 @@ export class PiToV4Projector {
   private streamingTextRowId: number | null = null;
   private streamingReasoningRowId: number | null = null;
   private streamingToolId: string | null = null;
+  /** 每条响应重新建索引，SDK 可以在下一条响应复用相同的调用 ID。 */
   private readonly toolRowId = new Map<string, number>();
   private readonly toolArgs = new Map<string, string>();
-  /**
-   * `leaf -> canonical id` 索引。
-   *
-   * `canonicalToolId` 原来在匹配不上时对 toolRowId / toolArgs 做全表扫描，而它被每个
-   * tool_execution_start/update/end 调用 —— 一次长会话的成本是 O(工具调用数²)。
-   */
-  private readonly toolLeafIndex = new Map<string, string>();
+  private finalizedToolIds: ReadonlySet<string> | undefined;
+  /** 只为尚未结束的执行保留跨响应的精确路由。 */
+  private readonly executingToolRowId = new Map<string, number>();
   private readonly rowIndexById = new Map<number, number>();
   private aborted = false;
   private stopRequested = false;
@@ -237,8 +237,13 @@ export class PiToV4Projector {
     try {
       for (const event of events) {
         const reduced = this.reduce(event);
-        if (reduced.length === 0) continue;
         for (const delta of this.commit(reduced)) deltas.push(delta);
+        if (event.type === "message_end" && event.message.role === "assistant" && event.message.id) {
+          const callIds = toolCallsOf(event.message.content).map((call) => call.id);
+          if (callIds.length > 0) {
+            for (const delta of this.bindPersistedEntry(event.message.id, callIds)) deltas.push(delta);
+          }
+        }
       }
       for (const delta of this.commit(this.syncActions())) deltas.push(delta);
     } finally {
@@ -272,7 +277,8 @@ export class PiToV4Projector {
     this.productTurnId = "";
     this.streamingTextRowId = null;
     this.streamingReasoningRowId = null;
-    this.streamingToolId = null;
+    this.resetToolResponse();
+    this.executingToolRowId.clear();
     this.assistantMessageId = undefined;
     this.assistantResponseId = undefined;
     this.responseTtftMs = undefined;
@@ -284,9 +290,6 @@ export class PiToV4Projector {
     this.assistantResponseOpen = false;
     this.assistantResponseRowIds.clear();
     this.pendingError = undefined;
-    this.toolRowId.clear();
-    this.toolArgs.clear();
-    this.toolLeafIndex.clear();
     this.aborted = false;
     this.branchSummaryRowId = null;
     this.openPlanReviewTurnId = null;
@@ -321,14 +324,31 @@ export class PiToV4Projector {
 
   /**
    * Pi 把 message_end 交给监听者之后才 appendMessage。
-   * 这一行刚建出来时 entityId 是 row:N，分叉只认树节点 id，不换过来会 Entry not found。
+   * 正文分叉与工具附页都需要真实树节点。工具行保留原来的响应分组键，
+   * 只为写入这条助手消息且 ID 完全相符的工具调用补上转录归属。
    */
-  bindPersistedEntry(entryId: string): ConversationDelta[] {
-    const rowId = this.streamingTextRowId;
-    if (rowId == null || !entryId) return [];
-    const row = this.snapshot.rows.window.find((item) => item.rowId === rowId);
-    if (!row || row.kind !== "assistantText" || row.entityId === entryId) return [];
-    return this.commit([{ op: "row.upserted", row: { ...row, entityId: entryId } }]);
+  bindPersistedEntry(entryId: string, toolCallIds?: readonly string[]): ConversationDelta[] {
+    if (!entryId) return [];
+    const deltas: ConversationDelta[] = [];
+    const textIndex = this.streamingTextRowId === null
+      ? undefined
+      : this.rowIndexById.get(this.streamingTextRowId);
+    const text = textIndex === undefined ? undefined : this.snapshot.rows.window[textIndex];
+    if (text?.kind === "assistantText" && text.entityId !== entryId) {
+      deltas.push({ op: "row.upserted", row: { ...text, entityId: entryId } });
+    }
+    if (toolCallIds?.length && assistantTranscriptMessageIdSchema.safeParse(entryId).success) {
+      const callIds = new Set(toolCallIds);
+      this.finalizedToolIds = callIds;
+      this.persistedAssistantTools = { entryId, callIds };
+      for (const callId of callIds) {
+        const row = this.findToolRow(this.toolRowId.get(callId)) ?? this.normalizeToolRow(callId);
+        if (row && row.assistantTranscriptMessageId === undefined) {
+          deltas.push({ op: "row.upserted", row: { ...row, assistantTranscriptMessageId: entryId } });
+        }
+      }
+    }
+    return this.commit(deltas);
   }
 
   setFeedback(entityId: string, feedback: "like" | "dislike" | null): ConversationDelta[] {
@@ -765,6 +785,7 @@ export class PiToV4Projector {
           event.message.stopReason === "error" ? event.message.errorMessage : undefined,
         );
         const responseStartedAt = this.assistantResponseStartedAt ?? this.requestStartedAt;
+        this.finalizedToolIds = new Set(toolCallsOf(event.message.content).map((call) => call.id));
         // 无流式增量时，结束事件是 live 内容的首次可观察边界；重放仍不打点。
         if (hasAssistantOutput(event.message.content)) {
           this.freezeAssistantResponseTtft(this.stamp ?? Date.now());
@@ -809,6 +830,7 @@ export class PiToV4Projector {
       }
       case "message_start":
         if (event.message.role === "assistant") {
+          this.resetToolResponse();
           const stopped =
             !event.message.id || event.message.id !== this.assistantMessageId
               ? this.stopActiveAssistantResponse(
@@ -879,18 +901,8 @@ export class PiToV4Projector {
         // Pi 到 message_end 才通知重试成功；首个真实输出就应恢复运行提示，失败记录仍留到请求成功。
         return [...output, ...(hasOutput ? this.clearRetryStatus() : [])];
       }
-      case "tool_execution_start": {
-        const rowId = this.toolRowId.get(this.canonicalToolId(event.toolCallId));
-        const rowIndex = rowId === undefined ? undefined : this.rowIndexById.get(rowId);
-        const row = rowIndex === undefined ? undefined : this.snapshot.rows.window[rowIndex];
-        const previousResponse =
-          row?.kind === "toolCall" && row.assistantResponseId !== this.assistantResponseId;
-        // 缺少键的历史工具也不属当前 live response，迟到执行不能结算当前请求。
-        return [
-          ...(previousResponse ? [] : this.stopActiveAssistantResponse(this.stamp ?? Date.now())),
-          ...this.toolStart(event),
-        ];
-      }
+      case "tool_execution_start":
+        return this.toolStart(event);
       case "tool_execution_update":
         return this.toolUpdate(event);
       case "tool_execution_end":
@@ -989,6 +1001,7 @@ export class PiToV4Projector {
   }
 
   private startTurn(at?: number): ConversationDelta[] {
+    this.resetToolResponse();
     // Pi 重试会再发 agent_start。上一轮还在跑时不能再开一条「工作中」。
     if (this.snapshot.control.phase === "running" && this.turnId) {
       // 重试的下一次请求不能把用户已经按过的停止清掉。
@@ -1456,6 +1469,9 @@ export class PiToV4Projector {
         ? {
             ...(ttftMs !== undefined ? { assistantResponseTtftMs: ttftMs } : {}),
             ...(this.assistantResponseId ? { assistantResponseId: this.assistantResponseId } : {}),
+            ...(this.persistedAssistantTools?.callIds.has(toolCallId)
+              ? { assistantTranscriptMessageId: this.persistedAssistantTools.entryId }
+              : {}),
             ...(this.assistantResponseStartedAt !== undefined
               ? { assistantResponseStartedAt: this.assistantResponseStartedAt }
               : {}),
@@ -1475,8 +1491,6 @@ export class PiToV4Projector {
     this.trackAssistantResponseRow(row);
     if (existing == null) {
       this.toolRowId.set(toolCallId, row.rowId);
-      // 流式建行即登记叶子 ID，否则首次带前缀的执行事件会错建成新工具。
-      this.rememberToolLeaf(toolCallId);
       return [{ op: "row.appended", row }];
     }
     return replace || existing != null
@@ -1484,24 +1498,50 @@ export class PiToV4Projector {
       : [];
   }
 
-  /** 流式 id 是 `fc_…`，执行 id 是 `call-…|fc_…`。对到同一行，否则完整参数会留在还没 success 的那行。 */
+  private resetToolResponse(): void {
+    this.streamingToolId = null;
+    this.toolRowId.clear();
+    this.toolArgs.clear();
+    this.finalizedToolIds = undefined;
+    this.persistedAssistantTools = undefined;
+  }
+
+  private findToolRow(rowId: number | undefined): ToolCallRow | undefined {
+    const index = rowId === undefined ? undefined : this.rowIndexById.get(rowId);
+    const row = index === undefined ? undefined : this.snapshot.rows.window[index];
+    return row?.kind === "toolCall" ? row : undefined;
+  }
+
+  /** 完整 ID 只允许匹配本响应中唯一的短 ID，不能将两个完整 ID 合并。 */
+  private shortToolId(toolCallId: string): string | undefined {
+    const separator = toolCallId.lastIndexOf("|");
+    if (separator < 0) return undefined;
+    const leaf = toolCallId.slice(separator + 1);
+    if (!leaf || this.finalizedToolIds?.has(leaf)) return undefined;
+    if (this.finalizedToolIds && [...this.finalizedToolIds].some(
+      (id) => id !== toolCallId && id.endsWith(`|${leaf}`),
+    )) return undefined;
+    return leaf;
+  }
+
+  private normalizeToolRow(toolCallId: string): ToolCallRow | undefined {
+    const shortId = this.shortToolId(toolCallId);
+    if (!shortId) return undefined;
+    const row = this.findToolRow(this.toolRowId.get(shortId));
+    if (!row || row.toolCallId !== shortId) return undefined;
+    this.toolRowId.set(toolCallId, row.rowId);
+    const args = this.toolArgs.get(shortId);
+    if (args !== undefined) this.toolArgs.set(toolCallId, args);
+    this.toolArgs.delete(shortId);
+    return { ...row, toolCallId };
+  }
+
   private canonicalToolId(toolCallId: string): string {
-    if (this.toolRowId.has(toolCallId) || this.toolArgs.has(toolCallId)) return toolCallId;
-    const leaf = toolCallId.slice(toolCallId.lastIndexOf("|") + 1);
-    if (!leaf) return toolCallId;
-    return this.toolLeafIndex.get(leaf) ?? toolCallId;
-  }
-
-  /** 记住 id 的叶子段，供 `canonicalToolId` O(1) 匹配。 */
-  private rememberToolLeaf(id: string): void {
-    const leaf = id.slice(id.lastIndexOf("|") + 1);
-    if (leaf) this.toolLeafIndex.set(leaf, id);
-  }
-
-  private aliasToolId(toolCallId: string, canonicalId: string): void {
-    const rowId = this.toolRowId.get(canonicalId);
-    if (rowId != null) this.toolRowId.set(toolCallId, rowId);
-    this.rememberToolLeaf(canonicalId);
+    const exact = this.findToolRow(this.toolRowId.get(toolCallId));
+    if (exact) return exact.toolCallId ?? toolCallId;
+    const shortId = this.shortToolId(toolCallId);
+    const short = shortId && this.findToolRow(this.toolRowId.get(shortId));
+    return short && short.toolCallId === shortId ? shortId : toolCallId;
   }
 
   /** 执行事件的 args 可能比流式参数短。短的那份会把完整 edit 盖掉，底部就只剩最后一小段。 */
@@ -1522,18 +1562,20 @@ export class PiToV4Projector {
     const inputText = this.rememberArgs(id, event.args);
     const startedAt = this.stamp ?? Date.now();
     const deltas = this.ensureToolRow(id, event.toolName, "running", inputText, true, startedAt);
-    this.aliasToolId(event.toolCallId, id);
-    this.rememberToolLeaf(id);
+    const row = deltas[0];
+    if (row?.op === "row.upserted" || row?.op === "row.appended") {
+      this.executingToolRowId.set(event.toolCallId, row.row.rowId);
+    }
     return deltas;
   }
 
   private toolUpdate(
     event: Extract<PiHostEvent, { type: "tool_execution_update" }>,
   ): ConversationDelta[] {
-    const rowId = this.toolRowId.get(this.canonicalToolId(event.toolCallId));
-    if (rowId == null) return [];
-    const row = this.snapshot.rows.window.find((item) => item.rowId === rowId);
-    if (!row || row.kind !== "toolCall") return [];
+    const rowId = this.executingToolRowId.get(event.toolCallId) ??
+      this.toolRowId.get(this.canonicalToolId(event.toolCallId));
+    const row = this.findToolRow(rowId);
+    if (!row) return [];
     const text = toolResultText(event.partialResult);
     const profile = DELIVERY_PROFILES[this.profile];
     const next: ToolCallRow = {
@@ -1558,12 +1600,14 @@ export class PiToV4Projector {
   private toolEnd(
     event: Extract<PiHostEvent, { type: "tool_execution_end" }>,
   ): ConversationDelta[] {
-    const id = this.canonicalToolId(event.toolCallId);
-    const rowId = this.toolRowId.get(id);
-    const existing = this.snapshot.rows.window.find((item) => item.rowId === rowId);
-    const inputText =
-      this.toolArgs.get(id) || (existing && existing.kind === "toolCall" ? existing.inputText : "");
-    this.aliasToolId(event.toolCallId, id);
+    const executingRow = this.executingToolRowId.get(event.toolCallId);
+    this.executingToolRowId.delete(event.toolCallId);
+    const resolvedId = this.canonicalToolId(event.toolCallId);
+    const rowId = executingRow ?? this.toolRowId.get(resolvedId);
+    const row = this.findToolRow(rowId);
+    const id = row?.toolCallId ?? resolvedId;
+    const isCurrentResponse = rowId === undefined || this.toolRowId.get(id) === rowId;
+    const inputText = (isCurrentResponse ? this.toolArgs.get(id) : undefined) || row?.inputText || "";
     const reviewDeltas = this.noteOpenPlanReview(event.toolName, event.result, event.isError);
     const settled = this.settledInteractionDeltas(id, event.toolCallId, event.toolName);
     if (rowId == null) {
@@ -1573,8 +1617,7 @@ export class PiToV4Projector {
         ...settled,
       ];
     }
-    const row = this.snapshot.rows.window.find((item) => item.rowId === rowId);
-    if (!row || row.kind !== "toolCall") return [...reviewDeltas, ...settled];
+    if (!row) return [...reviewDeltas, ...settled];
     const text = toolResultText(event.result);
     const details = event.result?.details;
     const mapped = mapPiToolName(event.toolName, this.viaRegistry);
@@ -1606,7 +1649,7 @@ export class PiToV4Projector {
     // 落盘时间戳，相减为 0，历史会话的工具用时会偏低。宁可为 0 也不拿墙钟估。
     // 终态之后不会再需要完整参数：row.inputText 已经持有它。留着等于每次工具调用
     // （尤其 Write/Edit 的大文件）在会话里多存一份，且只随 reload 释放。
-    this.toolArgs.delete(id);
+    if (isCurrentResponse) this.toolArgs.delete(id);
     const toolMs =
       row.startedAt === undefined ? 0 : Math.max(0, (this.stamp ?? Date.now()) - row.startedAt);
     return [

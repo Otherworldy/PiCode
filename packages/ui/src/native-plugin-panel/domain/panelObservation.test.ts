@@ -34,7 +34,12 @@ function createHarness(
   const requested: ZCodeNativePluginPanelOperation[] = [];
   const pending: PendingOperation[] = [];
   const waiting: Array<{ kind: PanelOperationKind; resolve(): void }> = [];
-  const events = { invalidated: 0, loading: 0, snapshots: [] as ZCodeNativePluginPanelResult[], unavailable: 0 };
+  const events = {
+    invalidated: 0,
+    loading: 0,
+    snapshots: [] as ZCodeNativePluginPanelResult[],
+    unavailable: 0,
+  };
   const port: NativePluginPanelSnapshotPort = {
     zcodeAgentService: {
       requestNativePluginSessionPanel: (target: ZCodeNativePluginPanelTarget) => {
@@ -121,10 +126,7 @@ const opened: ZCodeNativePluginPanelResult = {
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /** 走到「已持有基线 + 已打开快照 + 已挂起一次停等」的稳定态。 */
-async function park(
-  harness: ReturnType<typeof createHarness>,
-  watermark = "npw-1",
-): Promise<void> {
+async function park(harness: ReturnType<typeof createHarness>, watermark = "npw-1"): Promise<void> {
   await harness.waitForOperation("observe");
   harness.answer("observe", { status: "observed", watermark });
   await harness.waitForOperation("open");
@@ -164,7 +166,10 @@ describe("原生插件面板快照的失效观察循环", () => {
     async (status) => {
       const harness = createHarness();
       await park(harness);
-      harness.answer("await", status === "closed" ? { status: "closed" } : { status: "invalidated" });
+      harness.answer(
+        "await",
+        status === "closed" ? { status: "closed" } : { status: "invalidated" },
+      );
       // 先通知调用方独立关闭旧句柄，再重新建立基线：不重放旧水位、不复用旧视图。
       await harness.waitForOperation("observe");
       expect(harness.events.invalidated).toBe(1);
@@ -215,6 +220,41 @@ describe("原生插件面板快照的失效观察循环", () => {
     expect(harness.events.snapshots).toHaveLength(1);
   });
 
+  it("closes a runner handle that arrives after dispose instead of leaking the instance", async () => {
+    const harness = createHarness();
+    await harness.waitForOperation("observe");
+    harness.answer("observe", { status: "observed", watermark: "npw-1" });
+    await harness.waitForOperation("open");
+    // 卸载／收起发生在打开回执之前：先归还自己的水位，再等回执收口。
+    harness.dispose();
+    expect(harness.operations).toEqual(["observe", "open", "release"]);
+    harness.answer("open", {
+      panel: {
+        ...opened.panel,
+        runner: { enabledActionIds: ["reset"], instanceId: "instance-late" },
+      },
+      status: "opened",
+    });
+    await flush();
+    // 迟到的句柄属于已经结束的生命周期：立即关闭，不写进视图，也不留下无人引用的实例。
+    expect(harness.events.snapshots).toEqual([]);
+    expect(harness.operations).toEqual(["observe", "open", "release", "close"]);
+    expect(harness.requested.at(-1)).toMatchObject({ instanceId: "instance-late", kind: "close" });
+  });
+
+  it("sends no close for a late static snapshot that has no runner handle", async () => {
+    const harness = createHarness();
+    await harness.waitForOperation("observe");
+    harness.answer("observe", { status: "observed", watermark: "npw-1" });
+    await harness.waitForOperation("open");
+    harness.dispose();
+    harness.answer("open", opened);
+    await flush();
+    // 静态快照没有句柄：只归还水位，不额外发一帧关闭。
+    expect(harness.operations).toEqual(["observe", "open", "release"]);
+    expect(harness.events.snapshots).toEqual([]);
+  });
+
   it("falls back to a single snapshot read when the host does not support observation", async () => {
     const harness = createHarness();
     await harness.waitForOperation("observe");
@@ -259,6 +299,34 @@ describe("原生插件面板快照的失效观察循环", () => {
     const released = harness.requested.at(-1);
     expect(released?.kind).toBe("release");
     expect(released && "messageId" in released).toBe(false);
+  });
+
+  it("carries the frozen tool call id with the message id on observe and open only", async () => {
+    const harness = createHarness({
+      ...selection,
+      messageId: "entry-frozen",
+      toolCallId: "tool-frozen",
+    });
+    await park(harness);
+    const [observeOperation, openOperation, awaitOperation] = harness.requested;
+    expect(observeOperation).toMatchObject({
+      kind: "observe",
+      messageId: "entry-frozen",
+      toolCallId: "tool-frozen",
+    });
+    expect(openOperation).toMatchObject({
+      kind: "open",
+      messageId: "entry-frozen",
+      toolCallId: "tool-frozen",
+    });
+    // 水位已经绑定到那次选择器：停等与归还都不重新发工具调用身份。
+    expect(awaitOperation?.kind).toBe("await");
+    expect(awaitOperation && "toolCallId" in awaitOperation).toBe(false);
+    harness.dispose();
+    await flush();
+    const released = harness.requested.at(-1);
+    expect(released?.kind).toBe("release");
+    expect(released && "toolCallId" in released).toBe(false);
   });
 
   it("reports unavailable when the snapshot read itself fails and does not retry", async () => {

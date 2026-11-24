@@ -3,6 +3,7 @@ import type {
   ZCodeNativePluginPanelResult,
   ZCodeNativePluginPanelTarget,
 } from "@picode/shared";
+import { closeNativePluginPanelRunner } from "./panelRunner.js";
 
 /**
  * 面板快照的失效观察（客户端消费侧）。
@@ -17,6 +18,9 @@ import type {
  *
  * 旧 Host 不支持 `observe`（按无效帧拒绝）时退回「只 `open` 一次」的既有读取：面板照常显示，
  * 只是没有失效信号，也不留下任何观察。
+ *
+ * 卸载／收起之后才到达的打开回执同样要收口：实例句柄立即关闭，静态快照只归还水位，
+ * 因此不会留下再无人引用、也不会被任何人 `close` 的 runner 实例。
  */
 
 /** 观察循环唯一需要的端口入口：换端口后旧循环必须停下。 */
@@ -31,15 +35,16 @@ export interface NativePluginPanelSnapshotPort {
 /**
  * 观察与打开共用同一份贡献选择器。
  *
- * `messageId` 只用于会话消息操作栏：手势那一刻冻结的消息身份由调用方给出，观察与打开都必须
- * 带同一份值（Host 每次都重新证明归属）。`await`／`release` 不带它——水位与实例已经绑定到
- * 那次选择器上。
+ * `messageId` 用于会话消息操作栏与工具附页，`toolCallId` 只用于工具附页：手势那一刻冻结的
+ * 目标由调用方给出，观察与打开都必须带同一份值（Host 每次都重新证明归属）。`await`／`release`
+ * 不带它们——水位与实例已经绑定到那次选择器上。
  */
 export interface NativePluginPanelSnapshotSelection {
   pluginId: string;
   contributionId: string;
   displayOnly?: true;
   messageId?: string;
+  toolCallId?: string;
 }
 
 export interface NativePluginPanelSnapshotLoopOptions {
@@ -83,6 +88,22 @@ export function startNativePluginPanelSnapshotLoop(
   }
 
   /**
+   * 卸载／收起后才到达的打开回执：句柄属于已经结束的生命周期，立即关闭。
+   *
+   * 不关闭就是泄漏：Host 已经签发了实例与观察，而客户端再也没有第二处引用能替它 `close`。
+   * 静态快照没有句柄，因此只剩归还水位，不额外发帧。
+   */
+  function retireLateOpen(
+    result: ZCodeNativePluginPanelResult,
+    target: ZCodeNativePluginPanelTarget,
+  ): void {
+    if (result.status !== "opened") return;
+    const runner = result.panel.runner;
+    if (!runner) return;
+    closeNativePluginPanelRunner({ instanceId: runner.instanceId, port: options.port, target });
+  }
+
+  /**
    * 建立基线。拿不到水位（旧 Host 不支持、视图此刻不成立）时退回只 `open` 一次：
    * 面板照旧显示，只是没有失效信号，也不留下需要归还的观察。
    */
@@ -94,6 +115,7 @@ export function startNativePluginPanelSnapshotLoop(
         kind: "observe",
         pluginId: options.selection.pluginId,
         ...(options.selection.messageId ? { messageId: options.selection.messageId } : {}),
+        ...(options.selection.toolCallId ? { toolCallId: options.selection.toolCallId } : {}),
       });
     } catch (error) {
       options.onError?.("observe", error);
@@ -119,6 +141,7 @@ export function startNativePluginPanelSnapshotLoop(
       pluginId: options.selection.pluginId,
       ...(options.selection.displayOnly ? { displayOnly: true as const } : {}),
       ...(options.selection.messageId ? { messageId: options.selection.messageId } : {}),
+      ...(options.selection.toolCallId ? { toolCallId: options.selection.toolCallId } : {}),
     });
     let result: ZCodeNativePluginPanelResult;
     try {
@@ -129,7 +152,10 @@ export function startNativePluginPanelSnapshotLoop(
       options.onUnavailable();
       return false;
     }
-    if (disposed) return false;
+    if (disposed) {
+      retireLateOpen(result, target);
+      return false;
+    }
     options.onSnapshot(result, target);
     return true;
   }

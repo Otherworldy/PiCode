@@ -8,6 +8,7 @@ export {
   PLUGIN_SETTINGS_VERSION_KEY,
   PluginSettingsError,
   type PluginSettingsBatchCall,
+  type PluginPrivateStorageCommit,
   type PluginPrivateStorageReceipt,
   type PluginPrivateStorageView,
   type PluginPrivateStorageWriteCall,

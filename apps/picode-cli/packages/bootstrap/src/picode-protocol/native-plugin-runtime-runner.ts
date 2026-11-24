@@ -1,8 +1,17 @@
 import { getPluginInstallView, listInstalledPluginRecords } from "@picode/adapters/plugins";
 import {
+  createPluginSettingsOwner,
+  type PluginSettingsTarget,
+  type PluginSettingsValueMap,
+} from "@picode/adapters/plugins";
+import {
+  getPluginUiCapability,
+  getPluginUiEvent,
   isPluginUiContribution,
   PLUGIN_GIT_READ_CAPABILITY,
   PLUGIN_UI_APP_MODELS_READ_CAPABILITY,
+  PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY,
+  PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY,
   PLUGIN_UI_SESSION_CONTENT_CAPABILITY_IDS,
   PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY,
 } from "@picode/contracts";
@@ -10,6 +19,8 @@ import {
   NativePluginUiRunner,
   pluginRunnerError,
   pluginScopeKey,
+  workspaceKey,
+  type NativePluginAuthority,
   type NativePluginBinding,
   type NativePluginUiRunnerAuthorityPort,
   type NativePluginUiRunnerBinding,
@@ -19,12 +30,20 @@ import {
   type NativePluginUiRunnerResourcePort,
 } from "@picode/pi-host";
 import { pluginHostPreferencesRequestSchema } from "@picode/shared";
+import type {
+  NativePluginHistoryUpdateLease,
+  NativePluginHistoryUpdateRunner,
+  NativePluginHistoryUpdates,
+} from "./native-plugin-history-updates.js";
 import type { NativePluginRuntimeGeneration } from "./native-plugin-runtime-contract.js";
 import type { NativePluginHostPreferencesReader } from "./native-plugin-host-preferences.js";
 import { readNativePluginModelCatalog } from "./native-plugin-model-catalog.js";
 import { readNativePluginManifestContributions } from "./native-plugin-runtime-descriptor.js";
 import type { NativePluginWorkspaceFilesRead } from "./native-plugin-workspace-files.js";
 import type { WorkspaceSectionReadCapability } from "./native-plugin-settings-actions.js";
+import { getNativePluginSettingsChangesPublisher } from "./native-plugin-settings-changes-publisher.js";
+
+const PLUGIN_SETTINGS_CHANGED_EVENT = "plugin.settings.changed";
 
 /**
  * 隔离装配（task 1.4）：把 1.3 的运行时授权 owner 接到按需 UI runner 上。
@@ -56,9 +75,14 @@ import type { WorkspaceSectionReadCapability } from "./native-plugin-settings-ac
 export interface NativePluginRuntimeRunnerOwner {
   readonly hostId: string;
   readonly storageRoot: string;
-  readonly authority: {
-    verifyBinding(binding: NativePluginBinding): unknown;
-  };
+  /**
+   * 权威端口。除逐次复核绑定外，私有存储还要用它作为 `PluginSettingsOwner` 的 owner 端口：
+   * `deliver` 在读取前后复核、`commit` 在准备与提交前复核，锁内再由私有存储复核一次。
+   */
+  readonly authority: Pick<
+    NativePluginAuthority,
+    "authorize" | "commit" | "deliver" | "verifyBinding"
+  >;
   generationSnapshotForBinding(
     binding: NativePluginBinding,
   ): NativePluginRuntimeGeneration | undefined;
@@ -72,6 +96,13 @@ export interface NativePluginRuntimeRunnerInput {
   contributionId: string;
   options?: NativePluginUiRunnerOptions;
   readSessionHistory?: NativePluginSessionHistoryReader;
+  /**
+   * 历史更新通知（3.3 增量切面）：由 server 装配的历史更新 owner 提供。
+   *
+   * 只有会话作用域、贡献声明了 `session.history.changed`、`session.read` 已授予且目录宣告可用时，
+   * 才在 runner 建好后打开一份订阅；缺省时这条通道不接（面板照常工作，只是没有失效通知）。
+   */
+  historyUpdates?: NativePluginHistoryUpdatesPort;
   /** 已授权的用户选区读口（`session.selection.read`）；缺省时该能力保持不可用。 */
   readSessionSelection?: NativePluginSessionSelectionReader;
   /** 已授权的内容读口（六个读授权各自一份绑定）；缺省时这些操作保持不可用。 */
@@ -80,6 +111,21 @@ export interface NativePluginRuntimeRunnerInput {
   readHostPreferences?: NativePluginHostPreferencesReader;
   readWorkspaceGit?: NativePluginSessionHistoryReader;
   readWorkspaceFiles?: NativePluginWorkspaceFilesRead;
+  /**
+   * 插件私有存储（4.1）：只有工作区作用域 runner 可读写。
+   *
+   * 工作区来自 Host 装配（附件与实例），插件与帧都不能自报；插件 ID 取自已签发绑定。
+   * 装配方给出工作区后，runner 用 owner 的 `storageRoot` 与权威端口装配设置 owner，
+   * 读写都经它完成，runner 自己不持有第二份数据或授权状态。
+   */
+  pluginPrivateStorage?: NativePluginRuntimePrivateStorageWorkspace;
+  /**
+   * 能力是否已在公开目录宣告可用。缺省读公开目录；只有测试会注入以覆盖 `supported` 翻转前后的
+   * 行为，生产路径不能借这个参数放宽任何能力。
+   */
+  capabilitySupported?(id: string): boolean;
+  /** 测试可独立覆盖 staged 事件开关，生产读取公开目录。 */
+  eventSupported?(id: string): boolean;
   /**
    * 区块读取面：每个已签发绑定一项。同一槽位可以有多条读授权（项目行：整份快照 + 显式分页），
    * 每一帧按自己的能力选定读口，互不代指。
@@ -90,7 +136,29 @@ export interface NativePluginRuntimeRunnerInput {
   }[];
 }
 
+/**
+ * 私有存储的工作区：由实例装配给出（附件的真实工作区），不是插件参数。
+ * 私有存储的命名空间键必须与绑定作用域一致，否则拒绝装配。
+ */
+export interface NativePluginRuntimePrivateStorageWorkspace {
+  workspacePath: string;
+  workspaceIdentity?: string;
+}
+
+/**
+ * 历史更新通知的最小端口：只暴露「打开一份订阅」。
+ * 序号空间、授权复核与背压都留在 owner 侧（见 `native-plugin-history-updates.ts`）。
+ */
+export type NativePluginHistoryUpdatesPort = Pick<NativePluginHistoryUpdates, "retain">;
+
+export type {
+  NativePluginHistoryUpdateLease,
+  NativePluginHistoryUpdateRunner,
+} from "./native-plugin-history-updates.js";
+
 export const SESSION_HISTORY_CAPABILITY = "session.read";
+/** 历史更新事件：只能由会话作用域、已授予 `session.read` 的 runner 订阅。 */
+export const SESSION_HISTORY_CHANGED_EVENT = "session.history.changed";
 /** 用户显式交付的可见选段（3.3）：与会话历史是两条独立授权，互不隐含。 */
 export const SESSION_SELECTION_CAPABILITY = "session.selection.read";
 export const HOST_SETTINGS_READ_CAPABILITY = "app.settings.read";
@@ -240,6 +308,121 @@ async function captureDeclaredContribution(input: {
   } finally {
     await view.release().catch(() => undefined);
   }
+}
+
+/**
+ * 私有存储的入参形状：读只接受空对象，写只接受 `{ set?, clear? }`。
+ *
+ * 具体限额（键数、键长、值长、文档字节）由设置 owner 校验；这里只把帧的形状收窄到
+ * 「不能夹带插件、工作区、作用域或路径」，多一个键就拒绝。
+ */
+function parsePrivateStorageReadInput(raw: unknown): boolean {
+  if (raw === undefined) return true;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return false;
+  return Object.keys(raw).length === 0;
+}
+
+function parsePrivateStorageWriteInput(
+  raw: unknown,
+): { clear: readonly string[]; set: PluginSettingsValueMap } | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const input = raw as Record<string, unknown>;
+  if (Object.keys(input).some((key) => key !== "set" && key !== "clear")) return undefined;
+  const set = input.set ?? {};
+  if (typeof set !== "object" || set === null || Array.isArray(set)) return undefined;
+  const clear = input.clear ?? [];
+  if (!Array.isArray(clear) || clear.some((key) => typeof key !== "string" || key.length === 0)) {
+    return undefined;
+  }
+  if (Object.keys(set).length === 0 && clear.length === 0) return undefined;
+  return { clear: clear as readonly string[], set: set as PluginSettingsValueMap };
+}
+
+interface NativePluginPrivateStoragePorts {
+  read?(input: unknown, signal: AbortSignal): Promise<unknown>;
+  write?(input: unknown, signal: AbortSignal): Promise<unknown>;
+}
+
+/**
+ * 插件私有存储的 runner 侧端口（task 4.1）。
+ *
+ * ```text
+ * 子进程 hostRead/hostWrite 帧（无插件/工作区字段）
+ *   → 本实例为 plugin.settings.read / write 签发的那份绑定
+ *   → PluginSettingsOwner（唯一写入口）
+ *       read  : authority.deliver（读前读后复核）
+ *       write : authority.commit（准备前、提交前复核）+ 文件锁内再复核一次
+ *   → <storageRoot>/data/<pluginId>/settings-private/<user|workspace 命名空间>
+ * ```
+ *
+ * 目标（插件 ID + 工作区）全部来自装配：插件 ID 取自已签发绑定，工作区取自实例装配的附件工作区。
+ * 私有存储只对工作区作用域开放：`plugin.settings.*` 的授权作用域就是工作区，别的作用域拿不到绑定。
+ */
+function createNativePluginPrivateStorage(input: {
+  owner: NativePluginRuntimeRunnerOwner;
+  scope: NativePluginUiRunnerBinding["scope"];
+  workspace?: NativePluginRuntimePrivateStorageWorkspace;
+  readBinding?: NativePluginBinding;
+  writeBinding?: NativePluginBinding;
+  changes?: ReturnType<typeof getNativePluginSettingsChangesPublisher>;
+}): NativePluginPrivateStoragePorts | undefined {
+  const { readBinding, workspace, writeBinding } = input;
+  if (!workspace || (!readBinding && !writeBinding)) return undefined;
+  if (input.scope.kind !== "workspace") return undefined;
+  // 与附件、绑定共用同一套工作区 key 口径（身份优先，其次路径）。
+  const assembledWorkspaceKey = workspaceKey(
+    workspace.workspaceIdentity,
+    workspace.workspacePath,
+  );
+  // 装配不一致时宁可不提供能力：写错命名空间比写不进去更糟。
+  if (assembledWorkspaceKey !== input.scope.workspaceKey) {
+    throw runnerRejected("Private storage workspace is not the binding workspace");
+  }
+  const pluginId = (readBinding ?? writeBinding)?.pluginId;
+  if (!pluginId || (readBinding && readBinding.pluginId !== pluginId)) {
+    throw runnerRejected("Private storage binding targets another plugin");
+  }
+  const target: PluginSettingsTarget = {
+    pluginId,
+    workspacePath: workspace.workspacePath,
+    ...(workspace.workspaceIdentity ? { workspaceIdentity: workspace.workspaceIdentity } : {}),
+  };
+  // runner 侧只装私有存储：配置值层与凭据层不在这条路径上，也不复制一份可写状态。
+  const changes = input.changes;
+  const owner = createPluginSettingsOwner<NativePluginBinding>({
+    owner: input.owner.authority,
+    storageRoot: input.owner.storageRoot,
+    ...(changes && writeBinding ? { onPrivateStorageCommit: (commit) => changes.publish(commit) } : {}),
+  });
+  return {
+    ...(readBinding
+      ? {
+          read: async (raw: unknown) => {
+            if (!parsePrivateStorageReadInput(raw)) {
+              throw new Error("Plugin private storage read takes no input");
+            }
+            const view = await owner.readPrivateStorage(readBinding, { scope: "workspace", target });
+            // 只交插件自己的数据：身份与作用域不回给子进程。
+            return { values: view.values };
+          },
+        }
+      : {}),
+    ...(writeBinding
+      ? {
+          write: async (raw: unknown) => {
+            const parsed = parsePrivateStorageWriteInput(raw);
+            if (!parsed) throw new Error("Plugin private storage write input is invalid");
+            const receipt = await owner.writePrivateStorage(writeBinding, {
+              clear: parsed.clear,
+              scope: "workspace",
+              target,
+              values: parsed.set,
+            });
+            return { appliedKeys: receipt.appliedKeys, status: receipt.status };
+          },
+        }
+      : {}),
+  };
 }
 
 /**
@@ -393,6 +576,39 @@ export async function createNativePluginRuntimeUiRunner(
     }
   }
   const settingsBinding = byCapability.get(HOST_SETTINGS_READ_CAPABILITY);
+  const capabilitySupported =
+    input.capabilitySupported ?? ((id: string) => getPluginUiCapability(id)?.supported === true);
+  // 私有存储两条方向各自按公开目录判定：已签发绑定、已批准授权都不能绕过 `supported: false`。
+  // 未宣告可用就不装对应读写端口，帧只能拿到 `denied`，不会落到任何命名空间。
+  const privateStorageReadBinding =
+    capabilitySupported(PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY) &&
+    grantedCapabilities.includes(PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY)
+      ? byCapability.get(PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY)
+      : undefined;
+  const privateStorageWriteBinding =
+    capabilitySupported(PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY) &&
+    grantedCapabilities.includes(PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY)
+      ? byCapability.get(PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY)
+      : undefined;
+  const eventSupported =
+    input.eventSupported ?? ((id: string) => getPluginUiEvent(id)?.supported === true);
+  const privateStorageChanges =
+    input.pluginPrivateStorage &&
+    primary.scope.kind === "workspace" &&
+    (privateStorageReadBinding || privateStorageWriteBinding) &&
+    eventSupported(PLUGIN_SETTINGS_CHANGED_EVENT)
+      ? getNativePluginSettingsChangesPublisher(input.owner)
+      : undefined;
+  const privateStorage = createNativePluginPrivateStorage({
+    changes: privateStorageChanges,
+    owner: input.owner,
+    ...(input.pluginPrivateStorage ? { workspace: input.pluginPrivateStorage } : {}),
+    readBinding: privateStorageReadBinding,
+    scope: primary.scope,
+    writeBinding: privateStorageWriteBinding,
+  });
+  const readPrivateStorage = privateStorage?.read;
+  const writePrivateStorage = privateStorage?.write;
   const modelBinding = primary.scope.kind === "app" && grantedCapabilities.includes(PLUGIN_UI_APP_MODELS_READ_CAPABILITY)
     ? byCapability.get(PLUGIN_UI_APP_MODELS_READ_CAPABILITY)
     : undefined;
@@ -417,6 +633,7 @@ export async function createNativePluginRuntimeUiRunner(
         }
       : undefined;
   const hostRead =
+    readPrivateStorage ||
     (historyBinding && readHistory) ||
     (selectionBinding && readSelection) ||
     readSettings ||
@@ -438,6 +655,10 @@ export async function createNativePluginRuntimeUiRunner(
           }
           if (capability === HOST_SETTINGS_READ_CAPABILITY && readSettings) {
             return readSettings(payload, signal);
+          }
+          if (capability === PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY && readPrivateStorage) {
+            // 读口自己经 `authority.deliver` 在读前读后复核；这里不再复核同一份绑定。
+            return readPrivateStorage(payload, signal);
           }
           if (capability === PLUGIN_UI_APP_MODELS_READ_CAPABILITY && modelBinding) {
             input.owner.authority.verifyBinding(modelBinding);
@@ -477,13 +698,53 @@ export async function createNativePluginRuntimeUiRunner(
           throw runnerRejected("Unsupported Host read");
         }
       : undefined;
+  const hostWrite = writePrivateStorage
+    ? async (capability: string, payload: unknown, signal: AbortSignal): Promise<unknown> => {
+        if (capability !== PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY || !writePrivateStorage) {
+          throw runnerRejected("Unsupported Host write");
+        }
+        // 写口自己经 `authority.commit`（准备前、提交前）与文件锁内复核保证授权。
+        return writePrivateStorage(payload, signal);
+      }
+    : undefined;
   const runner = new NativePluginUiRunner({
     authority,
     binding,
     resources,
     ...(hostRead ? { hostRead } : {}),
+    ...(hostWrite ? { hostWrite } : {}),
     ...(input.options ? { options: input.options } : {}),
   });
+
+  const releasePrivateStorageChanges =
+    privateStorageChanges &&
+    readPrivateStorage &&
+    primary.scope.kind === "workspace" &&
+    primary.scope.workspaceKey &&
+    contribution.subscriptions.includes(PLUGIN_SETTINGS_CHANGED_EVENT)
+      ? privateStorageChanges.attach(
+          { pluginId, workspaceKey: primary.scope.workspaceKey },
+          () => authority.verify(binding, { capabilities: [PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY] }),
+          (onClose) => runner.watchHostPluginSettingsChanges({ eventSupported, onClose }),
+        )
+      : undefined;
+
+  /**
+   * 历史更新通知：只有会话作用域、贡献声明了该事件、`session.read` 已授予，并且装配方接入了
+   * owner 时才打开订阅。冷会话与未宣告可用都由 owner 回答 `undefined`，这里不另立判定。
+   * 打开失败（撤权、换代、事件未宣告）只关闭这条通道：动作与其它读取不受影响。
+   */
+  const historyUpdates =
+    input.historyUpdates &&
+    historyBinding &&
+    primary.scope.kind === "session" &&
+    contribution.slot === "session.panel" &&
+    contribution.subscriptions.includes(SESSION_HISTORY_CHANGED_EVENT) &&
+    grantedCapabilities.includes(SESSION_HISTORY_CAPABILITY)
+      ? input.historyUpdates
+          .retain({ binding: historyBinding, runner })
+          .catch(() => undefined)
+      : undefined;
 
   return {
     binding,
@@ -509,7 +770,12 @@ export async function createNativePluginRuntimeUiRunner(
         },
       };
     },
-    dispose: () => runner.dispose(),
+    dispose: async () => {
+      // 先释放更新订阅再停子进程：之后的 `publish` 不再向已关闭的 runner 交付。
+      releasePrivateStorageChanges?.();
+      if (historyUpdates) (await historyUpdates)?.release();
+      await runner.dispose();
+    },
     runner,
   };
 }

@@ -11,6 +11,7 @@ import {
 } from "@picode/adapters/plugins";
 import { zcodeProtocolMethods } from "@picode/shared";
 import { ZCodeProtocolAgentServer } from "./server.js";
+import type { ZCodeProtocolAgentServerContext } from "./server-types.js";
 
 /**
  * 能力授权协议 v2：在 v1 的 kind 语义之上追加「能力 ID + 版本 + 作用域」的成形状授权。
@@ -197,6 +198,7 @@ async function fixture(t: test.TestContext) {
     pluginState,
     pluginStateIn,
     pluginStorage,
+    protocol,
     record,
     secondWorkspace,
     sourcePath,
@@ -225,7 +227,7 @@ test("capability protocol keeps v1 kind identity and adds v2 shaped grants", asy
     })),
     [
       {
-        available: false,
+        available: true,
         id: "session.read",
         required: true,
         scope: "session",
@@ -464,6 +466,39 @@ test("capability protocol keeps legacy revokes away from shaped grants", async (
     revoked.result.state.uiCapabilities?.map(({ state }) => state),
     ["granted", "granted"],
   );
+});
+
+test("empty shaped revoke notifies the runtime exactly once after clearing grants", async (t) => {
+  const host = await fixture(t);
+  const state = await host.pluginState(2);
+  const pluginId = host.record.id;
+  const grant = await host.call(zcodeProtocolMethods.pluginsGrantCapabilities, {
+    expectedInstallDigest: state.installDigest,
+    expectedInstallIdentity: state.installIdentity,
+    pluginId,
+    protocolVersion: 2,
+    uiCapabilities: [{ id: "session.read", scope: "session", version: 1 }],
+  });
+  assert.ok("result" in grant);
+  assert.equal((await host.pluginState(2)).uiCapabilities?.[0]?.state, "granted");
+
+  const context = Reflect.get(host.protocol, "context") as ZCodeProtocolAgentServerContext;
+  assert.ok(context.nativePluginRuntime);
+  const notifications: unknown[] = [];
+  t.after(context.nativePluginRuntime.onClose((event) => {
+    if (event.kind !== "grantsRevoked") return;
+    const grants = readPluginCapabilityGrants(host.pluginStorage).plugins[pluginId]?.ui;
+    notifications.push({ event, remaining: grants?.capabilities });
+  }));
+
+  const revoked = await host.call(zcodeProtocolMethods.pluginsRevokeCapabilities, {
+    pluginId,
+    protocolVersion: 2,
+    uiCapabilityIds: [],
+  });
+  assert.ok("result" in revoked);
+  assert.deepEqual(notifications, [{ event: { kind: "grantsRevoked", pluginId }, remaining: [] }]);
+  assert.equal((await host.pluginState(2)).uiCapabilities?.[0]?.state, "revoked");
 });
 
 test("capability protocol keeps per-workspace shaped grants side by side", async (t) => {

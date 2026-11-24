@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export async function launchPluginStoreFixture() {
+export async function launchPluginStoreFixture(plugins = []) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
   const tempRoot = process.platform === "win32" ? "D:/tmp" : "/tmp";
   await mkdir(tempRoot, { recursive: true });
@@ -18,6 +18,7 @@ export async function launchPluginStoreFixture() {
       platform: "browser",
       format: "iife",
       jsx: "automatic",
+      plugins,
       loader: { ".png": "dataurl", ".jpg": "dataurl", ".webp": "dataurl", ".svg": "dataurl" },
       alias: {
         "@": join(root, "packages/ui/src"),

@@ -135,8 +135,8 @@ import { shouldIgnoreEscapeForStopGeneration } from "@/v4/composer/escapeStop.js
 import { ConversationDraftEmptyState } from "@/v4/ConversationDraftEmptyState.js";
 import { ConversationHeader, type PaneWorkspaceBadge } from "@/v4/ConversationHeader.js";
 import {
-  NativePluginMessageActionsProvider,
   NativePluginSessionHeaderItems,
+  NativePluginSessionTargetsProvider,
 } from "@/native-plugin-panel/index.js";
 import { ConversationQueuePanel } from "@/v4/ConversationQueuePanel.js";
 import { projectPendingGuideQueue } from "@/v4/pendingGuideProjection.js";
@@ -5048,7 +5048,7 @@ export function SessionPane({
               onReconnect={handleRetrySubscribe}
             />
           ) : (
-            <NativePluginMessageActionsProvider
+            <NativePluginSessionTargetsProvider
               remoteSessionId={remoteSessionId ?? undefined}
               sessionId={sessionId}
               workspaceIdentity={workspaceIdentity}
@@ -5173,7 +5173,7 @@ export function SessionPane({
                   }
                 />
               </SessionPluginReferenceIconBoundary>
-            </NativePluginMessageActionsProvider>
+            </NativePluginSessionTargetsProvider>
           )}
         </div>
       </div>

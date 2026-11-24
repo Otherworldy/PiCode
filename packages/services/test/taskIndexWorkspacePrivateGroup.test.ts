@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -90,6 +91,27 @@ function groupCount(dbPath: string, groupId: string): number {
       .get(groupId) as { c: number };
     return row.c;
   });
+}
+
+function privateGroupRows(dbPath: string): string[] {
+  return withDb(dbPath, (db) =>
+    (
+      db
+        .prepare(`SELECT group_id FROM task_groups WHERE group_id LIKE '${PRIVATE_GROUP_PREFIX}%'`)
+        .all() as Array<{ group_id: string }>
+    ).map((row) => row.group_id),
+  );
+}
+
+function memberRows(dbPath: string, groupId: string): Array<{ task_id: string; sort_order: number }> {
+  return withDb(dbPath, (db) =>
+    db
+      .prepare(
+        `SELECT task_id, sort_order FROM task_group_members
+         WHERE group_id = ? ORDER BY sort_order`,
+      )
+      .all(groupId) as Array<{ task_id: string; sort_order: number }>,
+  );
 }
 
 test("未分组任务移入本工作区私有组：只写成员关系，不动既有组顺序", async () => {
@@ -398,3 +420,290 @@ test("一次性 workspace bootstrap 不接管已在私有组内的任务", async
     );
   });
 });
+
+test("同一 task 的元数据写与私有分组并发：按 task 串行，不留部分写入", async () => {
+  await withRepo(async (repo, dbPath) => {
+    await repo.syncTaskMeta({ meta: meta(WORKSPACE_A, "a1") });
+    const globalGroup = await repo.createTaskGroup({ title: "全局组" });
+    const globalSortOrder = topLevelGroupOrder(dbPath, globalGroup.id);
+    await repo.initializeGroupedTaskAtTop({ workspacePath: WORKSPACE_A, taskId: "a1" });
+
+    // 用户重命名、插件分组、手机标未读同时提交：三者共用 (workspace, task) 写链，
+    // 组内成员关系与元数据不能互相覆盖，也不能留下"进了组但顶层顺序还在"的半状态。
+    const [, grouping, unread] = await Promise.all([
+      repo.updateTaskState({
+        workspacePath: WORKSPACE_A,
+        taskId: "a1",
+        patch: { title: "并发重命名", titleOverridden: true },
+      }),
+      repo.moveTaskToWorkspacePrivateGroup({ workspacePath: WORKSPACE_A, taskId: "a1" }),
+      repo.updateTaskState({
+        workspacePath: WORKSPACE_A,
+        taskId: "a1",
+        patch: { unreadAt: 11 },
+      }),
+    ]);
+
+    assert.equal(grouping.moved, true);
+    assert.equal(memberGroupId(dbPath, WORKSPACE_A, "a1"), grouping.group.id);
+    assert.equal(hasTaskTopOrder(dbPath, WORKSPACE_A, "a1"), false);
+    assert.equal(topLevelGroupOrder(dbPath, globalGroup.id), globalSortOrder);
+    assert.equal(unread.unreadAt, 11);
+    const [finalMeta] = await repo.listTaskMetas({ workspacePath: WORKSPACE_A });
+    assert.equal(finalMeta?.title, "并发重命名", "并发的重命名不能被分组写回退");
+    assert.equal(finalMeta?.unreadAt, 11);
+    assert.equal(memberRows(dbPath, grouping.group.id).length, 1, "同一 task 只能有一行成员关系");
+  });
+});
+
+test("置顶与私有分组并发：无论谁先提交都只留一种结算，置顶不丢", async () => {
+  await withRepo(async (repo, dbPath) => {
+    for (let index = 0; index < 6; index++) {
+      const taskId = `pin-race-${index}`;
+      await repo.syncTaskMeta({ meta: meta(WORKSPACE_A, taskId) });
+      await repo.initializeGroupedTaskAtTop({ workspacePath: WORKSPACE_A, taskId });
+
+      // 两条写链同一 task：置顶一定留下；分组要么先提交成功，要么读到已置顶的行按拒绝结算。
+      const moveOutcome = await Promise.all([
+        repo.updateTaskState({
+          workspacePath: WORKSPACE_A,
+          taskId,
+          patch: { pinned: true },
+        }),
+        repo
+          .moveTaskToWorkspacePrivateGroup({ workspacePath: WORKSPACE_A, taskId })
+          .then(() => null)
+          .catch((error: unknown) => error),
+      ]).then(([, error]) => error);
+
+      const grouped = memberGroupId(dbPath, WORKSPACE_A, taskId);
+      if (grouped === null) {
+        assert.match(
+          String(moveOutcome),
+          /私有分组目标 task 不存在或不可见/,
+          "被拒绝的分组必须来自已置顶的权威行，不能是别的原因",
+        );
+      } else {
+        assert.equal(moveOutcome, null);
+        assert.equal(groupCount(dbPath, grouped), 1, "成员行不能先于组行可见");
+        assert.equal(hasTaskTopOrder(dbPath, WORKSPACE_A, taskId), false);
+      }
+    }
+
+    const pinned = await repo.listTaskMetas({ workspacePath: WORKSPACE_A, pinned: true });
+    assert.deepEqual(
+      pinned.map((row) => row.taskId).sort(),
+      Array.from({ length: 6 }, (_, index) => `pin-race-${index}`).sort(),
+      "并发的分组不能吞掉置顶",
+    );
+  });
+});
+
+test("同工作区多会话并发分组：只建一个私有组，成员顺序互不覆盖", async () => {
+  await withRepo(async (repo, dbPath) => {
+    const taskIds = Array.from({ length: 12 }, (_, index) => `c-${index}`);
+    for (const taskId of taskIds) {
+      await repo.syncTaskMeta({ meta: meta(WORKSPACE_A, taskId) });
+    }
+    const globalGroup = await repo.createTaskGroup({ title: "全局组" });
+    const globalSortOrder = topLevelGroupOrder(dbPath, globalGroup.id);
+
+    const results = await Promise.all(
+      taskIds.map((taskId) =>
+        repo.moveTaskToWorkspacePrivateGroup({ workspacePath: WORKSPACE_A, taskId }),
+      ),
+    );
+
+    assert.equal(new Set(results.map((result) => result.group.id)).size, 1);
+    assert.deepEqual(privateGroupRows(dbPath), [results[0]!.group.id], "并发只允许建一个私有组");
+    const orders = memberRows(dbPath, results[0]!.group.id);
+    assert.equal(orders.length, taskIds.length);
+    assert.equal(
+      new Set(orders.map((row) => row.sort_order)).size,
+      taskIds.length,
+      "组内位置不能互相覆盖",
+    );
+    assert.deepEqual(orders.map((row) => row.task_id).sort(), [...taskIds].sort());
+    for (const taskId of taskIds) {
+      assert.equal(hasTaskTopOrder(dbPath, WORKSPACE_A, taskId), false);
+    }
+    assert.equal(topLevelGroupOrder(dbPath, globalGroup.id), globalSortOrder);
+  });
+});
+
+test("并发分组期间的列表读取不会读到半状态", async () => {
+  await withRepo(async (repo) => {
+    const taskIds = Array.from({ length: 8 }, (_, index) => `read-${index}`);
+    for (const taskId of taskIds) {
+      await repo.syncTaskMeta({ meta: meta(WORKSPACE_A, taskId) });
+    }
+
+    const readStructure = async () => {
+      const structure = await repo.queryGroupedTaskViewStructure({
+        workspaceScopes: [{ workspacePath: WORKSPACE_A }],
+      });
+      const visibleGroupIds = new Set(structure.groups.map((group) => group.id));
+      assert.ok(
+        structure.groups.filter((group) => group.id.startsWith(PRIVATE_GROUP_PREFIX)).length <= 1,
+        "同一工作区不可能同时看到两个私有组",
+      );
+      for (const member of structure.members) {
+        assert.ok(visibleGroupIds.has(member.groupId), "成员行不能先于组行可见");
+      }
+      return structure;
+    };
+
+    await Promise.all([
+      Promise.all(
+        taskIds.map((taskId) =>
+          repo.moveTaskToWorkspacePrivateGroup({ workspacePath: WORKSPACE_A, taskId }),
+        ),
+      ),
+      Promise.all(Array.from({ length: 8 }, readStructure)),
+    ]);
+
+    // 最终结构对得上：成员数等于已提交的移动数，且每行都指向同一个私有组。
+    const visibleMembers = await readStructure();
+    assert.equal(
+      visibleMembers.members.filter((member) => member.groupId.startsWith(PRIVATE_GROUP_PREFIX))
+        .length,
+      taskIds.length,
+    );
+    assert.equal(new Set(visibleMembers.members.map((member) => member.groupId)).size, 1);
+  });
+});
+
+test("两个 Repo 连接并发分组同一工作区：只建一个私有组", async () => {
+  await withRepo(async (repoA, dbPath) => {
+    const repoB = new TaskIndexRepo(dbPath);
+    try {
+      const left = ["x-1", "x-2", "x-3"];
+      const right = ["y-1", "y-2", "y-3"];
+      for (const taskId of [...left, ...right]) {
+        await repoA.syncTaskMeta({ meta: meta(WORKSPACE_A, taskId) });
+      }
+
+      await Promise.all([
+        ...left.map((taskId) =>
+          repoA.moveTaskToWorkspacePrivateGroup({ workspacePath: WORKSPACE_A, taskId }),
+        ),
+        ...right.map((taskId) =>
+          repoB.moveTaskToWorkspacePrivateGroup({ workspacePath: WORKSPACE_A, taskId }),
+        ),
+      ]);
+
+      const groups = privateGroupRows(dbPath);
+      assert.equal(groups.length, 1, "两个连接必须收敛到同一个私有组");
+      const orders = memberRows(dbPath, groups[0]!);
+      assert.deepEqual(orders.map((row) => row.task_id).sort(), [...left, ...right].sort());
+      assert.equal(new Set(orders.map((row) => row.sort_order)).size, 6);
+    } finally {
+      repoB.close();
+    }
+  });
+});
+
+test(
+  "跨进程并发分组与元数据写：不报 SQLITE_BUSY，也不建出第二个私有组",
+  { timeout: 60_000 },
+  async (t) => {
+    await withRepo(async (repo, dbPath) => {
+      const taskIds = Array.from({ length: 10 }, (_, index) => `p-${index}`);
+      for (const taskId of taskIds) {
+        await repo.syncTaskMeta({ meta: meta(WORKSPACE_A, taskId) });
+      }
+      const [left, right] = [taskIds.slice(0, 5), taskIds.slice(5)];
+      const moduleUrl = new URL("../src/session/taskIndexRepo.ts", import.meta.url).href;
+      const childCode = `
+      import { TaskIndexRepo } from ${JSON.stringify(moduleUrl)};
+      const repo = new TaskIndexRepo(process.env.GROUP_TEST_DB);
+      await repo.ensureReady();
+      const taskIds = JSON.parse(process.env.GROUP_TEST_TASKS);
+      process.once("message", async () => {
+        try {
+          for (const taskId of taskIds) {
+            await repo.moveTaskToWorkspacePrivateGroup({
+              workspacePath: process.env.GROUP_TEST_WORKSPACE, taskId
+            });
+            await repo.updateTaskState({
+              workspacePath: process.env.GROUP_TEST_WORKSPACE,
+              taskId,
+              patch: { title: "writer-title", titleOverridden: true }
+            });
+          }
+          process.send({ done: taskIds.length });
+        } catch (error) {
+          process.send({ error: String(error) });
+        } finally {
+          repo.close();
+          process.disconnect();
+        }
+      });
+      process.send({ ready: true });
+    `;
+      const writers = [left, right].map((group) => {
+        const child = spawn(
+          process.execPath,
+          ["--import", "tsx", "--input-type=module", "--eval", childCode],
+          {
+            env: {
+              ...process.env,
+              GROUP_TEST_DB: dbPath,
+              GROUP_TEST_WORKSPACE: WORKSPACE_A,
+              GROUP_TEST_TASKS: JSON.stringify(group),
+            },
+            stdio: ["ignore", "ignore", "pipe", "ipc"],
+          },
+        );
+        t.after(() => {
+          child.kill();
+        });
+        let stderr = "";
+        child.stderr?.on("data", (data) => {
+          stderr += String(data);
+        });
+        const ready = new Promise<void>((resolve, reject) => {
+          child.once("error", reject);
+          child.on("message", (message) => {
+            if ((message as { ready?: boolean }).ready) resolve();
+          });
+          child.once("exit", () => reject(new Error(stderr || "writer exited before ready")));
+        });
+        const result = new Promise<number>((resolve, reject) => {
+          child.once("error", reject);
+          child.on("message", (message) => {
+            const payload = message as { done?: number; error?: string };
+            if (payload.error) reject(new Error(payload.error));
+            if (typeof payload.done === "number") resolve(payload.done);
+          });
+          child.once("exit", () => reject(new Error(stderr || "writer exited before result")));
+        });
+        return { child, ready, result };
+      });
+
+      await Promise.all(writers.map((writer) => writer.ready));
+      for (const writer of writers) writer.child.send("move");
+      const done = await Promise.all(writers.map((writer) => writer.result));
+      assert.deepEqual(done, [left.length, right.length]);
+
+      const groups = privateGroupRows(dbPath);
+      assert.equal(groups.length, 1, "跨进程并发只能建一个私有组");
+      const orders = memberRows(dbPath, groups[0]!);
+      assert.deepEqual(orders.map((row) => row.task_id).sort(), [...taskIds].sort());
+      assert.equal(
+        new Set(orders.map((row) => row.sort_order)).size,
+        taskIds.length,
+        "跨进程追加的组内位置不能重复",
+      );
+      for (const taskId of taskIds) {
+        assert.equal(hasTaskTopOrder(dbPath, WORKSPACE_A, taskId), false);
+      }
+      const metas = await repo.listTaskMetas({ workspacePath: WORKSPACE_A });
+      assert.deepEqual(
+        metas.map((row) => row.title),
+        taskIds.map(() => "writer-title"),
+        "并发分组不能回退同事务附近的元数据写",
+      );
+    });
+  },
+);

@@ -151,7 +151,7 @@ import { useOpenPptxElementReference } from "@/v4/composer/useOpenPptxElementRef
 import type { CodeViewerSource } from "@/lib/codeViewer.js";
 import { useConversationSelectionReferences } from "@/v4/composer/useConversationSelectionReferences.js";
 import { ConversationBackgroundWorkTrigger } from "@/v4/composer/ConversationBackgroundWorkTrigger.js";
-import { NativePluginComposerToolbarItems } from "@/native-plugin-panel/index.js";
+import { NativePluginComposerToolbarItems, type NativePluginComposerContextRequest } from "@/native-plugin-panel/index.js";
 import { ExtensionChrome } from "@/v4/ExtensionChrome.js";
 import { ComposerSessionStats } from "@/v4/ComposerSessionStats.js";
 import { useSlashCommands } from "@/hooks/useSlashCommands.js";
@@ -676,7 +676,13 @@ function ConversationComposerImpl({
     hasContexts: hasPluginUiContexts,
     removeContext: removePluginUiContext,
     clearContexts: clearPluginUiContexts,
+    addContext: addPluginUiContext,
   } = usePluginUiModelContexts({ sessionId, workspacePath, workspaceIdentity });
+  const addComposerPluginContext = useCallback(({ pluginId, contributionId, actionId, text }: NativePluginComposerContextRequest) => {
+    if (disabled || !sessionId) return false;
+    const toolCallId = `composer:${contributionId}/${actionId}`;
+    return addPluginUiContext({ id: JSON.stringify([pluginId, toolCallId]), sessionId, pluginId, toolCallId, text });
+  }, [addPluginUiContext, disabled, sessionId]);
   // 上下文里的 image 块 → 本 composer 的图片附件，随下一回合发送。
   usePluginUiContextImages(pluginUiContexts, attachmentsApi);
   const {
@@ -1995,6 +2001,7 @@ function ConversationComposerImpl({
         />
         {/* 输入工具栏的插件入口组（`session.composer.toolbar`）：没有贡献时不渲染。 */}
         <NativePluginComposerToolbarItems
+          onAddComposerContext={addComposerPluginContext}
           workspacePath={workspacePath}
           workspaceIdentity={workspaceIdentity}
           remoteSessionId={remoteSessionId}
@@ -2004,6 +2011,7 @@ function ConversationComposerImpl({
     ),
     [
       activeConfigPicker,
+      addComposerPluginContext,
       canStop,
       disabled,
       draftConfig,

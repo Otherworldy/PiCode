@@ -17,7 +17,7 @@ interface PluginConfigControlsProps {
   ) => string | number | boolean;
   isOptionClearPending?: (pluginId: string, key: string) => boolean;
   onClearOption?: (pluginId: string, key: string, clear: boolean) => void;
-  onSave: (plugin: ZCodePluginInfo) => void;
+  onSave: (plugin: ZCodePluginInfo, trusted: boolean) => void;
   onSetDraft: (pluginId: string, key: string, value: string | number | boolean) => void;
   plugin: ZCodePluginInfo;
   scope: ZCodePluginScope;
@@ -183,7 +183,7 @@ export function PluginConfigControls({
             variant="outline"
             size="lg"
             disabled={disabled || !hasChanges}
-            onClick={() => onSave(plugin)}
+            onClick={(event) => onSave(plugin, event.nativeEvent.isTrusted)}
           >
             <Save className="size-3.5" aria-hidden="true" />
             {intl.formatMessage({ id: "settings.plugins.config.save" })}

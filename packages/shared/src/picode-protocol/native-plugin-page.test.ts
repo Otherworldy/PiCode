@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { describe, expect, it } from "vitest";
 import { NATIVE_PLUGIN_PROJECTS_LIMITS } from "../plugin-projects.js";
 import {
@@ -31,6 +32,45 @@ const event = {
 
 const accepts = (schema: { safeParse(value: unknown): { success: boolean } }, value: unknown) =>
   schema.safeParse(value).success;
+
+describe("native plugin page navigation transport", () => {
+  it("opts in through a separate strict operation and reply", () => {
+    const page = { pluginId: "test@local", contributionId: "board", title: "Board" };
+    const listing = z.strictObject({
+      status: z.literal("listed"),
+      pages: z.array(z.strictObject({
+        pluginId: z.string(), contributionId: z.string(), title: z.string(),
+      })),
+    });
+    const legacy = { status: "listed", pages: [page] };
+    const entry = {
+      slot: "app.navigation",
+      pluginId: page.pluginId,
+      contributionId: "menu",
+      pageContributionId: page.contributionId,
+      title: "Go to board",
+    };
+    const reply = { ...legacy, status: "listedWithNavigation", navigationEntries: [entry] };
+    const target = { kind: "listWithNavigation", workspace: privateTarget.workspace };
+    expect(accepts(zcodeNativePluginPageTargetSchema, target)).toBe(true);
+    expect(accepts(zcodeNativePluginPageTargetSchema, { ...target, pluginId: page.pluginId })).toBe(false);
+    expect(accepts(zcodeNativePluginPageParamsSchema, {
+      ...target,
+      connectionAttachmentId: privateTarget.connectionAttachmentId,
+      connectionGeneration: privateTarget.connectionGeneration,
+    })).toBe(true);
+    expect(ZCODE_NATIVE_PLUGIN_PAGE_CONTROL_STATUS.listWithNavigation).toBe(reply.status);
+    expect(accepts(listing, legacy)).toBe(true);
+    expect(accepts(listing, reply)).toBe(false);
+    const schema = zcodeNativePluginPageControlResultSchema;
+    expect(accepts(schema, legacy)).toBe(true);
+    expect(accepts(schema, { ...reply, status: "listed" })).toBe(false);
+    expect(accepts(schema, reply)).toBe(true);
+    expect(accepts(schema, { ...reply, navigationEntries: [{ ...entry, view: {} }] })).toBe(false);
+    expect(accepts(schema, { ...reply, navigationEntries: [{ ...entry, slot: "app.page" }] })).toBe(false);
+    expect(accepts(schema, { ...reply, navigationEntries: Array(33).fill(entry) })).toBe(false);
+  });
+});
 
 describe("native plugin page settings transport", () => {
   it("keeps native section discovery and handles separate from page resources", () => {
@@ -601,5 +641,24 @@ describe("native plugin copy-text recheck operation", () => {
     expect(accepts(schema, { status: "copyTextRecheck", authorized: true, bindingId: "b-1" })).toBe(
       false,
     );
+  });
+});
+
+describe("installed plugin settings page control", () => {
+  it("requires the installed view on open and keeps save and the legacy launcher distinct", () => {
+    const schema = zcodeNativePluginPageTargetSchema;
+    const base = { workspace: privateTarget.workspace };
+    const open = { ...base, kind: "openSettingsPage", installedPluginId: "probe@local", contributionId: "settings", viewId: "current-view" };
+    expect(accepts(schema, open)).toBe(true);
+    expect(accepts(schema, { ...open, viewId: undefined })).toBe(false);
+    expect(accepts(schema, { ...open, pluginId: open.installedPluginId })).toBe(false);
+    expect(accepts(schema, { ...open, kind: "open" })).toBe(false);
+    const save = { ...base, ...target, kind: "configureSettingsPage", scope: "user", options: { region: "test" } };
+    expect(accepts(schema, save)).toBe(true);
+    expect(accepts(schema, { ...save, installedPluginId: open.installedPluginId })).toBe(false);
+    expect(accepts(schema, { ...save, scope: "app" })).toBe(false);
+    expect(accepts(schema, { ...save, options: { region: { unknown: true } } })).toBe(false);
+    expect(accepts(zcodeNativePluginPageControlResultSchema, { status: "saved" })).toBe(true);
+    expect(accepts(zcodeNativePluginPageControlResultSchema, { status: "saved", options: save.options })).toBe(false);
   });
 });

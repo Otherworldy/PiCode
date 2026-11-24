@@ -11,11 +11,14 @@ import {
   PLUGIN_UI_PLATFORM_COPY_TEXT_CAPABILITY,
   PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY,
   PLUGIN_UI_PLATFORM_SELECT_FILE_CAPABILITY,
+  PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY,
+  PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY,
   PLUGIN_UI_PROJECTS_LIST_CAPABILITY,
   PLUGIN_UI_RENDERER_KINDS,
   PLUGIN_UI_RUNNER_PANEL_ACTION_CONTRACT,
   PLUGIN_UI_RUNNER_PANEL_TARGET_FIELDS,
   PLUGIN_UI_SCOPE_KINDS,
+  PLUGIN_UI_SESSION_HISTORY_CHANGED_EVENT,
   PLUGIN_UI_SESSION_PANEL_RUN_CAPABILITY,
   PLUGIN_UI_SLOT_IDS,
   PLUGIN_UI_WORKSPACE_TODOS_COMPLETE_CAPABILITY,
@@ -31,6 +34,7 @@ const DESIGN_SLOT_IDS = [
   "app.page",
   "session.capsule.entry",
   "session.capsule.body",
+  "session.capsule.section",
   "session.panel",
   "project.row",
   "project.menu",
@@ -83,6 +87,15 @@ describe("native plugin ui catalog", () => {
     }
   });
 
+  it("publishes the expanded capsule block without claiming it is available", () => {
+    const slot = getPluginUiSlot("session.capsule.section");
+    assert.ok(slot);
+    // 契约已发布，但真实 Electron 与配对 Web 的 ZIP 验收完成前不宣告可用。
+    assert.equal(slot.supported, false);
+    assert.deepEqual([...slot.scopes], ["session"]);
+    assert.deepEqual([...slot.renderers], ["native"]);
+  });
+
   it("keeps scopes and renderers inside the published vocabulary", () => {
     for (const slot of PLUGIN_UI_CATALOG.slots) {
       assert.ok(slot.scopes.length > 0);
@@ -112,6 +125,12 @@ describe("native plugin ui catalog", () => {
     assert.equal(getPluginUiCapability("session.selection.read")?.access, "read");
     assert.equal(getPluginUiCapability("session.selection.read")?.scope, "session");
     assert.equal(getPluginUiCapability("session.selection.read")?.supported, false);
+    // 4.1 runner 私有存储：工作区作用域、读写两条独立授权；真实验收完成前不宣告可用。
+    assert.equal(getPluginUiCapability(PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY)?.access, "read");
+    assert.equal(getPluginUiCapability(PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY)?.access, "write");
+    assert.equal(getPluginUiCapability(PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY)?.scope, "workspace");
+    assert.equal(getPluginUiCapability(PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY)?.supported, false);
+    assert.equal(getPluginUiCapability(PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY)?.supported, false);
     assert.equal(getPluginUiEvent("session.status.changed")?.scope, "session");
     assert.equal(getPluginUiCapability("session.mcp"), undefined);
   });
@@ -360,5 +379,18 @@ describe("native plugin ui catalog", () => {
     assert.deepEqual(JSON.parse(JSON.stringify(first)), first);
     first.slots[0]!.scopes = [];
     assert.notDeepEqual(first, PLUGIN_UI_CATALOG);
+  });
+});
+
+describe("session history changed event", () => {
+  it("publishes one narrow session-scoped entry that stays unavailable until acceptance", () => {
+    // 只发布「历史变过」这一格：没有条目、正文、游标，也没有第二个历史事件 ID。
+    const event = getPluginUiEvent(PLUGIN_UI_SESSION_HISTORY_CHANGED_EVENT);
+    assert.ok(event);
+    assert.equal(event.id, "session.history.changed");
+    assert.equal(event.scope, "session");
+    assert.equal(event.contractVersion, PLUGIN_UI_CONTRACT_VERSION);
+    // 真实 Electron／配对 Web 验收完成前目录保持不可用：宿主不会宣告能收这条通知。
+    assert.equal(event.supported, false);
   });
 });

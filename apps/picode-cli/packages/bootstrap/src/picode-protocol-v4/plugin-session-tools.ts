@@ -74,6 +74,47 @@ export interface PluginSessionToolReadInput extends PluginSessionContentOptions 
   toolCallId: string;
 }
 
+/**
+ * Host 侧的工具归属证明：与工具元数据 DTO 用同一份可见投影（同一份活跃分支、同一份
+ * `shouldHideInvalidToolCallFromProduct` 过滤），但只回答身份，不携带参数或结果。
+ * 工具附页的打开靠它证明冻结的 `(messageId, toolCallId)` 仍是这条消息里的可见工具调用。
+ */
+export interface PluginSessionToolCallProof {
+  messageId: string;
+  toolCallId: string;
+  partId: string;
+  tool: string;
+  status: PluginSessionToolCallStatus;
+  resultAvailable: boolean;
+}
+
+/**
+ * 在当前活跃分支投影里证明一次工具调用：消息必须存在，工具调用必须属于该消息。
+ * 两者任何一个不成立都返回 `undefined`；不读参数/结果，也不把载荷带出本模块。
+ */
+export function findPluginSessionToolCallProof(input: {
+  messages: readonly MessageWithParts[];
+  messageId: string;
+  toolCallId: string;
+}): PluginSessionToolCallProof | undefined {
+  const message = input.messages.find(
+    (candidate) => String(candidate.info.id) === input.messageId,
+  );
+  if (!message) return undefined;
+  const part = collectToolParts(message).find(
+    (candidate) => String(candidate.callID) === input.toolCallId,
+  );
+  if (!part) return undefined;
+  return {
+    messageId: input.messageId,
+    toolCallId: input.toolCallId,
+    partId: String(part.id),
+    tool: part.tool,
+    status: part.state.status,
+    resultAvailable: part.state.status === "completed" || part.state.status === "error",
+  };
+}
+
 export async function listPluginSessionMessageToolCalls(
   input: PluginSessionContentOptions & { sessionId: string; messageId: string },
 ): Promise<PluginSessionMessageToolCalls> {

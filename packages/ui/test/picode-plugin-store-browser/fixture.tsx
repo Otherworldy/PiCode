@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE_ID as official } from "@picode/shared";
-import type { ZCodePluginInstallReview } from "@picode/shared";
+import type { ZCodeNativePluginPageTarget, ZCodePluginInstallReview } from "@picode/shared";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
 import { ServiceProvider } from "../../src/hooks/useServices.js";
 import { PlatformProvider } from "../../src/hooks/usePlatform.js";
@@ -23,6 +23,7 @@ const path = "/fixture";
 const secondPath = "/fixture-two";
 const search = new URLSearchParams(location.search);
 const configFixture = search.get("config") === "1";
+const pageOrigin = search.get("settingsPageOrigin");
 const configId = "config-probe@picode-local";
 // 配置按设置视图分层：User 层是默认值，每个工作区各自保存自己的覆盖。
 // 夹具只保留普通值与「敏感字段已保存」的布尔，不存任何敏感内容。
@@ -65,8 +66,9 @@ const restored = {
   marketplace: official,
   installed: false,
 };
-let installed = [
+let installed: Array<{ id: string; name: string; marketplace: string; version: string; enabled: boolean; scope: string; installIdentity?: string }> = [
   {
+    installIdentity,
     id: "notes@removed",
     name: "notes",
     marketplace: "removed",
@@ -106,6 +108,9 @@ const needsAsk = capabilities.needsAsk;
 const sources = [official, personal].map((id) => ({ id, name: id, pluginCount: 1, source: {} }));
 const scenario = {
   calls,
+  pageCalls: [] as string[],
+  settingsPageListCalls: 0,
+  rejectPageSave: false,
   rejectConfig: false,
   configCalls: [] as Array<{
     optionKeys: string[];
@@ -139,6 +144,7 @@ const platform = {
   // 夹具模拟本机 Desktop 设置页：成形状能力授权只在带桌面专用端口的目标上可达，
   // 手机／Web 的 platform 没有这个端口，也就不会展示对应入口。
   pluginSandbox: {},
+  ...(pageOrigin ? { resolveNativePluginPageOrigin: async () => pageOrigin } : {}),
   selectFile: async () => {
     scenario.localPicks.push("file");
     return scenario.localSelection.file;
@@ -377,7 +383,43 @@ const pluginManagementService = {
   }) => capabilities.revoke(params),
   describePlugin: async () => ({ diagnostics: [], components: [] }),
 };
-const services = { pluginManagementService, zcodeSessionService: createPiSessionFixture(scenario) };
+const nativePluginPageService = {
+  async control(target: ZCodeNativePluginPageTarget) {
+    switch (target.kind) {
+      case "listSettingsPages":
+        scenario.settingsPageListCalls++;
+        return { status: "listedSettingsPages", pages: target.installedPluginId === configId ? [
+          { pluginId: configId, title: "Installed ZIP settings", contributionId: "config", viewId: "fixture-view" },
+        ] : [] };
+      case "openSettingsPage":
+        if (target.installedPluginId !== configId || target.viewId !== "fixture-view" || target.contributionId !== "config") throw new Error("Page target changed");
+        scenario.pageCalls.push("open");
+        return { status: "openedSettingsPage", instance: {
+          pluginId: configId, contributionId: "config", viewId: "fixture-view", instanceId: "fixture-instance",
+          generation: 1, token: "A".repeat(43), entry: "settings/index.html",
+        } };
+      case "configureSettingsPage":
+        if (target.instanceId !== "fixture-instance") throw new Error("Page instance changed");
+        scenario.pageCalls.push(`save:${target.scope}`);
+        if (scenario.rejectPageSave) return { status: "closed" };
+        await pluginManagementService.configurePlugin({
+          pluginId: configId, workspacePath: target.workspace.workspacePath, options: target.options as Record<string, string>,
+          scope: target.scope, clearOptionKeys: target.clearOptionKeys, credentialOptionKeys: target.credentialOptionKeys,
+        });
+        return { status: "saved" };
+      case "close":
+        scenario.pageCalls.push(`close:${target.workspace.workspacePath}`);
+        return { status: "closed" };
+      default:
+        throw new Error("Unsupported fixture operation");
+    }
+  },
+};
+const services = {
+  pluginManagementService,
+  zcodeSessionService: createPiSessionFixture(scenario),
+  ...(pageOrigin ? { nativePluginPageService } : {}),
+};
 const remoteIdentity = "fixture-remote-workspace";
 const routedServices = (host: "A" | "B") => ({
   ...services,

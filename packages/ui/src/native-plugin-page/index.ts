@@ -1,4 +1,5 @@
 export * from "./contract.js";
+export { createNativePluginPageRelease } from "./components/nativePluginPageRelease.js";
 export {
   NativePluginPageFrame,
   type NativePluginPageFrameProps,

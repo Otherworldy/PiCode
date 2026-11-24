@@ -14,7 +14,6 @@ import {
   type PluginTaskMetadataTaskPort,
 } from "#src/plugin-session-metadata/index.js";
 import {
-  NATIVE_PLUGIN_SESSION_METADATA_WRITE_ACTIONS as DISPATCHER_ACTIONS,
   createNativePluginSessionMetadataWriteDispatcher,
   respondToNativePluginSessionMetadataWriteRequest,
   type NativePluginSessionMetadataWriteFailureReason,
@@ -103,7 +102,10 @@ function createFakeTasks() {
       record("clearTaskUnreadIfMatches", params);
       return handlers.clearTaskUnreadIfMatches(params);
     },
-    createTask: forbidden("createTask"),
+    createTask: async (params) => {
+      record("createTask", params);
+      return meta({ taskId: "new-session", title: "Created", titleRevision: 1 });
+    },
     deleteArchivedTasks: async (params) => {
       record("deleteArchivedTasks", params);
       return handlers.deleteArchivedTasks(params);
@@ -256,13 +258,13 @@ describe("writeSessionMetadata wire mirrors the adapter authority", () => {
       "session.unread": true,
     };
     expect([...NATIVE_PLUGIN_SESSION_METADATA_WRITE_ACTIONS]).toEqual([
+      "session.create",
       "session.rename",
       "session.unread",
       "session.pin",
       "session.archive",
       "session.deleteArchived",
     ]);
-    expect([...DISPATCHER_ACTIONS]).toEqual([...NATIVE_PLUGIN_SESSION_METADATA_WRITE_ACTIONS]);
     for (const action of NATIVE_PLUGIN_SESSION_METADATA_WRITE_ACTIONS) {
       expect(actions[action]).toBe(true);
       // 只有删除已归档可重发（归档 guard + tombstone）；其余写动作没有持久幂等表。
@@ -287,6 +289,86 @@ describe("writeSessionMetadata wire mirrors the adapter authority", () => {
 });
 
 describe("nativePlugin/writeSessionMetadata", () => {
+  it("creates once in the managed workspace and replays the new session metadata", async () => {
+    const fake = createFakeTasks();
+    const port = createPort(fake);
+    const params = {
+      action: "session.create",
+      binding: BINDING,
+      commandId: "create-1",
+      input: { mode: "plan" },
+      workspace: WORKSPACE,
+    };
+    const [first, concurrent] = await Promise.all([
+      run({ fake, port, params, workspace: WORKSPACE }),
+      run({ fake, port, params, workspace: WORKSPACE }),
+    ]);
+    const replay = await run({ fake, port, params, workspace: WORKSPACE });
+    const receipt = {
+      retryable: false,
+      session: {
+        createdAt: 1_700_000_000_000,
+        sessionId: "new-session",
+        title: "Created",
+        titleRevision: 1,
+        updatedAt: 1_700_000_100_000,
+      },
+      status: "ok",
+    };
+    for (const result of [first, concurrent, replay]) {
+      expect(result.failures).toEqual([]);
+      expect(result.responses).toEqual([receipt]);
+    }
+    const defaultMode = await run({
+      fake, port, params: { ...params, commandId: "create-2", input: {} }, workspace: WORKSPACE,
+    });
+    expect(defaultMode.responses).toEqual([receipt]);
+    expect(fake.calls).toEqual({ createTask: [{ ...WORKSPACE, mode: "plan" }, WORKSPACE] });
+  });
+
+  it("fences creation to the managed local workspace before dispatch", async () => {
+    const params = {
+      action: "session.create",
+      binding: BINDING,
+      commandId: "create-1",
+      input: {},
+      workspace: WORKSPACE,
+    };
+    for (const overrides of [
+      { params: { ...params, sessionId: SESSION_ID } },
+      { params: { ...params, input: { workspacePath: "/other" } } },
+      { params: { ...params, input: { mode: "bogus" } } },
+      { params: { ...params, workspace: { ...WORKSPACE, workspaceIdentity: "other" } } },
+      { params, unmanaged: true },
+      { params, workspace: { ...WORKSPACE, remoteSessionId: "remote" } },
+    ]) {
+      const result = await run({ workspace: WORKSPACE, ...overrides });
+      expect(result.responses).toEqual([{ status: "unavailable" }]);
+      expect(result.fake.calls).toEqual({});
+    }
+  });
+
+  it("withholds new session metadata when the workspace detaches during creation", async () => {
+    const fake = createFakeTasks();
+    const write = createPort(fake).write;
+    let attached = true;
+    const responses: unknown[] = [];
+    await respondToNativePluginSessionMetadataWriteRequest({
+      client: { transportKind: "stdio", async respond(_id, result) { responses.push(result); } },
+      requestId: 1,
+      params: { action: "session.create", binding: BINDING, commandId: "create-1", input: {}, workspace: WORKSPACE },
+      workspace: WORKSPACE,
+      resolveManagedWorkspace: () => attached ? WORKSPACE : undefined,
+      write: { async write(call) {
+        const outcome = await write(call);
+        attached = false;
+        return outcome;
+      } },
+    });
+    expect(fake.calls).toEqual({ createTask: [WORKSPACE] });
+    expect(responses).toEqual([{ retryable: false, status: "unknown" }]);
+  });
+
   it("renames the frozen session once and answers with the confirmed metadata", async () => {
     const { failures, fake, responses } = await run({ sessionId: "session-frozen" });
 
@@ -576,8 +658,7 @@ describe("nativePlugin/writeSessionMetadata", () => {
   });
 
   it("refuses actions outside this slice before the domain", async () => {
-    // 帧层的动作白名单：未被接入的单会话写连参数都不接受，请求也到不了派发端口。
-    // `session.create` 是工作区作用域；`session.group` 会改动 Host 全局组顺序。
+    // 创建带会话目标与未接入的分组动作都在私有帧边界拒绝。
     for (const action of ["session.create", "session.group"]) {
       const refused = await run({
         params: {

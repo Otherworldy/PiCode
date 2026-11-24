@@ -23,6 +23,26 @@ try {
   await ready.waitFor();
   await card("notes@removed").waitFor();
   assert.equal(await installed.getAttribute("aria-selected"), "true");
+  const drawer = page.getByTestId("plugin-detail-drawer");
+  for (const [pluginId, installIdentity, opens] of [
+    ["notes@removed", "b".repeat(64), false],
+    ["official-tool@zcode-plugins-official", "c".repeat(64), false],
+    ["notes@removed", "c".repeat(64), true],
+  ]) {
+    await page.evaluate((target) => window.pluginScenario.navigate(target), {
+      workspacePath: "/fixture", pluginId, installIdentity,
+    });
+    if (opens) {
+      await drawer.waitFor();
+      await page.keyboard.press("Escape");
+      await drawer.waitFor({ state: "hidden" });
+    } else {
+      await page.getByText("This plugin was not found on the selected host.").waitFor();
+      assert.equal(await drawer.count(), 0);
+    }
+  }
+  await card("notes@removed").waitFor();
+
   if (css) {
     assert.ok((await installed.boundingBox()).y > (await picode.boundingBox()).y);
     await page.setViewportSize({ width: 390, height: 760 });

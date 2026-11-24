@@ -5,6 +5,7 @@ import { NATIVE_PLUGIN_PROJECTS_LIMITS } from "../plugin-projects.js";
 export const NATIVE_PLUGIN_PAGE_MAX_BYTES = 4 * 1024 * 1024;
 export const NATIVE_PLUGIN_PAGE_MAX_PATH_CHARS = 512;
 export const NATIVE_PLUGIN_PAGE_MAX_LISTED = 32;
+export const NATIVE_PLUGIN_PAGE_MAX_NAVIGATION_ENTRIES = 32;
 
 const pluginId = z.string().min(1).max(256);
 const contributionId = z.string().min(1).max(64);
@@ -54,6 +55,19 @@ export type ZCodeNativePluginWorkspaceSectionSlot = z.infer<
   typeof zcodeNativePluginWorkspaceSectionSlotSchema
 >;
 const slot = zcodeNativePluginWorkspaceSectionSlotSchema.optional();
+const listWithNavigation = z.strictObject({ kind: z.literal("listWithNavigation"), workspace });
+const settingsPageViewId = z.string().min(1).max(256);
+const listSettingsPages = z.strictObject({ kind: z.literal("listSettingsPages"), workspace, installedPluginId });
+const openSettingsPage = z.strictObject({
+  kind: z.literal("openSettingsPage"), workspace, installedPluginId, contributionId, viewId: settingsPageViewId,
+});
+const configureSettingsPage = z.strictObject({
+  kind: z.literal("configureSettingsPage"), workspace, instanceId,
+  scope: z.enum(["user", "workspace"]),
+  options: z.record(z.string().min(1), z.union([z.string(), z.number(), z.boolean()])),
+  clearOptionKeys: z.array(z.string().min(1)).optional(),
+  credentialOptionKeys: z.array(z.string().min(1)).optional(),
+});
 const pageControlOperations = [
   z.strictObject({ kind: z.literal("list"), workspace }),
   z.strictObject({ kind: z.literal("open"), workspace, pluginId, contributionId }),
@@ -90,6 +104,10 @@ const pageControlOperations = [
    * 回执只有授权布尔值，不隐含签发、换代或消费。
    */
   z.strictObject({ kind: z.literal("recheckCopyText"), workspace, instanceId }),
+  listWithNavigation,
+  listSettingsPages,
+  openSettingsPage,
+  configureSettingsPage,
 ] as const;
 
 function hasSectionListTarget(value: {
@@ -134,6 +152,9 @@ function hasInstalledPluginTarget(value: {
   slot?: string | undefined;
   installedPluginId?: string | undefined;
 }) {
+  if (value.kind === "listSettingsPages" || value.kind === "openSettingsPage") {
+    return value.installedPluginId !== undefined;
+  }
   const detailSlot =
     (value.kind === "listSections" || value.kind === "openSection") &&
     value.slot === "plugins.detail";
@@ -225,6 +246,10 @@ export const zcodeNativePluginPageParamsSchema = z
     }),
     pageControlOperations[5].extend(connection.shape),
     pageControlOperations[6].extend(connection.shape),
+    listWithNavigation.extend(connection.shape),
+    listSettingsPages.extend(connection.shape),
+    openSettingsPage.extend(connection.shape),
+    configureSettingsPage.extend(connection.shape),
     zcodeNativePluginPageReadSchema,
   ])
   .refine(
@@ -237,7 +262,16 @@ export const zcodeNativePluginPageParamsSchema = z
   );
 export type ZCodeNativePluginPageParams = z.infer<typeof zcodeNativePluginPageParamsSchema>;
 
-const listing = z.strictObject({ pluginId, contributionId, title: z.string().min(1).max(200) });
+const title = z.string().min(1).max(200);
+const listing = z.strictObject({ pluginId, contributionId, title });
+const navigationEntry = z.strictObject({
+  slot: z.enum(["app.navigation", "workspace.navigation"]),
+  pluginId,
+  contributionId,
+  pageContributionId: contributionId,
+  title,
+});
+export type ZCodeNativePluginPageNavigationEntry = z.infer<typeof navigationEntry>;
 /**
  * `open` 回执里可宣告的受控平台意图（task 4.6）。三个意图各自独立投影，只在
  * 「该贡献自己声明 + 目录可用 + 逐目标已授予」时由 CLI 给出；省略字段表示不宣告任何意图。
@@ -249,6 +283,7 @@ const pageScopedPlatformIntents = z
   .max(3)
   .refine((values) => new Set(values).size === values.length)
   .optional();
+const pageInstance = z.strictObject({ pluginId, contributionId, instanceId, generation, token, entry: relativePath });
 const pageControlResults = [
   z.strictObject({
     status: z.literal("listed"),
@@ -256,16 +291,17 @@ const pageControlResults = [
   }),
   z.strictObject({
     status: z.literal("opened"),
-    instance: z.strictObject({
-      pluginId,
-      contributionId,
-      instanceId,
-      generation,
-      token,
-      entry: relativePath,
-      scopedPlatformIntents: pageScopedPlatformIntents,
-    }),
+    instance: pageInstance.extend({ scopedPlatformIntents: pageScopedPlatformIntents }),
   }),
+  z.strictObject({
+    status: z.literal("listedSettingsPages"),
+    pages: z.array(listing.extend({ viewId: settingsPageViewId })).max(NATIVE_PLUGIN_PAGE_MAX_LISTED),
+  }),
+  z.strictObject({
+    status: z.literal("openedSettingsPage"),
+    instance: pageInstance.extend({ viewId: settingsPageViewId }),
+  }),
+  z.strictObject({ status: z.literal("saved") }),
   z.strictObject({ status: z.literal("closed") }),
   z.strictObject({
     status: z.literal("listedSections"),
@@ -298,10 +334,20 @@ const pageControlResults = [
   }),
   /** 复制文本复核回执：只有布尔结论，没有原因码、绑定、令牌或实例句柄。 */
   z.strictObject({ status: z.literal("copyTextRecheck"), authorized: z.boolean() }),
+  // 独立回执：旧客户端严格解析 `listed`，不能在该回执中追加导航字段。
+  z.strictObject({
+    status: z.literal("listedWithNavigation"),
+    pages: z.array(listing).max(NATIVE_PLUGIN_PAGE_MAX_LISTED),
+    navigationEntries: z.array(navigationEntry).max(NATIVE_PLUGIN_PAGE_MAX_NAVIGATION_ENTRIES),
+  }),
 ] as const;
 
 export const ZCODE_NATIVE_PLUGIN_PAGE_CONTROL_STATUS = {
   list: "listed",
+  listWithNavigation: "listedWithNavigation",
+  listSettingsPages: "listedSettingsPages",
+  openSettingsPage: "openedSettingsPage",
+  configureSettingsPage: "saved",
   open: "opened",
   close: "closed",
   listSections: "listedSections",

@@ -226,10 +226,43 @@ export interface NativePluginUiRunnerWorkspaceChangesLease {
   release(): void;
 }
 
+/** 私有存储失效租约：每代独立保留一个在途通知与最新待发 revision。 */
+export interface NativePluginUiRunnerPluginSettingsChangesLease {
+  readonly eventId: "plugin.settings.changed";
+  readonly closed: boolean;
+  offer(change: { revision: number }): boolean;
+  release(): void;
+}
+
+/**
+ * 会话历史失效租约（`session.history.changed`）。
+ *
+ * 序号空间不在 runner 里：`offer` 的 `sequence` 是 owner 历史更新订阅的帧号，`revision` 是
+ * 该会话已提交历史的失效序号。租约不暴露会话、绑定或工作区，调用方只能转交这两份数字。
+ * `closed` 为真后 `offer` 一律返回 `false`，不补发也不复活。
+ */
+export interface NativePluginUiRunnerSessionHistoryLease {
+  readonly closed: boolean;
+  offer(delivery: { sequence: number; revision: number }): boolean;
+  release(): void;
+}
+
 export type NativePluginUiRunnerEventHandler = (payload: unknown) => void | Promise<void>;
 
 /** Host-owned, read-only dispatch, scoped to the bindings supplied at assembly. */
 export type NativePluginUiRunnerHostRead = (
+  capability: string,
+  input: unknown,
+  signal: AbortSignal,
+) => unknown;
+
+/**
+ * Host-owned write dispatch, scoped to the same bindings.
+ *
+ * 端口自己决定它服务哪条写能力：不在它服务范围内或输入不合法的能力一律抛错，
+ * runner 把失败归一成 `denied`，不向子进程回放领域错误。
+ */
+export type NativePluginUiRunnerHostWrite = (
   capability: string,
   input: unknown,
   signal: AbortSignal,

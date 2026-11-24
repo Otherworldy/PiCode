@@ -55,6 +55,8 @@ export interface ConfigFactoryOptions {
    * Windows 上这个目录经常是 System32，mkdir 项目 `.pi` 会 EPERM。
    */
   skipPiMcpMigration?: boolean;
+  /** Observation paths may read effective config without persisting migrations or logs. */
+  readOnly?: boolean;
   /** Optional logger factory for tests or embedding runtimes. Defaults to the node JSONL logger. */
   loggerFactory?: LoggerFactory;
 }
@@ -142,7 +144,7 @@ export function createConfig(options: ConfigFactoryOptions = {}): ConfigResult {
   // 2. User config file
   const userConfigResult: LoadedConfig = options.skipUserConfig
     ? { config: {}, diagnostics: [], path: getDefaultConfigPath(), loaded: false }
-    : loadFileConfig(options.userConfigPath);
+    : loadFileConfig(options.userConfigPath, { readOnly: options.readOnly });
 
   if (userConfigResult.loaded) {
     configs.push(
@@ -158,12 +160,13 @@ export function createConfig(options: ConfigFactoryOptions = {}): ConfigResult {
 
   // 3. Project config files
   const discoveredProjectConfigs: ProjectConfigDiscovery = options.workingDirectory
-    ? loadProjectConfigs(options.workingDirectory, options.projectConfigPath)
+    ? loadProjectConfigs(options.workingDirectory, options.projectConfigPath, options.readOnly)
     : options.projectConfigPath
       ? summarizeProjectConfigs([
           loadProjectConfigFile(options.projectConfigPath, {
             discoveryOrder: 0,
             explicitProjectConfig: true,
+            readOnly: options.readOnly,
           }),
         ])
       : summarizeProjectConfigs([]);
@@ -176,7 +179,7 @@ export function createConfig(options: ConfigFactoryOptions = {}): ConfigResult {
   const projectDiagnostics = discoveredProjectConfigs.diagnostics;
   // 配置 diagnostics 过去只返回给调用方，用户导出日志时看不到加载失败或被跳过的 MCP server。
   // 在汇总入口统一写 warn，保留具体文件路径和 JSON path，方便定位迁移配置问题。
-  logConfigDiagnostics({
+  if (!options.readOnly) logConfigDiagnostics({
     env: options.env,
     loggerFactory: options.loggerFactory,
     projectDiagnostics,
@@ -248,7 +251,7 @@ export function createConfig(options: ConfigFactoryOptions = {}): ConfigResult {
     cwd: workspacePath,
     envConfig,
     projectConfig: projectConfigResult.config,
-    skipPiMcpMigration: options.skipPiMcpMigration,
+    skipPiMcpMigration: options.readOnly || options.skipPiMcpMigration,
     userConfig: userConfigResult.config,
   });
   merged.mcp = {

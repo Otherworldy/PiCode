@@ -18,6 +18,7 @@ import {
   type PluginSettingsScope,
   type PluginSettingsStoredLayer,
 } from "./contract.js";
+import { setOwnProperty } from "./own-property.js";
 import { inspectStoredPluginSettings } from "./schema.js";
 
 /**
@@ -203,6 +204,17 @@ export async function migratePluginSettingsLayer(input: {
     current = step.to;
   }
 
+  // 步骤链必须恰好到达当前 schema 版本：`to` 越过 schema 时，若把中间版本写进信封，
+  // 下一次读取会按「已存版本比宿主 schema 新」永久失败，因此这里整体按迁移失败处理。
+  if (current !== targetVersion) {
+    return failure(storedVersion, [
+      {
+        code: "plugin_settings_migration_failed",
+        message: `Plugin settings migration stopped at version ${current} instead of the host schema ${targetVersion}`,
+      },
+    ]);
+  }
+
   const set: PluginOptionValues = {};
   for (const [key, value] of Object.entries(values)) {
     // 迁移输出也会落盘：非标量结果只能是 bug，不能写回配置文件。
@@ -215,7 +227,7 @@ export async function migratePluginSettingsLayer(input: {
         },
       ]);
     }
-    if (original[key] !== value) set[key] = value;
+    if (original[key] !== value) setOwnProperty(set, key, value);
   }
   return {
     clear: [...clear],

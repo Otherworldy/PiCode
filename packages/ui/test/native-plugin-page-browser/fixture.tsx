@@ -13,6 +13,7 @@ import { buildNativePluginPageCopyTextExecutor } from "@/native-plugin-page/comp
 import type { NativePluginPageOpenedHandle } from "@/native-plugin-page/components/nativePluginPageSelectFileExecutor.js";
 import { buildNativePluginPageCsp } from "@/native-plugin-page/domain/csp.js";
 import { NativePluginPageFrame } from "@/native-plugin-page/index.js";
+import { NavigationFixture } from "./navigation-fixture.js";
 
 /**
  * 隔离页面宿主的浏览器/E2E 夹具。
@@ -206,7 +207,11 @@ function Harness() {
 createRoot(document.getElementById("root") ?? document.body).render(
   <StrictMode>
     <ZCodeIntlProvider initialLocale="en-US">
-      <Harness />
+      {params.has("navigation") ? (
+        <NavigationFixture frameOrigin={frameOrigin} />
+      ) : (
+        <Harness />
+      )}
     </ZCodeIntlProvider>
   </StrictMode>,
 );

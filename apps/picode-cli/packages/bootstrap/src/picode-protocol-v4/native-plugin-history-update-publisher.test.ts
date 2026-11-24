@@ -329,6 +329,31 @@ test("a failing delivery closes only its own subscription", () => {
   assert.deepEqual(healthy.delivered, [{ sequence: 1, revision: 1 }]);
 });
 
+test("a receiver that answers false closes only its own subscription", () => {
+  const host = createHost();
+  const publisher = publisherFor(host, activeSet());
+  // 返回 `false` 与抛错等价：接收端自报不可用，只结束它自己这一份。
+  const refusing = publisher.subscribe({
+    binding: issue(host, { attachmentId: "attachment-refusing", kind: "mobile" }),
+    deliver: () => false,
+  });
+  const sink = recorder();
+  const lease = publisher.subscribe({ binding: issue(host), deliver: sink.deliver });
+  assert.ok(refusing);
+  assert.ok(lease);
+
+  assert.equal(publisher.publish(SESSION_ID), true);
+  assert.equal(refusing.closed, true);
+  assert.deepEqual(sink.delivered, [{ sequence: 1, revision: 1 }]);
+
+  // 关闭的订阅不再推进序号，ACK 也不再成立。
+  const frozen = refusing.revision;
+  assert.equal(publisher.publish(SESSION_ID), true);
+  assert.equal(refusing.revision, frozen);
+  assert.equal(refusing.ack(2), false);
+  assert.equal(lease.ack(1), true);
+});
+
 // ---- 重连与断档：重新查询 ----
 
 test("a reconnect after missed changes requires a requery instead of a replay", () => {
@@ -376,6 +401,32 @@ test("an up-to-date observed revision continues without a requery", () => {
   assert.equal(lease.revision, 2);
   publisher.publish(SESSION_ID);
   assert.deepEqual(sink.delivered, [{ sequence: 1, revision: 3 }]);
+});
+
+test("a web reconnect on an unchanged session does not require a requery", () => {
+  const host = createHost();
+  const publisher = publisherFor(host, activeSet());
+  const binding = issue(host, { kind: "mobile" });
+
+  // 会话还没有任何已提交变化：回填 `0` 就是「没错过」，不因为此值而要求重新查询。
+  const first = recorder();
+  const initial = publisher.subscribe({
+    binding,
+    deliver: first.deliver,
+    observedRevision: 0,
+  });
+  assert.ok(initial);
+  assert.equal(initial.requery, false);
+  assert.equal(initial.revision, 0);
+  initial.release();
+
+  const sink = recorder();
+  const resumed = publisher.subscribe({ binding, deliver: sink.deliver, observedRevision: 0 });
+  assert.ok(resumed);
+  assert.equal(resumed.requery, false);
+  assert.equal(resumed.revision, 0);
+  assert.equal(publisher.publish(SESSION_ID), true);
+  assert.deepEqual(sink.delivered, [{ sequence: 1, revision: 1 }]);
 });
 
 test("an untrustworthy observed revision is treated as a gap", () => {
@@ -456,6 +507,26 @@ test("a revoked grant closes the subscription without delivering", () => {
   assert.deepEqual(sink.delivered, []);
 });
 
+test("revocation after an in-flight frame drops the pending delivery", () => {
+  const host = createHost();
+  const publisher = publisherFor(host, activeSet());
+  const sink = recorder();
+  const lease = publisher.subscribe({ binding: issue(host), deliver: sink.deliver });
+  assert.ok(lease);
+
+  assert.equal(publisher.publish(SESSION_ID), true);
+  assert.equal(publisher.publish(SESSION_ID), true);
+  // 第二格没有交付：它在等待第一格的 ACK。
+  assert.deepEqual(sink.delivered, [{ sequence: 1, revision: 1 }]);
+
+  // 在途帧已交付之后才撤权：ACK 带出的待发那一格先复核，复核失败即关闭且不交付。
+  host.state.current = grants({ ui: [], uiEpoch: 4 });
+  assert.equal(lease.ack(1), true);
+  assert.equal(lease.closed, true);
+  assert.deepEqual(sink.delivered, [{ sequence: 1, revision: 1 }]);
+  assert.equal(lease.ack(2), false);
+});
+
 test("a revoked grant at subscribe time is refused before any lease exists", () => {
   const host = createHost();
   const publisher = publisherFor(host, activeSet());
@@ -485,6 +556,42 @@ test("an attachment generation change closes the subscription", () => {
   publisher.publish(SESSION_ID);
   assert.equal(lease.closed, true);
   assert.deepEqual(sink.delivered, []);
+});
+
+test("desktop reconnect on a new attachment generation restarts the sequence at one", () => {
+  const host = createHost();
+  const publisher = publisherFor(host, activeSet());
+  const stale = recorder();
+  const closed = publisher.subscribe({
+    binding: issue(host, { attachmentId: "attachment-desktop", kind: "desktop" }),
+    deliver: stale.deliver,
+  });
+  assert.ok(closed);
+  assert.equal(publisher.publish(SESSION_ID), true);
+  assert.equal(closed.ack(1), true);
+  assert.deepEqual(stale.delivered, [{ sequence: 1, revision: 1 }]);
+
+  // 桌面连续链路：换代即旧附件失效，不续用旧订阅，也不把旧订阅的帧号带过来。
+  const binding = issue(host, { attachmentId: "attachment-desktop", kind: "desktop" });
+  assert.equal(publisher.publish(SESSION_ID), true);
+  assert.equal(closed.closed, true);
+  assert.deepEqual(stale.delivered, [{ sequence: 1, revision: 1 }]);
+
+  // 新代次的重新订阅从当前序号续接：没有回填序号，所以不要求重新查询。
+  const sink = recorder();
+  const resumed = publisher.subscribe({ binding, deliver: sink.deliver });
+  assert.ok(resumed);
+  assert.equal(resumed.requery, false);
+  assert.equal(resumed.revision, 2);
+  assert.equal(publisher.publish(SESSION_ID), true);
+  assert.deepEqual(sink.delivered, [{ sequence: 1, revision: 3 }]);
+
+  // 新代次仍然一格在途 + 一格待发。
+  assert.equal(publisher.publish(SESSION_ID), true);
+  assert.deepEqual(sink.delivered, [{ sequence: 1, revision: 3 }]);
+  assert.equal(resumed.ack(1), true);
+  assert.deepEqual(sink.delivered[1], { sequence: 2, revision: 4 });
+  assert.equal(resumed.revision, 4);
 });
 
 test("a binding for another capability or scope is refused", () => {
@@ -579,6 +686,28 @@ test("release, close and dispose are idempotent", () => {
     }),
     undefined,
   );
+});
+
+test("closing a session drops the in-flight frame and the pending one", () => {
+  const host = createHost();
+  const active = activeSet();
+  const publisher = publisherFor(host, active);
+  const sink = recorder();
+  const lease = publisher.subscribe({ binding: issue(host), deliver: sink.deliver });
+  assert.ok(lease);
+
+  assert.equal(publisher.publish(SESSION_ID), true);
+  assert.equal(publisher.publish(SESSION_ID), true);
+  assert.deepEqual(sink.delivered, [{ sequence: 1, revision: 1 }]);
+
+  // 会话结束：在途与待发一起丢弃，不补发、不复活。
+  active.remove(SESSION_ID);
+  publisher.close(SESSION_ID);
+  assert.equal(lease.closed, true);
+  assert.equal(lease.ack(1), false);
+  assert.deepEqual(sink.delivered, [{ sequence: 1, revision: 1 }]);
+  assert.equal(publisher.revision(SESSION_ID), 0);
+  assert.equal(publisher.publish(SESSION_ID), false);
 });
 
 test("a closed session's revision space restarts at zero when it becomes active again", () => {

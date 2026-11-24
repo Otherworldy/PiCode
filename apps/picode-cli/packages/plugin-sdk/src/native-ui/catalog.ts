@@ -65,7 +65,20 @@ export interface PluginUiCatalog {
  * 目录先发布 ID；真实 Electron／配对 Web 验收完成前 `supported` 保持 false，CLI 也因此不注入
  * 分页读口——未宣告可用的能力不能靠已批准的授权绕过。
  */
+export const PLUGIN_UI_SESSION_MENU_OPEN_DETAILS = "session.menu.openDetails";
+
 export const PLUGIN_UI_PROJECTS_LIST_CAPABILITY = "projects.list";
+
+/**
+ * 插件私有存储（4.1）：只读写该插件自己、该工作区命名空间里的数据。
+ *
+ * 两条授权互不隐含；作用域是工作区，因此只有工作区作用域 runner 能取得绑定。
+ * 装配点：工作区区块 runner 的 `hostRead`/`hostWrite` 帧（见
+ * `docs/specs/picode-native-plugin-runner-private-storage.md`）。真实 Electron／配对 Web
+ * 验收完成前目录保持不可用。
+ */
+export const PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY = "plugin.settings.read";
+export const PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY = "plugin.settings.write";
 
 /**
  * 会话面板的执行授权能力 ID。
@@ -213,7 +226,8 @@ export const PLUGIN_UI_RUNNER_PANEL_ACTION_CONTRACT: PluginUiRunnerPanelActionCo
 
 /**
  * 扩展点的可用性只按真实装配点声明：`supported` 缺省为不可用。
- * 胶囊入口和正文由同一会话状态面板装配，两项一起公开。
+ * 胶囊入口和正文由同一会话状态面板装配，两项一起公开。展开后自动显示的
+ * `session.capsule.section` 是同一面板的第三个装配点，目前仅在隔离验收构建启用。
  */
 type SlotSource = Pick<PluginUiSlotDescriptor, "id" | "renderers" | "scopes"> & {
   supported?: true;
@@ -226,6 +240,8 @@ const SLOT_SOURCES: readonly SlotSource[] = [
   { id: "app.page", renderers: ["native", "page"], scopes: ["app"] },
   { id: "session.capsule.entry", renderers: ["native"], scopes: ["session"], supported: true },
   { id: "session.capsule.body", renderers: ["native"], scopes: ["session"], supported: true },
+  // 展开后自动显示的独立区块。公开目录当前关闭该扩展点，客户端因此跳过列举和挂载。
+  { id: "session.capsule.section", renderers: ["native"], scopes: ["session"] },
   { id: "session.panel", renderers: ["native", "page"], scopes: ["session"] },
   { id: "project.row", renderers: ["native"], scopes: ["workspace"] },
   { id: "project.menu", renderers: ["native"], scopes: ["workspace"], supported: true },
@@ -272,8 +288,8 @@ const CAPABILITY_SOURCES: readonly CapabilitySource[] = [
   { access: "read", id: PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY, scope: "workspace", supported: true },
   // 4.6 平台复制：客户端设备动作，不需要工作区；与文件选择互不隐含。
   { access: "read", id: PLUGIN_UI_PLATFORM_COPY_TEXT_CAPABILITY, scope: "app", supported: true },
-  { access: "read", id: "plugin.settings.read", scope: "workspace" },
-  { access: "write", id: "plugin.settings.write", scope: "workspace" },
+  { access: "read", id: PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY, scope: "workspace" },
+  { access: "write", id: PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY, scope: "workspace" },
   { access: "read", id: "workspace.selection.read", scope: "resource" },
   { access: "read", id: "session.list", scope: "workspace", supported: true },
   { access: "write", id: "session.create", scope: "workspace" },
@@ -296,6 +312,7 @@ const CAPABILITY_SOURCES: readonly CapabilitySource[] = [
   // `supported` 保持 false，宿主不会因为 ID 存在就宣告可用。
   { access: "read", id: PLUGIN_UI_SESSION_SELECTION_READ_CAPABILITY, scope: "session" },
   // 只授权展示声明的静态会话面板，不授予会话内容或动作调用；装配点见 `native-plugin-panel.ts`。
+  { access: "read", id: PLUGIN_UI_SESSION_MENU_OPEN_DETAILS, scope: "workspace" },
   { access: "read", id: "session.panel.view", scope: "session", supported: true },
   // 执行声明的 runner 入口需要单独的写授权；派发见 `native-plugin-panel-runner.ts`，
   // 会话输入路由（`submits: "session-input"`）也由它授权。
@@ -303,11 +320,22 @@ const CAPABILITY_SOURCES: readonly CapabilitySource[] = [
   { access: "write", id: "session.input", scope: "session" },
 ];
 
+/**
+ * 会话历史已提交变化（3.3 的增量切面）：只回答「这个会话的历史变过」。
+ *
+ * 帧里只有一格序号（`{ revision }`），插件收到后自行用既有 `session.read` 重新查询；
+ * 没有条目、正文、游标、分支或会话 ID。装配点：会话作用域 runner 的
+ * `hostSessionHistoryEvent` 租约（见 `docs/specs/picode-native-plugin-history-updates.md`）。
+ * 真实 Electron／配对 Web 验收完成前公开目录保持不可用。
+ */
+export const PLUGIN_UI_SESSION_HISTORY_CHANGED_EVENT = "session.history.changed";
+
 const EVENT_SOURCES: readonly (Pick<PluginUiEventDescriptor, "id" | "scope"> & {
   supported?: true;
 })[] = [
   { id: "app.settings.changed", scope: "app", supported: true },
   { id: "session.status.changed", scope: "session" },
+  { id: PLUGIN_UI_SESSION_HISTORY_CHANGED_EVENT, scope: "session" },
   // 工作区变更通知（4.3）：只回答「这个工作区变过」，不承诺路径或内容。
   // 装配点：文件／Git 区块的 `nativePlugin/workspaceChanges` 订阅（见 `native-plugin-workspace-changes`）。
   { id: "workspace.changed", scope: "workspace", supported: true },

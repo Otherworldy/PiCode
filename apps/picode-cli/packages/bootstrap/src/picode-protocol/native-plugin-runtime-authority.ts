@@ -128,6 +128,7 @@ class ObservedRuntimeAttachments extends NativePluginRuntimeAttachments {
 export class NativePluginRuntimeAuthority implements NativePluginAuthoritySource {
   readonly hostId: string;
   readonly storageRoot: string;
+  readonly env: NodeJS.ProcessEnv | undefined;
   /** 同一 Host 的附件、绑定与租约共用这一份权威。 */
   readonly authority: NativePluginAuthority;
   readonly clientAttachments: NativePluginRuntimeAttachments;
@@ -141,6 +142,7 @@ export class NativePluginRuntimeAuthority implements NativePluginAuthoritySource
 
   constructor(input: NativePluginRuntimeAuthorityOptions) {
     this.storageRoot = resolvePath(input.storageRoot);
+    this.env = input.env;
     // 同一个插件存储可能由多个实际 Host 使用；路径不是 Host 实例身份。
     this.hostId = randomUUID();
     this.logger = input.logger;

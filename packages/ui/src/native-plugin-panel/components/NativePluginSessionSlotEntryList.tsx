@@ -14,6 +14,7 @@ const ENTRY_LABEL_MESSAGE_IDS: Record<NativePluginSessionMountSlot, string> = {
   "session.composer.toolbar": "nativePluginPanel.composerToolbarEntry",
   "session.header": "nativePluginPanel.sessionHeaderEntry",
   "session.message.actions": "nativePluginPanel.messageActionEntry",
+  "session.tool.detail": "nativePluginPanel.toolDetailEntry",
 };
 
 interface NativePluginSessionSlotEntryListProps {
@@ -24,6 +25,8 @@ interface NativePluginSessionSlotEntryListProps {
   openId: string | null;
   onOpenChange: (openId: string | null) => void;
   slot: NativePluginSessionMountSlot;
+  /** 工具摘要行尾只放图标入口：标题作为无障碍名与提示，不再撑宽器带行。 */
+  compact?: boolean;
 }
 
 /**
@@ -33,6 +36,7 @@ interface NativePluginSessionSlotEntryListProps {
  * 这里不读服务、不持有授权或快照，只按调用方给出的打开状态渲染。
  */
 export function NativePluginSessionSlotEntryList({
+  compact = false,
   entries,
   onOpenChange,
   openId,
@@ -59,18 +63,21 @@ export function NativePluginSessionSlotEntryList({
                 )}
                 className={cn(
                   // 窄屏（配对 Web 与手机宽度）先收窄标题上限，桌面再放宽；标题始终可截断。
-                  "inline-flex h-7 max-w-28 min-w-0 shrink items-center gap-1 rounded-md border px-1.5 text-ui-sm transition-colors sm:max-w-40",
+                  compact
+                    ? "inline-flex size-6 shrink-0 items-center justify-center rounded-md border text-ui-sm transition-colors"
+                    : "inline-flex h-7 max-w-28 min-w-0 shrink items-center gap-1 rounded-md border px-1.5 text-ui-sm transition-colors sm:max-w-40",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-input-border-focused)]",
                   open
                     ? "border-[var(--color-input-border-focused)] bg-[var(--color-selected)]"
                     : "border-[var(--color-popover-border)] bg-[var(--color-surface)] hover:bg-[var(--color-hover)]",
                 )}
+                title={compact ? title : undefined}
               >
                 <PuzzleIcon
                   aria-hidden
                   className="size-3.5 shrink-0 text-[var(--color-foreground-subtle)]"
                 />
-                <span className="min-w-0 truncate">{title}</span>
+                {compact ? null : <span className="min-w-0 truncate">{title}</span>}
               </button>
             </PopoverTrigger>
             <PopoverContent

@@ -7,6 +7,7 @@ import {
   buildNativePluginCapsuleEntryId,
   NativePluginCapsuleBody,
   NativePluginCapsuleEntryItems,
+  NativePluginComposerToolbarItems,
   NativePluginPanelLauncherItems,
   NativePluginPanelPane,
   NativePluginPanelProvider,
@@ -39,6 +40,7 @@ const locale = params.get("locale") === "zh-CN" ? "zh-CN" : "en-US";
 // 胶囊场景只挂载状态胶囊的两处扩展点（入口 + 正文），不叠加侧栏面板入口：
 // 同一会话因此只有一个 `list` 请求，回执不会被两个挂载点抢走。
 const capsuleMode = params.get("capsule") === "1";
+const composerMode = params.get("composer") === "1";
 localStorage.setItem("zcode-locale-preference", locale);
 
 const WORKSPACE_PATH = "/work/native-plugin-panel";
@@ -63,7 +65,7 @@ interface RunnerHandle {
 
 type PanelOperation =
   | { kind: "list"; slot?: string }
-  | { kind: "open"; pluginId: string; contributionId: string; slot?: string }
+  | { kind: "open"; pluginId: string; contributionId: string; slot?: string; displayOnly?: true }
   | {
       kind: "invoke";
       instanceId: string;
@@ -101,6 +103,7 @@ interface PanelCall {
   actionId?: string;
   input?: Record<string, string | number | boolean>;
   watermark?: string;
+  displayOnly?: true;
   state: "pending" | "resolved";
 }
 
@@ -128,6 +131,8 @@ interface Scenario {
   resolveInvoke(gen: number, commandId: string, reply: InvokeReply): boolean;
   /** 让挂起的停等回答失效：客户端应关闭旧句柄并重新 observe + open。 */
   invalidateParkedWait(gen: number, sessionId: string, contributionId: string): boolean;
+  setComposerViewRevoked(revoked: boolean): void;
+  resumeComposerObservation(): void;
   setSession(sessionId: string | null): void;
   /** 换一代服务端口实例（重连），旧端口的在途回执必须丢弃。 */
   reconnect(): void;
@@ -153,6 +158,8 @@ const serviceAccessors = new Map<number, unknown>();
  * 默认夹具代表旧 Host：`observe` 按无效帧拒绝，面板退回只 `open` 一次的既有读取。
  */
 const observationMode = params.get("observe") === "1";
+let resumeComposerObservation = () => {};
+let composerViewRevoked = false;
 
 function recordPending(target: PanelTarget, gen: number): Promise<unknown> {
   const operation = target.operation;
@@ -183,6 +190,7 @@ function recordPending(target: PanelTarget, gen: number): Promise<unknown> {
           ...(operation.input ? { input: operation.input } : {}),
         }
       : {}),
+    ...(operation.kind === "open" && operation.displayOnly ? { displayOnly: true } : {}),
     ...(operation.kind === "close" ? { instanceId: operation.instanceId } : {}),
     ...(operation.kind === "await" || operation.kind === "release"
       ? { watermark: operation.watermark }
@@ -196,12 +204,26 @@ function recordPending(target: PanelTarget, gen: number): Promise<unknown> {
     call.state = "resolved";
     deferreds.get(call.index)?.resolve(value);
   };
+  if (call.kind === "open" && call.slot === "session.composer.toolbar" && composerViewRevoked) {
+    settle({ status: "unavailable" });
+  }
   if (call.kind === "release") settle({ status: "closed" });
   if (!observationMode && (call.kind === "observe" || call.kind === "await")) {
     // 旧 Host：观察不成立，面板按单次 `open` 读取。
     settle({ status: "closed" });
   } else if (call.kind === "observe") {
-    settle({ status: "observed", watermark: `npw-${call.index}` });
+    const reply = () =>
+      settle(
+        composerMode && composerViewRevoked
+          ? { status: "unavailable" }
+          : { status: "observed", watermark: `npw-${call.index}` },
+      );
+    if (composerMode && calls.some(({ kind }) => kind === "await")) {
+      // 重新观察挂起时旧按钮仍在 DOM 中，复现到达失效回执后的交互窗口。
+      resumeComposerObservation = reply;
+    } else {
+      reply();
+    }
   }
   return pending;
 }
@@ -266,6 +288,7 @@ const scenario: Scenario = {
         contributionId: ref.contributionId,
         pluginId: ref.pluginId,
         ...(payload.runner ? { runner: payload.runner } : {}),
+        ...(ref.slot ? { slot: ref.slot } : {}),
         title: ref.title,
         viewJson: JSON.stringify(payload.view),
       },
@@ -307,6 +330,10 @@ const scenario: Scenario = {
     deferred.resolve({ status: "invalidated" });
     return true;
   },
+  setComposerViewRevoked: (revoked) => {
+    composerViewRevoked = revoked;
+  },
+  resumeComposerObservation: () => resumeComposerObservation(),
   setSession: () => {},
   reconnect: () => {},
   restartRuntime: () => {},
@@ -349,7 +376,9 @@ function Harness() {
           </output>
           <output data-testid="tab-count">{sidePane?.tabs.length ?? 0}</output>
           <div className="side-pane-open-tab-content flex w-full max-w-[20rem] flex-col gap-5">
-            {capsuleMode ? (
+            {composerMode ? (
+              <ComposerFixture sessionId={sessionId} />
+            ) : capsuleMode ? (
               <CapsuleFixture sessionId={sessionId} />
             ) : (
               <>
@@ -398,6 +427,23 @@ function CapsuleFixture({ sessionId }: { sessionId: string | null }) {
         />
       ) : null}
     </div>
+  );
+}
+
+function ComposerFixture({ sessionId }: { sessionId: string | null }) {
+  const [draft, setDraft] = useState<string[]>([]);
+  return (
+    <>
+      <output data-testid="composer-context-draft">{draft.join(" | ")}</output>
+      <NativePluginComposerToolbarItems
+        onAddComposerContext={({ text }) => {
+          setDraft((current) => [...current, text]);
+          return true;
+        }}
+        sessionId={sessionId}
+        workspacePath={WORKSPACE_PATH}
+      />
+    </>
   );
 }
 

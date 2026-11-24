@@ -203,7 +203,10 @@ export function startNativePluginUiRunnerChild(
         if (bytes > limitBytes) return false;
         // highWaterMark 不是硬上限；允许有界积压，避免同时完成的读取静默丢帧。
         if (
-          (frame.type === "hostReadResult" || frame.type === "hostSettingsEvent") &&
+          (frame.type === "hostReadResult" ||
+            frame.type === "hostWriteResult" ||
+            frame.type === "hostSettingsEvent" ||
+            frame.type === "hostPluginSettingsChangesEvent") &&
           stdin.writableLength + bytes + 1 > 2 * (limitBytes + 1)
         ) {
           return false;

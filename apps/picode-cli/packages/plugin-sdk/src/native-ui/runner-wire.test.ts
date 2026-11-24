@@ -4,6 +4,8 @@ import {
   PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
   parsePluginUiRunnerChildFrame,
   parsePluginUiRunnerHostFrame,
+  parsePluginUiRunnerHostPluginSettingsChangesEventAckFrame,
+  parsePluginUiRunnerHostSessionHistoryEventAckFrame,
   parsePluginUiRunnerHostSettingsEventAckFrame,
   parsePluginUiRunnerHostWorkspaceChangesEventAckFrame,
 } from "./runner-wire.js";
@@ -434,6 +436,356 @@ describe("settings frames leave legacy frames alone", () => {
         parsePluginUiRunnerHostFrame({ id: "call:1", type: "shutdown", version: 1 }),
       ).includes("unknown field"),
       true,
+    );
+  });
+});
+
+/**
+ * 私有存储写帧（task 4.1）：`call.hostWrite` 通告、runner→Host 的 `hostWrite`、Host→runner 的
+ * `hostWriteResult`。字段集合与读帧完全一致：帧里没有插件、工作区或作用域字段。
+ */
+function hostWrite(overrides: Record<string, unknown> = {}) {
+  return {
+    capability: "plugin.settings.write",
+    id: "call:1",
+    input: { set: { note: "draft" } },
+    sequence: 1,
+    type: "hostWrite",
+    version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
+    ...overrides,
+  };
+}
+
+function hostWriteResult(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "call:1",
+    output: { appliedKeys: ["note"], status: "ok" },
+    sequence: 1,
+    status: "ok",
+    type: "hostWriteResult",
+    version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
+    ...overrides,
+  };
+}
+
+describe("runner host write frames", () => {
+  it("accepts the optional call flag and keeps the legacy call frame byte-identical", () => {
+    const legacy = {
+      action: "persist",
+      id: "call:1",
+      type: "call",
+      version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
+    };
+    const plain = parsePluginUiRunnerHostFrame(legacy).frame as Record<string, unknown>;
+    assert.deepEqual(plain, {
+      action: "persist",
+      id: "call:1",
+      input: undefined,
+      type: "call",
+      version: 1,
+    });
+    // 缺省通告不出现该字段：旧 peer 看到的 call 帧与之前一致。
+    assert.equal(Object.hasOwn(plain, "hostWrite"), false);
+    assert.deepEqual(parsePluginUiRunnerHostFrame({ ...legacy, hostWrite: true }).frame, {
+      action: "persist",
+      hostWrite: true,
+      id: "call:1",
+      input: undefined,
+      type: "call",
+      version: 1,
+    });
+    for (const hostWrite of [false, 1, "true", null]) {
+      problemOf(() => parsePluginUiRunnerHostFrame({ ...legacy, hostWrite }));
+    }
+  });
+
+  it("round-trips a write request and its receipt", () => {
+    assert.deepEqual(parsePluginUiRunnerChildFrame(hostWrite()).frame, {
+      capability: "plugin.settings.write",
+      id: "call:1",
+      input: { set: { note: "draft" } },
+      sequence: 1,
+      type: "hostWrite",
+      version: 1,
+    });
+    assert.deepEqual(parsePluginUiRunnerHostFrame(hostWriteResult()).frame, {
+      id: "call:1",
+      output: { appliedKeys: ["note"], status: "ok" },
+      sequence: 1,
+      status: "ok",
+      type: "hostWriteResult",
+      version: 1,
+    });
+  });
+
+  it("rejects self-reported identity, workspace or scope on a write", () => {
+    for (const extra of [
+      { pluginId: "other@plugin" },
+      { workspaceKey: "D:/other" },
+      { scope: { kind: "workspace", workspaceKey: "D:/other" } },
+      { attachmentId: "desktop-1" },
+    ]) {
+      problemOf(() => parsePluginUiRunnerChildFrame(hostWrite(extra)));
+    }
+  });
+
+  it("bounds the id, sequence and capability of a write", () => {
+    problemOf(() => parsePluginUiRunnerChildFrame(hostWrite({ id: "" })));
+    problemOf(() => parsePluginUiRunnerChildFrame(hostWrite({ sequence: 0 })));
+    problemOf(() => parsePluginUiRunnerChildFrame(hostWrite({ sequence: 1.5 })));
+    problemOf(() => parsePluginUiRunnerChildFrame(hostWrite({ capability: "not a capability" })));
+  });
+
+  it("refuses to carry output on a failed receipt", () => {
+    for (const status of ["denied", "unavailable"] as const) {
+      const withoutOutput = hostWriteResult({ status });
+      delete (withoutOutput as { output?: unknown }).output;
+      assert.deepEqual(parsePluginUiRunnerHostFrame(withoutOutput).frame, {
+        id: "call:1",
+        sequence: 1,
+        status,
+        type: "hostWriteResult",
+        version: 1,
+      });
+      problemOf(() => parsePluginUiRunnerHostFrame(hostWriteResult({ status })));
+    }
+    problemOf(() => parsePluginUiRunnerHostFrame(hostWriteResult({ status: "failed" })));
+  });
+
+  it("keeps the read and write channels separate", () => {
+    // 写请求不是 Host 帧；写回执也不是子进程帧。两个方向都按未知帧类型拒绝。
+    problemOf(() => parsePluginUiRunnerHostFrame(hostWrite()));
+    problemOf(() => parsePluginUiRunnerChildFrame(hostWriteResult()));
+  });
+});
+
+function hostSessionHistoryEvent(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "history:1",
+    payload: { revision: 7 },
+    sequence: 2,
+    type: "hostSessionHistoryEvent",
+    version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
+    ...overrides,
+  };
+}
+
+function hostSessionHistoryEventAck(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "history:1",
+    sequence: 2,
+    type: "hostSessionHistoryEventAck",
+    version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
+    ...overrides,
+  };
+}
+
+describe("runner session history handshake", () => {
+  it("accepts only a bounded history lease id on hostRead", () => {
+    const frame = {
+      capability: "session.read",
+      historyLeaseId: "history:1",
+      id: "history:1",
+      input: { kind: "page" },
+      sequence: 1,
+      type: "hostRead",
+      version: 1,
+    };
+    assert.deepEqual(parsePluginUiRunnerChildFrame(frame).frame, frame);
+    assert.ok(problemOf(() => parsePluginUiRunnerChildFrame({ ...frame, historyLeaseId: "bad id" })));
+    assert.ok(problemOf(() => parsePluginUiRunnerChildFrame({ ...frame, extra: true })));
+  });
+
+  it("accepts the additive ready opt-in without changing the legacy frame", () => {
+    const legacy = parsePluginUiRunnerChildFrame({ type: "ready", version: 1 });
+    assert.deepEqual(legacy.frame, { type: "ready", version: 1 });
+    // 三个通告可以同时出现：历史失效与设置/工作区失效各占一格。
+    assert.deepEqual(
+      parsePluginUiRunnerChildFrame({
+        hostSettingsEvents: true,
+        hostWorkspaceChangesEvents: true,
+        sessionHistoryEvents: true,
+        type: "ready",
+        version: 1,
+      }).frame,
+      {
+        hostSettingsEvents: true,
+        hostWorkspaceChangesEvents: true,
+        sessionHistoryEvents: true,
+        type: "ready",
+        version: 1,
+      },
+    );
+    // 只有字面量 `true` 表示可用；别的取值一律判协议错误。
+    for (const sessionHistoryEvents of [false, 1, "true", null]) {
+      assert.match(
+        problemOf(() =>
+          parsePluginUiRunnerChildFrame({ sessionHistoryEvents, type: "ready", version: 1 }),
+        ),
+        /must be true/,
+      );
+    }
+  });
+
+  it("keeps the failure one-field frame: only a positive revision", () => {
+    assert.deepEqual(parsePluginUiRunnerHostFrame(hostSessionHistoryEvent()).frame, {
+      id: "history:1",
+      payload: { revision: 7 },
+      sequence: 2,
+      type: "hostSessionHistoryEvent",
+      version: 1,
+    });
+    // 会话、条目、正文与游标都不能从载荷漂进来：多一个键就整条拒绝。
+    for (const payload of [
+      { revision: 7, sessionId: "s-1" },
+      { revision: 7, entries: [] },
+      { revision: 7, cursor: "c" },
+      {},
+      { revision: 0 },
+      { revision: -1 },
+      { revision: 1.5 },
+      { revision: "7" },
+      [7],
+      null,
+    ]) {
+      assert.ok(problemOf(() => parsePluginUiRunnerHostFrame(hostSessionHistoryEvent({ payload }))));
+    }
+  });
+
+  it("bounds the lease id and the sequence", () => {
+    for (const id of ["", "history id", "history/1", "x".repeat(65)]) {
+      assert.match(
+        problemOf(() => parsePluginUiRunnerHostFrame(hostSessionHistoryEvent({ id }))),
+        /lease id/,
+      );
+    }
+    for (const sequence of [0, -1, 1.5, "2", Number.MAX_SAFE_INTEGER + 2]) {
+      assert.match(
+        problemOf(() => parsePluginUiRunnerHostFrame(hostSessionHistoryEvent({ sequence }))),
+        /sequence/,
+      );
+    }
+    // 省略 `payload` 不是「没有变化」：这一格没有正文就没有可交付的事实。
+    assert.match(
+      problemOf(() => {
+        const omitted = hostSessionHistoryEvent();
+        delete (omitted as { payload?: unknown }).payload;
+        return parsePluginUiRunnerHostFrame(omitted);
+      }),
+      /requires a payload/,
+    );
+  });
+
+  it("parses the acknowledgment as an exact field set", () => {
+    assert.deepEqual(parsePluginUiRunnerHostSessionHistoryEventAckFrame(hostSessionHistoryEventAck()).frame, {
+      id: "history:1",
+      sequence: 2,
+      type: "hostSessionHistoryEventAck",
+      version: 1,
+    });
+    // 回执不携带 payload、插件身份或「已重新查询」之类的自报声明。
+    for (const extra of [{ payload: { revision: 7 } }, { sessionId: "s-1" }, { applied: true }]) {
+      assert.match(
+        problemOf(() =>
+          parsePluginUiRunnerHostSessionHistoryEventAckFrame(
+            hostSessionHistoryEventAck(extra),
+          ),
+        ),
+        /unknown field/,
+      );
+    }
+  });
+
+  it("stays outside the legacy child frame dispatch and the Host call frames", () => {
+    // 历史失效只能由 Host 发出，ACK 只能由子进程发出。
+    assert.match(
+      problemOf(() => parsePluginUiRunnerChildFrame(hostSessionHistoryEventAck())),
+      /unexpected frame type/,
+    );
+    assert.match(
+      problemOf(() => parsePluginUiRunnerHostFrame(hostSessionHistoryEventAck())),
+      /unexpected frame type/,
+    );
+  });
+});
+
+describe("private settings change wire", () => {
+  const ready = { type: "ready", version: 1, hostWorkspaceChangesEvents: true };
+  const event = {
+    type: "hostPluginSettingsChangesEvent",
+    version: 1,
+    id: "plugin-settings-changes:1",
+    sequence: 1,
+    payload: { revision: 7 },
+  };
+  const ack = { type: "hostPluginSettingsChangesEventAck", version: 1, id: event.id, sequence: 1 };
+
+  it("negotiates independently of the existing optional channels", () => {
+    assert.deepEqual(parsePluginUiRunnerChildFrame(ready).frame, ready);
+    const optedIn = { ...ready, hostPluginSettingsChangesEvents: true };
+    assert.deepEqual(parsePluginUiRunnerChildFrame(optedIn).frame, optedIn);
+    for (const flag of [false, 1, "true", null, undefined]) {
+      problemOf(() =>
+        parsePluginUiRunnerChildFrame({ ...ready, hostPluginSettingsChangesEvents: flag }),
+      );
+    }
+  });
+
+  it("allows only a positive safe revision and forbids identity or document data", () => {
+    assert.deepEqual(parsePluginUiRunnerHostFrame(event).frame, event);
+    const { payload: _payload, ...missingPayload } = event;
+    problemOf(() => parsePluginUiRunnerHostFrame(missingPayload));
+    for (const payload of [
+      null,
+      [],
+      {},
+      { revision: "7" },
+      { revision: 0 },
+      { revision: -1 },
+      { revision: 1.5 },
+      { revision: Number.MAX_SAFE_INTEGER + 1 },
+      { revision: 7, keys: ["example"] },
+      { revision: 7, value: "example" },
+      Object.create({ revision: 7 }),
+    ]) {
+      problemOf(() => parsePluginUiRunnerHostFrame({ ...event, payload }));
+    }
+    for (const extra of [
+      { workspaceKey: "other" },
+      { pluginId: "other" },
+      { sequence: 0 },
+      { version: 2 },
+    ]) {
+      problemOf(() => parsePluginUiRunnerHostFrame({ ...event, ...extra }));
+    }
+  });
+
+  it("keeps the exact ACK separate from all existing ACK parsers", () => {
+    assert.deepEqual(parsePluginUiRunnerHostPluginSettingsChangesEventAckFrame(ack).frame, ack);
+    for (const extra of [
+      { payload: {} },
+      { scope: "workspace" },
+      { id: "" },
+      { sequence: 0 },
+      { version: 2 },
+    ]) {
+      problemOf(() =>
+        parsePluginUiRunnerHostPluginSettingsChangesEventAckFrame({ ...ack, ...extra }),
+      );
+    }
+    for (const parse of [
+      parsePluginUiRunnerChildFrame,
+      parsePluginUiRunnerHostSettingsEventAckFrame,
+      parsePluginUiRunnerHostWorkspaceChangesEventAckFrame,
+      parsePluginUiRunnerHostSessionHistoryEventAckFrame,
+    ]) {
+      problemOf(() => parse(ack));
+    }
+    problemOf(() =>
+      parsePluginUiRunnerHostPluginSettingsChangesEventAckFrame({
+        ...ack,
+        type: "hostWorkspaceChangesEventAck",
+      }),
     );
   });
 });

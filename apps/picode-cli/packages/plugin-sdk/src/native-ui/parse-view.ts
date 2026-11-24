@@ -1,4 +1,5 @@
 import { isContributionId, isRecord } from "../validation.js";
+import { collectPluginUiComposerContextActions } from "./composer-context.js";
 import {
   PLUGIN_UI_NODE_TYPES,
   PLUGIN_UI_SESSION_INPUT_SUBMIT,
@@ -56,6 +57,10 @@ function parseNode(raw: unknown, context: NodeContext): PluginUiNode | null {
     !(PLUGIN_UI_NODE_TYPES as readonly string[]).includes(raw.type)
   ) {
     fail(state, `\`${path}.type\` must be one of ${PLUGIN_UI_NODE_TYPES.join(", ")}`);
+    return null;
+  }
+  if (raw.adds !== undefined && raw.type !== "button") {
+    fail(state, `\`${path}.adds\` is only supported on buttons`);
     return null;
   }
   switch (raw.type) {
@@ -253,6 +258,14 @@ function parseNode(raw: unknown, context: NodeContext): PluginUiNode | null {
       }
       const submits = parseSessionInputSubmit(raw, path, state);
       if (submits === null) return null;
+      if (raw.adds !== undefined) {
+        if (raw.adds !== "composer-context" || submits !== undefined) {
+          fail(state, `\`${path}.adds\` must be "composer-context" and cannot be combined with \`submits\``);
+          return null;
+        }
+        const text = boundedText(raw.text, PLUGIN_UI_LIMITS.maxTextChars, `\`${path}.text\``, state);
+        return text ? { action, adds: raw.adds, text, title, type: "button" } : null;
+      }
       if (submits === undefined) {
         if (raw.text !== undefined) {
           fail(state, `\`${path}.text\` requires \`submits: "session-input"\``);
@@ -281,6 +294,23 @@ export function parsePluginUiView(raw: unknown, actionIds: readonly string[]): P
 }
 
 /** 整棵声明树共享节点计数的入口。 */
-export function parseViewNode(raw: unknown, path: string, state: ParseState): PluginUiNode | null {
-  return parseNode(raw, { counter: { count: 0 }, depth: 1, path, state });
+export function parseViewNode(
+  raw: unknown,
+  path: string,
+  state: ParseState,
+  manifestSlot?: string,
+): PluginUiNode | null {
+  const view = parseNode(raw, { counter: { count: 0 }, depth: 1, path, state });
+  if (!view) return null;
+  const { conflictingActionId, localActions } = collectPluginUiComposerContextActions(view);
+  if (localActions.size > 0 && manifestSlot !== undefined && manifestSlot !== "session.composer.toolbar") {
+    fail(state, `\`${path}\` supports composer context only in slot "session.composer.toolbar"`);
+    return null;
+  }
+  // 渲染器按动作 ID 路由。同一 ID 混用会把其它控件的手势误投为本地追加。
+  if (conflictingActionId !== undefined) {
+    fail(state, `\`${path}\` has conflicting composer context routes for action "${conflictingActionId}"`);
+    return null;
+  }
+  return view;
 }

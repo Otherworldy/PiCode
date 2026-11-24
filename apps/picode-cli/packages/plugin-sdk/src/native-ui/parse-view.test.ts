@@ -82,6 +82,48 @@ test("rejects session-input declarations that cannot produce bounded text", () =
   );
 });
 
+test("preserves the declared composer-context route on buttons", () => {
+  const button = {
+    type: "button",
+    title: "Add conventions",
+    action: "add-conventions",
+    adds: "composer-context",
+    text: "Follow the repository conventions.",
+  };
+  assert.deepEqual(parsePluginUiView(button, ["add-conventions"]), button);
+  // 未知标记、两种本地路由并存、缺固定正文、超长正文、未声明动作都整树拒绝。
+  assert.equal(
+    parsePluginUiView({ ...button, adds: "composer" }, ["add-conventions"]),
+    null,
+  );
+  assert.equal(
+    parsePluginUiView({ ...button, submits: "session-input" }, ["add-conventions"]),
+    null,
+  );
+  assert.equal(
+    parsePluginUiView({ type: "button", title: "Add", action: "add-conventions", adds: "composer-context" }, ["add-conventions"]),
+    null,
+  );
+  assert.equal(parsePluginUiView({ ...button, text: "x".repeat(501) }, ["add-conventions"]), null);
+  assert.equal(parsePluginUiView(button, []), null);
+});
+
+test("rejects mixed routes or different local text for the same composer-context action ID", () => {
+  const local = { action: "add", adds: "composer-context", text: "Team rules", title: "Add", type: "button" };
+  const view = (items: unknown[]) => ({ items, type: "list" });
+  const conflicts = [
+    { action: "add", title: "Run", type: "button" },
+    { action: "add", submits: "session-input", text: "Send now", title: "Send", type: "button" },
+    { fields: [], submitAction: "add", type: "form" },
+    { ...local, text: "Other rules" },
+  ];
+  for (const conflict of conflicts) {
+    assert.equal(parsePluginUiView(view([local, view([conflict])]), ["add"]), null);
+    assert.equal(parsePluginUiView(view([view([conflict]), local]), ["add"]), null);
+  }
+  assert.ok(parsePluginUiView(view([local, { ...local, text: " Team rules " }]), ["add"]));
+});
+
 test("requires the form text field to be a declared text field", () => {
   const actions = ["ask"];
   const base = {

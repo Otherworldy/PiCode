@@ -114,7 +114,9 @@ export type PluginUiNode =
       action: string;
       /** 声明后，点击不是调用 runner，而是把 `text` 作为一条会话输入提交。 */
       submits?: PluginUiSessionInputSubmit;
-      /** `submits` 时必须声明：用户点击提交的固定正文。 */
+      /** 将声明文本加入当前输入草稿，等用户发送时才提交。 */
+      adds?: "composer-context";
+      /** 声明提交或添加输入上下文时，必须提供固定正文。 */
       text?: string;
     };
 

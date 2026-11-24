@@ -81,6 +81,7 @@ import {
   resolveHostPluginStorageRoot,
 } from "./native-plugin-runtime-authority.js";
 import { createProtocolPiProviderAuth } from "./pi-provider-auth.js";
+import { readNativePluginSessionMenu } from "./native-plugin-session-menu.js";
 import { createProtocolNativePluginAttachment } from "./native-plugin-attachment.js";
 import { createProtocolNativePluginPanel } from "./native-plugin-panel.js";
 import {
@@ -90,8 +91,10 @@ import {
 import { createNativePluginPanelSessionInputPort } from "./native-plugin-panel-input.js";
 import { resolveNativePluginStoredSessionScope } from "./native-plugin-stored-session.js";
 import { createNativePluginSessionMessageResolver } from "./native-plugin-session-message.js";
+import { createNativePluginSessionToolResolver } from "./native-plugin-session-tool.js";
 import { readSessionAttachment } from "./session-files.js";
 import { dispatchNativePluginHistory } from "../picode-protocol-v4/native-plugin-history-dispatch.js";
+import { createNativePluginHistoryUpdates } from "./native-plugin-history-updates.js";
 import { dispatchNativePluginSessionSelection } from "../picode-protocol-v4/native-plugin-session-selection.js";
 import { dispatchNativePluginContent } from "../picode-protocol-v4/native-plugin-content-dispatch.js";
 import { createSessionContentSource } from "../picode-protocol-v4/plugin-session-content-source.js";
@@ -316,6 +319,7 @@ export class ZCodeProtocolAgentServer {
    * 原生插件客户端附件：只由 Desktop Host 的私有 stdio 帧调用，不注册成 MessagePort
    * channel，Renderer 与插件页面都拿不到这个入口。
    */
+  private sessionMenuReads = 0;
   private readonly nativePluginAttachment = createProtocolNativePluginAttachment(
     () => this.context.nativePluginRuntime,
   );
@@ -453,6 +457,8 @@ export class ZCodeProtocolAgentServer {
   );
   private readonly context: ZCodeProtocolAgentServerContext;
   private readonly logger;
+  /** 本进程唯一的历史更新 owner（3.3 增量切面）：shutdown 时释放。 */
+  private nativePluginHistoryUpdates?: import("./native-plugin-history-updates.js").NativePluginHistoryUpdates;
   private readonly pendingClientRequests = new Map<string, PendingClientRequest<unknown>>();
   private readonly workspaceGenerateTextControllers = new Map<string, AbortController>();
   /**
@@ -467,6 +473,8 @@ export class ZCodeProtocolAgentServer {
 
   constructor(deps: ZCodeProtocolAgentDependencies) {
     const historySource = deps.sessionStore;
+    // 在闭包外绑定可选账本方法，保留类型收窄及 SessionStore 的接收者。
+    const listSelectionInputs = historySource?.listSessionInputs?.bind(historySource);
     const readStoredSession:
       | import("./native-plugin-stored-session.js").NativePluginStoredSessionResolver
       | undefined = historySource
@@ -590,7 +598,7 @@ export class ZCodeProtocolAgentServer {
           }
         : undefined,
       // 用户选区（3.3）：同一套内容源与授权复核，发布的是被证明过的可见用户/助手选段。
-      historySource
+      historySource && listSelectionInputs
         ? async (binding, input, signal) => {
             const authority = this.context.nativePluginRuntime?.authority;
             if (!authority || this.pendingNativePluginHistoryReads >= 2) {
@@ -603,6 +611,7 @@ export class ZCodeProtocolAgentServer {
                   activeRows: (sessionId) => this.pluginHistoryRows(binding, sessionId),
                   authority,
                   binding,
+                  provenance: { listSessionInputs: listSelectionInputs },
                   readPiHistory: this.context.piHost?.readScopedSessionHistory.bind(
                     this.context.piHost,
                   ),
@@ -621,6 +630,22 @@ export class ZCodeProtocolAgentServer {
       // 会话元数据与内容源，只读、按需、不建运行时；缺这个口时该扩展点不可打开。
       historySource
         ? (input) => createNativePluginSessionMessageResolver({
+            readPiTranscript: this.context.piHost?.readScopedSessionHistory.bind(
+              this.context.piHost,
+            ),
+            store: historySource,
+          })(input)
+        : undefined,
+      // 历史更新通知（3.3 增量切面）：端口惰性取本进程的 owner，构造顺序不影响装配。
+      // owner 缺席（存储根不可用）时这条通道整体不接，面板展示与读取不受影响。
+      {
+        retain: (input) =>
+          this.context.nativePluginHistoryUpdates?.retain(input) ?? Promise.resolve(undefined),
+      },
+      // 工具附页（2.1）：冻结的（消息，工具调用）必须同属本会话的活跃分支。复合证明复用
+      // 消息操作栏的归属证明与 3.4 工具元数据投影；缺这个口时该扩展点不可打开。
+      historySource
+        ? (input) => createNativePluginSessionToolResolver({
             readPiTranscript: this.context.piHost?.readScopedSessionHistory.bind(
               this.context.piHost,
             ),
@@ -683,7 +708,22 @@ export class ZCodeProtocolAgentServer {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+    // 历史更新 owner（3.3 增量切面）：序号空间、授权订阅租约与背压都在它里面。
+    // 没有授权 owner 时保持不可用（fail closed），不影响无关的会话/MCP 路径。
+    // `activeSession` 只回活会话的工作区 key（`workspaceIdentity?.trim() || workspacePath`），
+    // 不读存储、不启动 Agent，也不轮询会话表。
+    const nativePluginHistoryUpdates = nativePluginRuntime
+      ? createNativePluginHistoryUpdates({
+          activeSession: (sessionId) => {
+            const record = this.context.sessions.get(sessionId);
+            return record ? { workspaceKey: record.workspace.workspaceKey } : undefined;
+          },
+          authority: nativePluginRuntime.authority,
+        })
+      : undefined;
+    this.nativePluginHistoryUpdates = nativePluginHistoryUpdates;
     this.context = {
+      ...(nativePluginHistoryUpdates ? { nativePluginHistoryUpdates } : {}),
       ...(nativePluginRuntime ? { nativePluginRuntime } : {}),
       assertServing: () => this.runtimeResources.assertServing(),
       trackHosted: (hosted) => this.runtimeResources.trackHosted(hosted),
@@ -901,6 +941,8 @@ export class ZCodeProtocolAgentServer {
     const resources = this.runtimeResources.close();
     // 原生插件 owner 只归还租约与私有安装副本；与 app/hosted 释放并行，互不阻塞。
     const nativePlugins = this.context.nativePluginRuntime?.dispose() ?? Promise.resolve();
+    // 历史更新订阅随进程结束：之后的提交不再交付给已关闭的 runner。
+    this.nativePluginHistoryUpdates?.dispose();
     const pages = this.nativePluginPage.dispose();
     this.shutdownPromise = Promise.all([resources, nativePlugins, pages]).then(() => undefined);
     const error = new Error("PiCode Protocol runtime stopping");
@@ -1007,6 +1049,24 @@ export class ZCodeProtocolAgentServer {
       return outcome.status === "ok"
         ? this.ok(request.id, outcome.result)
         : this.fail(request.id, -32000, outcome.message, { code: outcome.code });
+    }
+    if (request.method === zcodeProtocolMethods.nativePluginSessionMenu) {
+      const runtime = this.context.nativePluginRuntime;
+      if (this.clientDisconnectError || !runtime || this.sessionMenuReads >= 4) {
+        return this.ok(request.id, []);
+      }
+      this.sessionMenuReads += 1;
+      try {
+        const entries = await readNativePluginSessionMenu(runtime, request.params, {
+          env: this.context.deps?.env,
+        });
+        return this.ok(request.id, this.clientDisconnectError ? [] : entries);
+      } catch (error) {
+        const failure = toProtocolError(error);
+        return this.fail(request.id, failure.code, failure.message, failure.data);
+      } finally {
+        this.sessionMenuReads -= 1;
+      }
     }
     if (request.method === zcodeProtocolMethods.nativePluginPage) {
       const outcome = await this.nativePluginPage.request(request.params);

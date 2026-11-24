@@ -78,6 +78,7 @@ export * from "./native-plugin-panel.js";
 export * from "./native-plugin-session-history.js";
 export * from "./native-plugin-session-selection.js";
 export * from "./native-plugin-page.js";
+export * from "./native-plugin-session-menu.js";
 export * from "./native-plugin-platform-selection.js";
 
 export {
@@ -3069,7 +3070,7 @@ export type ZCodeInstalledPluginSummary = z.infer<typeof zcodeInstalledPluginSum
 
 /**
  * 安装回执里的已安装插件：v2 追加该次实际落盘的安装实例身份。
- * 只用于 `plugins/install`、`plugins/installLocal`，不让其他列表伪装成 v2 形状。
+ * 用于 v2 安装回执与需要按安装实例定位详情的插件库存。
  */
 export const zcodeInstalledPluginSummaryWithIdentitySchema = zcodeInstalledPluginSummarySchema
   .extend({ installIdentity: z.string().optional() })
@@ -3088,7 +3089,7 @@ export const zcodePluginsOverviewResultSchema = z
   .object({
     marketplaces: z.array(zcodePluginMarketplaceSummarySchema),
     availablePlugins: z.array(zcodeAvailablePluginSummarySchema),
-    installedPlugins: z.array(zcodeInstalledPluginSummarySchema),
+    installedPlugins: z.array(zcodeInstalledPluginSummaryWithIdentitySchema),
     restorableBuiltins: z.array(zcodeAvailablePluginSummarySchema),
     diagnostics: z.array(zcodePluginDiagnosticSchema),
     capability: z
@@ -3842,6 +3843,7 @@ export const zcodeProtocolMethods = {
   nativePluginPageSettings: "nativePlugin/pageSettings",
   nativePluginPanel: "nativePlugin/panel",
   nativePluginPage: "nativePlugin/page",
+  nativePluginSessionMenu: "nativePlugin/sessionMenu",
   // 选择票据签发与交接的 Host→CLI 复核帧（task 4.6）：只复核实例、附件、来源与授权，
   // 票据与选中项本体留在窗口 Host，不上这条通道。方法名与
   // `PLUGIN_PLATFORM_SELECTION_TICKET_METHOD` / `PLUGIN_PLATFORM_SELECTION_HANDOVER_METHOD` 同值。

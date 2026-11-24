@@ -50,8 +50,15 @@ runner 实例 ← 打开回执签发 ← 受信手势触发一次 invoke/close
 - 扩展点由调用方显式写进 `list` / `open`：胶囊入口列举 `session.capsule.entry`，正文打开 `session.capsule.body`，侧栏「打开标签页」入口不写该字段（Host 按缺省 `session.panel` 裁决）。
 - 投影只认 Host 回报的扩展点：列举结果逐项回报 `slot`，`NativePluginPanelRef.slot` 缺失或与本扩展点不符的项都不投影（fail closed），侧栏 `session.panel` 贡献不会被错挂进胶囊。
 - 入口与正文是两个不同贡献 ID（注册表按插件拒绝重复 ID）：入口用清单里的 `bodyContributionId` 显式指向正文，Host 只在正文同属一份装配代次且仍获准展示时在列举项上回报它。`resolveNativePluginCapsuleBodyRef` 只接受入口回执的这个字段，缺字段、指向自己或不是入口扩展点时返回 `null`，正文不挂载也不发请求。
-- 目录的 `supported` 是唯一可用性声明：`getPluginUiSlot(slot).supported` 为 `false` 时不列举、不挂载正文，也不发请求（当前状态，见 `docs/specs/picode-native-plugin-session-capsule.md`）。
-- 开合、选中与焦点属于各客户端：状态面板持有选中的贡献，收起／卸载／换会话即卸载正文并由既有 hook 交还 runner 实例句柄，不跨端同步。
+- 目录的 `supported` 是唯一可用性声明：`getPluginUiSlot(slot).supported` 为 `false` 时不列举、不挂载，也不发请求。入口与正文当前为可用；展开区块（`session.capsule.section`）仍为不可用，见 `docs/specs/picode-native-plugin-session-capsule.md`。
+- 开合、选中与焦点属于各客户端：状态面板持有选中的贡献，收起／卸载／换会话即卸载正文并由既有 hook 交还 runner 实例句柄；收起之后才到达的打开回执同样立即关闭，不留下无人引用的实例或观察，也不跨端同步。
+
+## 胶囊展开区块（`session.capsule.section`）
+
+- 挂载点：`ConversationStatusPanel` 展开态容器内、正文之前的 `NativePluginCapsuleSections`。胶囊真实展开即按该扩展点列举一次，每条回报项各自挂载一个与内置区块并列的独立区块，不需要先选中入口；入口到正文的既有绑定不变。真实展开按渲染结果判定（`isConversationStatusPanelExpanded`）：`auto` 下窄屏把展开区隐藏时宽度为 0，此时不列举、不打开、不观察。
+- 每个区块复用 `useNativePluginPanelSnapshot` 与 `NativePluginPanelContent`：同一端口、同一附件与安装代次、同一迟到结果丢弃与 runtime 换代规则、同一 runner 授权子集，不新增读取路径或缓存。
+- 自动挂载数量有上限（`NATIVE_PLUGIN_CAPSULE_SECTION_LIMIT`），按插件 ID、再按贡献 ID 排序后取前若干条。上限恒为共享实例预算（`NATIVE_PLUGIN_PANEL_RUNNER_INSTANCE_LIMIT`）减去显式保留量（`NATIVE_PLUGIN_CAPSULE_SECTION_RESERVED_INSTANCES`），自动区块因此吃不掉用户随后点选的入口→正文所需的实例；静态区块照常渲染，且不占实例预算。
+- 投影只认 Host 回报的 `slot`；目录未宣告可用时整块不挂载、不发请求（当前状态）。
 
 真实 ZIP 的 Electron 与配对手机验收仍属于 OpenSpec `add-native-plugin-platform` 的整体验收。`session.panel.run` 在公开目录中仍报告为不可用，本切片不宣告运行时就绪。
 
@@ -61,6 +68,7 @@ runner 实例 ← 打开回执签发 ← 受信手势触发一次 invoke/close
 - 生命周期复用本模块的 `useNativePluginPanelList` / `useNativePluginPanelSnapshot` 与 `NativePluginPanelContent`：同一受信端口、同一迟到结果丢弃与 runtime 换代规则、同一授权动作子集与渲染器，不新增读取路径或缓存。
 - 列举与打开把扩展点显式写进请求：页头列举与打开都用 `session.header`，工具条都用 `session.composer.toolbar`；侧栏「打开标签页」入口仍不写该字段。
 - 投影只认 Host 回报的扩展点（`NativePluginSessionMountRef.slot`），侧栏 `session.panel` 与胶囊贡献都不会错挂到这两个挂载点。
+- 工具条的 `adds: "composer-context"` 只写本端草稿。面板读取 hook 拥有快照有效身份，收到失效信号时同步撤销身份；旧视图的本地回调必须比对自己捕获的快照，重新打开后旧回调也不能交付。
 - 每个贡献一个紧凑入口（图标 + 可截断标题，窄屏限宽），点击在本端打开一次浮层快照：同一挂载点同时最多一个浮层，切换或关闭即卸载正文并交还 runner 实例句柄。开合、选中与焦点属于各客户端，不跨端同步。
 - 目录的 `supported` 是唯一可用性声明：两项当前为 `supported: false`，因此两处挂载点都不列举、不发请求。翻成可用需要真实 Electron 与配对 Web 的 ZIP 安装与授权验收（见 `docs/specs/picode-native-plugin-session-header-composer.md`）。
 
@@ -72,3 +80,12 @@ runner 实例 ← 打开回执签发 ← 受信手势触发一次 invoke/close
 - Host 每次打开都用自己派生的（会话，工作区，消息）重新证明归属；证明失败、没有证明口或读失败都不交付快照，不降级成「不限消息」。
 - 该扩展点只接受静态贡献：声明 `runner` 的条目既不列举也不能打开（本切片没有把选中消息交给 runner 的契约），因此没有可执行路径；插件侧也没有消息身份的入口。
 - 静态入口已通过双端真实手势验收，见 `docs/specs/picode-native-plugin-session-message-actions.md`。
+
+## 工具附页（`session.tool.detail`）
+
+- 挂载点：真实工具行的共享渲染（`ConversationRowView` 的 `ToolCallRowView`）里、既有工具摘要行尾（`ToolCallBlock` 的 `summaryTrailing`），与既有分叉入口并列；桌面与配对 Web 复用同一份实现。
+- 工具行同时有 `assistantTranscriptMessageId` 和 `toolCallId` 时挂载。`assistantResponseId` 继续用于响应分组和计时。旧快照和未落盘工具行缺少转录归属时隐藏入口，草稿态、无宿主服务上下文与目录未宣告时也隐藏入口。没有贡献时摘要行尾保持原样。
+- 列举是会话级的一次读取：`NativePluginToolDetailProvider` 在会话边界上列举一次并投影进 context（只取 Host 回报为该扩展点的项），工具行只消费这份投影，请求数与工具行数无关。
+- 打开只在真实手势时发生一次，并把**手势那一刻**的 `messageId` 与 `toolCallId` 冻结进本次目标：`observe` 与 `open` 带同一份值，`await` / `release` 不带。行被回收成另一条消息或另一次调用、会话切换、端口或 runtime 换代都不会把已打开的浮层重定向。
+- Host 先复用消息操作栏的归属证明，再按工具内容读的同一份可见投影证明这次调用属于该消息；证明失败、没有证明口或读失败都不交付快照。工具附页不交付工具参数或结果，需要内容的插件另行获得 `session.tools.input` / `session.tools.result`。
+- 该扩展点只接受静态贡献：声明 `runner` 的条目既不列举也不能打开；目录目前仍为 `supported: false`，双端 ZIP 验收完成前不列出、不渲染、不发请求。见 `docs/specs/picode-native-plugin-session-tool-detail.md`。

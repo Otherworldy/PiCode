@@ -1,16 +1,25 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  createEventId,
   createInMemorySessionEventStore,
+  SessionEventType,
+  type SessionId,
   type TurnId,
   type SessionInfo,
   type SessionStorePort,
 } from "@picode/contracts";
 import { InMemoryWorkspaceHookPolicyProvider } from "@picode/core";
-import { HostSessionRegistry, type PiHostEvent, type PiSessionPort } from "@picode/pi-host";
+import {
+  createSdkSessionFactory,
+  HostSessionRegistry,
+  type PiHostEvent,
+  type PiSessionPort,
+} from "@picode/pi-host";
+import { projectActiveHistoryEntries } from "../picode-protocol-v4/plugin-session-history-entries.js";
 import { zcodeSessionStateSnapshotSchema } from "@picode/shared";
 import { V4InteractionRegistry } from "../picode-protocol-v4/interaction-registry.js";
 import { startPromptTurn } from "../picode-protocol-v4/commands/prompt-turn.js";
@@ -26,7 +35,7 @@ import {
 } from "./hosted-file-rewind.js";
 import { createSessionResidentPoolHost } from "./session-residency.js";
 import type { ZCodeProtocolAgentServerContext } from "./server-types.js";
-import { listSessionSubagents, readSession } from "./server-operations.js";
+import { closeSession, listSessionSubagents, readSession } from "./server-operations.js";
 import { ZCodeProtocolAgentServer } from "./server.js";
 import { interactionBackgroundHandlers } from "../picode-protocol-v4/commands/handlers/interaction-background.js";
 import { queueHandlers } from "../picode-protocol-v4/commands/handlers/queue.js";
@@ -255,6 +264,209 @@ test("resident deactivation detaches immediately and awaits one hosted shutdown"
     await f.close();
   }
 });
+
+test("Pi history publishes committed JSONL", { timeout: 20_000 }, async () => {
+  const f = await fixture();
+  const streamed = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const registry = new HostSessionRegistry({
+    storageRoot: f.root,
+    nativeSessionsRoot: join(f.root, "real-sessions"),
+    loadExtensions: false,
+    readTitleSummarySettings: async () => ({ enabled: false }),
+    createSession: createSdkSessionFactory({
+      agentDir: join(f.root, "agent"),
+      stream: async function* () {
+        yield { type: "text", text: "streaming answer" };
+        await finish.promise;
+        yield { type: "done" };
+      },
+    }),
+  });
+  const hosted = await registry.create({ workspacePath: f.root });
+  const liveText = () =>
+    projectActiveHistoryEntries(hosted.projector.getSnapshot().rows.window).entries.map(
+      (entry) => entry.text,
+    );
+  const published: { sessionId: string; text: string[] }[] = [];
+  f.context.nativePluginHistoryUpdates = {
+    publish(sessionId) {
+      published.push({ sessionId, text: liveText() });
+      return true;
+    },
+    close() {},
+    dispose() {},
+    retain: async () => undefined,
+  };
+  try {
+    const record = await bindHostedSession(f.context, hosted, f.record.workspace);
+    const off = hosted.onDeltas(() => {
+      if (liveText().includes("streaming answer")) streamed.resolve();
+    });
+    await hosted.bridge.admitSend({
+      text: "new question",
+      commandId: "history-commit",
+      clientId: "test",
+      delivery: "startNow",
+      streaming: false,
+    });
+    await Promise.race([
+      streamed.promise,
+      hosted.waitTurn().then(() => assert.fail("Pi settled before streaming")),
+    ]);
+    off();
+    assert.deepEqual(liveText(), ["new question", "streaming answer"]);
+    assert.deepEqual(published, [{ sessionId: hosted.sessionId, text: ["new question"] }]);
+    const duringStream = await readFile(hosted.sessionFile, "utf8");
+    assert.match(duringStream, /new question/);
+    assert.doesNotMatch(duringStream, /streaming answer/);
+    finish.resolve();
+    await hosted.waitTurn();
+    const beforeBranch = await readFile(hosted.sessionFile, "utf8");
+    assert.match(beforeBranch, /streaming answer/);
+    assert.deepEqual(published[1], {
+      sessionId: hosted.sessionId,
+      text: ["new question", "streaming answer"],
+    });
+
+    const userId = hosted.readSessionTree().find((node) => node.role === "user")!.id;
+    hosted.labelSessionEntry(userId, "bookmark");
+    hosted.reloadHistory(beforeBranch);
+    assert.equal(published.length, 2);
+    const backup = `${hosted.sessionFile}.backup`;
+    await rename(hosted.sessionFile, backup);
+    await mkdir(hosted.sessionFile);
+    try {
+      await assert.rejects(hosted.navigateTree(userId));
+    } finally {
+      await rm(hosted.sessionFile, { recursive: true });
+      await rename(backup, hosted.sessionFile);
+    }
+    assert.equal(published.length, 2);
+
+    await hosted.navigateTree(userId);
+    const afterBranch = await readFile(hosted.sessionFile, "utf8");
+    assert.match(afterBranch, /picode-branch-selection/);
+    assert.deepEqual(published[2], { sessionId: hosted.sessionId, text: [] });
+    await hosted.navigateTree(userId);
+    assert.equal(await readFile(hosted.sessionFile, "utf8"), afterBranch);
+    assert.equal(published.length, 3);
+
+    await hosted.resumeAt({ entryId: userId, summarize: false, label: "same branch" });
+    assert.match(await readFile(hosted.sessionFile, "utf8"), /same branch/);
+    assert.equal(published.length, 3);
+
+    let consumed = false;
+    const stop = hosted.onDeltas(() => {
+      if (liveText().includes("failed append")) consumed = true;
+    });
+    await rename(hosted.sessionFile, backup);
+    await mkdir(hosted.sessionFile);
+    try {
+      await hosted.bridge.admitSend({
+        text: "failed append",
+        commandId: "history-commit-failure",
+        clientId: "test",
+        delivery: "startNow",
+        streaming: false,
+      });
+      await hosted.waitTurn();
+      assert.equal(consumed, true, "failed append still reached the live projection");
+      assert.equal(published.length, 3);
+    } finally {
+      stop();
+      await rm(hosted.sessionFile, { recursive: true });
+      await rename(backup, hosted.sessionFile);
+    }
+
+    const answerId = hosted.readSessionTree().find((node) => node.role === "assistant")!.id;
+    await hosted.resumeAt({ entryId: answerId, summarize: false, label: "restore answer" });
+    assert.deepEqual(published[3], {
+      sessionId: hosted.sessionId,
+      text: ["new question", "streaming answer"],
+    });
+    assert.equal(published.length, 4);
+
+    // 同 ID 的旧 runtime 在交接间隙仍可能完成写入，不能推动新记录的序号。
+    f.context.sessions.set(hosted.sessionId, { ...record });
+    await hosted.navigateTree(userId);
+    assert.equal(published.length, 4);
+    record.unsubscribe?.();
+  } finally {
+    finish.resolve();
+    await hosted.dispose();
+    await f.close();
+  }
+});
+
+test("live MCP resource notifications do not publish plugin history revisions", async () => {
+  const f = await fixture();
+  const published: string[] = [];
+  f.context.nativePluginHistoryUpdates = {
+    publish: (sessionId) => {
+      published.push(sessionId);
+      return true;
+    },
+    close() {},
+    dispose() {},
+    retain: async () => undefined,
+  };
+  const gateway = createConversationV4Gateway(f.context);
+  try {
+    gateway.ingest(f.hosted.sessionId, {
+      id: createEventId(),
+      sessionId: f.hosted.sessionId as SessionId,
+      type: SessionEventType.PluginUiResourceUpdated,
+      timestamp: new Date(),
+      traceId: f.record.traceContext.traceId,
+      sequenceNumber: 0,
+      payload: {
+        pluginId: "test-plugin",
+        serverName: "test",
+        uri: "test://resource",
+        subscribers: [],
+      },
+    });
+    assert.equal(gateway.collectMemoryDiagnostics().publishers, 1);
+    assert.deepEqual(published, []);
+  } finally {
+    gateway.dispose();
+    await f.close();
+  }
+});
+
+for (const operation of ["close", "deactivate"] as const) {
+  test(`${operation} releases the native plugin history owner at runtime cleanup`, async () => {
+    const f = await fixture();
+    const closed: string[] = [];
+    f.context.nativePluginHistoryUpdates = {
+      publish: () => false,
+      close: (sessionId) => {
+        closed.push(sessionId);
+      },
+      dispose() {},
+      retain: async () => undefined,
+    };
+    const gateway = createConversationV4Gateway(f.context);
+    f.context.v4Gateway = gateway;
+    const sessionId = f.hosted.sessionId;
+    try {
+      const closing =
+        operation === "close"
+          ? closeSession(f.context, { sessionId })
+          : createSessionResidentPoolHost(f.context).deactivate(sessionId);
+      await f.disposing.promise;
+      if (operation === "deactivate") assert.deepEqual(closed, [sessionId]);
+      f.finishDisposing.resolve();
+      await closing;
+      assert.deepEqual(closed, [sessionId]);
+      assert.equal(f.context.sessions.has(sessionId), false);
+    } finally {
+      gateway.dispose();
+      await f.close();
+    }
+  });
+}
 
 test("protocol shutdown waits for hosted resources after the client disconnects", async () => {
   const f = await fixture();

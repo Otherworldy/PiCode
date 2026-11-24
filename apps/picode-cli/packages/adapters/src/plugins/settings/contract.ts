@@ -302,12 +302,27 @@ export interface PluginSettingsOwner<Binding> {
   ): Promise<PluginPrivateStorageReceipt>;
 }
 
+export interface PluginPrivateStorageCommit {
+  readonly pluginId: string;
+  readonly workspaceKey: string;
+}
+
 export interface PluginSettingsOwnerOptions<Binding> {
-  persistence: PluginSettingsPersistencePort;
+  /**
+   * 配置值层：缺省时本 owner 只提供私有存储。私有存储按自己的命名空间读写，
+   * 不读也不写 `plugins.options`，因此 runner 侧装配不需要配置持久化端口。
+   */
+  persistence?: PluginSettingsPersistencePort;
   owner: PluginSettingsOwnerPort<Binding>;
-  schema: PluginSettingsSchemaSource;
+  /** 清单 `userConfig` 投影：缺省时配置值/敏感字段路径按「schema 不可用」失败。 */
+  schema?: PluginSettingsSchemaSource;
   /** 私有存储命名空间根：与既有 `<storageRoot>/data/<pluginId>` 同一个 storageRoot。 */
   storageRoot: string;
+  /**
+   * 仅供受信 Host 装配。工作区私有文档原子替换后、释放文件锁前同步调用；
+   * 发布器须在回调内同步分配 revision，不在锁内等待投递。通知失败不影响提交结果。
+   */
+  onPrivateStorageCommit?: (commit: PluginPrivateStorageCommit) => void | Promise<void>;
   /** 缺省时敏感字段一律不可用（不发明加密，也不退回明文）。 */
   credentials?: PluginSettingsCredentialPort;
   /** 宿主注册的迁移步骤；缺步骤且版本落后按迁移失败处理。 */

@@ -17,6 +17,7 @@ const listInputs = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 const snapshotInputs = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 const mountSlotsEnabled = vi.hoisted(() => ({ value: false }));
 const servicesAvailable = vi.hoisted(() => ({ value: false }));
+const snapshotCurrent = vi.hoisted(() => ({ value: true }));
 
 const PANELS = [
   { contributionId: "panel", pluginId: "sample", slot: "session.panel", title: "Side panel" },
@@ -28,6 +29,8 @@ const PANELS = [
     title: "Toolbar",
   },
 ];
+
+const toolbarSnapshot = { panel: PANELS[2] };
 
 vi.mock("@/hooks/useServices.js", () => ({
   useOptionalServices: () => (servicesAvailable.value ? {} : undefined),
@@ -52,14 +55,20 @@ vi.mock("../hooks/useNativePluginPanel.js", () => ({
     snapshotInputs.push(input);
     return {
       invoke: () => Promise.resolve({ code: "plugin_capability_unavailable", status: "rejected" }),
+      addComposerContext: async (snapshot: unknown, _action: unknown, add: () => boolean) =>
+        snapshotCurrent.value && snapshot === toolbarSnapshot && add(),
       loading: false,
-      snapshot: null,
-      status: "unavailable",
+      snapshot: toolbarSnapshot,
+      status: "ready",
     };
   },
 }));
+const contentProps = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 vi.mock("./NativePluginPanelContent.js", () => ({
-  NativePluginPanelContent: () => null,
+  NativePluginPanelContent: (props: Record<string, unknown>) => {
+    contentProps.push(props);
+    return null;
+  },
 }));
 
 interface MountProps {
@@ -160,6 +169,47 @@ describe("原生插件页头与工具条挂载点", () => {
       slot: "session.composer.toolbar",
       workspacePath: "D:/work/a",
     });
+  });
+
+  it("输入工具栏的正文才有本地追加端口，页头不注入", async () => {
+    const onAddComposerContext = vi.fn(() => true);
+    contentProps.length = 0;
+    let add: ((request: { actionId: string; contributionId: string; pluginId: string; text: string }) => Promise<boolean>) | undefined;
+    withServices(() => {
+      withMountsEnabled(() => {
+        render(
+          <NativePluginSessionSlotBody
+            entry={{ contributionId: "toolbar", pluginId: "sample", slot: "session.composer.toolbar", title: "Toolbar" }}
+            onAddComposerContext={onAddComposerContext}
+            sessionId="session-1"
+            slot="session.composer.toolbar"
+            workspacePath="D:/work/a"
+          />,
+        );
+        add = contentProps.at(-1)?.onAddComposerContext as typeof add;
+        expect(add).toBeTypeOf("function");
+
+        render(
+          <NativePluginSessionSlotBody
+            entry={{ contributionId: "header", pluginId: "sample", slot: "session.header", title: "Header" }}
+            onAddComposerContext={onAddComposerContext}
+            sessionId="session-1"
+            slot="session.header"
+            workspacePath="D:/work/a"
+          />,
+        );
+        expect(contentProps.at(-1)?.onAddComposerContext).toBeUndefined();
+      });
+    });
+    const request = { actionId: "add", contributionId: "toolbar", pluginId: "sample", text: "Rules" };
+    await expect(add?.(request)).resolves.toBe(true);
+    snapshotCurrent.value = false;
+    try {
+      await expect(add?.(request)).resolves.toBe(false);
+      expect(onAddComposerContext).toHaveBeenCalledExactlyOnceWith(request);
+    } finally {
+      snapshotCurrent.value = true;
+    }
   });
 
   it("展开时按同一扩展点与贡献 ID 读取一次快照", () => {
