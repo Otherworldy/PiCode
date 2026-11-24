@@ -26,7 +26,12 @@ export function getPiSdkStatus(): ZCodePiSdkStatus {
 
 /** 整个进程只选一次。会话、插件和目录都要等它完成后再碰 Pi 的类。 */
 export function ensurePiSdk(): Promise<void> {
-  pending ??= selectPiSdk();
+  pending ??= selectPiSdk().then(async () => {
+    if (status.active !== "builtin") return;
+    // 单文件 CJS 包缺少 Pi 动态导入所需的相邻 OAuth 模块，先注册 SDK 自带的打包加载器。
+    const { registerBunOAuthFlows } = await import("@earendil-works/pi-ai/bun-oauth");
+    registerBunOAuthFlows();
+  });
   return pending;
 }
 

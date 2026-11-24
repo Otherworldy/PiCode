@@ -1,0 +1,66 @@
+## Context
+
+See proposal.md for the approved mock (designs/model-settings-redesign.html) and the spec delta for behavior. The page already reads `piModelsMutate` for the catalog and `pi/providerAuth` for provider authentication; this change re-composes the UI and adds no new protocol surface.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- One summary strip, one primary card, one searchable provider list, one OAuth dialog.
+- Every existing capability (default model, thinking level, title summary, compaction, provider add/edit/test/delete, OAuth login/logout) stays reachable.
+- Reuse `PROVIDER`-level data already fetched; no new Host requests and no duplicate state.
+
+**Non-Goals:**
+
+- No change to credential ownership, cancellation rules, or protocol schemas.
+- No new provider grouping derived from data the Host does not report (for example "unconfigured providers"); the list only shows providers that exist in `models.json` plus the models the runtime makes available.
+- No mobile-specific layout work; the existing responsive Settings column is kept.
+
+## Decisions
+
+- **Single owner stays the section.** `PiModelCatalogSection` keeps the catalog view, mutation path, and tab state, and renders the summary strip from that view. Provider authentication keeps a single `usePiProviderAuth` instance inside `PiProviderAuthSection`, which reports provider statuses upward for the OAuth figure; the section never calls `pi/providerAuth` itself.
+- **OAuth entry is a trigger, not a section.** `PiProviderAuthSection` renders only an `OAuth 登录` button and its dialog, so the entry can sit next to the segmented tabs and the dialog owns the guided flow.
+- **Guided flow is a dialog state, not a route.** `busy` plus the provider the user started determines the guided view; cancelling or closing during the flow calls the existing `cancel` action, so credential semantics stay with the current view state machine.
+- **Searching is a pure helper.** Provider and model filtering live in `modelCatalogFilters.ts` so the filter rules are unit-testable without rendering.
+- **Overflow menu reuses `dropdown-menu`.** Row actions become `设为默认` plus a kebab menu to keep row width stable at 320px columns and variable translations.
+
+## State and Event Order
+
+```text
+Settings tab          PiModelCatalogSection        PiProviderAuthSection          Host
+    |  select providers     |                          |                          |
+    |----------------------->|  piModelsMutate(get)     |                          |
+    |                        |-----------------------------------------------> (local) |
+    |                        |<-----------------------------------------------|
+    |                        |  summary counts          |                          |
+    |                        |  onProvidersLoaded --->  | list providers           |
+    |                        |                          |------------------------> |
+    |  press OAuth 登录       |                          |  open dialog             |
+    |                        |                          |                          |
+    |  press 登录             |                          |  start -> activate       |
+    |                        |                          |------------------------> |
+    |                        |                          |  prompt/notice events    |
+    |                        |                          |<------------------------ |
+    |  cancel / close dialog  |                          |  cancel                  |
+    |                        |                          |------------------------> |
+```
+
+Closing the dialog mid-login only routes to the existing cancel path; late events are already dropped by operation id and workspace checks.
+
+## Risks / Trade-offs
+
+- [OAuth credential count can lag the catalog after login] -> The auth section reloads its provider list and the dialog reports the outcome; the summary refreshes with the next catalog or auth load rather than inventing a count.
+- [Overflow menu hides destructive actions] -> Deletion stays in the menu but keeps its existing confirmation-free mutation; a follow-up can add a confirmation when the mutation supports it.
+- [Extra dialog for model picking] -> Reuses the same `allModels` list the selects used, so no additional request is introduced.
+
+The provider list and model picker project the same catalog snapshot. `providers` owns stored configuration and `availableModels` owns runtime-only availability. The projection groups by provider and model ID, keeps configured metadata on overlap, and passes the original configuration to edit, test, and delete actions. An OAuth outcome triggers the existing catalog read; replacing that snapshot updates both views without storing OAuth models in `models.json`.
+
+```text
+Pi runtime OAuth settlement -> catalog refresh -> one catalog snapshot
+                                                 |-> model picker
+                                                 `-> provider rows
+```
+
+## Migration Plan
+
+No data migration. The UI keeps reading and writing the same requests; rollback restores the previous section layout without touching stored settings.
