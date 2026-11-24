@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pencil, PlugZap, Plus, Star, Trash2 } from "lucide-react";
-import type { ZCodePiModelsMutateParams, ZCodePiModelsMutateResult } from "@picode/shared";
+import type {
+  ZCodePiModelsMutateParams,
+  ZCodePiModelsMutateResult,
+  ZCodePiProviderAuthStatus,
+} from "@picode/shared";
 import { useZCodeSessionService } from "@/hooks/usePiCodeSessionService.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
-import { Button } from "@/components/ui/button.js";
 import { toast } from "@/components/ui/toast.js";
 import { logger } from "@/logger.js";
 import { SettingsSegmentedTabs } from "@/settings/SettingsSegmentedTabs.js";
@@ -13,16 +15,17 @@ import {
   COMPACTION_FOLLOW_VALUE,
   type FlatModelEntry,
 } from "@/settings/DefaultModelCatalogTab.js";
-import {
-  SettingsResourceGroupHeader,
-  SettingsResourceList,
-} from "@/settings/SettingsResourceGroup.js";
 import { PiProviderAuthSection } from "@/settings/PiProviderAuthSection.js";
+import { ProviderCatalogList } from "@/settings/ProviderCatalogList.js";
 import { ProviderSetupDialog } from "@/settings/ProviderSetupDialog.js";
+import {
+  filterCatalogList,
+  projectCatalogProviders,
+  type CatalogProvider,
+} from "@/settings/modelCatalogFilters.js";
 import { emptyProviderDraft, type ProviderDraft } from "@/settings/provider-draft.js";
 
 type CatalogView = ZCodePiModelsMutateResult;
-type CatalogProvider = CatalogView["providers"][number];
 type ModelSectionTab = "defaultModel" | "providers";
 
 function providerDraft(provider: CatalogProvider): ProviderDraft {
@@ -53,6 +56,10 @@ export function PiModelCatalogSection({
   const [busy, setBusy] = useState(false);
   const [activeTab, setActiveTab] = useState<ModelSectionTab>("defaultModel");
   const [editing, setEditing] = useState<ProviderDraft | null>(null);
+  const [providerQuery, setProviderQuery] = useState("");
+  const [authProviders, setAuthProviders] = useState<readonly ZCodePiProviderAuthStatus[] | null>(
+    null,
+  );
   const workspace = useMemo(
     () => ({
       workspacePath,
@@ -118,22 +125,14 @@ export function PiModelCatalogSection({
 
   const allModels: FlatModelEntry[] = useMemo(() => {
     if (!view) return [];
-    const entries = new Map<string, FlatModelEntry>();
-    for (const provider of view.providers) {
-      for (const model of provider.models) {
-        entries.set(`${provider.id}/${model.id}`, {
-          providerId: provider.id,
-          providerName: provider.name,
-          providerApi: provider.api,
-          model,
-        });
-      }
-    }
-    for (const entry of view.availableModels ?? []) {
-      const key = `${entry.providerId}/${entry.model.id}`;
-      if (!entries.has(key)) entries.set(key, entry);
-    }
-    return [...entries.values()];
+    return projectCatalogProviders(view.providers, view.availableModels ?? []).flatMap((provider) =>
+      provider.models.map((model) => ({
+        providerId: provider.id,
+        providerName: provider.name,
+        providerApi: provider.api,
+        model,
+      })),
+    );
   }, [view]);
 
   const currentDefault = useMemo(
@@ -226,16 +225,52 @@ export function PiModelCatalogSection({
     });
   };
 
+  const visibleProviders = useMemo(() => {
+    const providers = projectCatalogProviders(view?.providers ?? [], view?.availableModels ?? []);
+    return filterCatalogList(providers, providerQuery, (provider) => [
+      provider.name,
+      provider.id,
+      provider.api,
+      provider.baseUrl,
+      ...provider.models.map((model) => model.id),
+    ]);
+  }, [providerQuery, view]);
+
+  // 汇总只呈现已知事实：目录未就绪或认证状态未回读时不显示该数字。
+  const summary = [
+    {
+      key: "models",
+      label: intl.formatMessage({ id: "settings.modelProvider.pi.summaryModels" }),
+      value: view ? allModels.length : null,
+    },
+    {
+      key: "providers",
+      label: intl.formatMessage({ id: "settings.modelProvider.pi.summaryProviders" }),
+      value: view ? view.providers.length : null,
+    },
+    {
+      key: "oauth",
+      label: intl.formatMessage({ id: "settings.modelProvider.pi.summaryOauth" }),
+      value: authProviders
+        ? authProviders.filter((provider) => provider.storedCredential === "oauth").length
+        : null,
+    },
+  ].filter((item): item is { key: string; label: string; value: number } => item.value !== null);
+
   return (
     <div className="space-y-5">
-      {showProviderAuth && workspacePath && (
-        <PiProviderAuthSection
-          workspacePath={workspacePath}
-          workspaceIdentity={workspaceIdentity}
-          refreshCatalog={load}
-        />
+      {summary.length > 0 && (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {summary.map(({ key, label, value }) => (
+            <div key={key} className="rounded-xl border border-border bg-card px-4 py-3">
+              <div className="text-ui-xl font-semibold text-foreground">{value}</div>
+              <div className="text-ui-sm text-foreground-subtle">{label}</div>
+            </div>
+          ))}
+        </div>
       )}
-      <div className="flex items-center justify-between pb-1">
+
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-1">
         <SettingsSegmentedTabs
           value={activeTab}
           onValueChange={setActiveTab}
@@ -263,126 +298,50 @@ export function PiModelCatalogSection({
           titleSummaryEnabled={view?.titleSummaryEnabled !== false}
           titleSummaryValue={titleSummaryValue}
           compactionValue={compactionValue}
-          compactionBusy={busy}
+          busy={busy}
           onCompactionModelChange={handleCompactionModelChange}
           onDefaultModelChange={handleDefaultModelChange}
           onDefaultThoughtChange={handleDefaultThoughtChange}
           onTitleSummaryEnabledChange={handleTitleSummaryEnabledChange}
           onTitleSummaryModelChange={handleTitleSummaryModelChange}
-          onGoToProviders={() => setActiveTab("providers")}
           onAddProvider={() => {
             setActiveTab("providers");
             setEditing(emptyProviderDraft());
           }}
         />
       ) : (
-        <section className="space-y-3">
-          <SettingsResourceGroupHeader
-            count={view?.providers.length ?? 0}
-            title={intl.formatMessage({ id: "settings.modelProvider.pi.providers" })}
-            actions={
-              <Button type="button" size="lg" onClick={() => setEditing(emptyProviderDraft())}>
-                <Plus />
-                {intl.formatMessage({ id: "settings.modelProvider.add" })}
-              </Button>
-            }
-          />
-          {loading && !view ? (
-            <p className="text-ui-base text-foreground-subtle">
-              {intl.formatMessage({ id: "settings.modelProvider.pi.loading" })}
-            </p>
-          ) : !view || view.providers.length === 0 ? (
-            <p className="text-ui-base text-foreground-subtle">
-              {intl.formatMessage({ id: "settings.modelProvider.pi.empty" })}
-            </p>
-          ) : (
-            <SettingsResourceList
-              items={view.providers}
-              getKey={(provider) => provider.id}
-              renderItem={(provider) => {
-                const isDefault = view.defaultProvider === provider.id;
-                return (
-                  <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-3">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate text-ui-base font-medium">{provider.name}</span>
-                        {isDefault ? (
-                          <span className="rounded-md bg-surface px-1.5 py-0.5 text-ui-sm text-foreground-subtle ring-1 ring-border">
-                            {intl.formatMessage({ id: "settings.modelProvider.pi.default" })}
-                          </span>
-                        ) : null}
-                        <span className="rounded-md bg-surface px-1.5 py-0.5 font-mono text-ui-sm text-foreground-subtle ring-1 ring-border">
-                          {provider.api}
-                        </span>
-                      </div>
-                      <div className="mt-1 truncate text-ui-sm text-foreground-subtle">
-                        {provider.baseUrl || provider.id}
-                      </div>
-                      <div className="mt-1 truncate text-ui-sm text-foreground-subtle">
-                        {provider.models
-                          .map((model) =>
-                            model.api && model.api !== provider.api
-                              ? `${model.id} (${model.api})`
-                              : model.id,
-                          )
-                          .join(" · ")}
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 flex-wrap justify-end gap-2">
-                      {!isDefault && provider.models[0] ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="lg"
-                          disabled={busy}
-                          onClick={() =>
-                            void mutate({
-                              action: "setDefault",
-                              defaultProvider: provider.id,
-                              defaultModel: provider.models[0]!.id,
-                            })
-                          }
-                        >
-                          <Star />
-                          {intl.formatMessage({ id: "settings.modelProvider.pi.setDefault" })}
-                        </Button>
-                      ) : null}
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="lg"
-                        onClick={() => setEditing(providerDraft(provider))}
-                      >
-                        <Pencil />
-                        {intl.formatMessage({ id: "settings.modelProvider.edit" })}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="lg"
-                        disabled={busy}
-                        onClick={() => void testProvider(provider)}
-                      >
-                        <PlugZap />
-                        {intl.formatMessage({ id: "settings.modelProvider.pi.testConnection" })}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="lg"
-                        disabled={busy}
-                        onClick={() => void mutate({ action: "delete", providerId: provider.id })}
-                      >
-                        <Trash2 />
-                        {intl.formatMessage({ id: "settings.modelProvider.delete" })}
-                      </Button>
-                    </div>
-                  </div>
-                );
-              }}
-            />
-          )}
-        </section>
+        <ProviderCatalogList
+          providers={visibleProviders}
+          totalCount={
+            view ? projectCatalogProviders(view.providers, view.availableModels ?? []).length : 0
+          }
+          loading={loading && !view}
+          busy={busy}
+          defaultProviderId={view?.defaultProvider}
+          query={providerQuery}
+          onQueryChange={setProviderQuery}
+          onAdd={() => setEditing(emptyProviderDraft())}
+          toolbarAction={
+            showProviderAuth && workspacePath ? (
+              <PiProviderAuthSection
+                workspacePath={workspacePath}
+                workspaceIdentity={workspaceIdentity}
+                refreshCatalog={load}
+                onProvidersLoaded={setAuthProviders}
+              />
+            ) : null
+          }
+          onSetDefault={(provider) =>
+            void mutate({
+              action: "setDefault",
+              defaultProvider: provider.id,
+              defaultModel: provider.models[0]!.id,
+            })
+          }
+          onEdit={(provider) => setEditing(providerDraft(provider))}
+          onTest={(provider) => void testProvider(provider)}
+          onDelete={(provider) => void mutate({ action: "delete", providerId: provider.id })}
+        />
       )}
 
       <ProviderSetupDialog

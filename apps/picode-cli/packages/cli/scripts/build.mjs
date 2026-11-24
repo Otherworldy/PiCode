@@ -54,7 +54,7 @@ function applyPiVersionRewrite(text, path) {
   return text.replace(piVersionDeclaration, piVersionReplacement);
 }
 
-function createCjsImportMetaUrlPlugin() {
+export function createCjsImportMetaUrlPlugin() {
   const filter =
     /[/\\]node_modules[/\\](?:@earendil-works[/\\][^/\\]+|jiti)[/\\].*\.(cjs|mjs|js)$/;
   return {
