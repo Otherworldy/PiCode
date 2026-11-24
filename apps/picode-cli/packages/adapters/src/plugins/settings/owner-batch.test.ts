@@ -120,7 +120,9 @@ function fakeCredentials(): FakeCredentials {
   return credentials;
 }
 
-function testAuthority<Binding>(): PluginSettingsOwnerPort<Binding> & { commits: number } {
+function testAuthority<Binding>(
+  options: { denyAfterPrepare?: boolean } = {},
+): PluginSettingsOwnerPort<Binding> & { commits: number } {
   const state = {
     commits: 0,
     authorize() {
@@ -135,6 +137,7 @@ function testAuthority<Binding>(): PluginSettingsOwnerPort<Binding> & { commits:
       },
     ): Promise<Result> {
       const prepared = await input.prepare();
+      if (options.denyAfterPrepare) throw new Error("plugin_authority_scope");
       state.commits += 1;
       return input.write(prepared);
     },
@@ -331,6 +334,38 @@ describe("plugin settings owner batch write", () => {
     );
     assert.equal(persistence.writes.length, 0);
     assert.equal(persistence.layers.get(layerKey("demo@market", "user"))?.values.apiKey, "plaintext");
+  });
+
+  it("writes neither credentials nor config when authorization lapses after prepare", async () => {
+    const persistence = fakePersistence({
+      [layerKey("demo@market", "user")]: { values: { region: "eu", apiKey: "plaintext" } },
+    });
+    const credentials = fakeCredentials();
+    const owner = await createOwner({
+      authority: testAuthority({ denyAfterPrepare: true }),
+      credentials,
+      persistence,
+    });
+
+    await assert.rejects(
+      () =>
+        owner.writeBatch(binding, {
+          clearKeys: ["region"],
+          clearSensitiveKeys: [],
+          scope: "user",
+          sensitive: { apiKey: "sk-new" },
+          target,
+          values: {},
+        }),
+      /plugin_authority_scope/,
+    );
+    assert.equal(persistence.writes.length, 0);
+    assert.equal(credentials.savedMany.length, 0);
+    assert.equal(credentials.deleted.length, 0);
+    assert.equal(
+      persistence.layers.get(layerKey("demo@market", "user"))?.values.apiKey,
+      "plaintext",
+    );
   });
 
   it("needs the credential port for sensitive keys declared in the same batch", async () => {

@@ -25,6 +25,7 @@ import {
   type PluginSettingsClearCall,
   type PluginSettingsCredentialPort,
   type PluginSettingsOwner,
+  type PluginSettingsPersistencePort,
   type PluginSettingsOwnerOptions,
   type PluginSettingsReadCall,
   type PluginSettingsReceipt,
@@ -100,14 +101,27 @@ export function createPluginSettingsOwner<Binding>(
   options: PluginSettingsOwnerOptions<Binding>,
 ): PluginSettingsOwner<Binding> {
   const authority = options.owner;
+  const { onPrivateStorageCommit } = options;
   const credentials: PluginSettingsCredentialPort | undefined = options.credentials;
 
   function scopeRefOf(target: PluginSettingsTarget): PluginSettingsScopeRef {
     return { kind: "workspace", workspaceKey: workspaceKeyOf(target) };
   }
 
+  /** 配置值层未装配时明确不可用：私有存储不借用这条路径，也不退回第二个配置文件。 */
+  function requirePersistence(): PluginSettingsPersistencePort {
+    const persistence = options.persistence;
+    if (!persistence) {
+      throw new PluginSettingsError(
+        "plugin_settings_schema_unavailable",
+        "Plugin settings persistence is not assembled for this owner",
+      );
+    }
+    return persistence;
+  }
+
   async function requireSchema(pluginId: string): Promise<PluginSettingsSchema> {
-    const schema = await options.schema.read(pluginId);
+    const schema = await options.schema?.read(pluginId);
     if (!schema) {
       throw new PluginSettingsError(
         "plugin_settings_schema_unavailable",
@@ -133,7 +147,7 @@ export function createPluginSettingsOwner<Binding>(
     scope: PluginSettingsScope,
     schema: PluginSettingsSchema,
   ): Promise<LayerState> {
-    const layer = await options.persistence.read({ pluginId: target.pluginId, scope });
+    const layer = await requirePersistence().read({ pluginId: target.pluginId, scope });
     if (!layer) {
       return {
         clear: [],
@@ -336,7 +350,7 @@ export function createPluginSettingsOwner<Binding>(
         },
         write: async (prepared) => {
           await flushSensitiveMigrations(prepared.port, prepared.migrations);
-          await options.persistence.write({
+          await requirePersistence().write({
             ...composeLayerWrite({ layer: prepared.layer, set: call.values, clear: [] }),
             pluginId: call.target.pluginId,
             scope: call.scope,
@@ -416,7 +430,7 @@ export function createPluginSettingsOwner<Binding>(
               await prepared.port.delete(credentialKey);
             }
           }
-          await options.persistence.write({
+          await requirePersistence().write({
             ...composeLayerWrite({ layer: prepared.layer, set: call.values, clear: call.clearKeys }),
             pluginId: call.target.pluginId,
             scope: call.scope,
@@ -441,7 +455,7 @@ export function createPluginSettingsOwner<Binding>(
         },
         write: async (prepared) => {
           await flushSensitiveMigrations(prepared.port, prepared.migrations);
-          await options.persistence.write({
+          await requirePersistence().write({
             ...composeLayerWrite({ layer: prepared.layer, set: {}, clear: call.keys }),
             pluginId: call.target.pluginId,
             scope: call.scope,
@@ -470,7 +484,7 @@ export function createPluginSettingsOwner<Binding>(
           await flushSensitiveMigrations(prepared.port, prepared.migrations);
           await prepared.port.save(prepared.credentialKey, call.value);
           // 配置写入把待迁移的明文键（以及版本标记）一起落盘，否则重填后旧明文会永远留着。
-          await options.persistence.write({
+          await requirePersistence().write({
             ...composeLayerWrite({ layer: prepared.layer, set: {}, clear: [] }),
             pluginId: call.target.pluginId,
             scope: call.scope,
@@ -503,7 +517,7 @@ export function createPluginSettingsOwner<Binding>(
             ),
           );
           await prepared.port.delete(prepared.credentialKey);
-          await options.persistence.write({
+          await requirePersistence().write({
             ...composeLayerWrite({ layer: prepared.layer, set: {}, clear: [] }),
             pluginId: call.target.pluginId,
             scope: call.scope,
@@ -528,9 +542,12 @@ export function createPluginSettingsOwner<Binding>(
           return { ...call, storageRoot: options.storageRoot };
         },
         // 排队等文件锁期间可能撤权；在锁内合并后、提交前复核同一绑定。
-        write: (prepared) => writePrivateStorage(prepared, () =>
-          authority.authorize(binding, scopeRefOf(prepared.target)),
-        ),
+        write: (prepared) =>
+          writePrivateStorage(
+            prepared,
+            () => authority.authorize(binding, scopeRefOf(prepared.target)),
+            onPrivateStorageCommit,
+          ),
       });
     },
   };

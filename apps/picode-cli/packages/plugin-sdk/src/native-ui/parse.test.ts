@@ -43,6 +43,26 @@ function issueMessages(raw: Record<string, unknown>, declaredVersion = 1): strin
 }
 
 describe("native plugin ui contribution parsing", () => {
+  it("parses only the versioned static session-menu intent and keeps executable verbs separate", () => {
+    const menuAction = { kind: "open-own-installed-details", title: "Details", version: 1 };
+    const raw = {
+      slot: "session.menu", scope: "session", renderer: "native",
+      capabilities: ["session.menu.openDetails"], menuAction,
+    };
+    const result = parse(raw);
+    assert.deepEqual(result.issues, []);
+    assert.deepEqual(result.contribution?.menuAction, menuAction);
+    assert.deepEqual(result.contribution?.actions, []);
+    assert.equal(getPluginUiCapability("session.menu.openDetails")?.supported, false);
+    for (const overrides of [
+      { runner: "runner.mjs" }, { actions: [READ_ACTION] }, { slot: "session.row" },
+      { capabilities: ["session.panel.view"] }, { menuAction: { ...menuAction, version: 2 } },
+      { menuAction: { ...menuAction, pluginId: "other" } },
+      { view: { type: "text", text: "Other" } }, { menuAction: undefined },
+    ]) {
+      assert.equal(parse({ ...raw, ...overrides }).contribution, null);
+    }
+  });
   it("allows workspace metadata reads on list slots and session writes on the selected row", () => {
     for (const slot of ["session.row", "session.menu"]) {
       const list = parse(nativeEntry({
@@ -96,6 +116,33 @@ describe("native plugin ui contribution parsing", () => {
     ]);
     assert.equal(contribution.primary?.renderer, "native");
     assert.equal(contribution.fallback, undefined);
+  });
+
+  it("accepts the expanded capsule block slot with the same session scope", () => {
+    const parsed = parse(nativeEntry({ slot: "session.capsule.section" }));
+    assert.deepEqual(parsed.issues, []);
+    assert.equal(parsed.contribution?.slot, "session.capsule.section");
+    // 展开区块不参与入口到正文的绑定：没有声明就不会带这个字段。
+    assert.equal(parsed.contribution?.bodyContributionId, undefined);
+    assert.match(
+      issueMessages(nativeEntry({ scope: "workspace", slot: "session.capsule.section" }))[0] ?? "",
+      /`scope` "workspace" is not allowed in slot "session.capsule.section"/u,
+    );
+  });
+
+  it("allows composer context only in native composer toolbar views", () => {
+    const button = { action: "refresh", adds: "composer-context", text: "Team rules", title: "Add", type: "button" };
+    const view = { items: [{ items: [button], type: "list" }], type: "list" };
+    const entry = nativeEntry({ view });
+    assert.ok(parse({ ...entry, slot: "session.composer.toolbar" }).contribution);
+    for (const slot of ["session.panel", "session.header", "session.capsule.body"]) {
+      assert.equal(parse({ ...entry, slot }).contribution, null, slot);
+    }
+    const fallback = { renderer: "native", view };
+    assert.equal(parse({
+      ...entry, fallback, page: { entry: "pages/panel.html" }, renderer: "page", slot: "session.panel", view: undefined,
+    }).contribution, null);
+    assert.ok(parse({ ...entry, fallback, slot: "session.composer.toolbar" }, 2).contribution);
   });
 
   it("accepts a page renderer with a plugin-relative entry", () => {

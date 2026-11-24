@@ -1,8 +1,9 @@
 import type { PluginUiNode } from "@picode/plugin-sdk";
-import type {
-  ZCodeNativePluginHistoryRequest,
-  ZCodeNativePluginHistoryResult,
-  ZCodeNativePluginPanelSlot,
+import {
+  NATIVE_PLUGIN_PANEL_RUNNER_INSTANCE_LIMIT,
+  type ZCodeNativePluginHistoryRequest,
+  type ZCodeNativePluginHistoryResult,
+  type ZCodeNativePluginPanelSlot,
 } from "@picode/shared";
 import type { NativePluginUiInvokeHandler } from "@/native-plugin-ui/index.js";
 
@@ -32,10 +33,14 @@ export interface NativePluginPanelRef {
   bodyContributionId?: string;
 }
 
-/** 会话状态胶囊的两个扩展点 ID：与 SDK 目录及共享协议的 slot 白名单一致。 */
+/**
+ * 会话状态胶囊的三个扩展点 ID：与 SDK 目录及共享协议的 slot 白名单一致。
+ * 入口与正文由用户选中串联，`session.capsule.section` 是展开后自动显示的独立区块。
+ */
 export const NATIVE_PLUGIN_CAPSULE_SLOTS = [
   "session.capsule.entry",
   "session.capsule.body",
+  "session.capsule.section",
 ] as const satisfies readonly ZCodeNativePluginPanelSlot[];
 export type NativePluginCapsuleSlot = (typeof NATIVE_PLUGIN_CAPSULE_SLOTS)[number];
 
@@ -43,6 +48,25 @@ export type NativePluginCapsuleSlot = (typeof NATIVE_PLUGIN_CAPSULE_SLOTS)[numbe
 export interface NativePluginCapsuleRef extends NativePluginPanelRef {
   slot: NativePluginCapsuleSlot;
 }
+
+/**
+ * 自动区块必须给「用户显式打开的正文／面板」留出的共享 runner 实例数。
+ *
+ * 实例预算是整端共享的（`NATIVE_PLUGIN_PANEL_RUNNER_INSTANCE_LIMIT`），侧栏面板、胶囊正文与
+ * 展开区块都从同一份额度里取。没有这份保留量时，一次展开就能把额度用满，用户随后点选的
+ * 入口→正文只会拿到 `unavailable`，选中路径被自动区块饿死。
+ */
+export const NATIVE_PLUGIN_CAPSULE_SECTION_RESERVED_INSTANCES = 4;
+
+/**
+ * 展开态自动挂载的展开区块上限。
+ *
+ * 每个区块都要开一份快照（声明 `runner` 时还要占一个实例句柄），所以一次展开不能把所有
+ * 贡献都挂上：超过上限的条目本次不显示，由插件自己合并贡献，而不是靠宿主拉高预算。
+ * 上限永远低于共享实例预算，且差额至少是上面那份保留量：自动区块吃不掉选中正文的额度。
+ */
+export const NATIVE_PLUGIN_CAPSULE_SECTION_LIMIT =
+  NATIVE_PLUGIN_PANEL_RUNNER_INSTANCE_LIMIT - NATIVE_PLUGIN_CAPSULE_SECTION_RESERVED_INSTANCES;
 
 /**
  * 按需 runner 的实例句柄：只对签发它的端口/工作区/会话有效。
@@ -90,6 +114,12 @@ export type ReadColdHistory = (
 ) => Promise<ZCodeNativePluginHistoryResult>;
 
 export interface NativePluginPanelState extends NativePluginPanelSnapshotState {
+  /** 只读复核本端点击捕获的快照和 Host 当前声明，通过后同步交付草稿。 */
+  addComposerContext(
+    snapshot: NativePluginPanelSnapshot,
+    action: { actionId: string; text: string },
+    add: () => boolean,
+  ): Promise<boolean>;
   invoke: NativePluginUiInvokeHandler;
   readHistory?: ReadColdHistory | undefined;
 }
@@ -109,10 +139,15 @@ export interface NativePluginPanelTargetInput {
    */
   slot?: ZCodeNativePluginPanelSlot;
   /**
-   * 选中消息身份（`session.message.actions`）：手势时冻结，只写进该扩展点的
-   * `open`／`observe`；Host 据此重新证明这条消息属于同一会话。插件侧没有入口。
+   * 选中消息身份（`session.message.actions` / `session.tool.detail`）：手势时冻结，只写进这两个
+   * 扩展点的 `open`／`observe`；Host 据此重新证明这条消息属于同一会话。插件侧没有入口。
    */
   messageId?: string;
+  /**
+   * 选中工具调用身份（`session.tool.detail`）：同一手势时冻结，与 `messageId` 一起写进该扩展点的
+   * `open`／`observe`；Host 用工具元数据投影证明这次调用属于那条消息。插件侧没有入口。
+   */
+  toolCallId?: string;
 }
 
 export interface NativePluginPanelRequestScope {

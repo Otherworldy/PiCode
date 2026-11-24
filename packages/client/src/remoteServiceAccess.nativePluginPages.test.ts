@@ -38,6 +38,21 @@ it("sends only renderer settings operations and filters invalid events", async (
   expect(listener).toHaveBeenCalledExactlyOnceWith({ status: "closed" });
 });
 
+it("negotiates navigation through the page channel without accepting legacy replies for the new request", async () => {
+  const { call, channelClient } = fixture();
+  const service = new RemoteServiceAccess(channelClient, { nativePluginPages: true })
+    .nativePluginPageService!;
+  const target = { ...list, kind: "listWithNavigation" } as const;
+  await expect(service.control(target)).rejects.toThrow("Plugin page is not available");
+  expect(call).toHaveBeenLastCalledWith("control", target);
+  const reply = { status: "listedWithNavigation", pages: [], navigationEntries: [] };
+  call.mockResolvedValueOnce(reply);
+  await expect(service.control(target)).resolves.toEqual(reply);
+  call.mockResolvedValueOnce(reply);
+  await expect(service.control(list)).rejects.toThrow("Plugin page is not available");
+  await expect(service.control(list)).resolves.toEqual({ status: "listed", pages: [] });
+});
+
 it("offers only typed page controls and validates replies against the operation", async () => {
   const { call, getChannel, channelClient } = fixture();
   const service = new RemoteServiceAccess(channelClient, { nativePluginPages: true })

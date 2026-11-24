@@ -150,7 +150,7 @@ function isToolResultRole(role: unknown): boolean {
   return role === "toolResult" || role === "tool";
 }
 
-function toolCallsOf(content: unknown): Array<{ id: string; name: string; args?: unknown }> {
+export function toolCallsOf(content: unknown): Array<{ id: string; name: string; args?: unknown }> {
   if (!Array.isArray(content)) return [];
   const calls: Array<{ id: string; name: string; args?: unknown }> = [];
   for (const part of content) {

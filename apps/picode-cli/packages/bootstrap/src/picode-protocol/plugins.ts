@@ -79,6 +79,7 @@ import {
   isCapabilitySourceEligible,
   legacyCapabilityKinds,
   PLUGIN_CONTRIBUTION_HOST_READY,
+  PLUGIN_UI_SESSION_MENU_OPEN_DETAILS,
   projectDeclaredUiCapabilities,
   ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
   type PluginCapabilityGrantRecord,
@@ -355,7 +356,7 @@ export async function getPluginsOverview(
   return {
     marketplaces: overview.marketplaces.map(toMarketplaceSummary),
     availablePlugins: overview.availablePlugins.map(toAvailablePluginSummary),
-    installedPlugins: overview.installedPlugins.map((plugin) => toInstalledPluginSummary(plugin)),
+    installedPlugins: overview.installedPlugins.map((plugin) => toInstalledPluginSummary(plugin, true)),
     restorableBuiltins: overview.restorableBuiltins.map(toAvailablePluginSummary),
     diagnostics: overview.diagnostics.map(toPluginDiagnostic),
     capability: { supported: true },
@@ -426,17 +427,23 @@ export async function installPlugin(
   const params = parseParams(zcodePluginsInstallParamsSchema, rawParams);
   const installProtocol = resolveInstallProtocol(params.protocolVersion);
   const pluginStorageRoot = resolvePluginStorageRoot(params.workspace.workspacePath);
-  const result = await withPluginStorageLock(pluginStorageRoot, async () =>
-    installZCodeMarketplacePlugin({
-      abortSignal,
-      dryRun: params.dryRun,
-      logger: context.logger,
-      marketplace: params.marketplace,
-      pluginName: params.pluginName,
-      ...(params.review ? { review: toInstallReviewParam(params.review) } : {}),
-      scope: params.scope,
-      workingDirectory: params.workspace.workspacePath,
-    }),
+  const result = await withCommittedPluginRevalidation(
+    context,
+    pluginStorageRoot,
+    (commitOptions) =>
+      withPluginStorageLock(pluginStorageRoot, () =>
+        installZCodeMarketplacePlugin({
+          ...commitOptions,
+          abortSignal,
+          dryRun: params.dryRun,
+          logger: context.logger,
+          marketplace: params.marketplace,
+          pluginName: params.pluginName,
+          ...(params.review ? { review: toInstallReviewParam(params.review) } : {}),
+          scope: params.scope,
+          workingDirectory: params.workspace.workspacePath,
+        }),
+      ),
   );
   return {
     dependencyClosure: result.dependencyClosure,
@@ -455,13 +462,20 @@ export async function installLocalPlugin(
 ): Promise<ZCodePluginsInstallResult> {
   const params = parseParams(zcodePluginsInstallLocalParamsSchema, rawParams);
   const installProtocol = resolveInstallProtocol(params.protocolVersion);
-  const result = await installZCodeLocalPlugin({
-    abortSignal,
-    logger: context.logger,
-    path: params.path,
-    ...(params.review ? { review: toInstallReviewParam(params.review) } : {}),
-    workingDirectory: params.workspace.workspacePath,
-  });
+  const pluginStorageRoot = resolvePluginStorageRoot(params.workspace.workspacePath);
+  const result = await withCommittedPluginRevalidation(
+    context,
+    pluginStorageRoot,
+    (commitOptions) =>
+      installZCodeLocalPlugin({
+        ...commitOptions,
+        abortSignal,
+        logger: context.logger,
+        path: params.path,
+        ...(params.review ? { review: toInstallReviewParam(params.review) } : {}),
+        workingDirectory: params.workspace.workspacePath,
+      }),
+  );
   return {
     dependencyClosure: result.dependencyClosure,
     installedPlugins: result.installedPlugins.map((plugin) =>
@@ -472,6 +486,30 @@ export async function installLocalPlugin(
       ? { reviewedPlugins: result.reviewedPlugins.map(toInstallReview) }
       : {}),
   };
+}
+
+/** 库存提交后配置或后续更新仍可能失败，必须在锁释放后复核已提交的 ID。 */
+async function withCommittedPluginRevalidation<T>(
+  context: ZCodeProtocolAgentServerContext,
+  pluginStorageRoot: string,
+  operation: (options: {
+    pluginStorageRoot: string;
+    onInventoryCommitted: (pluginIds: readonly string[]) => void;
+  }) => Promise<T>,
+): Promise<T> {
+  const committed = new Set<string>();
+  try {
+    return await operation({
+      pluginStorageRoot,
+      onInventoryCommitted: (pluginIds) => {
+        for (const pluginId of pluginIds) committed.add(pluginId);
+      },
+    });
+  } finally {
+    for (const pluginId of committed) {
+      await context.nativePluginRuntime?.revalidateRevokedGrants(pluginId, pluginStorageRoot);
+    }
+  }
 }
 
 /**
@@ -541,16 +579,23 @@ export async function uninstallPlugin(
   rawParams: unknown,
 ): Promise<ZCodePluginsUninstallResult> {
   const params = parseParams(zcodePluginsUninstallParamsSchema, rawParams);
-  const removed = await uninstallZCodeMarketplacePlugin({
-    logger: context.logger,
-    marketplace: params.marketplace,
-    pluginId: params.pluginId,
-    pluginName: params.pluginName,
-    removeCache: params.removeCache,
-    // 显式卸载的保留数据选项：缺省不传，等价于彻底清除。
-    keepData: params.keepData,
-    workingDirectory: params.workspace.workspacePath,
-  });
+  const pluginStorageRoot = resolvePluginStorageRoot(params.workspace.workspacePath);
+  const removed = await withCommittedPluginRevalidation(
+    context,
+    pluginStorageRoot,
+    (commitOptions) =>
+      uninstallZCodeMarketplacePlugin({
+        ...commitOptions,
+        logger: context.logger,
+        marketplace: params.marketplace,
+        pluginId: params.pluginId,
+        pluginName: params.pluginName,
+        removeCache: params.removeCache,
+        // 显式卸载的保留数据选项：缺省不传，等价于彻底清除。
+        keepData: params.keepData,
+        workingDirectory: params.workspace.workspacePath,
+      }),
+  );
   return {
     ...(removed ? { removedPlugin: toInstalledPluginSummary(removed) } : {}),
     diagnostics: removed
@@ -572,28 +617,29 @@ export async function updatePlugin(
   });
   // 与 uninstall 一样把整个重装循环串行化到同一 storageRoot 的 in-process 锁里，
   // 避免并发 update/install 交错读改写 installed_plugins.json / cache。
-  return withPluginStorageLock(pluginStorageRoot, async () => {
-    const installedPlugins: ZCodeInstalledPluginSummary[] = [];
-    const dependencyClosure: string[] = [];
-    // 聚合每条记录重装产生的诊断：installZCodeMarketplacePlugin 失败时不抛错，而是返回
-    // CLI 形态的 PluginDiagnostic（见其错误分支的 toMarketplaceInstallDiagnostic），
-    // 这里逐条经协议侧 toPluginDiagnostic 投影成 ZCodePluginDiagnostic 回传，
-    // 让失败的重装显式暴露，而不是静默"成功"。
-    const diagnostics: ZCodePluginDiagnostic[] = [];
-    for (const record of installed) {
-      const result = await installZCodeMarketplacePlugin({
-        logger: context.logger,
-        marketplace: record.marketplace,
-        pluginName: record.name,
-        scope: record.scope,
-        workingDirectory: params.workspace.workspacePath,
-      });
-      installedPlugins.push(...result.installedPlugins.map((plugin) => toInstalledPluginSummary(plugin)));
-      dependencyClosure.push(...result.dependencyClosure);
-      diagnostics.push(...result.diagnostics.map(toPluginDiagnostic));
-    }
-    return { dependencyClosure, installedPlugins, diagnostics };
-  });
+  return withCommittedPluginRevalidation(context, pluginStorageRoot, (commitOptions) =>
+    withPluginStorageLock(pluginStorageRoot, async () => {
+      const installedPlugins: ZCodeInstalledPluginSummary[] = [];
+      const dependencyClosure: string[] = [];
+      const diagnostics: ZCodePluginDiagnostic[] = [];
+      for (const record of installed) {
+        const result = await installZCodeMarketplacePlugin({
+          ...commitOptions,
+          logger: context.logger,
+          marketplace: record.marketplace,
+          pluginName: record.name,
+          scope: record.scope,
+          workingDirectory: params.workspace.workspacePath,
+        });
+        installedPlugins.push(
+          ...result.installedPlugins.map((plugin) => toInstalledPluginSummary(plugin)),
+        );
+        dependencyClosure.push(...result.dependencyClosure);
+        diagnostics.push(...result.diagnostics.map(toPluginDiagnostic));
+      }
+      return { dependencyClosure, installedPlugins, diagnostics };
+    }),
+  );
 }
 
 // 恢复一个被抑制（"卸载"）的内置插件：清除 suppressedBuiltins 标记并立即重新 seed。
@@ -758,7 +804,7 @@ function toInstalledPluginSummary(
     scope: "user" | "workspace";
     installPath?: string;
     installedAt?: string;
-    /** 该次安装实际落盘的实例身份；只在安装回执的 v2 形状里下发。 */
+    /** 该次安装实际落盘的实例身份；经库存或安装回执下发。 */
     installIdentity?: string;
     componentTypes?: string[];
     hookDetails?: ZCodeInstalledPluginSummary["hookDetails"];
@@ -1122,7 +1168,8 @@ export async function revokePluginCapabilitiesCommand(
     }
     return result;
   });
-  if (params.uiCapabilityIds?.length) {
+  // 空的 UI 能力列表表示撤销目标范围内的全部授权，也要通知运行时复核在途读取。
+  if (params.uiCapabilityIds !== undefined) {
     await context.nativePluginRuntime?.revalidateRevokedGrants(params.pluginId, target.storageRoot);
   }
   abortSignal?.throwIfAborted();
@@ -1153,7 +1200,7 @@ function resolveUiGrantRequest(input: {
   contributions: readonly NonNullable<PluginMetadata["contributions"]>[number][];
   pluginId: string;
   requested: readonly { id: string; scope: string; version: number }[] | undefined;
-}): PluginUiCapabilityGrantRequest[] | undefined {
+}): Array<PluginUiCapabilityGrantRequest & { contributionIds?: string[] }> | undefined {
   if (!input.requested?.length) return undefined;
   const declared = new Map(
     projectDeclaredUiCapabilities(input.contributions).declarations.map((capability) => [
@@ -1174,6 +1221,10 @@ function resolveUiGrantRequest(input: {
         { reasonCode: "plugin_capability_unsupported", pluginId: input.pluginId },
       );
     }
-    return { id: capability.id, scope: capability.scope, version: capability.version };
+    return {
+      id: capability.id, scope: capability.scope, version: capability.version,
+      ...(capability.id === PLUGIN_UI_SESSION_MENU_OPEN_DETAILS
+        ? { contributionIds: capability.contributionIds } : {}),
+    };
   });
 }

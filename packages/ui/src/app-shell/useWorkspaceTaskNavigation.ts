@@ -38,6 +38,7 @@ export interface AutomationsNavigationTarget {
  * 历史里只记工作区身份（纯浏览），回放时按该身份重新打开可安装列表。
  */
 export interface PluginStoreNavigationTarget {
+  installIdentity?: string;
   workspacePath: string;
   workspaceIdentity?: string;
   pluginId?: string;

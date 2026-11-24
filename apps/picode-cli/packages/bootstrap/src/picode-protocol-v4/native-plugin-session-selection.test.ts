@@ -18,6 +18,7 @@ import type {
   ProjectId,
   SessionId,
   SessionInfo,
+  SessionInputRecord,
 } from "@picode/contracts";
 import {
   HostSessionRegistry,
@@ -276,12 +277,37 @@ interface FakeSource extends PersistedSessionHistorySource {
 function fakeSource(input: {
   messages: MessageWithParts[];
   sessions?: Record<string, SessionInfo>;
+  sessionInputs?: SessionInputRecord[];
   beforeMessages?: () => void;
 }): FakeSource {
   const sessions: Record<string, SessionInfo> = input.sessions ?? { [SESSION_ID]: sessionInfo() };
   const calls: string[] = [];
+  const sessionInputs =
+    input.sessionInputs ??
+    input.messages
+      .filter((message) => message.info.role === "user")
+      .map((message, index) => ({
+        id: `input-${index + 1}`,
+        sessionID: SESSION_ID,
+        kind: "sendText",
+        delivery: "startNow" as const,
+        payload: { text: message.parts.filter((part) => part.type === "text").map((part) => part.text).join("") },
+        admittedSequence: index + 1,
+        promotedSequence: index + 1,
+        promotedMessageID: message.info.id,
+        status: "promoted" as const,
+        time: { created: 1_000 + index, updated: 1_000 + index },
+      } satisfies SessionInputRecord));
   const source = {
     calls,
+    async listSessionInputs(request: { sessionID: SessionId; status?: "admitted" | "promoted" | "cancelled" | "discarded" | "failed" }) {
+      calls.push("listSessionInputs");
+      return sessionInputs.filter(
+        (record) =>
+          record.sessionID === request.sessionID &&
+          (!request.status || record.status === request.status),
+      );
+    },
     async getSession(sessionID: SessionId) {
       calls.push("getSession");
       return sessions[sessionID] ?? null;
@@ -299,6 +325,21 @@ function fakeSource(input: {
 }
 
 // ---- 交付块与活跃行 ----
+
+function promotedInput(text: string, messageID = "promoted-message"): SessionInputRecord {
+  return {
+    id: `input-${messageID}`,
+    sessionID: SESSION_ID,
+    kind: "sendText",
+    delivery: "startNow",
+    payload: { text },
+    admittedSequence: 1,
+    promotedSequence: 1,
+    promotedMessageID: messageID as MessageId,
+    status: "promoted",
+    time: { created: 1_000, updated: 1_000 },
+  };
+}
 
 function deliveredPrompt(question: string, selections: Array<{ text: string; path?: string }>): string {
   return `${question}\n\n${formatDeliveredConversationSelectionsBlock(selections)}`;
@@ -406,8 +447,8 @@ test("a delivered assistant paragraph is published with its evidence row", async
     },
   ]);
   assert.equal(result.excludedCount, 0);
-  // 冷读只用两个权威读口，没有 runtime 恢复入口。
-  assert.deepEqual(source.calls, ["getSession", "messages"]);
+  // provenance 查询也是冷读的权威账本读口。
+  assert.deepEqual(source.calls, ["getSession", "messages", "listSessionInputs"]);
   // 读取前复核一次，`deliver` 再包住读取前后两次。
   assert.deepEqual(calls, ["verify", "deliver"]);
 });
@@ -528,7 +569,15 @@ test("a long selection is truncated and flagged, never silently shortened", asyn
 test("an active session serves the delivery from projection rows only", async () => {
   const host = createHost();
   const binding = issue(host);
-  const source = fakeSource({ messages: [] });
+  const source = fakeSource({
+    messages: [],
+    sessionInputs: [
+      promotedInput(
+        deliveredPrompt("why is it green?", [{ text: "The build is green." }]),
+        "row-entity-2",
+      ),
+    ],
+  });
   const rows = [
     liveAssistantRow({ messageId: "row-entity-1", rowId: 1, text: "The build is green." }),
     liveUserRow({
@@ -548,8 +597,8 @@ test("an active session serves the delivery from projection rows only", async ()
   assert.deepEqual(result.selections, [
     { messageId: "row-entity-1", role: "assistant", text: "The build is green.", truncated: false },
   ]);
-  // 已加载会话不读持久消息。
-  assert.deepEqual(source.calls, ["getSession"]);
+  // 已加载会话仍只读投影与 provenance 账本，不读持久消息。
+  assert.deepEqual(source.calls, ["getSession", "listSessionInputs"]);
 });
 
 test("a rewound branch no longer publishes the abandoned delivery", async () => {
@@ -625,7 +674,15 @@ test("without a delivered block the result stays empty", async () => {
 test("a cold Pi transcript serves the delivery without starting the runtime", async (t) => {
   const host = createHost();
   const binding = issue(host);
-  const source = fakeSource({ messages: [] });
+  const source = fakeSource({
+    messages: [],
+    sessionInputs: [
+      promotedInput(
+        deliveredPrompt("explain this", [{ text: "Run ./deploy.sh" }]),
+        "msg-user-2",
+      ),
+    ],
+  });
   const storageRoot = await mkdtemp(
     join(process.platform === "win32" ? "D:/tmp" : tmpdir(), "picode-selection-cold-"),
   );
@@ -691,8 +748,8 @@ test("a cold Pi transcript serves the delivery without starting the runtime", as
   assert.deepEqual(result.selections, [
     { messageId: "msg-assistant-1", role: "assistant", text: "Run ./deploy.sh", truncated: false },
   ]);
-  // 冷读只有两个持久读口 + 限定 JSONL 读口；会话没有被 resume。
-  assert.deepEqual(source.calls, ["getSession", "messages"]);
+  // provenance 查询追加在持久消息与限定 JSONL 读口之后。
+  assert.deepEqual(source.calls, ["getSession", "messages", "listSessionInputs"]);
   assert.equal(registry.get(SESSION_ID), undefined);
 });
 

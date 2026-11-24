@@ -782,6 +782,16 @@ test("a live page stays continuable while the assistant is still streaming", asy
     ["one"],
   );
   assert.ok(first.nextCursor);
+  assert.equal(first.totalEntries, 2);
+  const partial = await readPluginSessionHistoryPage({
+    source,
+    content: activeContent(rows),
+    authorizeSession: allowAll,
+    sessionId: SESSION_ID,
+    cursor: first.nextCursor,
+    limit: 1,
+  });
+  assert.deepEqual(partial.entries.map((entry) => entry.text), ["partial"]);
 
   // 正文流式追加 + 新行追加入口：已发布前缀（行序号序列）不变，旧游标仍可续。
   const grown = [

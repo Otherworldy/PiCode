@@ -295,11 +295,13 @@ describe("session panel slot selectors", () => {
           operation: { kind: "list", slot },
         }).success,
       ).toBe(true);
-      // 消息操作栏的打开必须带手势冻结的消息身份，其它扩展点则不能带。
+      // 消息操作栏的打开必须带手势冻结的消息身份，工具附页还必须带工具调用身份；
+      // 其它扩展点则不能带。
       const open = {
         ...target.operation,
         slot,
         ...(slot === "session.message.actions" ? { messageId: "entry-1" } : {}),
+        ...(slot === "session.tool.detail" ? { messageId: "entry-1", toolCallId: "tool-1" } : {}),
       };
       expect(
         zcodeNativePluginPanelTargetSchema.safeParse({ ...target, operation: open }).success,
@@ -311,10 +313,23 @@ describe("session panel slot selectors", () => {
     expect(zcodeNativePluginPanelTargetSchema.safeParse(target).success).toBe(true);
   });
 
+  it("accepts the expanded capsule block selector on list, open and observe", () => {
+    // 展开后自动显示的独立区块与入口/正文同属胶囊：白名单接受它，但
+    // 不因此放宽授权；`invoke`/`close` 仍只认打开时签发的实例。
+    for (const operation of [
+      { kind: "list", slot: "session.capsule.section" },
+      { ...target.operation, slot: "session.capsule.section" },
+      { ...observe, slot: "session.capsule.section" },
+    ]) {
+      expect(parseOperation(operation).success).toBe(true);
+    }
+    expect(parseOperation({ ...invoke, slot: "session.capsule.section" }).success).toBe(false);
+  });
+
   it("rejects unpublished slots and keeps instance receipts slot-free", () => {
     for (const slot of [
       "session.message.action",
-      "session.tool.detail",
+      "session.tool.details",
       "project.menu",
       "session.panel.view",
       "",
@@ -375,6 +390,60 @@ describe("session panel slot selectors", () => {
       { ...target.operation, messageId: "", slot: messageSlot },
       { ...target.operation, messageId: { id: "entry-1" }, slot: messageSlot },
       { ...target.operation, messageId: "x".repeat(257), slot: messageSlot },
+    ]) {
+      expect(parseOperation(operation).success).toBe(false);
+      expect(zcodeNativePluginPanelTargetSchema.safeParse({ ...target, operation }).success).toBe(
+        false,
+      );
+    }
+  });
+
+  it("pairs the selected tool call with the tool detail slot and its message", () => {
+    const toolSlot = "session.tool.detail";
+    const toolOpen = {
+      ...target.operation,
+      messageId: "entry-1",
+      slot: toolSlot,
+      toolCallId: "tool-1",
+    };
+    const toolObserve = { ...observe, messageId: "entry-1", slot: toolSlot, toolCallId: "tool-1" };
+    for (const operation of [toolOpen, toolObserve]) {
+      expect(parseOperation(operation).success).toBe(true);
+      expect(zcodeNativePluginPanelParamsSchema.safeParse({ ...frame, operation }).success).toBe(
+        true,
+      );
+    }
+    for (const operation of [
+      // 工具附页必须同时给出消息身份与工具调用身份：缺任何一个都不能回退成"不限目标"。
+      { ...target.operation, messageId: "entry-1", slot: toolSlot },
+      { ...target.operation, slot: toolSlot, toolCallId: "tool-1" },
+      { ...observe, messageId: "entry-1", slot: toolSlot },
+      { ...observe, slot: toolSlot, toolCallId: "tool-1" },
+      // 其它扩展点不接受工具调用身份：不能把工具身份带到消息栏、胶囊、页头或侧栏。
+      {
+        ...target.operation,
+        messageId: "entry-1",
+        slot: "session.message.actions",
+        toolCallId: "tool-1",
+      },
+      { ...target.operation, slot: "session.header", toolCallId: "tool-1" },
+      { ...target.operation, toolCallId: "tool-1" },
+      { ...observe, slot: "session.panel", toolCallId: "tool-1" },
+      // 列举与实例续帧都没有工具调用身份入口。
+      { kind: "list", slot: toolSlot, toolCallId: "tool-1" },
+      { ...invoke, toolCallId: "tool-1" },
+      { instanceId: "instance-1", kind: "close", toolCallId: "tool-1" },
+      { ...awaitOperation, slot: toolSlot, toolCallId: "tool-1" },
+      { kind: "release", toolCallId: "tool-1", watermark: "npw-1" },
+      // 不透明 ID：不接受空串、嵌套结构与超长值。
+      { ...target.operation, messageId: "entry-1", slot: toolSlot, toolCallId: "" },
+      { ...target.operation, messageId: "entry-1", slot: toolSlot, toolCallId: { id: "tool-1" } },
+      {
+        ...target.operation,
+        messageId: "entry-1",
+        slot: toolSlot,
+        toolCallId: "x".repeat(257),
+      },
     ]) {
       expect(parseOperation(operation).success).toBe(false);
       expect(zcodeNativePluginPanelTargetSchema.safeParse({ ...target, operation }).success).toBe(

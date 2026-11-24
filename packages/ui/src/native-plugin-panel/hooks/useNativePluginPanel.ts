@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ZCodeNativePluginHistoryRequest } from "@picode/shared";
-import { useWorkspaceServicesResolution } from "@/hooks/useWorkspaceServices.js";
 import { logger } from "@/logger.js";
 import type { NativePluginUiInvokeHandler } from "@/native-plugin-ui/index.js";
 import type {
   NativePluginPanelListState,
+  NativePluginPanelSnapshot,
   NativePluginPanelSnapshotState,
   NativePluginPanelState,
   NativePluginPanelTargetInput,
@@ -26,8 +26,9 @@ import {
   readNativePluginPanelOpenedSnapshot,
   snapshotStateForRead,
 } from "../domain/panelSnapshot.js";
-import { isNativePluginSessionPanelScopeSupported } from "../domain/sessionPanelEntry.js";
 import { submitNativePluginPanelInput, type NativePluginPanelInputRoute } from "../domain/panelInput.js";
+import { useNativePluginComposerContext } from "./useNativePluginComposerContext.js";
+import { useNativePluginPanelConnection } from "./useNativePluginPanelConnection.js";
 
 const EMPTY_LIST_STATE: NativePluginPanelListState = { loading: false, panels: [] };
 const UNAVAILABLE_LIST_STATE: NativePluginPanelListState = { ...EMPTY_LIST_STATE, unavailable: true };
@@ -57,36 +58,6 @@ const EMPTY_INPUT: AttachedPanelInput = {
   allowedActionIds: new Set<string>(),
   routes: new Map<string, NativePluginPanelInputRoute>(),
 };
-
-/**
- * 面板读取的连接身份。`runtimeRevision` 跟随既有 Agent runtime 重启事件推进：
- * 重连（含配对手机重新附着）后必须重新列举/重读快照，不沿用旧连接结果，也不做增量回放。
- */
-function useNativePluginPanelConnection(input: NativePluginPanelTargetInput) {
-  const resolution = useWorkspaceServicesResolution(
-    input.workspacePath,
-    input.remoteSessionId,
-    input.workspaceIdentity,
-    null,
-  );
-  const [runtimeRevision, setRuntimeRevision] = useState(0);
-  const workspaceKey = input.workspaceIdentity?.trim() || input.workspacePath;
-  const services = resolution.services;
-  const rpcReady =
-    resolution.rpcReady &&
-    isNativePluginSessionPanelScopeSupported(input);
-
-  useEffect(() => {
-    if (!rpcReady) return;
-    const subscription = services.zcodeAgentService.onAgentRuntimeRestarted((event) => {
-      if (event.workspaceKey !== workspaceKey) return;
-      setRuntimeRevision((current) => current + 1);
-    });
-    return () => subscription.dispose();
-  }, [rpcReady, services, workspaceKey]);
-
-  return { rpcReady, runtimeRevision, services, workspaceKey };
-}
 
 /** 静态面板贡献列表：会话级读取，重连与 runtime 换代后重新列举。 */
 export function useNativePluginPanelList(
@@ -179,6 +150,7 @@ export function useNativePluginPanelSnapshot(
     value: IDLE_SNAPSHOT_STATE,
   });
   const trackerRef = useRef(createNativePluginPanelRequestTracker());
+  const activeSnapshotRef = useRef<NativePluginPanelSnapshot | null>(null);
   const activeRunnerRef = useRef<NativePluginPanelRunnerInstance | null>(null);
   const attachedInputRef = useRef<AttachedPanelInput>(EMPTY_INPUT);
   const { runtimeRevision, services, workspaceKey } = connection;
@@ -189,6 +161,7 @@ export function useNativePluginPanelSnapshot(
     pluginId,
     remoteSessionId,
     slot,
+    toolCallId,
     workspaceIdentity,
     workspacePath,
   } = input;
@@ -207,17 +180,28 @@ export function useNativePluginPanelSnapshot(
     [portId, remoteSessionId, runtimeRevision, sessionId, workspaceKey],
   );
 
-  // 消息身份属于快照身份：换一条消息必须换一份快照，不能沿用上一条的选择器。
+  // 选中目标属于快照身份：换一条消息或一次工具调用必须换一份快照，不能沿用上一个选择器。
   const snapshotScope = JSON.stringify([
     requestScope,
     pluginId,
     contributionId,
     displayOnly,
     messageId,
+    slot,
+    toolCallId,
   ]);
 
-  /** 交还当前 runner 句柄：失效、卸载与换代都走同一个出口，不等待回执。 */
-  const releaseRunner = useCallback((): void => {
+  // 目标切换或卸载在提交时撤销本地交付资格，不等被动 effect 的 IO 清理。
+  useLayoutEffect(
+    () => () => {
+      activeSnapshotRef.current = null;
+    },
+    [enabled, services, snapshotScope, workspaceIdentity, workspacePath],
+  );
+
+  /** 同步撤销快照，再交还当前 runner 句柄，不等待回执。 */
+  const releaseSnapshot = useCallback((): void => {
+    activeSnapshotRef.current = null;
     const active = activeRunnerRef.current;
     activeRunnerRef.current = null;
     attachedInputRef.current = EMPTY_INPUT;
@@ -249,8 +233,8 @@ export function useNativePluginPanelSnapshot(
         });
       },
       onInvalidated: () => {
-        // 旧句柄属于已经失效的快照：独立关闭，随后由循环重新 observe + open。
-        if (active()) releaseRunner();
+        // 重新 observe 期间旧按钮仍可能可见，必须在任何重读或渲染前同步撤销。
+        if (active()) releaseSnapshot();
       },
       onLoading: () => {
         if (!active()) return;
@@ -264,6 +248,7 @@ export function useNativePluginPanelSnapshot(
           ? { instanceId: runner.instanceId, port: services, target }
           : null;
         const read = readNativePluginPanelOpenedSnapshot({ contributionId, pluginId, result });
+        activeSnapshotRef.current = read.status === "ready" ? read.value.snapshot : null;
         if (read.status === "ready" && instance) {
           activeRunnerRef.current = instance;
           attachedInputRef.current = {
@@ -288,6 +273,7 @@ export function useNativePluginPanelSnapshot(
         contributionId,
         ...(displayOnly ? { displayOnly: true as const } : {}),
         ...(messageId ? { messageId } : {}),
+        ...(toolCallId ? { toolCallId } : {}),
         pluginId,
       },
     });
@@ -295,7 +281,7 @@ export function useNativePluginPanelSnapshot(
       tracker.invalidate();
       // 卸载、换会话、换端口或 runtime 换代：先停循环（归还自己的水位），再交还句柄。
       loop.dispose();
-      releaseRunner();
+      releaseSnapshot();
     };
   }, [
     contributionId,
@@ -303,12 +289,13 @@ export function useNativePluginPanelSnapshot(
     enabled,
     messageId,
     pluginId,
-    releaseRunner,
+    releaseSnapshot,
     remoteSessionId,
     services,
     snapshotScope,
     sessionId,
     slot,
+    toolCallId,
     workspaceIdentity,
     workspacePath,
   ]);
@@ -388,8 +375,14 @@ export function useNativePluginPanelSnapshot(
       workspacePath,
     ],
   );
+  const addComposerContext = useNativePluginComposerContext(input, services, activeSnapshotRef);
   return useMemo(
-    () => ({ ...state, invoke, readHistory: coldHistoryAvailable ? readHistory : undefined }),
-    [coldHistoryAvailable, invoke, readHistory, state],
+    () => ({
+      ...state,
+      addComposerContext,
+      invoke,
+      readHistory: coldHistoryAvailable ? readHistory : undefined,
+    }),
+    [addComposerContext, coldHistoryAvailable, invoke, readHistory, state],
   );
 }

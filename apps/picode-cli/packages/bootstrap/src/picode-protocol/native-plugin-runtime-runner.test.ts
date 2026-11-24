@@ -11,6 +11,8 @@
  * - 动作要求只能由同一附件、同一 owner 租约、同一次装配签发的绑定补上；
  * - `app.settings.read` 只在 app 作用域、同一已签发绑定与授权都在时才经私有请求读取；
  *   入参严格为空、读取前后各复核一次，注入读端口不改变 `session.read` 路径；
+ * - 插件私有存储两条方向都按公开目录判定：生产口径（不注入 `capabilitySupported`）下即使授权已批准，
+ *   读与写帧都只能拿到 `denied`；测试通过隔离开关才覆盖可用路径。
  * - 子进程只执行捕获副本里的入口，不跟随安装树后续改写。
  *
  * 运行（仓库根目录）：
@@ -25,8 +27,10 @@ import {
   computePluginInstallDigest,
   grantPluginCapabilities,
   listInstalledPluginRecords,
+  readPluginPrivateStorageDocument,
   resetPluginInstallViews,
   resolvePluginInstallIdentity,
+  resolvePluginPrivateStorageLocation,
   revokePluginCapabilities,
   type InstalledPluginRecord,
 } from "@picode/adapters/plugins";
@@ -52,6 +56,7 @@ const OTHER_WORKSPACE_KEY = "D:/work/runner-demo-other";
 const PLUGIN_NAME = "runner-demo";
 const MARKETPLACE = "fixture-market";
 const CAPABILITY = { id: "plugin.settings.read", scope: "workspace", version: 1 } as const;
+const WRITE_CAPABILITY = { id: "plugin.settings.write", scope: "workspace", version: 1 } as const;
 const SIBLING_CAPABILITY = { id: "session.list", scope: "workspace", version: 1 } as const;
 const TARGET: NativePluginGrantTarget = {
   family: "capability",
@@ -286,7 +291,13 @@ async function grantShapedCapability(harness: Harness, workspaceKey = WORKSPACE_
       rootPath: harness.installPath,
     },
     ui: {
-      capabilities: [CAPABILITY, SIBLING_CAPABILITY, APP_SETTINGS_CAPABILITY, HISTORY_CAPABILITY],
+      capabilities: [
+        CAPABILITY,
+        WRITE_CAPABILITY,
+        SIBLING_CAPABILITY,
+        APP_SETTINGS_CAPABILITY,
+        HISTORY_CAPABILITY,
+      ],
       expectedInstallDigest: computePluginInstallDigest(harness.installPath),
       expectedInstallIdentity: resolvePluginInstallIdentity(record),
       workspaceKey,
@@ -953,6 +964,358 @@ test("runner keeps session.read dispatch when Host preferences are injected", as
       }
     } finally {
       releaseScope?.();
+    }
+  });
+});
+
+/**
+ * 插件私有存储（task 4.1 runner 切片）。
+ *
+ * 覆盖：子进程经 `hostWrite` 写自己的私有文档、经 `hostRead` 读回；文档落在
+ * `<storageRoot>/data/<pluginId>/settings-private/workspace-<hash>`；作用域来自 Host 绑定，
+ * 另一个工作区读不到；帧里带插件/工作区字段按协议错误拒绝，不落到任何命名空间。
+ */
+const PRIVATE_STORAGE_SLOT = "settings.page";
+
+function privateStorageContribution() {
+  return {
+    actions: [
+      { access: "read", id: "read", requires: [CAPABILITY.id], title: "Read storage" },
+      { access: "write", id: "write", requires: [WRITE_CAPABILITY.id], title: "Write storage" },
+      {
+        access: "write",
+        id: "writeBespoke",
+        requires: [WRITE_CAPABILITY.id],
+        title: "Write with self-reported scope",
+      },
+      // 不看宿主的广告位直接发帧：用来验证目录未宣告可用时宿主按 `denied` 回执，而不是落盘。
+      {
+        access: "read",
+        id: "readForced",
+        requires: [CAPABILITY.id],
+        title: "Read regardless of advertisement",
+      },
+      {
+        access: "write",
+        id: "writeForced",
+        requires: [WRITE_CAPABILITY.id],
+        title: "Write regardless of advertisement",
+      },
+    ],
+    capabilities: [CAPABILITY.id, WRITE_CAPABILITY.id],
+    id: "storage",
+    kind: "ui",
+    page: { entry: "ui/index.html" },
+    renderer: "page",
+    runner: WORKER_ENTRY,
+    scope: "workspace",
+    slot: PRIVATE_STORAGE_SLOT,
+    version: 1,
+  };
+}
+
+/**
+ * 子进程只用读写帧：`read` 发一次 `hostRead`，`write` 发一次 `hostWrite`，
+ * `writeBespoke` 故意在帧里自报插件与工作区（必须被帧层拒绝）；`readForced`/`writeForced`
+ * 不看广告位直接发帧，用来验证宿主在目录未宣告可用时按 `denied` 回执。
+ */
+function privateStorageWorkerScript(): string {
+  return `
+import { createInterface } from "node:readline";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+
+export async function main() {
+  send({ type: "ready", version: 1 });
+  let pending = null;
+  for await (const line of createInterface({ input: process.stdin })) {
+    const frame = JSON.parse(line);
+    if (frame.type === "shutdown") process.exit(0);
+    if (frame.type === "cancel") continue;
+    if (frame.type === "call") {
+      if (frame.action === "read") {
+        if (frame.hostRead !== true) {
+          send({ type: "error", version: 1, id: frame.id, code: "read-not-advertised", message: "hostRead missing" });
+          continue;
+        }
+        pending = frame.id;
+        send({ type: "hostRead", version: 1, id: frame.id, sequence: 1, capability: "plugin.settings.read" });
+        continue;
+      }
+      if (frame.action === "write") {
+        if (frame.hostWrite !== true) {
+          send({ type: "error", version: 1, id: frame.id, code: "write-not-advertised", message: "hostWrite missing" });
+          continue;
+        }
+        pending = frame.id;
+        send({ type: "hostWrite", version: 1, id: frame.id, sequence: 1, capability: "plugin.settings.write", input: frame.input });
+        continue;
+      }
+      if (frame.action === "readForced") {
+        pending = frame.id;
+        send({ type: "hostRead", version: 1, id: frame.id, sequence: 1, capability: "plugin.settings.read" });
+        continue;
+      }
+      if (frame.action === "writeForced") {
+        pending = frame.id;
+        send({
+          type: "hostWrite",
+          version: 1,
+          id: frame.id,
+          sequence: 1,
+          capability: "plugin.settings.write",
+          input: { set: { forced: "x" } },
+        });
+        continue;
+      }
+      if (frame.action === "writeBespoke") {
+        send({
+          type: "hostWrite",
+          version: 1,
+          id: frame.id,
+          sequence: 1,
+          capability: "plugin.settings.write",
+          input: { set: { injected: "x" } },
+          pluginId: "other@fixture-market",
+          workspaceKey: "D:/work/elsewhere",
+        });
+        continue;
+      }
+      send({ type: "result", version: 1, id: frame.id, output: { action: frame.action } });
+      continue;
+    }
+    if (frame.type === "hostReadResult" || frame.type === "hostWriteResult") {
+      if (pending !== frame.id) continue;
+      pending = null;
+      send({
+        type: "result",
+        version: 1,
+        id: frame.id,
+        output: { output: frame.output === undefined ? null : frame.output, status: frame.status },
+      });
+    }
+  }
+}
+
+const entry = process.argv[1];
+if (entry && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))) {
+  await main();
+}
+`;
+}
+
+/**
+ * 装配一个工作区区块 runner：读写两条私有存储绑定都由 Host 签发。
+ *
+ * 两个方向在公开目录里仍是 `supported: false`，所以正常用例要显式 `capabilitySupported` 只对这两条
+ * 能力放行（隔离开关）；`productionCatalog` 不注入，按生产口径（真目录）判定。
+ */
+async function preparePrivateStorageRunner(
+  harness: Harness,
+  input: {
+    workspaceKey?: string;
+    workspacePath?: string;
+    read?: boolean;
+    write?: boolean;
+    productionCatalog?: boolean;
+  } = {},
+) {
+  const workspaceKey = input.workspaceKey ?? WORKSPACE_KEY;
+  const workspacePath = input.workspacePath ?? harness.workspacePath;
+  const bindings = [];
+  for (const [capability, enabled] of [
+    [CAPABILITY, input.read !== false],
+    [WRITE_CAPABILITY, input.write !== false],
+  ] as const) {
+    if (!enabled) continue;
+    bindings.push(
+      harness.authority.issueBinding({
+        attachmentId: `desktop-${workspaceKey}`,
+        pluginId: harness.pluginId,
+        scope: { kind: "workspace", workspaceKey },
+        target: { family: "capability", id: capability.id, version: capability.version },
+      }),
+    );
+  }
+  const runtime = await createNativePluginRuntimeUiRunner({
+    bindings,
+    ...(input.productionCatalog
+      ? {}
+      : {
+          capabilitySupported: (id: string) => id === CAPABILITY.id || id === WRITE_CAPABILITY.id,
+        }),
+    contributionId: "storage",
+    owner: harness.authority,
+    pluginPrivateStorage: { workspaceIdentity: workspaceKey, workspacePath },
+  });
+  return runtime;
+}
+
+function privateStorageDocument(harness: Harness, workspaceKey = WORKSPACE_KEY) {
+  return resolvePluginPrivateStorageLocation({
+    pluginId: harness.pluginId,
+    scope: "workspace",
+    storageRoot: harness.pluginStorage,
+    workspaceKey,
+  }).documentPath;
+}
+
+async function installPrivateStorageWorker(harness: Harness): Promise<void> {
+  await writeManifest(harness.installPath, undefined, [privateStorageContribution()]);
+  await writeFile(join(harness.installPath, WORKER_ENTRY), privateStorageWorkerScript());
+}
+
+test("runner writes and reads its own private storage through the settings owner", async () => {
+  await withHarness(async (harness) => {
+    await installPrivateStorageWorker(harness);
+    await grantShapedCapability(harness);
+    await prepare(harness);
+    attach(harness);
+    const runtime = await preparePrivateStorageRunner(harness);
+    try {
+      assert.deepEqual(
+        [...runtime.binding.grantedCapabilities].sort(),
+        [CAPABILITY.id, WRITE_CAPABILITY.id].sort(),
+      );
+      // 写入经 hostWrite 帧 → 设置 owner 的文件锁提交：文档落在该插件该工作区的命名空间里。
+      assert.deepEqual(
+        await runtime.runner.invoke("write", { set: { note: "draft", pinned: true } }),
+        {
+          output: { appliedKeys: ["note", "pinned"], status: "ok" },
+          status: "ok",
+        },
+      );
+      assert.deepEqual(
+        await readPluginPrivateStorageDocument({
+          documentPath: privateStorageDocument(harness),
+          root: harness.pluginStorage,
+        }),
+        { note: "draft", pinned: true },
+      );
+      // 读回只交出该插件的值：身份与作用域不回给子进程。
+      assert.deepEqual(await runtime.runner.invoke("read"), {
+        output: { values: { note: "draft", pinned: true } },
+        status: "ok",
+      });
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("runner keeps private storage per Host binding workspace", async () => {
+  await withHarness(async (harness) => {
+    await installPrivateStorageWorker(harness);
+    // 授权文件只有一份：两次授权串行落盘，避免后写覆盖先写。
+    await grantShapedCapability(harness);
+    await grantShapedCapability(harness, OTHER_WORKSPACE_KEY);
+    await prepare(harness);
+    await prepare(harness, OTHER_WORKSPACE_KEY, harness.otherWorkspacePath);
+    attach(harness);
+    attach(harness, OTHER_WORKSPACE_KEY);
+    const first = await preparePrivateStorageRunner(harness);
+    const second = await preparePrivateStorageRunner(harness, {
+      workspaceKey: OTHER_WORKSPACE_KEY,
+      workspacePath: harness.otherWorkspacePath,
+    });
+    try {
+      await first.runner.invoke("write", { set: { scope: "first" } });
+      assert.deepEqual(await second.runner.invoke("read"), {
+        output: { values: {} },
+        status: "ok",
+      });
+      await second.runner.invoke("write", { set: { scope: "second" } });
+      assert.deepEqual(await first.runner.invoke("read"), {
+        output: { values: { scope: "first" } },
+        status: "ok",
+      });
+    } finally {
+      await first.dispose();
+      await second.dispose();
+    }
+  });
+});
+
+test("runner rejects private storage frames that self-report a plugin or workspace", async () => {
+  await withHarness(async (harness) => {
+    await installPrivateStorageWorker(harness);
+    await grantShapedCapability(harness);
+    await prepare(harness);
+    attach(harness);
+    const runtime = await preparePrivateStorageRunner(harness);
+    try {
+      await assert.rejects(
+        runtime.runner.invoke("writeBespoke"),
+        (error) => (error as { code?: unknown }).code === "plugin_runner_protocol_error",
+      );
+      // 帧层拒绝后没有任何写入落到该命名空间（也没有第二个命名空间）。
+      assert.deepEqual(
+        await readPluginPrivateStorageDocument({
+          documentPath: privateStorageDocument(harness),
+          root: harness.pluginStorage,
+        }),
+        {},
+      );
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("runner requires an issued binding for each private storage direction", async () => {
+  await withHarness(async (harness) => {
+    await installPrivateStorageWorker(harness);
+    await grantShapedCapability(harness);
+    await prepare(harness);
+    attach(harness);
+    // 只签发写绑定：读动作没有对应绑定，连子进程都不启动，也没有任何写入落盘。
+    const runtime = await preparePrivateStorageRunner(harness, { read: false });
+    try {
+      await assert.rejects(
+        runtime.runner.invoke("read"),
+        (error) => (error as { code?: unknown }).code === "plugin_runner_capability_not_granted",
+      );
+      assert.deepEqual(
+        await readPluginPrivateStorageDocument({
+          documentPath: privateStorageDocument(harness),
+          root: harness.pluginStorage,
+        }),
+        {},
+      );
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("production refuses both private storage directions while the catalog marks them unsupported", async () => {
+  await withHarness(async (harness) => {
+    await installPrivateStorageWorker(harness);
+    // 两条授权都已批准：目录判定不能被授权绕过。
+    await grantShapedCapability(harness);
+    await prepare(harness);
+    attach(harness);
+    const runtime = await preparePrivateStorageRunner(harness, { productionCatalog: true });
+    try {
+      assert.deepEqual(
+        [...runtime.binding.grantedCapabilities].sort(),
+        [CAPABILITY.id, WRITE_CAPABILITY.id].sort(),
+      );
+      // 不看广告位直接发帧也一样：宿主没装端口，两个方向都只能拿到 denied。
+      assert.deepEqual(await runtime.runner.invoke("writeForced"), { output: null, status: "denied" });
+      assert.deepEqual(await runtime.runner.invoke("readForced"), { output: null, status: "denied" });
+      // 一字节都没落盘：没有创建任何命名空间文档。
+      assert.deepEqual(
+        await readPluginPrivateStorageDocument({
+          documentPath: privateStorageDocument(harness),
+          root: harness.pluginStorage,
+        }),
+        {},
+      );
+    } finally {
+      await runtime.dispose();
     }
   });
 });

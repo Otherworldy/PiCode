@@ -11,11 +11,17 @@ import { CONTRIBUTION_ID_PATTERN } from "../validation.js";
  * 身份边界：
  * - 两个方向都按字段白名单拒绝自报插件、作用域与附件。
  * - `hostRead` 只能选择在途动作已声明且由 Host 授权的能力，不得扩大作用域。
+ * - `hostWrite` 是同一口径的写通道：能力必须由在途动作声明、由 Host 授权，且读写等级为 write；
+ *   帧里同样没有插件、工作区或附件字段。
  * - 设置事件帧（`hostSettingsEvent`/`hostSettingsEventAck`）只搬运 Host 订阅 id、序号与
  *   不透明的 payload；`payload` 语义由 `@picode/shared` 的 `pluginHostPreferencesEventSchema`
  *   决定，帧层不解释，也不因此授予任何读取权限。
  * - 工作区变更帧（`hostWorkspaceChangesEvent`/`hostWorkspaceChangesEventAck`）只有一格序号：
  *   帧层就要求严格的 `{ revision }`，没有路径、内容或工作区标识。
+ * - 私有存储失效帧（`hostPluginSettingsChangesEvent`/`hostPluginSettingsChangesEventAck`）
+ *   独立协商，只交付该绑定工作区私有文档已提交的 `{ revision }`。
+ * - 会话历史失效帧（`hostSessionHistoryEvent`/`hostSessionHistoryEventAck`）同样是 `{ revision }`
+ *   一格：帧里没有会话 ID、条目、正文或游标，插件收到后自行重读既有 `session.read` 页。
  */
 
 export const PLUGIN_UI_RUNNER_PROTOCOL_VERSION = 1;
@@ -30,6 +36,12 @@ export const PLUGIN_UI_RUNNER_LIMITS = {
   maxPendingCalls: 32,
   maxPendingHostReads: 2,
   maxHostReadsPerCall: 16,
+  /**
+   * 写通道比读通道更窄：同一 runner 同时只允许一个在途写，单个动作至多 8 次。
+   * 写是按键合并/删除而不是追加，重复送达同一意图不会产生第二份数据。
+   */
+  maxPendingHostWrites: 1,
+  maxHostWritesPerCall: 8,
   /** 同一 runner 内同时存在的订阅数（按事件 ID 计；共享租约只算一次）。 */
   maxSubscriptions: 16,
   /** 单个订阅积压的事件上限：消费者慢时丢最旧的中间态，并用 `sequence` 暴露断档。 */
@@ -60,6 +72,8 @@ export interface PluginUiRunnerCallFrame {
   id: string;
   action: string;
   hostRead?: true;
+  /** 与 `hostRead` 同形：只有该动作声明了写等级能力且 Host 装了写端口时才出现。 */
+  hostWrite?: true;
   input?: unknown;
 }
 
@@ -97,8 +111,11 @@ export type PluginUiRunnerHostFrame =
   | PluginUiRunnerSubscribeFrame
   | PluginUiRunnerUnsubscribeFrame
   | PluginUiRunnerHostReadResultFrame
+  | PluginUiRunnerHostWriteResultFrame
   | PluginUiRunnerHostSettingsEventFrame
   | PluginUiRunnerHostWorkspaceChangesEventFrame
+  | PluginUiRunnerHostPluginSettingsChangesEventFrame
+  | PluginUiRunnerHostSessionHistoryEventFrame
   | PluginUiRunnerShutdownFrame;
 
 /**
@@ -147,20 +164,59 @@ export interface PluginUiRunnerHostWorkspaceChangesEventFrame {
   payload: PluginUiRunnerWorkspaceChangesPayload;
 }
 
+/** Host→runner：`plugin.settings.changed`，只携带私有文档的已提交修订号。 */
+export interface PluginUiRunnerHostPluginSettingsChangesEventFrame {
+  type: "hostPluginSettingsChangesEvent";
+  version: typeof PLUGIN_UI_RUNNER_PROTOCOL_VERSION;
+  id: string;
+  sequence: number;
+  payload: { revision: number };
+}
+
+/**
+ * `hostSessionHistoryEvent` 的载荷：帧层就定死形状，只有这一格序号。
+ *
+ * 它只回答「这个会话的历史变过」，不是快照水位，也不是增量 delta：插件自行用既有
+ * `session.read` 重新查询（或按游标续页）。帧里没有会话 ID、条目、正文、游标或分支。
+ */
+export interface PluginUiRunnerSessionHistoryPayload {
+  revision: number;
+}
+
+/**
+ * Host→runner：`session.history.changed` 通知。
+ *
+ * `id` 是 Host 租约 id，`sequence` 只用于 ACK 配对；`payload.revision` 是该会话已提交
+ * 历史的失效序号。同一个租约内序号单调前进，跳号表示中间那些失效已被合并。
+ */
+export interface PluginUiRunnerHostSessionHistoryEventFrame {
+  type: "hostSessionHistoryEvent";
+  version: typeof PLUGIN_UI_RUNNER_PROTOCOL_VERSION;
+  id: string;
+  sequence: number;
+  payload: PluginUiRunnerSessionHistoryPayload;
+}
+
 /**
  * runner→Host：入口已加载、`main()` 已就绪，可以接收动作与订阅。
  *
- * 两个可选通告各自独立，均只认字面量 `true`：
+ * 可选通告各自独立，均只认字面量 `true`：
  * - `hostSettingsEvents`：该 runner 能解析 `hostSettingsEvent` 并回 `hostSettingsEventAck`；
  * - `hostWorkspaceChangesEvents`：该 runner 能解析 `hostWorkspaceChangesEvent` 并回
- *   `hostWorkspaceChangesEventAck`。
- * 缺席即旧 peer，Host 不得向其发送对应帧；两个字段可以同时出现。
+ *   `hostWorkspaceChangesEventAck`；
+ * - `hostPluginSettingsChangesEvents`：该 runner 能解析 `hostPluginSettingsChangesEvent` 并回
+ *   `hostPluginSettingsChangesEventAck`；
+ * - `sessionHistoryEvents`：该 runner 能解析 `hostSessionHistoryEvent` 并回
+ *   `hostSessionHistoryEventAck`。
+ * 缺席即旧 peer，Host 不得向其发送对应帧；这些字段可以同时出现。
  */
 export interface PluginUiRunnerReadyFrame {
   type: "ready";
   version: typeof PLUGIN_UI_RUNNER_PROTOCOL_VERSION;
   hostSettingsEvents?: true;
   hostWorkspaceChangesEvents?: true;
+  hostPluginSettingsChangesEvents?: true;
+  sessionHistoryEvents?: true;
 }
 
 /** runner→Host：动作结果。`output` 由能力的输出 schema 解释。 */
@@ -195,6 +251,7 @@ export type PluginUiRunnerChildFrame =
   | PluginUiRunnerResultFrame
   | PluginUiRunnerErrorFrame
   | PluginUiRunnerHostReadFrame
+  | PluginUiRunnerHostWriteFrame
   | PluginUiRunnerEventFrame;
 
 export interface PluginUiRunnerHostReadFrame {
@@ -203,7 +260,34 @@ export interface PluginUiRunnerHostReadFrame {
   id: string;
   sequence: number;
   capability: string;
+  /** Only valid for session.read requests bound to the active history lease. */
+  historyLeaseId?: string;
   input?: unknown;
+}
+
+/**
+ * runner→Host：经同一个在途动作写一次 Host 数据。
+ *
+ * `id` 必须是当前在途且在 `hostWrite: true` 下发过的调用，`sequence` 在同一调用内严格递增；
+ * 重复或更小的序号按迟到帧丢弃且不回执。
+ */
+export interface PluginUiRunnerHostWriteFrame {
+  type: "hostWrite";
+  version: typeof PLUGIN_UI_RUNNER_PROTOCOL_VERSION;
+  id: string;
+  sequence: number;
+  capability: string;
+  input?: unknown;
+}
+
+/** Host→runner：写回执。字段与 `hostReadResult` 相同，失败不携带 output。 */
+export interface PluginUiRunnerHostWriteResultFrame {
+  type: "hostWriteResult";
+  version: typeof PLUGIN_UI_RUNNER_PROTOCOL_VERSION;
+  id: string;
+  sequence: number;
+  status: "ok" | "denied" | "unavailable";
+  output?: unknown;
 }
 
 /**
@@ -228,17 +312,39 @@ export interface PluginUiRunnerHostWorkspaceChangesEventAckFrame {
   sequence: number;
 }
 
+/** runner→Host：只确认同一私有存储租约的在途通知。 */
+export interface PluginUiRunnerHostPluginSettingsChangesEventAckFrame {
+  type: "hostPluginSettingsChangesEventAck";
+  version: typeof PLUGIN_UI_RUNNER_PROTOCOL_VERSION;
+  id: string;
+  sequence: number;
+}
+
+/**
+ * runner→Host：会话历史失效回执。只回填 Host 发出的 `(id, sequence)`，没有 payload，
+ * 也不透传插件身份、作用域或「已重新查询」之类的自报声明。
+ */
+export interface PluginUiRunnerHostSessionHistoryEventAckFrame {
+  type: "hostSessionHistoryEventAck";
+  version: typeof PLUGIN_UI_RUNNER_PROTOCOL_VERSION;
+  id: string;
+  sequence: number;
+}
+
 export type PluginUiRunnerFrameParse<T> =
   | { frame: T; problem?: undefined }
   | { frame?: undefined; problem: string };
 
 const HOST_FRAME_FIELDS: Readonly<Record<PluginUiRunnerHostFrame["type"], readonly string[]>> = {
-  call: ["type", "version", "id", "action", "hostRead", "input"],
+  call: ["type", "version", "id", "action", "hostRead", "hostWrite", "input"],
   cancel: ["type", "version", "id"],
   hostReadResult: ["type", "version", "id", "sequence", "status", "output"],
+  hostWriteResult: ["type", "version", "id", "sequence", "status", "output"],
   // `payload` 是必填的：设置事件没有正文就没有可交付的事实，不能靠省略字段表达空变更。
   hostSettingsEvent: ["type", "version", "id", "sequence", "payload"],
   hostWorkspaceChangesEvent: ["type", "version", "id", "sequence", "payload"],
+  hostPluginSettingsChangesEvent: ["type", "version", "id", "sequence", "payload"],
+  hostSessionHistoryEvent: ["type", "version", "id", "sequence", "payload"],
   shutdown: ["type", "version"],
   subscribe: ["type", "version", "id", "event"],
   unsubscribe: ["type", "version", "id"],
@@ -247,22 +353,27 @@ const HOST_FRAME_FIELDS: Readonly<Record<PluginUiRunnerHostFrame["type"], readon
 const CHILD_FRAME_FIELDS: Readonly<Record<PluginUiRunnerChildFrame["type"], readonly string[]>> = {
   error: ["type", "version", "id", "code", "message", "retryable"],
   event: ["type", "version", "id", "sequence", "payload"],
-  hostRead: ["type", "version", "id", "sequence", "capability", "input"],
-  // 两个可选通告都缺席是旧 peer 的正常形态，Host 因此不得发送对应事件帧。
-  ready: ["type", "version", "hostSettingsEvents", "hostWorkspaceChangesEvents"],
+  hostRead: ["type", "version", "id", "sequence", "capability", "historyLeaseId", "input"],
+  hostWrite: ["type", "version", "id", "sequence", "capability", "input"],
+  // 可选通告全部缺席是旧 peer 的正常形态，Host 因此不得发送对应事件帧。
+  ready: [
+    "type",
+    "version",
+    "hostSettingsEvents",
+    "hostWorkspaceChangesEvents",
+    "hostPluginSettingsChangesEvents",
+    "sessionHistoryEvents",
+  ],
   result: ["type", "version", "id", "output"],
 };
 
 const HOST_SETTINGS_EVENT_ACK_FIELDS: readonly string[] = ["type", "version", "id", "sequence"];
 
-const HOST_WORKSPACE_CHANGES_EVENT_ACK_FIELDS: readonly string[] = [
-  "type",
-  "version",
-  "id",
-  "sequence",
-];
+const LEASE_ACK_FIELDS: readonly string[] = ["type", "version", "id", "sequence"];
 
-const WORKSPACE_CHANGES_EVENT_PAYLOAD_FIELDS: readonly string[] = ["revision"];
+const REVISION_PAYLOAD_FIELDS: readonly string[] = ["revision"];
+
+const HOST_SESSION_HISTORY_EVENT_ACK_FIELDS: readonly string[] = ["type", "version", "id", "sequence"];
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -277,6 +388,12 @@ function unknownFieldProblem(
     if (!allowed.includes(key)) return `frame has unknown field ${JSON.stringify(key)}`;
   }
   return undefined;
+}
+
+function hasExactFields(value: Record<string, unknown>, fields: readonly string[]): boolean {
+  return (
+    Reflect.ownKeys(value).length === fields.length && fields.every((key) => Object.hasOwn(value, key))
+  );
 }
 
 function versionProblem(value: unknown): string | undefined {
@@ -314,12 +431,31 @@ function parseWorkspaceChangesPayload(
   if (!record(value)) {
     return { problem: "hostWorkspaceChangesEvent payload must be an object" };
   }
-  const unknown = unknownFieldProblem(value, WORKSPACE_CHANGES_EVENT_PAYLOAD_FIELDS);
+  const unknown = unknownFieldProblem(value, REVISION_PAYLOAD_FIELDS);
   if (unknown) return { problem: `hostWorkspaceChangesEvent payload ${unknown}` };
   if (!Object.hasOwn(value, "revision") || !isSequence(value.revision)) {
     return {
       problem: "hostWorkspaceChangesEvent payload requires a positive safe integer revision",
     };
+  }
+  return { frame: { revision: value.revision } };
+}
+
+/**
+ * 会话历史失效载荷在帧层就定死：只允许 `{ revision }`，值是正安全整数。
+ *
+ * 多一个键就是多重语义：会话 ID、条目、正文与游标都可能从那里漂进来，而这条通道只回答「变过」。
+ */
+function parseSessionHistoryPayload(
+  value: unknown,
+): PluginUiRunnerFrameParse<PluginUiRunnerSessionHistoryPayload> {
+  if (!record(value)) {
+    return { problem: "hostSessionHistoryEvent payload must be an object" };
+  }
+  const unknown = unknownFieldProblem(value, REVISION_PAYLOAD_FIELDS);
+  if (unknown) return { problem: `hostSessionHistoryEvent payload ${unknown}` };
+  if (!Object.hasOwn(value, "revision") || !isSequence(value.revision)) {
+    return { problem: "hostSessionHistoryEvent payload requires a positive safe integer revision" };
   }
   return { frame: { revision: value.revision } };
 }
@@ -341,17 +477,20 @@ export function parsePluginUiRunnerHostFrame(
   const version = versionProblem(raw.version);
   if (version) return { problem: version };
   switch (type as PluginUiRunnerHostFrame["type"]) {
-    case "hostReadResult": {
+    // 读写回执字段完全相同：只有类型名不同，校验与归一化共用一条分支。
+    case "hostReadResult":
+    case "hostWriteResult": {
+      const resultType = type as "hostReadResult" | "hostWriteResult";
       if (!isPluginUiRunnerFrameId(raw.id) || !isSequence(raw.sequence)) {
-        return { problem: "hostReadResult frame requires a bounded id and sequence" };
+        return { problem: `${resultType} frame requires a bounded id and sequence` };
       }
       if (raw.status !== "ok" && raw.status !== "denied" && raw.status !== "unavailable") {
-        return { problem: "hostReadResult frame requires a known status" };
+        return { problem: `${resultType} frame requires a known status` };
       }
       if (raw.status !== "ok" && Object.hasOwn(raw, "output")) {
-        return { problem: "hostReadResult failure cannot carry output" };
+        return { problem: `${resultType} failure cannot carry output` };
       }
-      return { frame: { type: "hostReadResult", version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION, id: raw.id, sequence: raw.sequence, status: raw.status, ...(Object.hasOwn(raw, "output") ? { output: raw.output } : {}) } };
+      return { frame: { type: resultType, version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION, id: raw.id, sequence: raw.sequence, status: raw.status, ...(Object.hasOwn(raw, "output") ? { output: raw.output } : {}) } };
     }
     case "call": {
       if (!isPluginUiRunnerFrameId(raw.id)) return { problem: "call frame requires a bounded id" };
@@ -361,10 +500,14 @@ export function parsePluginUiRunnerHostFrame(
       if (Object.hasOwn(raw, "hostRead") && raw.hostRead !== true) {
         return { problem: "call frame hostRead must be true when present" };
       }
+      if (Object.hasOwn(raw, "hostWrite") && raw.hostWrite !== true) {
+        return { problem: "call frame hostWrite must be true when present" };
+      }
       return {
         frame: {
           action: raw.action,
           ...(raw.hostRead === true ? { hostRead: true as const } : {}),
+          ...(raw.hostWrite === true ? { hostWrite: true as const } : {}),
           id: raw.id,
           input: raw.input,
           type: "call",
@@ -416,6 +559,59 @@ export function parsePluginUiRunnerHostFrame(
           payload: payload.frame,
           sequence: raw.sequence,
           type: "hostWorkspaceChangesEvent",
+          version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
+        },
+      };
+    }
+    case "hostPluginSettingsChangesEvent": {
+      if (!hasExactFields(raw, HOST_FRAME_FIELDS.hostPluginSettingsChangesEvent)) {
+        return {
+          problem: "hostPluginSettingsChangesEvent requires exactly type, version, id, sequence and payload",
+        };
+      }
+      if (!isPluginUiRunnerFrameId(raw.id) || !isSequence(raw.sequence)) {
+        return { problem: "hostPluginSettingsChangesEvent requires a bounded lease id and sequence" };
+      }
+      const payload = raw.payload;
+      if (!record(payload)) {
+        return { problem: "hostPluginSettingsChangesEvent requires a revision payload" };
+      }
+      const revision = payload.revision;
+      if (!hasExactFields(payload, REVISION_PAYLOAD_FIELDS) || !isSequence(revision)) {
+        return {
+          problem: "hostPluginSettingsChangesEvent payload must be exactly a positive safe integer revision",
+        };
+      }
+      return {
+        frame: {
+          id: raw.id,
+          payload: { revision },
+          sequence: raw.sequence,
+          type: "hostPluginSettingsChangesEvent",
+          version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
+        },
+      };
+    }
+    case "hostSessionHistoryEvent": {
+      if (!isPluginUiRunnerFrameId(raw.id)) {
+        return { problem: "hostSessionHistoryEvent frame requires a Host lease id" };
+      }
+      if (!isSequence(raw.sequence)) {
+        return { problem: "hostSessionHistoryEvent frame requires a positive safe integer sequence" };
+      }
+      if (!Object.hasOwn(raw, "payload")) {
+        return { problem: "hostSessionHistoryEvent frame requires a payload" };
+      }
+      const payload = parseSessionHistoryPayload(raw.payload);
+      if (payload.frame === undefined) {
+        return { problem: payload.problem ?? "hostSessionHistoryEvent payload is invalid" };
+      }
+      return {
+        frame: {
+          id: raw.id,
+          payload: payload.frame,
+          sequence: raw.sequence,
+          type: "hostSessionHistoryEvent",
           version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
         },
       };
@@ -501,7 +697,7 @@ export function parsePluginUiRunnerHostWorkspaceChangesEventAckFrame(
   if (raw.type !== "hostWorkspaceChangesEventAck") {
     return { problem: `unexpected frame type ${JSON.stringify(raw.type)}` };
   }
-  const unknown = unknownFieldProblem(raw, HOST_WORKSPACE_CHANGES_EVENT_ACK_FIELDS);
+  const unknown = unknownFieldProblem(raw, LEASE_ACK_FIELDS);
   if (unknown) return { problem: unknown };
   const version = versionProblem(raw.version);
   if (version) return { problem: version };
@@ -518,6 +714,66 @@ export function parsePluginUiRunnerHostWorkspaceChangesEventAckFrame(
       id: raw.id,
       sequence: raw.sequence,
       type: "hostWorkspaceChangesEventAck",
+      version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
+    },
+  };
+}
+
+/** 只由协商了私有存储失效通道的进程分派。 */
+export function parsePluginUiRunnerHostPluginSettingsChangesEventAckFrame(
+  raw: unknown,
+): PluginUiRunnerFrameParse<PluginUiRunnerHostPluginSettingsChangesEventAckFrame> {
+  if (!record(raw)) return { problem: "frame must be a JSON object" };
+  if (raw.type !== "hostPluginSettingsChangesEventAck") {
+    return { problem: `unexpected frame type ${JSON.stringify(raw.type)}` };
+  }
+  if (!hasExactFields(raw, LEASE_ACK_FIELDS)) {
+    return { problem: "hostPluginSettingsChangesEventAck requires exactly type, version, id and sequence" };
+  }
+  const version = versionProblem(raw.version);
+  if (version) return { problem: version };
+  if (!isPluginUiRunnerFrameId(raw.id) || !isSequence(raw.sequence)) {
+    return { problem: "hostPluginSettingsChangesEventAck requires a bounded lease id and sequence" };
+  }
+  return {
+    frame: {
+      id: raw.id,
+      sequence: raw.sequence,
+      type: "hostPluginSettingsChangesEventAck",
+      version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
+    },
+  };
+}
+
+/**
+ * Host 侧校验 runner 的会话历史失效回执：字段是精确集合，任何正文或自报身份都判协议错误。
+ *
+ * 只对已协商 `sessionHistoryEvents` 的 runner 接纳；反馈的序号必须与 Host 的在途帧配对。
+ */
+export function parsePluginUiRunnerHostSessionHistoryEventAckFrame(
+  raw: unknown,
+): PluginUiRunnerFrameParse<PluginUiRunnerHostSessionHistoryEventAckFrame> {
+  if (!record(raw)) return { problem: "frame must be a JSON object" };
+  if (raw.type !== "hostSessionHistoryEventAck") {
+    return { problem: `unexpected frame type ${JSON.stringify(raw.type)}` };
+  }
+  const unknown = unknownFieldProblem(raw, HOST_SESSION_HISTORY_EVENT_ACK_FIELDS);
+  if (unknown) return { problem: unknown };
+  const version = versionProblem(raw.version);
+  if (version) return { problem: version };
+  if (!isPluginUiRunnerFrameId(raw.id)) {
+    return { problem: "hostSessionHistoryEventAck frame requires the Host lease id" };
+  }
+  if (!Object.hasOwn(raw, "sequence") || !isSequence(raw.sequence)) {
+    return {
+      problem: "hostSessionHistoryEventAck frame requires a positive safe integer sequence",
+    };
+  }
+  return {
+    frame: {
+      id: raw.id,
+      sequence: raw.sequence,
+      type: "hostSessionHistoryEventAck",
       version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
     },
   };
@@ -540,11 +796,16 @@ export function parsePluginUiRunnerChildFrame(
   const version = versionProblem(raw.version);
   if (version) return { problem: version };
   switch (type as PluginUiRunnerChildFrame["type"]) {
-    case "hostRead": {
+    case "hostRead":
+    case "hostWrite": {
+      const requestType = type as "hostRead" | "hostWrite";
       if (!isPluginUiRunnerFrameId(raw.id) || !isSequence(raw.sequence) || !isPluginUiRunnerEventId(raw.capability)) {
-        return { problem: "hostRead frame requires a bounded id, sequence and capability" };
+        return { problem: `${requestType} frame requires a bounded id, sequence and capability` };
       }
-      return { frame: { type: "hostRead", version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION, id: raw.id, sequence: raw.sequence, capability: raw.capability, ...(Object.hasOwn(raw, "input") ? { input: raw.input } : {}) } };
+      if (requestType === "hostRead" && Object.hasOwn(raw, "historyLeaseId") && !isPluginUiRunnerFrameId(raw.historyLeaseId)) {
+        return { problem: "hostRead historyLeaseId must be a bounded id" };
+      }
+      return { frame: { type: requestType, version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION, id: raw.id, sequence: raw.sequence, capability: raw.capability, ...(requestType === "hostRead" && typeof raw.historyLeaseId === "string" ? { historyLeaseId: raw.historyLeaseId } : {}), ...(Object.hasOwn(raw, "input") ? { input: raw.input } : {}) } };
     }
     case "ready": {
       // 只有 `true` 表示「这套帧可用」；不支持就不写字段，不用假值表达第二种语义。
@@ -557,12 +818,23 @@ export function parsePluginUiRunnerChildFrame(
       ) {
         return { problem: "ready frame hostWorkspaceChangesEvents must be true when present" };
       }
+      const hasPluginSettingsChangesEvents = Object.hasOwn(raw, "hostPluginSettingsChangesEvents");
+      if (hasPluginSettingsChangesEvents && raw.hostPluginSettingsChangesEvents !== true) {
+        return { problem: "ready frame hostPluginSettingsChangesEvents must be true when present" };
+      }
+      if (Object.hasOwn(raw, "sessionHistoryEvents") && raw.sessionHistoryEvents !== true) {
+        return { problem: "ready frame sessionHistoryEvents must be true when present" };
+      }
       return {
         frame: {
           ...(raw.hostSettingsEvents === true ? { hostSettingsEvents: true as const } : {}),
           ...(raw.hostWorkspaceChangesEvents === true
             ? { hostWorkspaceChangesEvents: true as const }
             : {}),
+          ...(hasPluginSettingsChangesEvents
+            ? { hostPluginSettingsChangesEvents: true as const }
+            : {}),
+          ...(raw.sessionHistoryEvents === true ? { sessionHistoryEvents: true as const } : {}),
           type: "ready",
           version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
         },

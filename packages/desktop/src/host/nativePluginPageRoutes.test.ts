@@ -62,6 +62,25 @@ describe("native plugin page delivery routes", () => {
     expect(facade.readPageResource).toHaveBeenCalledExactlyOnceWith(workspace, read);
   });
 
+  it("forwards navigation listings without opening a route and discards a late reply after disconnect", async () => {
+    const { routes, facade, desktop } = fixture();
+    const target = { kind: "listWithNavigation", workspace } as const;
+    type RequestPage = Parameters<typeof routes.attach>[1]["requestPage"];
+    type Result = Awaited<ReturnType<RequestPage>>;
+    const reply = { status: "listedWithNavigation", pages: [], navigationEntries: [] } satisfies Result;
+    const requestPage = vi.fn<RequestPage>().mockResolvedValueOnce(reply);
+    const mobile = routes.attach("mobile", { ...facade, requestPage });
+    await expect(mobile.control(target)).resolves.toEqual(reply);
+    expect(requestPage).toHaveBeenCalledExactlyOnceWith(target);
+    await expect(desktop.control(open)).resolves.toMatchObject({ status: "opened" });
+    const pending = Promise.withResolvers<Result>();
+    requestPage.mockReturnValueOnce(pending.promise);
+    const listing = mobile.control(target);
+    mobile.dispose();
+    pending.resolve(reply);
+    await expect(listing).rejects.toThrow();
+  });
+
   it("checks the current mobile attachment even when the token matches", async () => {
     const { routes, facade } = fixture();
     const mobile = routes.attach("mobile", { ...facade, attachmentId: "paired-current" });
@@ -182,4 +201,29 @@ describe("native plugin page delivery routes", () => {
     ).rejects.toThrow();
     expect(facade.requestPage).not.toHaveBeenCalled();
   });
+});
+
+it("admits a settings save only through the owning settings page route", async () => {
+  const { routes, facade, desktop } = fixture();
+  type RequestPage = Parameters<typeof routes.attach>[1]["requestPage"];
+  const settingsInstance = { ...instance, instanceId: "settings-one", contributionId: "settings", viewId: "settings-view" };
+  const requestPage = vi.fn<RequestPage>().mockResolvedValueOnce({ status: "openedSettingsPage", instance: settingsInstance })
+    .mockResolvedValueOnce({ status: "saved" }).mockResolvedValueOnce({ status: "closed" });
+  const mobile = routes.attach("mobile", { ...facade, requestPage });
+  const openSettings = {
+    kind: "openSettingsPage", workspace, installedPluginId: instance.pluginId, contributionId: settingsInstance.contributionId,
+    viewId: settingsInstance.viewId,
+  } as const;
+  const save = { kind: "configureSettingsPage", workspace, instanceId: settingsInstance.instanceId, scope: "workspace", options: { region: "local" } } as const;
+  await desktop.control(open);
+  await expect(desktop.control({ ...save, instanceId: instance.instanceId })).rejects.toThrow();
+  await expect(mobile.control(openSettings)).resolves.toEqual({ status: "openedSettingsPage", instance: settingsInstance });
+  await expect(desktop.control(save)).rejects.toThrow();
+  await expect(mobile.control({ ...save, workspace: { ...workspace, workspaceIdentity: "other" } })).rejects.toThrow();
+  await expect(mobile.control({ kind: "recheckCopyText", instanceId: settingsInstance.instanceId, workspace })).rejects.toThrow();
+  await expect(mobile.settings({ action: "subscribe", instanceId: settingsInstance.instanceId })).rejects.toThrow();
+  await expect(mobile.control(save)).resolves.toEqual({ status: "saved" });
+  await mobile.control({ ...close, instanceId: settingsInstance.instanceId });
+  await expect(mobile.control(save)).rejects.toThrow();
+  expect(requestPage).toHaveBeenCalledTimes(3);
 });

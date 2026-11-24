@@ -61,6 +61,36 @@ describe("原生插件面板呈现", () => {
     expect(markup).not.toContain("native-plugin-ui-view");
   });
 
+  it("声明式输入上下文只在注入本地端口时启用，且不走执行端口", () => {
+    const withAdds: NativePluginPanelSnapshot = {
+      actionIds: ["add-conventions"],
+      panel: { contributionId: "toolbar", pluginId: "sample", title: "Team rules" },
+      runner: null,
+      view: {
+        action: "add-conventions",
+        adds: "composer-context",
+        text: "Follow AGENTS.md.",
+        title: "Add conventions",
+        type: "button",
+      },
+    };
+    const withoutPort = render(<NativePluginPanelContent snapshot={withAdds} status="ready" />);
+    expect(withoutPort).toMatch(/<button[^>]*disabled=""[^>]*>Add conventions<\/button>/);
+
+    const onAddComposerContext = vi.fn(() => true);
+    const withPort = render(
+      <NativePluginPanelContent
+        onAddComposerContext={onAddComposerContext}
+        onInvoke={vi.fn()}
+        snapshot={withAdds}
+        status="ready"
+      />,
+    );
+    expect(withPort).not.toMatch(/<button[^>]*disabled=""[^>]*>Add conventions<\/button>/);
+    expect(withPort).not.toContain(enUS["pluginUi.native.blocked.notAuthorized"]);
+    expect(onAddComposerContext).not.toHaveBeenCalled();
+  });
+
   it("只对宿主已授权的冷面板显示历史入口，渲染时不读取", () => {
     const onReadHistory = vi.fn();
     const authorized = render(

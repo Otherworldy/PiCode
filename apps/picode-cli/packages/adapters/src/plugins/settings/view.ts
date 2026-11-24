@@ -15,6 +15,7 @@ import {
   type PluginSettingsTarget,
   type PluginSettingsView,
 } from "./contract.js";
+import { setOwnProperty } from "./own-property.js";
 import {
   isPluginSettingsValueOfType,
   pluginSettingsCredentialKey,
@@ -104,9 +105,12 @@ function plainFieldState(input: {
   userValues: PluginOptionValues;
   workspaceValues: PluginOptionValues;
 }): PluginSettingsFieldState {
-  const workspaceValue =
-    input.scope === "workspace" ? input.workspaceValues[input.field.key] : undefined;
-  const userValue = input.userValues[input.field.key];
+  // 设置键可以与原型成员同名，只有配置层的自有属性代表已保存值。
+  const key = input.field.key;
+  const workspaceValue = input.scope === "workspace" && Object.hasOwn(input.workspaceValues, key)
+    ? input.workspaceValues[key]
+    : undefined;
+  const userValue = Object.hasOwn(input.userValues, key) ? input.userValues[key] : undefined;
   const value = workspaceValue ?? userValue ?? input.field.default;
   const source =
     workspaceValue !== undefined
@@ -148,7 +152,7 @@ function usableValues(
       continue;
     }
     if (isPluginSettingsValueOfType(field.type, value)) {
-      usable[key] = value;
+      setOwnProperty(usable, key, value);
       continue;
     }
     diagnostics.push({

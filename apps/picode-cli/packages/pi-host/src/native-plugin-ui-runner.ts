@@ -1,15 +1,20 @@
 import { randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import {
   PLUGIN_GIT_READ_CAPABILITY,
+  PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY,
   PLUGIN_UI_RUNNER_LIMITS,
   PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
   PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY,
   getPluginUiCapability,
+  getPluginUiEvent,
   type PluginUiActionDeclaration,
   type PluginUiRunnerErrorFrame,
   type PluginUiRunnerEventFrame,
   type PluginUiRunnerHostReadFrame,
   type PluginUiRunnerHostReadResultFrame,
+  type PluginUiRunnerHostWriteFrame,
+  type PluginUiRunnerHostWriteResultFrame,
   type PluginUiRunnerResultFrame,
 } from "@picode/contracts";
 import { createPluginHostPreferencesDelivery } from "@picode/shared";
@@ -35,10 +40,13 @@ import {
   type NativePluginUiRunnerError,
   type NativePluginUiRunnerEventHandler,
   type NativePluginUiRunnerHostRead,
+  type NativePluginUiRunnerHostWrite,
   type NativePluginUiRunnerIssue,
   type NativePluginUiRunnerLease,
   type NativePluginUiRunnerOptions,
+  type NativePluginUiRunnerPluginSettingsChangesLease,
   type NativePluginUiRunnerResourcePort,
+  type NativePluginUiRunnerSessionHistoryLease,
   type NativePluginUiRunnerSubscribeOptions,
   type NativePluginUiRunnerWorkspaceChangeEvent,
   type NativePluginUiRunnerWorkspaceChangesLease,
@@ -67,12 +75,23 @@ import {
 
 export type NativePluginUiRunnerState = "idle" | "starting" | "ready" | "stopping" | "closed";
 
+/** 帧上的序号与失效序号都只认正整数：0、负数、小数与超安全整数都按协议错误关闭租约。 */
+function isPositiveSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
 const HOST_SETTINGS_READ = "app.settings.read";
 const HOST_SETTINGS_EVENT = "app.settings.changed";
+const PLUGIN_SETTINGS_CHANGED_EVENT = "plugin.settings.changed";
 const HOST_WORKSPACE_CHANGES_EVENT: NativePluginUiRunnerWorkspaceChangeEvent = "workspace.changed";
+const SESSION_HISTORY_EVENT = "session.history.changed";
+const SESSION_HISTORY_READ = "session.read";
+const MAX_SESSION_HISTORY_READS = 16;
 /** 宿主方向的事件不能经 runner 的 `subscribe` 产生同名自报订阅。 */
 const HOST_ORIGIN_EVENTS: readonly string[] = [
   HOST_SETTINGS_EVENT,
+  PLUGIN_SETTINGS_CHANGED_EVENT,
+  SESSION_HISTORY_EVENT,
   "workspace.changed",
   "workspace.todos.changed",
   "workspace.automations.changed",
@@ -105,8 +124,26 @@ export class NativePluginUiRunner {
     id: string;
     delivery: ReturnType<typeof createNativePluginUiRunnerWorkspaceChangesDelivery>;
   };
+  private pluginSettingsChanges?: {
+    id: string;
+    ack(sequence: number): boolean;
+    release(): void;
+  };
+  private sessionHistory?: {
+    id: string;
+    notificationInFlight?: number;
+    acknowledgedSequence: number;
+    acceptedReadSequence: number;
+    readCount: number;
+    readAbort?: AbortController;
+    onAck?: (sequence: number) => void;
+    onClose?: () => void;
+    sent: number;
+  };
   private readonly hostRead?: NativePluginUiRunnerHostRead;
   private readonly pendingHostReads = new Set<string>();
+  private readonly hostWrite?: NativePluginUiRunnerHostWrite;
+  private readonly pendingHostWrites = new Set<string>();
   private readonly idleStopMs: number;
   private readonly maxInputBytes: number;
   private readonly maxDiagnostics: number;
@@ -127,11 +164,13 @@ export class NativePluginUiRunner {
     resources: NativePluginUiRunnerResourcePort;
     authority: NativePluginUiRunnerAuthorityPort;
     hostRead?: NativePluginUiRunnerHostRead;
+    hostWrite?: NativePluginUiRunnerHostWrite;
     options?: NativePluginUiRunnerOptions;
   }) {
     this.binding = input.binding;
     this.authority = input.authority;
     this.hostRead = input.hostRead;
+    this.hostWrite = input.hostWrite;
     const options = input.options ?? {};
     this.idleStopMs = options.idleStopMs ?? NATIVE_PLUGIN_UI_RUNNER_DEFAULTS.idleStopMs;
     this.maxInputBytes = options.maxInputBytes ?? PLUGIN_UI_RUNNER_LIMITS.maxInputBytes;
@@ -143,6 +182,7 @@ export class NativePluginUiRunner {
         onError: (frame) => this.handleErrorFrame(frame),
         onEvent: (frame) => this.handleEventFrame(frame),
         onHostRead: (frame) => void this.handleHostRead(frame).catch(() => this.hostReadDeliveryFailed()),
+        onHostWrite: (frame) => void this.handleHostWrite(frame).catch(() => this.hostWriteDeliveryFailed()),
         onHostSettingsEventAck: ({ id, sequence }) => {
           const lease = this.hostSettings;
           if (!lease || id !== lease.id || !lease.delivery.ack(sequence)) {
@@ -156,6 +196,23 @@ export class NativePluginUiRunner {
             this.counters.lateFrames += 1;
           }
           if (lease?.delivery.closed) this.closeWorkspaceChanges();
+        },
+        onHostPluginSettingsChangesEventAck: ({ id, sequence }) => {
+          const lease = this.pluginSettingsChanges;
+          if (!lease || id !== lease.id || !lease.ack(sequence)) {
+            this.counters.lateFrames += 1;
+          }
+        },
+        onHostSessionHistoryEventAck: ({ id, sequence }) => {
+          const lease = this.sessionHistory;
+          if (!lease || id !== lease.id || lease.notificationInFlight !== sequence) {
+            this.counters.lateFrames += 1;
+            return;
+          }
+          // owner 可在回调内同步发下一格，重查资格仍属于这次已确认的通知。
+          lease.acknowledgedSequence = sequence;
+          lease.notificationInFlight = undefined;
+          lease.onAck?.(sequence);
         },
         onExit: (exit, wasReady, expected) => this.handleExit(exit, wasReady, expected),
         onFatal: (error, issue) => this.handleFatal(error, issue),
@@ -257,6 +314,7 @@ export class NativePluginUiRunner {
       actionId,
       capabilities: action.requires,
       hostRead: this.hostRead !== undefined && action.requires.some((id) => getPluginUiCapability(id)?.access === "read"),
+      hostWrite: this.hostWrite !== undefined && action.requires.some((id) => getPluginUiCapability(id)?.access === "write"),
       hasInput: inputGate.present,
       input,
       signal: options.signal,
@@ -489,6 +547,225 @@ export class NativePluginUiRunner {
     this.maybeIdleStop();
   }
 
+  /**
+   * Host 按已签发的 pluginId/workspaceKey 接入 owner 的实时提交信号；租约不接受其他目标。
+   * detach、撤权或换代时，Host 中止 `signal`（也可直接 release），不等待后续 revision 或 ACK。
+   */
+  async watchHostPluginSettingsChanges(options: {
+    /** 缺省读取公开目录。注入仅供 staged 验证。 */
+    eventSupported?(eventId: typeof PLUGIN_SETTINGS_CHANGED_EVENT): boolean;
+    signal?: AbortSignal;
+    onClose?(): void;
+  } = {}): Promise<NativePluginUiRunnerPluginSettingsChangesLease | undefined> {
+    this.requireOpen();
+    const eventId = PLUGIN_SETTINGS_CHANGED_EVENT;
+    const supported = () =>
+      options.eventSupported
+        ? options.eventSupported(eventId) === true
+        : getPluginUiEvent(eventId)?.supported === true;
+    if (!supported()) return undefined;
+    const subscription = checkSubscription(this.binding, eventId);
+    if (!subscription.ok) this.rejectGate(subscription);
+    const readCapability = PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY;
+    if (
+      this.binding.scope.kind !== "workspace" ||
+      !this.binding.scope.workspaceKey?.trim() ||
+      this.binding.contribution.scope !== "workspace" ||
+      !this.binding.contribution.capabilities.includes(readCapability) ||
+      !this.binding.grantedCapabilities.includes(readCapability)
+    ) {
+      throw pluginRunnerError(
+        "plugin_runner_capability_not_granted",
+        "Private settings reads are not granted",
+      );
+    }
+    const authorize = () => {
+      this.verifyAuthority([readCapability]);
+      options.signal?.throwIfAborted();
+    };
+    authorize();
+    try {
+      await this.process.ensureReady(authorize);
+      this.requireOpen();
+      if (!supported() || !this.process.supportsHostPluginSettingsChangesEvents) return undefined;
+      authorize();
+      if (this.pluginSettingsChanges) {
+        throw pluginRunnerError(
+          "plugin_runner_limits_exceeded",
+          "Private settings change lease already exists",
+        );
+      }
+      const id = `plugin-settings-changes:${randomUUID()}`;
+      const delivery = createNativePluginUiRunnerWorkspaceChangesDelivery({
+        canDeliver: () => {
+          authorize();
+          return (
+            this.pluginSettingsChanges?.id === id && this.process.supportsHostPluginSettingsChangesEvents
+          );
+        },
+        send: (sequence, payload) =>
+          this.process.write({
+            id,
+            payload,
+            sequence,
+            type: "hostPluginSettingsChangesEvent",
+            version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
+          }),
+      });
+      const release = () => {
+        if (this.pluginSettingsChanges?.id !== id) return;
+        this.pluginSettingsChanges = undefined;
+        delivery.close();
+        abortListener?.[Symbol.dispose]();
+        try {
+          options.onClose?.();
+        } catch {
+          // 装配方的清理回调不能阻断 runner 拆卸。
+        }
+        this.maybeIdleStop();
+      };
+      const abortListener = options.signal && addAbortListener(options.signal, release);
+      // 即使尚无待发 revision，也要在 ACK 时复核，以免失效绑定继续占用租约。
+      const withAuthority = (run: () => boolean): boolean => {
+        if (delivery.closed) return false;
+        try {
+          authorize();
+        } catch {
+          release();
+          return false;
+        }
+        const accepted = run();
+        if (delivery.closed) release();
+        return accepted;
+      };
+      this.pluginSettingsChanges = {
+        id,
+        ack: (sequence) => withAuthority(() => delivery.ack(sequence)),
+        release,
+      };
+      this.clearIdleStop();
+      return {
+        get closed() {
+          return delivery.closed;
+        },
+        eventId,
+        offer: (change) => withAuthority(() => delivery.offer(change)),
+        release,
+      };
+    } finally {
+      this.maybeIdleStop();
+    }
+  }
+
+  /**
+   * 打开会话历史失效租约（`session.history.changed`）。
+   *
+   * 与工作区变更租约同一种生命周期，但不自己生成序号：**一格失效的 `sequence` 由 owner 的
+   * 历史更新订阅给出**，这里只写帧、配对回执，不建立第二个序号空间或第二份合并队列。
+   * 因此不重放、不按超时重发：owner 没收到 ACK 就不发下一格，断档由调用方重新订阅。
+   *
+   * 门禁：贡献声明了该事件、作用域是会话、`session.read` 已声明且已授予，并且子进程通告了
+   * `sessionHistoryEvents`。任一不成立都不开租约（不写任何帧）。
+   */
+  async watchHostSessionHistory(options: {
+    /** 子进程回执时回报：只对匹配在途序号的 ACK 调用一次。 */
+    onAck?(sequence: number): void;
+    /** 租约结束时通知装配方归还 publisher 订阅。 */
+    onClose?(): void;
+  } = {}): Promise<NativePluginUiRunnerSessionHistoryLease | undefined> {
+    this.requireOpen();
+    const subscription = checkSubscription(this.binding, SESSION_HISTORY_EVENT);
+    if (!subscription.ok) this.rejectGate(subscription);
+    if (
+      this.binding.scope.kind !== "session" ||
+      !this.binding.contribution.capabilities.includes(SESSION_HISTORY_READ) ||
+      !this.binding.grantedCapabilities.includes(SESSION_HISTORY_READ)
+    ) {
+      throw pluginRunnerError(
+        "plugin_runner_capability_not_granted",
+        "Host session history reads are not granted",
+      );
+    }
+    const authorize = () => this.verifyAuthority([SESSION_HISTORY_READ]);
+    authorize();
+    try {
+      await this.process.ensureReady(authorize);
+      this.requireOpen();
+      authorize();
+      if (!this.process.supportsSessionHistoryEvents) return undefined;
+      if (this.sessionHistory) {
+        throw pluginRunnerError(
+          "plugin_runner_limits_exceeded",
+          "Host session history lease already exists",
+        );
+      }
+      const id = `history:${randomUUID()}`;
+      const lease: NonNullable<NativePluginUiRunner["sessionHistory"]> = {
+        id,
+        onAck: options.onAck,
+        onClose: options.onClose,
+        acknowledgedSequence: 0,
+        acceptedReadSequence: 0,
+        readCount: 0,
+        sent: 0,
+      };
+      this.sessionHistory = lease;
+      this.clearIdleStop();
+      // 箭头函数保留 runner 自身的 `this`：对象字面量里的 getter 会把它换成租约本身。
+      const isClosed = () => this.sessionHistory !== lease;
+      return {
+        get closed() {
+          return isClosed();
+        },
+        offer: (delivery): boolean => {
+          if (this.sessionHistory !== lease) return false;
+          // 交付只有两个正整数：序号与序号，没有会话、条目或正文。
+          if (!isPositiveSafeInteger(delivery.sequence) || !isPositiveSafeInteger(delivery.revision)) {
+            this.closeSessionHistory(lease);
+            return false;
+          }
+          // 序号由 owner 单调推进：重复/倒退的帧计为迟到帧，已有在途帧时只丢弃这一格（不排队）。
+          if (delivery.sequence <= lease.sent || lease.notificationInFlight !== undefined) {
+            if (delivery.sequence <= lease.sent) this.counters.lateFrames += 1;
+            return true;
+          }
+          try {
+            authorize();
+          } catch {
+            this.closeSessionHistory(lease);
+            return false;
+          }
+          lease.sent = delivery.sequence;
+          lease.notificationInFlight = delivery.sequence;
+          const sent = this.process.write({
+            id,
+            payload: { revision: delivery.revision },
+            sequence: delivery.sequence,
+            type: "hostSessionHistoryEvent",
+            version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
+          });
+          if (!sent) this.closeSessionHistory(lease);
+          return sent;
+        },
+        release: () => this.closeSessionHistory(lease),
+      };
+    } finally {
+      this.maybeIdleStop();
+    }
+  }
+
+  /** 幂等关闭：丢掉在途序号与回调，之后的 `offer` 一律返回 false。 */
+  private closeSessionHistory(lease?: NativePluginUiRunner["sessionHistory"]): void {
+    if (!lease || this.sessionHistory !== lease) return;
+    // 先摘除租约，防止归还对端或中止读口时重入关闭。
+    this.sessionHistory = undefined;
+    lease.notificationInFlight = undefined;
+    lease.readAbort?.abort();
+    lease.readAbort = undefined;
+    lease.onClose?.();
+    this.maybeIdleStop();
+  }
+
   /** 停止 runner：拒绝在途调用、清空订阅、回收子进程并释放资源租约。幂等。 */
   dispose(): Promise<void> {
     if (!this.disposing) {
@@ -502,6 +779,8 @@ export class NativePluginUiRunner {
     this.clearIdleStop();
     this.closeHostSettings();
     this.closeWorkspaceChanges();
+    this.pluginSettingsChanges?.release();
+    this.closeSessionHistory(this.sessionHistory);
     this.calls.rejectAll(
       pluginRunnerError("plugin_runner_closed", "Native plugin UI runner was disposed"),
     );
@@ -518,6 +797,8 @@ export class NativePluginUiRunner {
     this.subscriptions.reset();
     this.closeHostSettings();
     this.closeWorkspaceChanges();
+    this.pluginSettingsChanges?.release();
+    this.closeSessionHistory(this.sessionHistory);
     // 计划内拆卸（空闲回收、关闭、已记过的致命错误）不结算等候重启的调用：
     // 它们还没写入帧，新子进程就绪后继续执行。只有意外退出会让在途帧失去应答。
     if (expected) return;
@@ -585,6 +866,10 @@ export class NativePluginUiRunner {
 
   private async handleHostRead(frame: PluginUiRunnerHostReadFrame): Promise<void> {
     const { id, sequence, capability, input } = frame;
+    if (frame.historyLeaseId !== undefined) {
+      await this.handleSessionHistoryRead(frame);
+      return;
+    }
     const call = this.calls.acceptHostRead(id, sequence);
     if (!call) {
       this.counters.lateFrames += 1;
@@ -633,6 +918,134 @@ export class NativePluginUiRunner {
     }
   }
 
+  private async handleSessionHistoryRead(frame: PluginUiRunnerHostReadFrame): Promise<void> {
+    const lease = this.sessionHistory;
+    const { id, sequence, capability, input, historyLeaseId } = frame;
+    if (
+      !lease || historyLeaseId !== lease.id || id !== lease.id || lease.acknowledgedSequence === 0 ||
+      !isPositiveSafeInteger(sequence) || sequence <= lease.acceptedReadSequence
+    ) {
+      this.counters.lateFrames += 1;
+      return;
+    }
+    const authorize = () => {
+      try {
+        this.verifyAuthority([SESSION_HISTORY_READ]);
+        return true;
+      } catch {
+        this.closeSessionHistory(lease);
+        return false;
+      }
+    };
+    if (!authorize()) return;
+    const reply = (status: PluginUiRunnerHostReadResultFrame["status"], output?: unknown) =>
+      this.process.write({
+        type: "hostReadResult", version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION, id, sequence, status,
+        ...(status === "ok" ? { output } : {}),
+      });
+    lease.acceptedReadSequence = sequence;
+    if (capability !== SESSION_HISTORY_READ || !this.hostRead || !checkInput(input, this.maxInputBytes).ok) {
+      if (!reply("denied")) this.closeSessionHistory(lease);
+      return;
+    }
+    if (lease.readAbort) {
+      if (!reply("unavailable")) this.closeSessionHistory(lease);
+      return;
+    }
+    lease.readCount += 1;
+    const abort = (lease.readAbort = new AbortController());
+    let result: { output: unknown } | undefined;
+    try {
+      result = { output: await this.hostRead(SESSION_HISTORY_READ, input, abort.signal) };
+    } catch {
+      // 读口失败结算为 unavailable，撤权或关闭后的失败仍按迟到计数。
+    }
+    if (this.sessionHistory !== lease || abort.signal.aborted || !this.process.isReady || !authorize()) {
+      this.counters.lateFrames += 1;
+      return;
+    }
+    lease.readAbort = undefined;
+    const sent = (result && reply("ok", result.output)) || reply("unavailable");
+    if (!sent || lease.readCount === MAX_SESSION_HISTORY_READS) this.closeSessionHistory(lease);
+  }
+
+  /**
+   * 写帧：与读帧同一套「在途 → 声明/额度 → 授权 → 端口 → 复核后才回执」顺序。
+   *
+   * 写没有可回滚的中间态：端口提交成功就代表已落盘，因此这里只决定「回执能不能交付」，
+   * 撤销发生在提交之后不回滚那次写入（越过 owner 提交点的结果保留真实结果）。
+   */
+  private async handleHostWrite(frame: PluginUiRunnerHostWriteFrame): Promise<void> {
+    const { id, sequence, capability, input } = frame;
+    const call = this.calls.acceptHostWrite(id, sequence);
+    if (!call) {
+      this.counters.lateFrames += 1;
+      return;
+    }
+    const reply = (status: PluginUiRunnerHostWriteResultFrame["status"], output?: unknown) => {
+      const sent = this.process.write({
+        type: "hostWriteResult", version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION, id, sequence, status,
+        ...(status === "ok" ? { output } : {}),
+      });
+      if (!sent && status !== "ok") this.hostWriteDeliveryFailed();
+      return sent;
+    };
+    const revalidate = () => {
+      if (!this.calls.capabilitiesOf(id) || !this.process.isReady) return false;
+      try {
+        this.verifyAuthority(call.capabilities);
+        return true;
+      } catch (error) {
+        this.calls.cancel(id, error);
+        return false;
+      }
+    };
+    if (!revalidate()) return;
+    if (call.limitExceeded) {
+      this.calls.cancel(id, pluginRunnerError("plugin_runner_limits_exceeded", "Action exceeded the Host write quota"));
+      return;
+    }
+    if (!call.enabled || !call.capabilities.includes(capability) || getPluginUiCapability(capability)?.access !== "write" || !this.hostWrite || !checkInput(input, this.maxInputBytes).ok) {
+      reply("denied");
+      return;
+    }
+    if (this.pendingHostWrites.size >= PLUGIN_UI_RUNNER_LIMITS.maxPendingHostWrites) {
+      reply("unavailable");
+      return;
+    }
+    this.pendingHostWrites.add(id);
+    try {
+      const output = await this.hostWrite(capability, input, call.signal);
+      // 写入跨越异步边界；动作结束或绑定撤销后不再交付回执。
+      if (revalidate() && !reply("ok", output)) this.hostWriteReceiptLost();
+    } catch {
+      if (revalidate()) reply("unavailable");
+    } finally {
+      this.pendingHostWrites.delete(id);
+    }
+  }
+
+  private hostWriteDeliveryFailed(): void {
+    const message = "Runner is not accepting Host write results";
+    this.handleFatal(pluginRunnerError("plugin_runner_limits_exceeded", message), {
+      category: "limits", code: "plugin_runner_limits_exceeded", message, retryable: true,
+    });
+  }
+
+  /**
+   * 端口已经提交（越过 owner 提交点）但成功回执没能入有界写缓冲。
+   *
+   * 这种情况下写入可能已经落盘：终止同一代子进程并结算这一代在途动作，措辞只描述
+   * 「回执丢失、结果未知」，不能把它当成未持久化，也不能静默丢弃后让子进程继续跑。
+   */
+  private hostWriteReceiptLost(): void {
+    const message =
+      "Runner dropped the Host write result; the committed write may already be persisted";
+    this.handleFatal(pluginRunnerError("plugin_runner_limits_exceeded", message), {
+      category: "limits", code: "plugin_runner_limits_exceeded", message, retryable: true,
+    });
+  }
+
   private hostReadDeliveryFailed(): void {
     const message = "Runner is not accepting Host read results";
     this.handleFatal(pluginRunnerError("plugin_runner_limits_exceeded", message), {
@@ -644,6 +1057,8 @@ export class NativePluginUiRunner {
     this.record(issue);
     this.closeHostSettings();
     this.closeWorkspaceChanges();
+    this.pluginSettingsChanges?.release();
+    this.closeSessionHistory(this.sessionHistory);
     this.calls.rejectAll(error);
     void this.process.stop();
   }
@@ -678,7 +1093,14 @@ export class NativePluginUiRunner {
 
   private maybeIdleStop(): void {
     if (this.closed) return;
-    if (this.calls.size > 0 || this.subscriptions.size > 0 || this.hostSettings || this.workspaceChanges) {
+    if (
+      this.calls.size > 0 ||
+      this.subscriptions.size > 0 ||
+      this.hostSettings ||
+      this.workspaceChanges ||
+      this.pluginSettingsChanges ||
+      this.sessionHistory
+    ) {
       this.clearIdleStop();
       return;
     }

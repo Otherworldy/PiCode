@@ -189,6 +189,8 @@ export interface V4GatewayHost {
   emitTurnLifecycle?(fact: TurnLifecycleFact): void;
   /** 当前进程 live request_access 权限事实；不缓存、不进入 topic replay。 */
   emitCuaPermissionObservation?(observation: CuaPermissionObservation): void;
+  /** 释放随活会话运行态结束的历史通知租约和序号。 */
+  onSessionRuntimeClosed?(sessionId: string): void;
   /**
    * sessions-index：会话 → 所属 workspaceId（列表 topic 的分桶键）。
    * 未实现（旧宿主）→ sessions-index 路径整体不激活（no-op），不影响 conversation。
@@ -2410,6 +2412,8 @@ export class ConversationV4Gateway {
       // 拦截；若这里仍命中，必须在拆 publisher 之前失败，不能留下半清状态。
       this.assertSessionRuntimeDeactivatable(sessionId);
     }
+    // 历史通知序号和租约属于本次运行态，必须在记录移除或同 ID 重新激活前关闭。
+    this.host.onSessionRuntimeClosed?.(sessionId);
     this.rejectProjectionEventWaiters(
       sessionId,
       new ProjectionEventCommitWaitError(

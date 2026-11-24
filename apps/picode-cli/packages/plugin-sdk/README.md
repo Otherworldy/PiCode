@@ -66,6 +66,10 @@ npm install /path/to/picode-plugin-sdk-0.1.0.tgz
   "capabilities": ["session.panel.view"], "view": { "type": "text", "text": "Open" } }
 ```
 
+胶囊展开后自动显示的独立区块是另一个扩展点 `session.capsule.section`：一条贡献就是一个
+与 Git、智能体等内置区块并列的区块，不需要用户先选中入口，也不参与 `bodyContributionId`
+绑定。该扩展点已发布但宿主尚未宣告可用，目录里仍报告 `supported: false`。
+
 ## 校验
 
 ```ts

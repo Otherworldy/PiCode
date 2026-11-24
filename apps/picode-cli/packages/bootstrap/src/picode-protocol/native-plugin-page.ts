@@ -54,7 +54,18 @@ export function createProtocolNativePluginPage(
       const { kind, ...input } = parsed.data;
       switch (kind) {
         case "list":
-          return instances.list(input);
+        case "listWithNavigation": {
+          const result = await instances[kind](input);
+          return disconnected ? unavailable : result;
+        }
+        case "listSettingsPages": {
+          const result = await instances.listSettingsPages(parsed.data);
+          return disconnected ? unavailable : result;
+        }
+        case "openSettingsPage":
+          return instances.openSettingsPage(parsed.data);
+        case "configureSettingsPage":
+          return instances.configureSettingsPage(parsed.data);
         case "open":
           return instances.open(input);
         case "listSections":

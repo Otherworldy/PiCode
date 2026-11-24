@@ -347,6 +347,7 @@ export async function runSessionResume(input: {
   setSummarizing: (active: boolean) => void;
   releaseStop: () => void;
   publishContext: () => void;
+  publishHistoryCommit: () => void;
 }): Promise<SessionResumeResult> {
   if (input.pi.isCompacting) {
     throw Object.assign(new Error("Wait for compaction to finish"), {
@@ -374,10 +375,12 @@ export async function runSessionResume(input: {
     const cancelled = Boolean(result && result.cancelled);
     if (!cancelled) {
       // 工具行分叉停在该次调用。同一条助手消息里更后面的工具和回复不能跟着进来。
-      if (input.request.role === "tool") input.pi.trimAssistantAtToolCall?.(input.request.entryId);
+      const trimmed =
+        input.request.role === "tool" && input.pi.trimAssistantAtToolCall?.(input.request.entryId);
       if (!input.pi.contextEvents) throw new Error("session tree replay missing");
       input.reload(input.pi.contextEvents());
       input.publishContext();
+      if (result?.historyCommitted || trimmed) input.publishHistoryCommit();
     }
     const editorText = result?.editorText ? visibleUserText(result.editorText) : "";
     return {

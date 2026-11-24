@@ -5,6 +5,7 @@ import {
   PLUGIN_CAPABILITY_GRANTS_VERSION,
   PLUGIN_UI_CAPABILITY_GRANT_VERSION,
   PLUGIN_UI_GRANT_HOST_WIDE_KEY,
+  PLUGIN_UI_SESSION_MENU_OPEN_DETAILS,
   pluginUiGrantMatchesWorkspace,
   type PluginCapabilityGrantRecord,
   type PluginCapabilityGrantsFile,
@@ -112,7 +113,15 @@ function readUiGrant(value: unknown): PluginUiCapabilityGrantRecord | undefined 
     ) {
       continue;
     }
+    const contributionIds = item.contributionIds;
     capabilities.push({
+      // 会话菜单的授权必须保留审阅的贡献范围，否则下一次读取会丢失展示证明。
+      ...(item.id === PLUGIN_UI_SESSION_MENU_OPEN_DETAILS &&
+      Array.isArray(contributionIds) &&
+      contributionIds.length > 0 &&
+      contributionIds.every((id): id is string => typeof id === "string" && id.length > 0)
+        ? { contributionIds: [...contributionIds] }
+        : {}),
       grantedAt: typeof item.grantedAt === "string" ? item.grantedAt : "",
       id: item.id,
       scope: item.scope as PluginUiCapabilityGrantItem["scope"],
@@ -237,7 +246,7 @@ export function resolvePluginInstallIdentity(record: InstalledPluginRecord): str
 
 /** 成形状 UI 授权申请：能力身份由宿主校验后再落盘。 */
 export interface PluginUiGrantInput {
-  capabilities: readonly PluginUiCapabilityGrantRequest[];
+  capabilities: readonly (PluginUiCapabilityGrantRequest & { contributionIds?: readonly string[] })[];
   /** `workspaceIdentity?.trim() || workspacePath`，由宿主从请求目标推导。 */
   workspaceKey: string;
   /**
@@ -399,6 +408,9 @@ function mergeUiGrant(input: {
   );
   for (const { capability, workspaceKey } of requested) {
     merged.set(grantItemKey(capability.id, workspaceKey), {
+      ...(capability.id === PLUGIN_UI_SESSION_MENU_OPEN_DETAILS && capability.contributionIds?.length
+        ? { contributionIds: [...capability.contributionIds] }
+        : {}),
       grantedAt: input.grantedAt,
       id: capability.id,
       scope: capability.scope,
@@ -601,6 +613,9 @@ function resolveUiCapabilityState(input: {
       input.grant?.installIdentity !== input.installIdentity ||
       input.grant?.installDigest !== input.installDigest
     ) {
+      return "review_required";
+    }
+    if (item.id === PLUGIN_UI_SESSION_MENU_OPEN_DETAILS && !item.contributionIds?.length) {
       return "review_required";
     }
     return "granted";

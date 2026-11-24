@@ -28,6 +28,14 @@
   `data:`／`blob:` 脚本、放宽的连接指令、`frame-ancestors` 通配或 `'none'`，以及未审阅的新指令。
   页面要内联脚本就得放宽整条指令，这里明确不接受：宿主必须先审阅新的放宽项。
 
+## 暂存导航入口
+
+`NativePluginPageLauncher` 从本次 `listWithNavigation` 回执读取页面和导航投影；旧 Host 不支持时回退到 `list`，只显示页面。入口只有在当前页面列表包含同一插件的 `pageContributionId` 时可选。菜单显示入口标题，打开的视图保留目标页面标题并沿用既有 `open` / `close` 调用。应用与工作区入口共用菜单。当前页面的聚焦和复用由这一个客户端组件持有。菜单不保留跨工作区或连接的投影。详见 [导航暂存](../../../../openspec/changes/add-native-plugin-platform/specs/native-plugin-surfaces/navigation-staging.md)。
+
+## 已安装详情设置页
+
+设置详情使用专用 `listSettingsPages` / `openSettingsPage` 按插件 ID、贡献 ID 和安装视图冻结选择。设置页复用帧、资源位置和一次性 `close`，不予装配平台执行器或偏好订阅。`configureSettingsPage` 是受信宿主 UI 的人类控制命令，作用域来自现有设置选择，安装锁内按实例重新复核。详情外层组件持有配置控件和草稿，iframe 通道不承载配置。
+
 ## 通道
 
 - 每个页面实例一个通道令牌：32 字节 CSPRNG → 43 字符 base64url。产品链路以 CLI 签发的令牌为准：帧组件使用同一个令牌解析文档 URL 和校验消息，不生成第二份。独立测试宿主仍可在创建帧时生成令牌。页面从 URL 的路径段读回并原样回显；令牌不额外传输。没有安全随机源时抛错，不回退 `Math.random`。

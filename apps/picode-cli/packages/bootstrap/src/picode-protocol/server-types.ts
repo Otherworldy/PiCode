@@ -148,6 +148,11 @@ export interface ZCodeProtocolAgentServerContext {
    * 由 server 构造时创建、shutdown 时释放；没有它时原生插件链路保持不可用。
    */
   nativePluginRuntime?: NativePluginRuntimeAuthority;
+  /**
+   * 原生插件历史更新 owner（3.3 增量切面）：本进程唯一，装配换代时释放。
+   * 没有它时历史更新通知整体不接（读取与其它能力不受影响）。
+   */
+  nativePluginHistoryUpdates?: import("./native-plugin-history-updates.js").NativePluginHistoryUpdates;
   browserControlPort?: BrowserControlPort;
   // v4 前向命令 resolveInteraction 与反向请求（permission/AskUserQuestion）的汇合点。
   // broker 注册 deferred、v4 命令面投递应答（同一实例经 binder 注入 V4CommandCoreHost）。

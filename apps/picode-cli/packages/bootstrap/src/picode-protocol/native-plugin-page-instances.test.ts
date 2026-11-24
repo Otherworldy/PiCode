@@ -14,16 +14,18 @@
  * `pnpm exec tsx --test apps/picode-cli/packages/bootstrap/src/picode-protocol/native-plugin-page-instances.test.ts`
  */
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import {
   computePluginInstallDigest,
   grantPluginCapabilities,
+  installLocalPlugin,
   resetPluginInstallViews,
   resolvePluginInstallIdentity,
   revokePluginCapabilities,
+  withPluginStorageLock,
   type InstalledPluginRecord,
 } from "@picode/adapters/plugins";
 import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE, PLUGIN_UI_PLATFORM_COPY_TEXT_CAPABILITY, PLUGIN_UI_PLATFORM_SELECT_FILE_CAPABILITY } from "@picode/contracts";
@@ -36,6 +38,8 @@ import {
   NativePluginRuntimeAuthority,
   resolveHostPluginStorageRoot,
 } from "./native-plugin-runtime-authority.js";
+import { zcodeNativePluginPageControlResultSchema } from "@picode/shared";
+import { createProtocolNativePluginPage } from "./native-plugin-page.js";
 import type { NativePluginRuntimeAssetRequest } from "./native-plugin-runtime-contract.js";
 
 const PLUGIN_NAME = "page-instances";
@@ -78,6 +82,7 @@ interface UiEntry {
   fallback?: Record<string, unknown>;
   id: string;
   page?: { entry: string };
+  pageContributionId?: string;
   renderer: "native" | "page";
   scope: "app" | "workspace";
   slot: string;
@@ -106,6 +111,20 @@ const BOARD_PAGE: UiEntry = {
  */
 const PRIMARY_ENTRIES: UiEntry[] = [
   BOARD_PAGE,
+  ...([
+    ["app-menu", "app.navigation", "app", "board"],
+    ["workspace-menu", "workspace.navigation", "workspace", "board"],
+    ["hidden-menu", "app.navigation", "app", "undeclared"],
+    ["other-plugin-target", "app.navigation", "app", "announcement"],
+  ] as const).map(([id, slot, scope, pageContributionId]) => ({
+    id,
+    slot,
+    scope,
+    pageContributionId,
+    renderer: "native" as const,
+    title: id,
+    view: { type: "text", text: "Not evaluated when listing" },
+  })),
   {
     capabilities: [DISPLAY_CAPABILITY.id],
     id: "native-board",
@@ -218,6 +237,7 @@ async function writeInstallTree(input: {
         schemaVersion: 1,
       },
       name: input.name,
+      userConfig: { region: { type: "string" }, token: { type: "string", sensitive: true } },
       version: "1.0.0",
     }),
   );
@@ -250,7 +270,7 @@ async function writeWorkspaceConfig(input: {
   );
 }
 
-async function createHarness(root: string): Promise<Harness> {
+async function createHarness(root: string, local = false): Promise<Harness> {
   const workspacePath = join(root, "workspace");
   const otherWorkspacePath = join(root, "workspace-other");
   const env = {
@@ -267,13 +287,14 @@ async function createHarness(root: string): Promise<Harness> {
     mkdir(otherWorkspacePath, { recursive: true }),
   ]);
   const pluginStorage = resolveHostPluginStorageRoot({ env, workingDirectory: workspacePath });
-  const pluginId = `${PLUGIN_NAME}@${MARKETPLACE}`;
-  const secondPluginId = `${SECOND_PLUGIN_NAME}@${MARKETPLACE}`;
+  const marketplace = local ? "picode-local" : MARKETPLACE;
+  const pluginId = `${PLUGIN_NAME}@${marketplace}`;
+  const secondPluginId = `${SECOND_PLUGIN_NAME}@${marketplace}`;
   const installPath = join(root, "installs", PLUGIN_NAME);
   const secondInstallPath = join(root, "installs", SECOND_PLUGIN_NAME);
   await Promise.all([
     writeInstallTree({
-      entries: PRIMARY_ENTRIES,
+      entries: local ? PRIMARY_ENTRIES.filter(({ id }) => id === "settings" || id === "board") : PRIMARY_ENTRIES,
       files: PRIMARY_FILES,
       installPath,
       name: PLUGIN_NAME,
@@ -295,7 +316,7 @@ async function createHarness(root: string): Promise<Harness> {
     installGeneration: generation,
     installPath: path,
     installedAt: new Date(0).toISOString(),
-    marketplace: MARKETPLACE,
+    marketplace,
     name,
     scope: "user",
     source: { source: "url", type: "zip" },
@@ -305,9 +326,12 @@ async function createHarness(root: string): Promise<Harness> {
     record(pluginId, PLUGIN_NAME, installPath, generation),
     record(secondPluginId, SECOND_PLUGIN_NAME, secondInstallPath, generation),
   ];
-  await writeRecords(pluginStorage, records("generation-1"));
+  const installed = local
+    ? (await installLocalPlugin({ path: installPath, storageRoot: pluginStorage })).installed
+    : records("generation-1");
+  if (!local) await writeRecords(pluginStorage, installed);
   // 工作区 A 启用两个插件；工作区 B 保持未启用，用来验证「未装配就不列出/不可打开」。
-  await writeWorkspaceConfig({ enabledPlugins: { [pluginId]: true, [secondPluginId]: true }, workspacePath });
+  await writeWorkspaceConfig({ enabledPlugins: Object.fromEntries(installed.map(({ id }) => [id, true])), workspacePath });
   await writeWorkspaceConfig({ enabledPlugins: {}, workspacePath: otherWorkspacePath });
 
   const authority = new RaceAuthority({
@@ -317,7 +341,7 @@ async function createHarness(root: string): Promise<Harness> {
   });
 
   const regrant = async (targetPluginId = pluginId, capabilities: readonly UiCapability[] = [DISPLAY_CAPABILITY]) => {
-    const current = records("generation-1").find((item) => item.id === targetPluginId);
+    const current = installed.find((item) => item.id === targetPluginId);
     assert.ok(current, "expected an installed plugin record");
     const path = current.installPath;
     await grantPluginCapabilities({
@@ -336,7 +360,7 @@ async function createHarness(root: string): Promise<Harness> {
     });
   };
   await regrant(pluginId);
-  await regrant(secondPluginId);
+  if (!local) await regrant(secondPluginId);
   await authority.prepare({ workspaceKey: workspacePath, workspacePath });
   await authority.prepare({ workspaceKey: otherWorkspacePath, workspacePath: otherWorkspacePath });
   const attach = (connectionAttachmentId: string, path: string, generation: number) =>
@@ -395,11 +419,11 @@ async function createHarness(root: string): Promise<Harness> {
   };
 }
 
-async function withHarness(run: (harness: Harness) => Promise<void>): Promise<void> {
+async function withHarness(run: (harness: Harness) => Promise<void>, local = false): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "picode-page-instances-"));
   let harness: Harness | undefined;
   try {
-    harness = await createHarness(root);
+    harness = await createHarness(root, local);
     await run(harness);
   } finally {
     harness?.instances.dispose();
@@ -454,6 +478,58 @@ test("lists only page-selected, granted app.page contributions for the authentic
     );
     // 目录顺带复核：同一输入两次调用给出同一顺序与同一结果。
     assert.deepEqual(await harness.instances.list(harness.client), first);
+  });
+});
+
+test("negotiates a same-install navigation listing for the authenticated workspace", async () => {
+  await withHarness(async (harness) => {
+    const gateway = createProtocolNativePluginPage(() => harness.authority);
+    try {
+      const legacy = await gateway.request({ ...harness.client, kind: "list" });
+      assert.equal(legacy.status, "listed");
+      assert.deepEqual(Object.keys(legacy).sort(), ["pages", "status"]);
+      const target = { ...harness.client, kind: "listWithNavigation" };
+      const reply = zcodeNativePluginPageControlResultSchema.parse(await gateway.request(target));
+      assert.equal(reply.status, "listedWithNavigation");
+      assert.deepEqual(reply.pages, legacy.pages);
+      assert.deepEqual(reply.navigationEntries, [
+        { slot: "app.navigation", contributionId: "app-menu", pageContributionId: "board", pluginId: harness.pluginId, title: "app-menu" },
+        { slot: "workspace.navigation", contributionId: "workspace-menu", pageContributionId: "board", pluginId: harness.pluginId, title: "workspace-menu" },
+      ]);
+      assert.deepEqual(await gateway.request({ ...target, ...harness.otherClient }), {
+        status: "listedWithNavigation", pages: [], navigationEntries: [],
+      });
+      assert.equal(
+        failureCode(await gateway.request({ ...target, workspace: harness.otherClient.workspace })),
+        "plugin_page_instance_detached",
+      );
+      await harness.revoke();
+      assert.deepEqual(await gateway.request(target), {
+        status: "listedWithNavigation",
+        pages: [{ pluginId: harness.secondPluginId, contributionId: "announcement", title: "Announcement" }],
+        navigationEntries: [],
+      });
+      assert.equal(
+        failureCode(await gateway.request({ ...target, kind: "open", pluginId: harness.pluginId, contributionId: "board" })),
+        "plugin_page_instance_not_granted",
+      );
+    } finally {
+      await gateway.dispose();
+    }
+  });
+});
+
+test("does not deliver a navigation listing when its connection closes during assembly", async () => {
+  await withHarness(async (harness) => {
+    const gateway = createProtocolNativePluginPage(() => harness.authority);
+    const target = { ...harness.client, kind: "listWithNavigation" };
+    const pending = gateway.request(target);
+    harness.detach();
+    assert.equal(failureCode(await pending), "plugin_page_instance_detached");
+    harness.reattach(2);
+    const current = gateway.request({ ...target, connectionGeneration: 2 });
+    await gateway.dispose();
+    assert.equal(failureCode(await current), "plugin_page_instance_unavailable");
   });
 });
 
@@ -1064,4 +1140,87 @@ test("projects copy-text only when that contribution declares it, the catalog al
       published.dispose();
     }
   });
+});
+
+test("the published settings slot rejects listing and opening even for an installed, granted page", async () => {
+  await withHarness(async (harness) => {
+    const gateway = createProtocolNativePluginPage(() => harness.authority);
+    try {
+      const target = { ...harness.client, installedPluginId: harness.pluginId };
+      const generation = harness.authority.listAssembledContributions(harness.workspacePath)
+        .find(({ pluginId }) => pluginId === harness.pluginId);
+      assert.ok(generation);
+      assert.equal(
+        failureCode(await gateway.request({ ...target, kind: "listSettingsPages" })),
+        "plugin_page_instance_unsupported",
+      );
+      assert.equal(failureCode(await gateway.request({
+        ...target,
+        kind: "openSettingsPage",
+        viewId: generation.viewId,
+        contributionId: "settings",
+      })), "plugin_page_instance_unsupported");
+    } finally {
+      await gateway.dispose();
+    }
+  }, true);
+});
+
+test("settings page selection is confined to the installed detail, view and attachment", async () => {
+  await withHarness(async (harness) => {
+    const gateway = createProtocolNativePluginPage(() => harness.authority, { settingsPageSupported: true });
+    try {
+      const target = { ...harness.client, installedPluginId: harness.pluginId };
+      const list = await gateway.request({ ...target, kind: "listSettingsPages" });
+      assert.equal(list.status, "listedSettingsPages");
+      if (list.status !== "listedSettingsPages") return;
+      assert.deepEqual(list.pages.map(({ contributionId, pluginId }) => [contributionId, pluginId]), [
+        ["settings", harness.pluginId],
+      ]);
+      const { viewId } = list.pages[0]!;
+      const open = { ...target, kind: "openSettingsPage", viewId, contributionId: "settings" };
+      assert.equal(failureCode(await gateway.request({ ...open, viewId: "old-view" })), "plugin_page_instance_stale");
+      assert.equal(failureCode(await gateway.request({ ...open, contributionId: "board" })), "plugin_page_instance_unsupported");
+      const opened = await gateway.request(open);
+      assert.equal(opened.status, "openedSettingsPage");
+      if (opened.status !== "openedSettingsPage") return;
+      const { instance } = opened;
+      assert.equal(instance.scopedPlatformIntents, undefined);
+      const read = { kind: "read", instanceId: instance.instanceId, token: instance.token, relativePath: "settings/index.html" };
+      assert.equal((await gateway.request(read)).status, "resource");
+      assert.equal((await gateway.request({ ...read, relativePath: BOARD_ENTRY })).status, "error");
+      const save = { ...harness.client, kind: "configureSettingsPage", instanceId: instance.instanceId, scope: "workspace", options: { region: "west" } };
+      assert.equal((await gateway.request({ ...save, ...harness.otherClient })).status, "error");
+      assert.equal((await gateway.request({ ...save, workspace: { ...harness.client.workspace, workspaceIdentity: "different" } })).status, "error");
+      assert.equal((await gateway.request({ ...save, options: { undeclared: "value" } })).status, "error");
+      assert.equal((await gateway.request({ ...save, options: { token: "synthetic" } })).status, "error");
+      assert.deepEqual(await gateway.request({ ...save, options: { region: "west", token: "synthetic" }, credentialOptionKeys: ["token"] }), { status: "saved" });
+      const configPath = join(harness.workspacePath, ".PiCode", "config.json");
+      const savedConfig = await readFile(configPath, "utf8");
+      assert.equal(JSON.parse(savedConfig).plugins.options[harness.pluginId].region, "west");
+      assert.ok(!savedConfig.includes("synthetic"));
+      const { resolve: releaseLock, promise: held } = Promise.withResolvers<void>();
+      const { resolve: signalLocked, promise: locked } = Promise.withResolvers<void>();
+      const holder = withPluginStorageLock(harness.pluginStorage, async () => {
+        signalLocked();
+        await held;
+      });
+      await locked;
+      const lateSave = gateway.request({ ...save, options: { region: "late" } });
+      try {
+        assert.equal((await gateway.request({ ...harness.client, kind: "close", instanceId: instance.instanceId })).status, "closed");
+      } finally {
+        releaseLock();
+        await holder;
+      }
+      assert.equal((await lateSave).status, "error");
+      assert.equal(await readFile(configPath, "utf8"), savedConfig);
+      assert.equal((await gateway.request(read)).status, "error");
+      assert.equal((await gateway.request(save)).status, "error");
+      await harness.revoke();
+      assert.equal((await gateway.request(open)).status, "error");
+    } finally {
+      await gateway.dispose();
+    }
+  }, true);
 });

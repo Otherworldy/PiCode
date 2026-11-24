@@ -10,7 +10,7 @@ import { AddMarketplaceSourceDialog } from "./AddMarketplaceSourceDialog.js";
 import { LocalPluginInstallMenu } from "./LocalPluginInstallMenu.js";
 import { NativePluginSections } from "@/NativePluginSections.js";
 import { InstalledPluginDetailNativePluginSections } from "@/native-plugin-sections/InstalledPluginDetailNativePluginSections.js";
-import { PluginConfigSection } from "./PluginConfigSection.js";
+import { InstalledPluginDetailConfiguration } from "./InstalledPluginDetailConfiguration.js";
 import { canEditPluginUserConfig } from "./pluginConfigPatch.js";
 import { PluginDetailDrawer } from "./PluginDetailDrawer.js";
 import { PluginInstallReviewDialog } from "./PluginInstallReviewDialog.js";
@@ -22,6 +22,7 @@ import {
   buildStoreItems,
   canUpdatePluginItem,
   resolvePluginDisplayName,
+  resolvePluginStoreDetail,
   type StorePluginItem,
 } from "./pluginStoreListing.js";
 import { buildPluginStoreTryMention, buildPluginStoreTryPrompt } from "./pluginStoreTryPrompt.js";
@@ -93,11 +94,12 @@ export function PiCodePluginStoreView({
     cancelPluginInstallReview,
     restoreBuiltin,
     updatePlugin,
-    configurePlugin,
     setEnabled,
     refresh: reloadOverview,
   } = inventory;
-  const [detailId, setDetailId] = useState<string | null>(null);
+  const [detailTarget, setDetailTarget] = useState<string | PluginStoreOpenTarget | null>(null);
+  const [validatedTarget, setValidatedTarget] = useState<PluginStoreOpenTarget>();
+  const installedRequest = initialTarget?.installIdentity ? initialTarget : undefined;
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [addSourceOpen, setAddSourceOpen] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
@@ -114,6 +116,7 @@ export function PiCodePluginStoreView({
 
   useEffect(() => {
     if (!resolution.rpcReady) return;
+    let current = true;
     void initialize({
       localDesktopHost,
       workspacePath,
@@ -121,10 +124,14 @@ export function PiCodePluginStoreView({
       remoteSessionId: resolution.remoteSessionId ?? undefined,
       configScope,
       pluginService,
+    }).then(() => {
+      if (current && installedRequest) setValidatedTarget(installedRequest);
     });
+    return () => { current = false; };
   }, [
     configScope,
     initialize,
+    installedRequest,
     localDesktopHost,
     pluginService,
     resolution.remoteSessionId,
@@ -160,7 +167,8 @@ export function PiCodePluginStoreView({
       restorableBuiltins,
     ],
   );
-  const detail = ready ? (items.find((item) => item.id === detailId) ?? null) : null;
+  const currentScope = useMemo(() => ({ workspacePath, workspaceIdentity, remoteSessionId: resolution.remoteSessionId }), [workspacePath, workspaceIdentity, resolution.remoteSessionId]);
+  const detail = ready ? resolvePluginStoreDetail(detailTarget, currentScope, items) : null;
   const describe = useMemo(
     () =>
       (force = false) => {
@@ -179,16 +187,17 @@ export function PiCodePluginStoreView({
       setAddSourceOpen(true);
     } else if (initialTarget.pluginId) {
       if (inventory.loading) return;
-      const item = items.find(({ id }) => id === initialTarget.pluginId);
+      if (installedRequest && validatedTarget !== installedRequest) return;
+      const item = resolvePluginStoreDetail(installedRequest ?? initialTarget.pluginId, currentScope, items);
       if (item) {
         onViewChange(item.installed || item.restorable ? "installed" : "marketplace");
-        setDetailId(item.id);
+        setDetailTarget(installedRequest ?? item.id);
       } else {
         toast(intl.formatMessage({ id: "settings.plugins.picode.detailUnavailable" }));
       }
     }
     onConsumeTarget();
-  }, [initialTarget, intl, inventory.loading, items, onConsumeTarget, onViewChange, ready]);
+  }, [currentScope, initialTarget, installedRequest, intl, inventory.loading, items, onConsumeTarget, onViewChange, ready, validatedTarget]);
 
   const uninstall = usePluginUninstall({
     pluginService,
@@ -204,11 +213,11 @@ export function PiCodePluginStoreView({
     else void previewPluginInstall(item.name, item.marketplace, pluginService, "user");
   };
   const actions: PluginStoreActions = {
-    onOpenDetail: setDetailId,
+    onOpenDetail: setDetailTarget,
     onInstall: handleInstall,
     onUninstall: (id) => {
       if (ready) {
-        setDetailId(null);
+        setDetailTarget(null);
         uninstall.requestUninstall(id);
       }
     },
@@ -298,30 +307,15 @@ export function PiCodePluginStoreView({
                 workspace={sectionWorkspace}
               />
             )}
-          {
-          canEditUserConfig &&
-          detail?.installed &&
-          detail.info &&
-          !detail.info.packageStatus &&
-          Object.keys(detail.info.userConfig ?? {}).length > 0 ? (
-            <PluginConfigSection
-              key={`${inventory.contextGeneration}:${configScope}:${detail.id}`}
-              plugin={detail.info}
-              operationId={busy}
-              scope={configScope}
-              onSave={({ options, clearOptionKeys, credentialOptionKeys }) =>
-                configurePlugin(
-                  detail.id,
-                  options,
-                  pluginService,
-                  configScope,
-                  clearOptionKeys,
-                  credentialOptionKeys,
-                )
-              }
+          {detail?.installed && detail.info && !detail.info.packageStatus ? (
+            <InstalledPluginDetailConfiguration
+              key={JSON.stringify([inventory.contextGeneration, detail.id, sectionRevision, detail.installedMeta?.version, detail.installedMeta?.installedAt])}
+              plugin={detail.info} pluginService={pluginService} scope={configScope}
+              contextGeneration={inventory.contextGeneration} operationId={busy}
+              canEdit={canEditUserConfig} workspace={sectionWorkspace}
+              pageService={viewProps.view === "installed" && !resolution.isRemoteTarget ? nativePageService : undefined}
             />
-          ) : undefined
-          }
+          ) : null}
         </>}
         describeEntry={detail ? inventory.describeCache[detail.id] : undefined}
         detailWarnings={
@@ -340,7 +334,7 @@ export function PiCodePluginStoreView({
               initialPromptMention: buildPluginStoreTryMention({ item, locale }),
             });
         }}
-        onClose={() => setDetailId(null)}
+        onClose={() => setDetailTarget(null)}
       />
       <PluginInstallReviewDialog
         review={ready ? inventory.installReview : null}

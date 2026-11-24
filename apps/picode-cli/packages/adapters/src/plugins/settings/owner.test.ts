@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -8,6 +9,7 @@ import { withFileLock } from "@picode/shared/node";
 import {
   PLUGIN_SETTINGS_VERSION_KEY,
   PluginSettingsError,
+  type PluginPrivateStorageCommit,
   type PluginSettingsCredentialPort,
   type PluginSettingsOwnerPort,
   type PluginSettingsPersistencePort,
@@ -736,12 +738,384 @@ describe("plugin settings owner write path", () => {
   });
 });
 
-describe("plugin settings private storage", () => {
-  it("does not write when the binding is revoked while waiting for the document lock", async () => {
-    const root = await tempRoot("plugin-settings-revoke-locked-");
-    const location = resolvePluginPrivateStorageLocation({
-      pluginId: userTarget.pluginId, scope: "user", storageRoot: root, workspaceKey: userTarget.workspacePath,
+describe("plugin settings layered view", () => {
+  it("serves the manifest default, then the user value, without workspace leakage", async () => {
+    const persistence = fakePersistence({
+      // 同一插件的另一个工作区已经覆盖了 region：User 视图不能把它投影成 User 值。
+      [layerKey("demo@market", "workspace")]: {
+        values: { [PLUGIN_SETTINGS_VERSION_KEY]: 1, region: "ap" },
+      },
     });
+    const owner = createOwner({
+      credentials: fakeCredentials(),
+      persistence,
+      storageRoot: await tempRoot("plugin-settings-layered-"),
+    });
+
+    const unset = await owner.read(binding, { scope: "user", target: userTarget });
+    const region = unset.fields.find((field) => field.key === "region");
+    assert.deepEqual(
+      { configured: region?.configured, source: region?.source, value: region?.value },
+      { configured: true, source: "default", value: "global" },
+    );
+    assert.equal(unset.fields.find((field) => field.key === "retries")?.configured, false);
+
+    await owner.write(binding, { scope: "user", target: userTarget, values: { region: "eu" } });
+    const saved = await owner.read(binding, { scope: "user", target: userTarget });
+    const savedRegion = saved.fields.find((field) => field.key === "region");
+    assert.deepEqual(
+      { source: savedRegion?.source, value: savedRegion?.value },
+      { source: "user", value: "eu" },
+    );
+  });
+
+  it("lets a workspace override win without changing the user default or other workspaces", async () => {
+    const persistence = fakePersistence({
+      [layerKey("demo@market", "user")]: {
+        values: { [PLUGIN_SETTINGS_VERSION_KEY]: 1, region: "eu", retries: 2 },
+      },
+      [layerKey("demo@market", "workspace")]: {
+        values: { [PLUGIN_SETTINGS_VERSION_KEY]: 1, region: "us" },
+      },
+    });
+    const owner = createOwner({
+      credentials: fakeCredentials(),
+      persistence,
+      storageRoot: await tempRoot("plugin-settings-override-"),
+    });
+
+    const workspace = await owner.read(binding, { scope: "workspace", target: userTarget });
+    assert.equal(workspace.status, "ok");
+    const region = workspace.fields.find((field) => field.key === "region");
+    assert.deepEqual(
+      { source: region?.source, value: region?.value },
+      { source: "workspace", value: "us" },
+    );
+    // 只有被覆盖的键来自工作区；其余键回落到 User 值并保留 User 来源。
+    const retries = workspace.fields.find((field) => field.key === "retries");
+    assert.deepEqual(
+      { source: retries?.source, value: retries?.value },
+      { source: "user", value: 2 },
+    );
+
+    // User 视图不把工作区覆盖投影成 User 值。
+    const userView = await owner.read(binding, { scope: "user", target: userTarget });
+    const userRegion = userView.fields.find((field) => field.key === "region");
+    assert.deepEqual(
+      { source: userRegion?.source, value: userRegion?.value },
+      { source: "user", value: "eu" },
+    );
+    // 读取不写盘：覆盖只存在于 seed 的那一层。
+    assert.equal(persistence.writes.length, 0);
+    assert.deepEqual(persistence.layers.get(layerKey("demo@market", "user")), {
+      values: { [PLUGIN_SETTINGS_VERSION_KEY]: 1, region: "eu", retries: 2 },
+    });
+  });
+
+  it("falls back to the user value after clearing a workspace override", async () => {
+    const persistence = fakePersistence({
+      [layerKey("demo@market", "user")]: { values: { [PLUGIN_SETTINGS_VERSION_KEY]: 1, region: "eu" } },
+      [layerKey("demo@market", "workspace")]: {
+        values: { [PLUGIN_SETTINGS_VERSION_KEY]: 1, region: "us" },
+      },
+    });
+    const owner = createOwner({
+      credentials: fakeCredentials(),
+      persistence,
+      storageRoot: await tempRoot("plugin-settings-clear-override-"),
+    });
+
+    await owner.clear(binding, { scope: "workspace", target: userTarget, keys: ["region"] });
+    const workspace = await owner.read(binding, { scope: "workspace", target: userTarget });
+    const region = workspace.fields.find((field) => field.key === "region");
+    assert.deepEqual(
+      { source: region?.source, value: region?.value },
+      { source: "user", value: "eu" },
+    );
+    // 清除只动工作区覆盖：User 值一个字节都不改。
+    assert.deepEqual(persistence.layers.get(layerKey("demo@market", "user")), {
+      values: { [PLUGIN_SETTINGS_VERSION_KEY]: 1, region: "eu" },
+    });
+  });
+
+  it("reports a sensitive field's configured layer and never its value", async () => {
+    const credentials = fakeCredentials();
+    const userApiKey = pluginSettingsCredentialKey({
+      key: "apiKey",
+      pluginId: "demo@market",
+      scope: "user",
+    });
+    const workspaceApiKey = pluginSettingsCredentialKey({
+      key: "apiKey",
+      pluginId: "demo@market",
+      scope: "workspace",
+      workspaceKey: "/work/a",
+    });
+    credentials.present.add(userApiKey);
+    credentials.values.set(userApiKey, "sk-user");
+    const owner = createOwner({
+      credentials,
+      persistence: fakePersistence(),
+      storageRoot: await tempRoot("plugin-settings-sensitive-status-"),
+    });
+
+    // User 已配置：工作区没有自己的凭据时继承 User 的来源。
+    const inherited = await owner.read(binding, { scope: "workspace", target: userTarget });
+    const inheritedField = inherited.fields.find((field) => field.key === "apiKey");
+    assert.deepEqual(
+      { configured: inheritedField?.configured, source: inheritedField?.source },
+      { configured: true, source: "user" },
+    );
+    assert.equal(inheritedField?.value, undefined);
+
+    // 工作区自己的凭据优先，清除后回到 User 的来源。
+    credentials.present.add(workspaceApiKey);
+    credentials.values.set(workspaceApiKey, "sk-workspace");
+    const overridden = await owner.read(binding, { scope: "workspace", target: userTarget });
+    assert.equal(
+      overridden.fields.find((field) => field.key === "apiKey")?.source,
+      "workspace",
+    );
+    await owner.clearSensitive(binding, {
+      key: "apiKey",
+      scope: "workspace",
+      target: userTarget,
+    });
+    const fallenBack = await owner.read(binding, { scope: "workspace", target: userTarget });
+    assert.equal(fallenBack.fields.find((field) => field.key === "apiKey")?.source, "user");
+    assert.ok(!JSON.stringify([inherited, overridden, fallenBack]).includes("sk-user"));
+  });
+
+  it("keeps saved values and configured secrets across a reinstall with a changed manifest", async () => {
+    // 同一 pluginId、同一份配置与凭据：重装只换了一份清单声明。
+    const persistence = fakePersistence();
+    const credentials = fakeCredentials();
+    const storageRoot = await tempRoot("plugin-settings-reinstall-");
+    const before = createOwner({ credentials, persistence, storageRoot });
+    await before.writeBatch(binding, {
+      clearKeys: [],
+      clearSensitiveKeys: [],
+      scope: "user",
+      sensitive: { apiKey: "sk-live" },
+      target: userTarget,
+      values: { region: "us", retries: 3 },
+    });
+
+    // 重装后的清单不再声明 retries：它的值不能因为一次无关保存被抹掉。
+    const afterReinstall = createPluginSettingsOwner<{ id: string }>({
+      credentials,
+      owner: testAuthority<{ id: string }>(),
+      persistence,
+      schema: createPluginMetadataSettingsSchemaSource([
+        { id: "demo@market", userConfig: { apiKey: { type: "string", sensitive: true }, region: { type: "string" } } },
+      ]),
+      storageRoot,
+    });
+    const kept = await afterReinstall.read(binding, { scope: "user", target: userTarget });
+    assert.equal(kept.status, "ok");
+    assert.deepEqual(
+      kept.fields.filter((field) => field.key === "region").map((field) => field.value),
+      ["us"],
+    );
+    assert.equal(kept.fields.find((field) => field.key === "apiKey")?.configured, true);
+    assert.ok(
+      kept.diagnostics.some(
+        (diagnostic) => diagnostic.code === "plugin_settings_unknown_key" && diagnostic.key === "retries",
+      ),
+    );
+
+    await afterReinstall.write(binding, {
+      scope: "user",
+      target: userTarget,
+      values: { region: "eu" },
+    });
+    const layer = persistence.layers.get(layerKey("demo@market", "user"))?.values ?? {};
+    assert.equal(layer.retries, 3);
+    assert.equal(layer.region, "eu");
+    assert.equal(layer.apiKey, undefined);
+    assert.equal(credentials.values.get(
+      pluginSettingsCredentialKey({ key: "apiKey", pluginId: "demo@market", scope: "user" }),
+    ), "sk-live");
+  });
+
+  it("does not treat inherited properties as saved settings", async () => {
+    const userConfig = JSON.parse('{"__proto__":{"type":"string"},"toString":{"type":"string","default":"fallback"}}') as Parameters<
+      typeof createPluginMetadataSettingsSchemaSource
+    >[0][number]["userConfig"];
+    const owner = createPluginSettingsOwner<{ id: string }>({
+      owner: testAuthority<{ id: string }>(),
+      persistence: fakePersistence({}),
+      schema: createPluginMetadataSettingsSchemaSource([{ id: "demo@market", userConfig }]),
+      storageRoot: await tempRoot("plugin-settings-absent-proto-"),
+    });
+    const view = await owner.read(binding, { scope: "user", target: userTarget });
+    assert.equal(view.status, "ok");
+    const missing = view.fields.find(({ key }) => key === "__proto__");
+    assert.equal(missing?.configured, false);
+    assert.equal(missing?.value, undefined);
+    assert.equal(missing?.source, undefined);
+    const fallback = view.fields.find(({ key }) => key === "toString");
+    assert.equal(fallback?.value, "fallback");
+    assert.equal(fallback?.source, "default");
+  });
+
+  it("keeps an own key such as __proto__ through the view", async () => {
+    // 清单声明与已存值都来自 JSON：`__proto__` 是自有属性，不是原型写入。
+    const userConfig = JSON.parse('{"__proto__":{"type":"string"}}') as Parameters<
+      typeof createPluginMetadataSettingsSchemaSource
+    >[0][number]["userConfig"];
+    const owner = createPluginSettingsOwner<{ id: string }>({
+      credentials: fakeCredentials(),
+      owner: testAuthority<{ id: string }>(),
+      persistence: fakePersistence({
+        [layerKey("demo@market", "user")]: {
+          values: JSON.parse(`{"$settingsVersion":1,"__proto__":"x"}`) as PluginOptionValues,
+        },
+      }),
+      schema: createPluginMetadataSettingsSchemaSource([{ id: "demo@market", userConfig }]),
+      storageRoot: await tempRoot("plugin-settings-proto-"),
+    });
+
+    const view = await owner.read(binding, { scope: "user", target: userTarget });
+    assert.equal(view.status, "ok");
+    const field = view.fields.find((entry) => entry.key === "__proto__");
+    assert.deepEqual(
+      { configured: field?.configured, source: field?.source, value: field?.value },
+      { configured: true, source: "user", value: "x" },
+    );
+  });
+});
+
+describe("plugin settings private storage", () => {
+  const workspaceCall = { scope: "workspace", target: workspaceTarget } as const;
+  function documentPathOf(storageRoot: string): string {
+    return resolvePluginPrivateStorageLocation({
+      pluginId: workspaceTarget.pluginId,
+      scope: "workspace",
+      storageRoot,
+      workspaceKey: workspaceTarget.workspaceIdentity,
+    }).documentPath;
+  }
+
+  it("signals each atomic replacement synchronously in document lock order", async () => {
+    const storageRoot = await tempRoot("plugin-settings-commit-order-");
+    const documentPath = documentPathOf(storageRoot);
+    const observed: Array<{ locked: boolean; values: unknown }> = [];
+    const owner = createPluginSettingsOwner({
+      owner: testAuthority(),
+      storageRoot,
+      onPrivateStorageCommit() {
+        observed.push({
+          locked: existsSync(`${documentPath}.lock`),
+          values: JSON.parse(readFileSync(documentPath, "utf-8")),
+        });
+      },
+    });
+    await Promise.all([
+      owner.writePrivateStorage(binding, { ...workspaceCall, values: { first: 1 } }),
+      owner.writePrivateStorage(binding, { ...workspaceCall, values: { second: 2 } }),
+    ]);
+    assert.deepEqual(observed, [
+      { locked: true, values: { first: 1 } },
+      { locked: true, values: { first: 1, second: 2 } },
+    ]);
+    assert.equal(existsSync(`${documentPath}.lock`), false);
+  });
+
+  it("signals only workspace private commits with the host plugin ID and canonical workspace key", async () => {
+    const commits: PluginPrivateStorageCommit[] = [];
+    const owner = createPluginSettingsOwner({
+      owner: testAuthority(),
+      storageRoot: await tempRoot("plugin-settings-commit-identity-"),
+      onPrivateStorageCommit(commit) {
+        commits.push(commit);
+      },
+    });
+    for (const target of [
+      { ...workspaceTarget, workspaceIdentity: " remote:abc " },
+      { ...workspaceTarget, workspaceIdentity: "remote:other" },
+      { ...workspaceTarget, pluginId: "other@market" },
+      { ...workspaceTarget, workspaceIdentity: " " },
+    ]) {
+      await owner.writePrivateStorage(binding, { ...workspaceCall, target, values: { flag: true } });
+    }
+    await owner.writePrivateStorage(binding, { ...workspaceCall, scope: "user", values: { flag: true } });
+    await owner.readPrivateStorage(binding, workspaceCall);
+    assert.deepEqual(commits, [
+      { pluginId: "demo@market", workspaceKey: "remote:abc" },
+      { pluginId: "demo@market", workspaceKey: "remote:other" },
+      { pluginId: "other@market", workspaceKey: "remote:abc" },
+      { pluginId: "demo@market", workspaceKey: "/work/a" },
+    ]);
+  });
+
+  it("does not await notifications and isolates rejected promises and synchronous throws", async () => {
+    const delivery = Promise.withResolvers<void>();
+    let commits = 0;
+    const owner = createPluginSettingsOwner({
+      owner: testAuthority(),
+      storageRoot: await tempRoot("plugin-settings-commit-failure-"),
+      onPrivateStorageCommit() {
+        commits += 1;
+        if (commits === 1) return delivery.promise;
+        throw new Error("Notification failed");
+      },
+    });
+    const first = await owner.writePrivateStorage(binding, { ...workspaceCall, values: { first: 1 } });
+    const second = await owner.writePrivateStorage(binding, { ...workspaceCall, values: { second: 2 } });
+    delivery.reject(new Error("Notification rejected"));
+    assert.equal(first.status, "ok");
+    assert.equal(second.status, "ok");
+    assert.equal(commits, 2);
+    assert.deepEqual((await owner.readPrivateStorage(binding, workspaceCall)).values, { first: 1, second: 2 });
+  });
+
+  it("counts accepted no-op updates that still atomically replace the document", async () => {
+    let commits = 0;
+    const owner = createPluginSettingsOwner({
+      owner: testAuthority(),
+      storageRoot: await tempRoot("plugin-settings-commit-no-op-"),
+      onPrivateStorageCommit() {
+        commits += 1;
+      },
+    });
+    await owner.writePrivateStorage(binding, { ...workspaceCall, values: { flag: true } });
+    await owner.writePrivateStorage(binding, { ...workspaceCall, values: { flag: true } });
+    await owner.writePrivateStorage(binding, { ...workspaceCall, clear: ["missing"], values: {} });
+    assert.deepEqual((await owner.readPrivateStorage(binding, workspaceCall)).values, { flag: true });
+    assert.equal(commits, 3);
+  });
+
+  it("does not signal preparation or authorization rejection or a failed atomic replacement", async () => {
+    const storageRoot = await tempRoot("plugin-settings-commit-rejected-");
+    const documentPath = documentPathOf(storageRoot);
+    const commits: PluginPrivateStorageCommit[] = [];
+    const authority = testAuthority({ denyAfterPrepare: true });
+    const owner = createPluginSettingsOwner({
+      owner: authority,
+      storageRoot,
+      onPrivateStorageCommit(commit) {
+        commits.push(commit);
+      },
+    });
+    await assert.rejects(owner.writePrivateStorage(binding, { ...workspaceCall, values: { "": true } }), {
+      code: "plugin_settings_invalid_value",
+    });
+    const call = { ...workspaceCall, values: { flag: true } };
+    await assert.rejects(owner.writePrivateStorage(binding, call), /plugin_authority_scope/);
+    await assert.rejects(readFile(documentPath), { code: "ENOENT" });
+
+    authority.commit = testAuthority().commit;
+    // 锁内读取完成后再创建同名目录，让后续原子替换确实失败。
+    authority.authorize = () => mkdir(documentPath);
+    await assert.rejects(owner.writePrivateStorage(binding, call), { code: "plugin_settings_storage_failed" });
+    assert.deepEqual(commits, []);
+  });
+
+  it("does not write or signal when the binding is revoked while waiting for the document lock", async () => {
+    const root = await tempRoot("plugin-settings-revoke-locked-");
+    const documentPath = documentPathOf(root);
+    const commits: PluginPrivateStorageCommit[] = [];
     const locked = Promise.withResolvers<void>();
     const unlock = Promise.withResolvers<void>();
     const writeStarted = Promise.withResolvers<void>();
@@ -757,21 +1131,26 @@ describe("plugin settings private storage", () => {
         return pending;
       },
     };
-    const owner = createOwner({ authority, persistence: fakePersistence(), storageRoot: root });
-    const holding = withFileLock(location.documentPath, async () => {
+    const owner = createPluginSettingsOwner({
+      owner: authority,
+      storageRoot: root,
+      onPrivateStorageCommit(commit) {
+        commits.push(commit);
+      },
+    });
+    const holding = withFileLock(documentPath, async () => {
       locked.resolve();
       await unlock.promise;
     });
     await locked.promise;
-    const writing = owner.writePrivateStorage(binding, {
-      scope: "user", target: userTarget, values: { draft: "x" },
-    });
+    const writing = owner.writePrivateStorage(binding, { ...workspaceCall, values: { draft: "x" } });
     await writeStarted.promise;
     revoked = true;
     unlock.resolve();
     await assert.rejects(writing, /plugin_authority_revoked/);
     await holding;
-    assert.deepEqual(await readPluginPrivateStorageDocument(location), {});
+    await assert.rejects(readFile(documentPath), { code: "ENOENT" });
+    assert.deepEqual(commits, []);
   });
 
   it("serializes concurrent read-modify-write so no key is lost", async () => {
@@ -840,6 +1219,38 @@ describe("plugin settings private storage", () => {
     assert.deepEqual(userView.values, { note: "user" });
   });
 
+  it("round-trips an own key such as __proto__ instead of dropping it", async () => {
+    const root = await tempRoot("plugin-settings-proto-storage-");
+    const owner = createOwner({
+      credentials: fakeCredentials(),
+      persistence: fakePersistence(),
+      storageRoot: root,
+    });
+    const values = JSON.parse('{"__proto__":"x","keep":"a"}') as PluginOptionValues;
+    await owner.writePrivateStorage(binding, { scope: "user", target: userTarget, values });
+
+    const view = await owner.readPrivateStorage(binding, { scope: "user", target: userTarget });
+    assert.deepEqual(Object.keys(view.values).sort(), ["__proto__", "keep"]);
+    assert.equal(Object.getOwnPropertyDescriptor(view.values, "__proto__")?.value, "x");
+    const location = resolvePluginPrivateStorageLocation({
+      pluginId: "demo@market",
+      scope: "user",
+      storageRoot: root,
+      workspaceKey: "/work/a",
+    });
+    const raw = JSON.parse(await readFile(location.documentPath, "utf-8")) as Record<string, unknown>;
+    assert.equal(Object.getOwnPropertyDescriptor(raw, "__proto__")?.value, "x");
+
+    await owner.writePrivateStorage(binding, {
+      clear: ["__proto__"],
+      scope: "user",
+      target: userTarget,
+      values: {},
+    });
+    const cleared = await owner.readPrivateStorage(binding, { scope: "user", target: userTarget });
+    assert.deepEqual(cleared.values, { keep: "a" });
+  });
+
   it("applies clear keys inside the same serialized write", async () => {
     const root = await tempRoot("plugin-settings-clear-");
     const owner = createOwner({
@@ -864,5 +1275,56 @@ describe("plugin settings private storage", () => {
       target: userTarget,
     });
     assert.deepEqual(view.values, { added: "c", keep: "a" });
+  });
+});
+
+describe("plugin settings owner without the config layer", () => {
+  /** runner 侧装配只装私有存储：没有配置持久化端口，也没有清单 schema。 */
+  function createPrivateStorageOnlyOwner(storageRoot: string) {
+    return createPluginSettingsOwner<{ id: string }>({
+      owner: testAuthority<{ id: string }>(),
+      storageRoot,
+    });
+  }
+
+  it("reads and writes private storage without any config port", async () => {
+    const root = await tempRoot("plugin-settings-private-only-");
+    const owner = createPrivateStorageOnlyOwner(root);
+    const receipt = await owner.writePrivateStorage(binding, {
+      scope: "workspace",
+      target: workspaceTarget,
+      values: { note: "draft" },
+    });
+    assert.deepEqual(receipt.appliedKeys, ["note"]);
+    const view = await owner.readPrivateStorage(binding, {
+      scope: "workspace",
+      target: workspaceTarget,
+    });
+    assert.deepEqual(view.values, { note: "draft" });
+  });
+
+  it("fails the config paths with an explicit code instead of falling back to a second store", async () => {
+    const root = await tempRoot("plugin-settings-private-only-config-");
+    const owner = createPrivateStorageOnlyOwner(root);
+    await assert.rejects(
+      () => owner.read(binding, { scope: "user", target: userTarget }),
+      (error: unknown) =>
+        error instanceof PluginSettingsError &&
+        error.code === "plugin_settings_schema_unavailable",
+    );
+    await assert.rejects(
+      () =>
+        owner.writeBatch(binding, {
+          clearKeys: [],
+          clearSensitiveKeys: [],
+          scope: "user",
+          sensitive: {},
+          target: userTarget,
+          values: { region: "eu" },
+        }),
+      (error: unknown) =>
+        error instanceof PluginSettingsError &&
+        error.code === "plugin_settings_schema_unavailable",
+    );
   });
 });

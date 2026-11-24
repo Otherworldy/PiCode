@@ -7,9 +7,10 @@ import {
 } from "./sessionSlot.js";
 
 /**
- * 会话级挂载点（页头、输入工具栏、消息操作栏）的贡献投影
- * （见 docs/specs/picode-native-plugin-session-header-composer.md 与
- * docs/specs/picode-native-plugin-session-message-actions.md）。
+ * 会话级挂载点（页头、输入工具栏、消息操作栏、工具附页）的贡献投影
+ * （见 docs/specs/picode-native-plugin-session-header-composer.md、
+ * docs/specs/picode-native-plugin-session-message-actions.md 与
+ * docs/specs/picode-native-plugin-session-tool-detail.md）。
  * 投影只认 Host 回报的扩展点：不猜贡献意图，也不把 `session.panel` 或胶囊内容复用进来。
  */
 const panels: NativePluginPanelRef[] = [
@@ -28,21 +29,28 @@ const panels: NativePluginPanelRef[] = [
     slot: "session.message.actions",
     title: "Annotate",
   },
+  {
+    contributionId: "inspect",
+    pluginId: "sample",
+    slot: "session.tool.detail",
+    title: "Inspect",
+  },
 ];
 
-/** 测试目录分别覆盖支持三个会话级挂载点的 Host 与旧 Host。 */
+/** 测试目录分别覆盖支持四个会话级挂载点的 Host 与旧 Host。 */
 const mountSlotsEnabled = vi.hoisted(() => ({ value: false }));
 vi.mock("@picode/plugin-sdk", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@picode/plugin-sdk")>();
   return {
     ...actual,
-    // 只翻转三个会话级装配位，其余扩展点与生产目录完全一致。
+    // 只翻转四个会话级装配位，其余扩展点与生产目录完全一致。
     getPluginUiSlot: (id: string) => {
       const slot = actual.getPluginUiSlot(id);
       const mount =
         id === "session.header" ||
         id === "session.composer.toolbar" ||
-        id === "session.message.actions";
+        id === "session.message.actions" ||
+        id === "session.tool.detail";
       return slot && mount ? { ...slot, supported: mountSlotsEnabled.value } : slot;
     },
   };
@@ -66,6 +74,12 @@ describe("原生插件页头与工具条挂载点投影", () => {
         (ref) => ref.contributionId,
       ),
     ).toEqual(["annotate"]);
+    // 工具附页同样只取自己那个扩展点。
+    expect(
+      projectNativePluginSessionMountRefs({ panels, slot: "session.tool.detail" }).map(
+        (ref) => ref.contributionId,
+      ),
+    ).toEqual(["inspect"]);
   });
 
   it("没有回报扩展点的旧 Host 不投影任何贡献", () => {
@@ -80,6 +94,9 @@ describe("原生插件页头与工具条挂载点投影", () => {
     ).toEqual([]);
     expect(
       projectNativePluginSessionMountRefs({ panels: legacy, slot: "session.message.actions" }),
+    ).toEqual([]);
+    expect(
+      projectNativePluginSessionMountRefs({ panels: legacy, slot: "session.tool.detail" }),
     ).toEqual([]);
   });
 
@@ -101,11 +118,13 @@ describe("原生插件页头与工具条挂载点投影", () => {
     ]);
   });
 
-  it("目录未宣告装配时不挂载，切换 supported 后仍只接受这三个扩展点", () => {
+  it("目录未宣告装配时不挂载，切换 supported 后仍只接受这四个扩展点", () => {
     expect(isNativePluginSessionMountSupported("session.header")).toBe(false);
     expect(isNativePluginSessionMountSupported("session.composer.toolbar")).toBe(false);
     // 消息操作栏装配点已接上，但真实双端验收完成前目录仍是不可用。
     expect(isNativePluginSessionMountSupported("session.message.actions")).toBe(false);
+    // 工具附页与消息操作栏一样：未完成双端 ZIP 验收前目录保持不可用。
+    expect(isNativePluginSessionMountSupported("session.tool.detail")).toBe(false);
     // 其余扩展点的可用性不受测试替身影响：`session.panel` 在生产目录里仍不可用。
     expect(isNativePluginSessionMountSupported("session.panel" as never)).toBe(false);
 
@@ -114,6 +133,7 @@ describe("原生插件页头与工具条挂载点投影", () => {
       expect(isNativePluginSessionMountSupported("session.header")).toBe(true);
       expect(isNativePluginSessionMountSupported("session.composer.toolbar")).toBe(true);
       expect(isNativePluginSessionMountSupported("session.message.actions")).toBe(true);
+      expect(isNativePluginSessionMountSupported("session.tool.detail")).toBe(true);
       expect(isNativePluginSessionMountSupported("session.panel" as never)).toBe(false);
     } finally {
       mountSlotsEnabled.value = false;

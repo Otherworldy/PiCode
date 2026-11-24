@@ -17,6 +17,7 @@ import type {
   PluginSettingsScope,
   PluginSettingsStoredLayer,
 } from "./contract.js";
+import { setOwnProperty } from "./own-property.js";
 
 export interface FilePluginSettingsPersistenceOptions {
   env?: Record<string, string | undefined>;
@@ -65,7 +66,7 @@ function readLayer(
   let hasValues = false;
   for (const [key, value] of Object.entries(merged)) {
     if (sources[key] !== scope) continue;
-    values[key] = value;
+    setOwnProperty(values, key, value);
     hasValues = true;
   }
   return hasValues ? { values } : undefined;

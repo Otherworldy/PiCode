@@ -46,7 +46,12 @@ export interface PiInputIdentity {
   attachments?: import("@picode/shared/picode-protocol-v4").AttachmentRef[];
 }
 
-export type PiPersistedMessage = { role: string; entryId: string; picodeInput?: PiInputIdentity };
+export type PiPersistedMessage = {
+  role: string;
+  entryId: string;
+  picodeInput?: PiInputIdentity;
+  toolCallIds?: readonly string[];
+};
 
 export interface PiPromptOptions {
   images?: Array<{ type: "image"; data: string; mimeType: string }>;
@@ -312,7 +317,7 @@ export interface PiSessionPort {
   summarizeAbandonedBranch?(
     captured: { entries: readonly unknown[] },
     options?: { customInstructions?: string; label?: string },
-  ): Promise<{ cancelled: boolean; summary?: string }>;
+  ): Promise<{ cancelled: boolean; summary?: string; historyCommitted?: boolean }>;
   navigateTree?(
     targetId: string,
     options?: {
@@ -326,13 +331,14 @@ export interface PiSessionPort {
     cancelled?: boolean;
     aborted?: boolean;
     summaryEntry?: { summary?: string };
+    historyCommitted?: boolean;
   } | void>;
   readTree?(): PiSessionTreeNode[];
   labelEntry?(id: string, label?: string): void;
   deleteBranch?(entryId: string): void;
   contextEvents?(): PiHostEvent[];
   /** 从工具调用分叉后，裁掉同一条助手消息里这个工具之后的内容。 */
-  trimAssistantAtToolCall?(toolCallId: string): void;
+  trimAssistantAtToolCall?(toolCallId: string): boolean | void;
   resolveEntry?(
     id: string,
     hint?: { text?: string; role?: "user" | "assistant" | "tool" },

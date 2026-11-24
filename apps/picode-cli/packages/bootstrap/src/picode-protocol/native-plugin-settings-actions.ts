@@ -2,6 +2,8 @@ import {
   PLUGIN_UI_APP_MODELS_READ_CAPABILITY,
   PLUGIN_GIT_READ_CAPABILITY,
   PLUGIN_UI_PROJECTS_LIST_CAPABILITY,
+  PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY,
+  PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY,
   PLUGIN_UI_SETTINGS_SECTION_RUN_CAPABILITY,
   PLUGIN_UI_WORKSPACE_AUTOMATIONS_READ_CAPABILITY,
   PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY,
@@ -14,6 +16,8 @@ import {
 import {
   NATIVE_PLUGIN_SESSION_METADATA_WRITE_LIMITS,
   pluginHostPreferencesPatchSchema,
+  zcodeNativePluginSessionCreateInputSchema,
+  type ZCodeNativePluginSessionMetadataWriteParams,
   type ZCodeNativePluginWorkspaceSectionSlot,
 } from "@picode/shared";
 
@@ -21,8 +25,11 @@ export const SETTINGS_WRITE = "app.settings.write";
 export const SETTINGS_READ = "app.settings.read";
 /** 直接写动作的目标：不经 runner，也不经 hostRead。 */
 export const SECTION_TODOS_COMPLETE_TARGET = "todosComplete";
-/** 会话行单会话写的目标：私有写帧，目标由打开实例时冻结的选中行给出。 */
+/** 直接写帧：会话行操作使用冻结目标，工作区创建不带会话目标。 */
 export const SECTION_SESSION_METADATA_TARGET = "sessionMetadata";
+export const SECTION_SESSION_CREATE_TARGET = "sessionCreate";
+export const SESSION_CREATE_CAPABILITY = "session.create";
+const SESSION_CREATE_SLOT = "workspace.automations.actions";
 /** 已安装插件详情的 runner 目标：只持执行授权，本切片不接任何读口。 */
 export const SECTION_DETAIL_RUNNER_TARGET = "detailRunner";
 /** 会话能力 ID 与动作 ID 同名；动作 ID 面向产品语义，能力 ID 属于公开目录。 */
@@ -31,7 +38,7 @@ export const SESSION_UNREAD_CAPABILITY = "session.unread";
 export const SESSION_PIN_CAPABILITY = "session.pin";
 export const SESSION_ARCHIVE_CAPABILITY = "session.archive";
 export const SESSION_DELETE_ARCHIVED_CAPABILITY = "session.deleteArchived";
-/** 本切片放行的会话行直接写能力；未列入的会话写动作（`create`/`group`）不接受。 */
+/** 会话行直接写能力。工作区创建使用独立的声明规则，分组保持不可用。 */
 export type SessionMetadataWriteCapability =
   | typeof SESSION_RENAME_CAPABILITY
   | typeof SESSION_UNREAD_CAPABILITY
@@ -91,11 +98,20 @@ export function sectionActionTarget(action: PluginUiActionDeclaration, slot: "se
         ? SECTION_DETAIL_RUNNER_TARGET
         : undefined;
     }
+    if (action.requires.includes(SESSION_CREATE_CAPABILITY)) {
+      return slot === SESSION_CREATE_SLOT && action.requires.length === 2 &&
+        action.requires.includes(PLUGIN_UI_WORKSPACE_SECTION_RUN_CAPABILITY)
+        ? SECTION_SESSION_CREATE_TARGET
+        : undefined;
+    }
     // 会话行的单会话写：`requires` 恰好一项会话能力，走私有写帧而不是 runner。
     if (sessionWriteCapability(action) !== undefined) {
       return slot === SESSION_ROW_WRITE_SLOT ? SECTION_SESSION_METADATA_TARGET : undefined;
     }
     if (action.requires.length !== 2 || !action.requires.includes(PLUGIN_UI_WORKSPACE_SECTION_RUN_CAPABILITY)) return undefined;
+    // 私有存储使用独立的读写授权，不能借用该宿主区域的领域读取能力。
+    if (action.requires.includes(PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY)) return PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY;
+    if (action.requires.includes(PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY)) return PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY;
     if (slot === "workspace.git.actions" && action.requires.includes(PLUGIN_GIT_READ_CAPABILITY)) return "gitRunner";
     if (slot === "workspace.files.actions" && action.requires.includes(PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY)) return "filesRunner";
     if (slot === "workspace.todos.actions" && action.requires.includes(PLUGIN_UI_WORKSPACE_TODOS_COMPLETE_CAPABILITY)) return SECTION_TODOS_COMPLETE_TARGET;
@@ -160,6 +176,23 @@ export type SectionSessionMetadataWrite =
   | { action: typeof SESSION_PIN_CAPABILITY; input: { pinned: boolean } }
   | { action: typeof SESSION_ARCHIVE_CAPABILITY; input: { archived: boolean } }
   | { action: typeof SESSION_DELETE_ARCHIVED_CAPABILITY; input: { confirmDelete: true } };
+
+export type SectionSessionCreate = Pick<
+  Extract<ZCodeNativePluginSessionMetadataWriteParams, { action: typeof SESSION_CREATE_CAPABILITY }>,
+  "action" | "input"
+>;
+
+export function parseSectionSessionCreateInput(
+  view: PluginUiNode,
+  actionId: string,
+  raw: unknown,
+): SectionSessionCreate | undefined {
+  const input = zcodeNativePluginSessionCreateInputSchema.safeParse(raw === undefined ? {} : raw);
+  if (!input.success || (input.data.mode !== undefined && !hasSubmitFields(view, actionId, ["mode"]))) {
+    return undefined;
+  }
+  return { action: SESSION_CREATE_CAPABILITY, input: input.data };
+}
 
 function hasExactKeys(record: Record<string, unknown>, keys: readonly string[]): boolean {
   return Object.keys(record).length === keys.length && keys.every((key) => Object.hasOwn(record, key));

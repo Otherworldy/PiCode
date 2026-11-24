@@ -131,7 +131,11 @@ import { ConversationFileRewindDialog } from "@/v4/ConversationFileRewindDialog.
 import { ConversationUserInputBody } from "@/v4/ConversationUserInputBody.js";
 import { ConversationUserInputContent } from "@/v4/ConversationUserInputContent.js";
 import { ConversationHookDetailsAction } from "@/v4/ConversationHookDetailsAction.js";
-import { NativePluginMessageActionItems } from "@/native-plugin-panel/index.js";
+import {
+  NativePluginMessageActionItems,
+  NativePluginToolDetailItems,
+  useNativePluginToolDetailEntries,
+} from "@/native-plugin-panel/index.js";
 import { ConversationTurnUsagePill } from "@/v4/ConversationTurnUsagePill.js";
 import { formatModelChangeLabel } from "@/v4/composer/modelTriggerDisplay.js";
 import { formatMessageTimeLabel } from "@/v4/messageTimeLabel.js";
@@ -2526,6 +2530,11 @@ const ToolCallRowView = memo(function ToolCallRowView({
             ...choice,
           })
       : undefined;
+  // 实时响应键可能是临时值。附页只用确认写入转录的助手消息归属。
+  const toolDetailEntries = useNativePluginToolDetailEntries();
+  const hasToolDetail =
+    Boolean(context.sessionId && row.assistantTranscriptMessageId && row.toolCallId) &&
+    (toolDetailEntries?.length ?? 0) > 0;
   const hasStepDuration = hasVisibleOwnedConversationStepDuration(
     row,
     context.assistantResponseDurationOwnerRowIds,
@@ -2545,7 +2554,21 @@ const ToolCallRowView = memo(function ToolCallRowView({
             ) : undefined
           }
           summaryTrailing={
-            onResume ? <ResumeHereButton onPick={onResume} rowId={row.rowId} /> : undefined
+            onResume || hasToolDetail ? (
+              <>
+                {onResume ? <ResumeHereButton onPick={onResume} rowId={row.rowId} /> : null}
+                {hasToolDetail ? (
+                  <NativePluginToolDetailItems
+                    messageId={row.assistantTranscriptMessageId}
+                    remoteSessionId={context.workspaceRemoteSessionId}
+                    sessionId={context.sessionId ?? null}
+                    toolCallId={row.toolCallId}
+                    workspaceIdentity={context.workspaceIdentity}
+                    workspacePath={context.workspacePath}
+                  />
+                ) : null}
+              </>
+            ) : undefined
           }
           toolCallNode={toolCallNode}
           workspacePath={context.workspacePath}

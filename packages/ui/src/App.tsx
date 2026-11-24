@@ -872,6 +872,7 @@ export function App({
         pluginStoreTarget: {
           ...(target.pluginId ? { pluginId: target.pluginId } : {}),
           ...(target.intent ? { intent: target.intent } : {}),
+          ...(target.installIdentity ? { installIdentity: target.installIdentity } : {}),
           ...(target.workspacePath ? { workspacePath: target.workspacePath } : {}),
           ...(target.workspaceIdentity ? { workspaceIdentity: target.workspaceIdentity } : {}),
         },
@@ -905,6 +906,11 @@ export function App({
   });
   const handleOpenPluginStoreForScope = useCallback(
     (target: PluginStoreOpenTarget = {}) => {
+      if (target.installIdentity && target.workspacePath) {
+        handleNavigateToPluginStoreMain({ ...target, workspacePath: target.workspacePath });
+        return;
+      }
+
       // Workspace Marketplace 已收敛为全局入口。兼容旧事件中的 Workspace key，但返回
       // 目标统一归一为 User，避免旧 sessionStorage/同窗口事件把设置页带回失效 scope。
       const returnScopeKey = "user";
@@ -923,7 +929,7 @@ export function App({
       handleOpenPluginStore(navigationTarget);
       setPluginStoreReturnScopeKey(returnScopeKey);
     },
-    [handleOpenPluginStore, workspaceMainView],
+    [handleNavigateToPluginStoreMain, handleOpenPluginStore, workspaceMainView],
   );
   useEffect(
     () => addPluginStoreOpenListener(handleOpenPluginStoreForScope),

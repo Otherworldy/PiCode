@@ -1,12 +1,18 @@
 import {
   PLUGIN_UI_RUNNER_LIMITS,
   parsePluginUiRunnerChildFrame,
+  parsePluginUiRunnerHostPluginSettingsChangesEventAckFrame,
+  parsePluginUiRunnerHostSessionHistoryEventAckFrame,
   parsePluginUiRunnerHostSettingsEventAckFrame,
   parsePluginUiRunnerHostWorkspaceChangesEventAckFrame,
   type PluginUiRunnerErrorFrame,
   type PluginUiRunnerEventFrame,
   type PluginUiRunnerHostFrame,
   type PluginUiRunnerHostReadFrame,
+  type PluginUiRunnerHostWriteFrame,
+  type PluginUiRunnerHostPluginSettingsChangesEventAckFrame,
+  type PluginUiRunnerHostSessionHistoryEventAckFrame,
+  type PluginUiRunnerReadyFrame,
   type PluginUiRunnerHostSettingsEventAckFrame,
   type PluginUiRunnerHostWorkspaceChangesEventAckFrame,
   type PluginUiRunnerResultFrame,
@@ -64,8 +70,11 @@ export interface NativePluginUiRunnerProcessDelegate {
   onError(frame: PluginUiRunnerErrorFrame): void;
   onEvent(frame: PluginUiRunnerEventFrame): void;
   onHostRead(frame: PluginUiRunnerHostReadFrame): void;
+  onHostWrite(frame: PluginUiRunnerHostWriteFrame): void;
   onHostSettingsEventAck(frame: PluginUiRunnerHostSettingsEventAckFrame): void;
   onHostWorkspaceChangesEventAck(frame: PluginUiRunnerHostWorkspaceChangesEventAckFrame): void;
+  onHostPluginSettingsChangesEventAck(frame: PluginUiRunnerHostPluginSettingsChangesEventAckFrame): void;
+  onHostSessionHistoryEventAck(frame: PluginUiRunnerHostSessionHistoryEventAckFrame): void;
   /** 协议错误或限额越界：调用方按致命错误结算在途调用。 */
   onFatal(error: NativePluginUiRunnerError, issue: NativePluginUiRunnerIssue): void;
   /**
@@ -127,6 +136,8 @@ export class NativePluginUiRunnerProcess {
   private ready = false;
   private hostSettingsEvents = false;
   private hostWorkspaceChangesEvents = false;
+  private hostPluginSettingsChangesEvents = false;
+  private sessionHistoryEvents = false;
   /** 已经按致命错误收尾：同一批里剩下的帧不再分派，也不再重复记诊断。 */
   private failed = false;
   /**
@@ -164,6 +175,14 @@ export class NativePluginUiRunnerProcess {
     return this.isReady && this.hostWorkspaceChangesEvents;
   }
 
+  get supportsHostPluginSettingsChangesEvents(): boolean {
+    return this.isReady && this.hostPluginSettingsChangesEvents;
+  }
+
+  get supportsSessionHistoryEvents(): boolean {
+    return this.isReady && this.sessionHistoryEvents;
+  }
+
   /** 有活着的子进程且不在拆卸中：空闲回收需要停它。 */
   get needsStop(): boolean {
     return this.child !== undefined && this.teardown === undefined;
@@ -186,6 +205,14 @@ export class NativePluginUiRunnerProcess {
     if (!this.child || !this.ready) return false;
     if (frame.type === "hostSettingsEvent" && !this.supportsHostSettingsEvents) return false;
     if (frame.type === "hostWorkspaceChangesEvent" && !this.supportsHostWorkspaceChangesEvents) {
+      return false;
+    }
+    if (
+      frame.type === "hostPluginSettingsChangesEvent" && !this.supportsHostPluginSettingsChangesEvents
+    ) {
+      return false;
+    }
+    if (frame.type === "hostSessionHistoryEvent" && !this.supportsSessionHistoryEvents) {
       return false;
     }
     return this.child.write(frame);
@@ -384,6 +411,36 @@ export class NativePluginUiRunnerProcess {
       this.input.delegate.onHostWorkspaceChangesEventAck(parsed.frame);
       return;
     }
+    if (
+      raw &&
+      typeof raw === "object" &&
+      "type" in raw &&
+      raw.type === "hostPluginSettingsChangesEventAck"
+    ) {
+      if (this.teardown) return;
+      const parsed = parsePluginUiRunnerHostPluginSettingsChangesEventAckFrame(raw);
+      if (!parsed.frame || !this.supportsHostPluginSettingsChangesEvents) {
+        this.failProtocol(parsed.problem ?? "unnegotiated private settings change acknowledgment");
+        return;
+      }
+      this.input.delegate.onHostPluginSettingsChangesEventAck(parsed.frame);
+      return;
+    }
+    if (
+      raw &&
+      typeof raw === "object" &&
+      "type" in raw &&
+      raw.type === "hostSessionHistoryEventAck"
+    ) {
+      if (this.teardown) return;
+      const parsed = parsePluginUiRunnerHostSessionHistoryEventAckFrame(raw);
+      if (!parsed.frame || !this.supportsSessionHistoryEvents) {
+        this.failProtocol(parsed.problem ?? "unnegotiated Host session history acknowledgment");
+        return;
+      }
+      this.input.delegate.onHostSessionHistoryEventAck(parsed.frame);
+      return;
+    }
     const parsed = parsePluginUiRunnerChildFrame(raw);
     if (parsed.frame === undefined) {
       this.failProtocol(parsed.problem ?? "invalid frame");
@@ -392,10 +449,7 @@ export class NativePluginUiRunnerProcess {
     const frame = parsed.frame;
     switch (frame.type) {
       case "ready":
-        this.handleReady(
-          frame.hostSettingsEvents === true,
-          frame.hostWorkspaceChangesEvents === true,
-        );
+        this.handleReady(frame);
         return;
       case "result":
         this.input.delegate.onResult(frame);
@@ -406,19 +460,24 @@ export class NativePluginUiRunnerProcess {
       case "hostRead":
         if (this.isReady) this.input.delegate.onHostRead(frame);
         return;
+      case "hostWrite":
+        if (this.isReady) this.input.delegate.onHostWrite(frame);
+        return;
       default:
         this.input.delegate.onEvent(frame);
     }
   }
 
-  private handleReady(hostSettingsEvents: boolean, hostWorkspaceChangesEvents: boolean): void {
+  private handleReady(frame: PluginUiRunnerReadyFrame): void {
     if (this.ready) {
       this.failProtocol("duplicate ready frame");
       return;
     }
     this.ready = true;
-    this.hostSettingsEvents = hostSettingsEvents;
-    this.hostWorkspaceChangesEvents = hostWorkspaceChangesEvents;
+    this.hostSettingsEvents = frame.hostSettingsEvents === true;
+    this.hostWorkspaceChangesEvents = frame.hostWorkspaceChangesEvents === true;
+    this.hostPluginSettingsChangesEvents = frame.hostPluginSettingsChangesEvents === true;
+    this.sessionHistoryEvents = frame.sessionHistoryEvents === true;
     this.clearStartTimer();
     this.input.delegate.onReady();
     this.startDeferred?.resolve();

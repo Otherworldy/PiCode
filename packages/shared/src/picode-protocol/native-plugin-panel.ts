@@ -37,17 +37,19 @@ const contribution = z.strictObject({
 
 /**
  * `list`／`open` 的扩展点选择器：白名单只含已发布装配点——会话侧栏详情（缺省）与状态胶囊的
- * 入口／正文，会话页头与输入工具栏的入口组，以及会话消息操作栏。缺省不发该字段时 Host 仍裁决
- * `session.panel`，旧调用方语义不变；
+ * 入口／正文／展开后自动显示的独立区块，会话页头与输入工具栏的入口组，会话消息操作栏，
+ * 以及工具附页。缺省不发该字段时 Host 仍裁决 `session.panel`，旧调用方语义不变；
  * `invoke`／`close` 只认打开时签发的实例，没有也不接受扩展点。
  */
 export const NATIVE_PLUGIN_PANEL_SLOTS = [
   "session.panel",
   "session.capsule.entry",
   "session.capsule.body",
+  "session.capsule.section",
   "session.header",
   "session.composer.toolbar",
   "session.message.actions",
+  "session.tool.detail",
 ] as const;
 export const DEFAULT_NATIVE_PLUGIN_PANEL_SLOT: ZCodeNativePluginPanelSlot = "session.panel";
 export const zcodeNativePluginPanelSlotSchema = z.enum(NATIVE_PLUGIN_PANEL_SLOTS);
@@ -62,6 +64,15 @@ export type ZCodeNativePluginPanelSlot = z.infer<typeof zcodeNativePluginPanelSl
  */
 export const NATIVE_PLUGIN_PANEL_MESSAGE_SLOT: ZCodeNativePluginPanelSlot =
   "session.message.actions";
+
+/**
+ * 第二个需要选中资源选择器的扩展点：工具附页。
+ *
+ * 该扩展点的 `open`／`observe` 必须同时带手势冻结的 `messageId` 与 `toolCallId`：前者复用
+ * 消息操作栏的归属证明，后者由工具元数据投影证明该调用属于这条消息。两者都只经 Host 端口
+ * facade 进入私有帧，插件侧没有入口。
+ */
+export const NATIVE_PLUGIN_PANEL_TOOL_SLOT: ZCodeNativePluginPanelSlot = "session.tool.detail";
 
 /**
  * 归一化输入：扁平标量记录，字段名、字段数、单值长度与整体编码字节都有上限。
@@ -179,8 +190,10 @@ const panelOperationUnion = z.discriminatedUnion("kind", [
     kind: z.literal("open"),
     displayOnly: z.literal(true).optional(),
     slot: zcodeNativePluginPanelSlotSchema.optional(),
-    /** 选中消息身份：只有会话消息操作栏带，且必须带；插件侧没有入口。 */
+    /** 选中消息身份：只有会话消息操作栏与工具附页带，且必须带；插件侧没有入口。 */
     messageId: id.optional(),
+    /** 选中工具调用身份：只有工具附页带，且必须带；不透明选择器，插件侧没有入口。 */
+    toolCallId: id.optional(),
   }),
   z.strictObject({
     kind: z.literal("invoke"),
@@ -203,6 +216,7 @@ const panelOperationUnion = z.discriminatedUnion("kind", [
     kind: z.literal("observe"),
     slot: zcodeNativePluginPanelSlotSchema.optional(),
     messageId: id.optional(),
+    toolCallId: id.optional(),
   }),
   /** 停等接收：只接受该视图自己的水位；别处拿到的编号一律按已退休处理。 */
   contribution.extend({
@@ -222,28 +236,53 @@ const panelOperationUnion = z.discriminatedUnion("kind", [
 ]);
 
 /**
- * 选中资源选择器的配对规则：`messageId` 只属于会话消息操作栏的 `open` / `observe`。
+ * 选中资源选择器的配对规则：`messageId` / `toolCallId` 只属于它们的 `open` / `observe`。
  *
- * - 该扩展点上必须给：没有消息身份的打开会在 Host 侧无法证明目标，不能靠"缺省不限"回退；
- * - 其它扩展点不接受：避免把一个消息选择器带到胶囊/页头/侧栏，也避免用它在别的视图里探消息。
- * `list`（与具体消息无关的会话级列举）、`invoke` / `close`（只认实例）与 `await` / `release`
- * （只认水位）压根没有该字段，因此这三类帧带 `messageId` 都按无效帧拒绝。
+ * - 消息操作栏必须给 `messageId`；工具附页必须同时给 `messageId` 与 `toolCallId`
+ *   （消息复用同一个归属证明，工具调用由工具元数据投影证明）。缺选择器的打开会在 Host 侧
+ *   无法证明目标，不能靠"缺省不限"回退。
+ * - 其它扩展点不接受任一选择器：避免把一个消息或工具身份带到胶囊/页头/侧栏，也避免用它在
+ *   别的视图里探内容。
+ * `list`（与具体资源无关的会话级列举）、`invoke` / `close`（只认实例）与 `await` / `release`
+ * （只认水位）压根没有这两个字段，因此这些帧带上它们都按无效帧拒绝。
  */
 export const zcodeNativePluginPanelOperationSchema = panelOperationUnion.superRefine(
   (operation, ctx) => {
     if (operation.kind !== "open" && operation.kind !== "observe") return;
     const messageSlot = operation.slot === NATIVE_PLUGIN_PANEL_MESSAGE_SLOT;
-    if (messageSlot && operation.messageId === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        message: `Plugin panel ${operation.kind} for ${NATIVE_PLUGIN_PANEL_MESSAGE_SLOT} requires messageId`,
-      });
+    const toolSlot = operation.slot === NATIVE_PLUGIN_PANEL_TOOL_SLOT;
+    if (toolSlot) {
+      if (operation.messageId === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Plugin panel ${operation.kind} for ${NATIVE_PLUGIN_PANEL_TOOL_SLOT} requires messageId`,
+        });
+      }
+      if (operation.toolCallId === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Plugin panel ${operation.kind} for ${NATIVE_PLUGIN_PANEL_TOOL_SLOT} requires toolCallId`,
+        });
+      }
       return;
     }
-    if (!messageSlot && operation.messageId !== undefined) {
+    if (operation.messageId === undefined) {
+      if (messageSlot) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Plugin panel ${operation.kind} for ${NATIVE_PLUGIN_PANEL_MESSAGE_SLOT} requires messageId`,
+        });
+      }
+    } else if (!messageSlot) {
       ctx.addIssue({
         code: "custom",
-        message: `Plugin panel messageId is only accepted with ${NATIVE_PLUGIN_PANEL_MESSAGE_SLOT}`,
+        message: `Plugin panel messageId is only accepted with ${NATIVE_PLUGIN_PANEL_MESSAGE_SLOT} or ${NATIVE_PLUGIN_PANEL_TOOL_SLOT}`,
+      });
+    }
+    if (operation.toolCallId !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message: `Plugin panel toolCallId is only accepted with ${NATIVE_PLUGIN_PANEL_TOOL_SLOT}`,
       });
     }
   },
@@ -293,6 +332,13 @@ const panel = contribution.extend({
 });
 export const NATIVE_PLUGIN_PANEL_LIMIT = 32;
 export const NATIVE_PLUGIN_PANEL_ACTION_LIMIT = 32;
+/**
+ * 本端共享的会话面板 runner 实例预算：同一 Host 进程内同时存在的执行句柄上限。
+ *
+ * 预算是整端共享的，侧栏面板、胶囊正文与胶囊展开区块都从这一份额度里取；客户端按这份数字
+ * 给自己的自动挂载留出余量，因此它必须与 Host 注册表的上限是同一个数字。
+ */
+export const NATIVE_PLUGIN_PANEL_RUNNER_INSTANCE_LIMIT = 8;
 // SDK 的唯一节点解析器在装配和渲染边界校验树；协议层限制编码尺寸，不接受无限制嵌套对象。
 export const NATIVE_PLUGIN_PANEL_VIEW_JSON_MAX_CHARS = 256_000;
 export const zcodeNativePluginPanelResultSchema = z.discriminatedUnion("status", [

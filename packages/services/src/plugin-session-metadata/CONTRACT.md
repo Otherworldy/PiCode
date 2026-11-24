@@ -29,7 +29,10 @@
 | `session.archive`        | 写    | session   | `archiveTask` / `unarchiveTask`                                   |
 | `session.deleteArchived` | 写    | session   | `deleteArchivedTasks`（批量归档删除，逐项 guard）                 |
 
-- `session.group` 当前拒绝：现有领域排序会删除 Host 全局组顺序，组定义本身也不按工作区隔离，不能用于插件受限写入。
+- `session.group` 当前仍按 `plugin_capability_unsupported` 拒绝：领域侧已有唯一私有组写入口
+  `TaskIndexRepo.moveTaskToWorkspacePrivateGroup`（经 `ZCodeWorkspacePrivateGroupPort` 暴露给本地窄端口，
+  不属于 `IZCodeTaskService` 这个 RPC 面），但插件载荷、私有写帧与手势接线尚未定义，目录也未声明可用。
+  分组不得借用全局重排 `applyGroupedTaskViewOrder`。
 - 写动作必须有宿主接纳的一次性用户手势；读动作不需要。缺注入、抛错或非 `true` 一律按没有手势处理。
 - 只调批量归档删除：单条 `deleteArchivedTask` 会先删 Pi 会话文件再检查归档状态，已恢复的会话会被删掉历史。
   目标在提交前退出归档时批量接口把它记进 `skippedTaskIds`，回执是 `conflict`（`task-state-conflict`），会话与历史都保留。
@@ -117,9 +120,12 @@ session.list 订阅 --> owner 复核（与单次读取同一 scope）
   删除走**独立严格删除结果**：`deleted`（`deletion.outcome: "deleted"`，不带会话元数据）、
   `conflict`（目标已退出归档时受归档 guard 保护的空操作，`task-state-conflict`）与 `failed`
   （`deletion.outcome: "failed"`），三者的 `retryable` 都是 `true`；`rejected`/`unknown` 不可重发。
-  `session.create`（工作区作用域）与 `session.group`（现有领域排序会改 Host 全局组顺序）仍未接入。
+  `session.create` 在 `workspace.automations.actions` 使用同一私有帧、工作区绑定与相同的回执去重边界。
+  写帧不带 `sessionId`，动作需要 `workspace.section.run` 和 `session.create` 两项授权及一次可信手势，
+  只接受可选的任务 `mode`。唯一领域调用是 `createTask`，成功回执的会话元数据由领域生成。
+  `session.group` 继续拒绝。
 - 动作 → 插件的映射（哪个插件的哪个 action 调哪一类领域动作）由宿主动作桥按清单声明完成；本模块只接受已解析调用。
-  上面那条私有读帧只接 `session.list`：写动作需要真实用户手势与插件的绑定签发，仍未接线。
+  私有读帧只接 `session.list`，写动作经 CLI 认证区块和独立的私有写帧提交。
 - 列表订阅需要装配注入 `changes` 端口（任务索引 `taskIndexSyncer.onDynamicWorkspaceEvent` 里过滤
   `workspace_task_list_changed`，只转发信号）。未注入时订阅明确拒绝（`plugin_capability_unsupported`）。
 - owner 端口由 `pi-host` 的 `NativePluginAuthority` 满足结构类型；附件换代、租约轮换与撤权不需要本模块感知。

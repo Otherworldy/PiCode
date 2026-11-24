@@ -11,7 +11,7 @@ interface NativePluginCapsuleBodyProps {
    */
   contributionId: string;
   pluginId: string;
-  /** 展开态才读取快照；收起、换会话或卸载都关闭本次实例。 */
+  /** 胶囊真实展开才读取快照；收起（含 `auto` 窄屏隐藏）、换会话或卸载都关闭本次实例。 */
   enabled: boolean;
   workspacePath: string;
   workspaceIdentity?: string | undefined;

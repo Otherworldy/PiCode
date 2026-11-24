@@ -4,6 +4,7 @@
  */
 import { createHash } from "node:crypto";
 import type { PluginOptionValue, PluginOptionValues } from "@picode/contracts";
+import { setOwnProperty } from "./own-property.js";
 import {
   PLUGIN_SETTINGS_SCHEMA_VERSION,
   PLUGIN_SETTINGS_VERSION_KEY,
@@ -281,11 +282,11 @@ export function inspectStoredPluginSettings(
   const values: PluginOptionValues = {};
   for (const [key, value] of Object.entries(rest)) {
     if (typeof value === "string" || typeof value === "boolean") {
-      values[key] = value;
+      setOwnProperty<PluginOptionValue>(values, key, value);
       continue;
     }
     if (typeof value === "number" && Number.isFinite(value)) {
-      values[key] = value;
+      setOwnProperty<PluginOptionValue>(values, key, value);
       continue;
     }
     diagnostics.push({

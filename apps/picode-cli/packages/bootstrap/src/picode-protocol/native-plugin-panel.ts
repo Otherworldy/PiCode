@@ -19,6 +19,7 @@ import {
   DEFAULT_NATIVE_PLUGIN_PANEL_SLOT,
   NATIVE_PLUGIN_PANEL_LIMIT,
   NATIVE_PLUGIN_PANEL_MESSAGE_SLOT,
+  NATIVE_PLUGIN_PANEL_TOOL_SLOT,
   zcodeNativePluginHistoryResultSchema,
   zcodeNativePluginPanelParamsSchema,
   type ZCodeNativePluginPanelOperation,
@@ -41,6 +42,7 @@ import {
 } from "./native-plugin-panel-runner.js";
 import type { NativePluginPanelSessionInputPort } from "./native-plugin-panel-input.js";
 import type { NativePluginSessionMessageResolver } from "./native-plugin-session-message.js";
+import type { NativePluginSessionToolResolver } from "./native-plugin-session-tool.js";
 import type { NativePluginRuntimeAuthority } from "./native-plugin-runtime-authority.js";
 import type { NativePluginStoredSessionResolver } from "./native-plugin-stored-session.js";
 
@@ -49,8 +51,9 @@ import type { NativePluginStoredSessionResolver } from "./native-plugin-stored-s
  *
  * 两条路径共享同一份附件/作用域校验，但授权不同：
  * - `session.panel.view` 只授权展示声明的原生贡献（`list`/`open` 的视图快照）：扩展点由请求的
- *   `slot` 选择器决定（缺省 `session.panel`，白名单含会话状态胶囊的入口/正文、会话页头与
- *   输入工具栏的入口组，以及会话消息操作栏），这里从不读会话内容，也不启动 Agent、runner 或 MCP；
+ *   `slot` 选择器决定（缺省 `session.panel`，白名单含会话状态胶囊的入口/正文/展开后自动显示
+ *   的独立区块、会话页头与输入工具栏的入口组，以及会话消息操作栏），这里从不读会话内容，
+ *   也不启动 Agent、runner 或 MCP；
  * - 会话消息操作栏另需手势冻结的 `messageId`：Host 在交付快照前重新证明它属于本会话
  *   （`native-plugin-session-message.ts`），且该扩展点只接受静态贡献，不签发执行实例；
  * - 声明 `runner` 的贡献另外需要 `session.panel.run` 才能执行动作，派发见
@@ -72,9 +75,17 @@ import type { NativePluginStoredSessionResolver } from "./native-plugin-stored-s
  */
 
 const PANEL_CAPABILITY_ID = "session.panel.view";
-/** 胶囊入口与正文是两个不同贡献：入口用 `bodyContributionId` 显式指向正文。 */
+/**
+ * 胶囊入口与正文是两个不同贡献：入口用 `bodyContributionId` 显式指向正文。
+ * 展开后自动显示的独立区块（`session.capsule.section`）不需要绑定，按同一份授权逐项裁决。
+ */
 const CAPSULE_ENTRY_SLOT = "session.capsule.entry";
 const CAPSULE_BODY_SLOT = "session.capsule.body";
+/**
+ * 展开后自动显示的独立区块只在真实展开的活会话里挂载：冷会话没有可失效的 owner 租约，
+ * 因此没有租约时一律不交付，也不拿存储会话证明降级成可展示（见 `serveStoredSessionPanel`）。
+ */
+const CAPSULE_SECTION_SLOT = "session.capsule.section";
 /** 声明 `runner` 的贡献必须同时声明执行能力，否则不按面板接受。 */
 const PANEL_RUN_CAPABILITY_ID = PLUGIN_UI_SESSION_PANEL_RUN_CAPABILITY;
 /** 与 shared 协议 `viewJson` 上限一致：超限整体拒绝，不截断。 */
@@ -221,9 +232,11 @@ function parsePanelRequest(raw: unknown): ParsedPanelRequest | undefined {
  * 可直接渲染的 `native` 视图（主声明或显式降级项）。声明 `runner` 的条目还必须声明
  * `session.panel.run`，否则不是可执行面板，也不按静态面板接受。
  *
- * 会话消息操作栏（`session.message.actions`）只接受静态贡献：本切片没有把选中消息交给
- * runner 的契约（见 docs/specs/picode-native-plugin-session-message-actions.md），执行就等于
- * 对一条它认不出的消息动手，因此这类条目既不列举也不打开，也不签发任何实例。
+ * 会话消息操作栏（`session.message.actions`）与工具附页（`session.tool.detail`）只接受静态贡献：
+ * 本切片没有把选中消息/工具调用交给 runner 的契约（见
+ * docs/specs/picode-native-plugin-session-message-actions.md 与
+ * docs/specs/picode-native-plugin-session-tool-detail.md），执行就等于对一个它认不出的目标动手，
+ * 因此这类条目既不列举也不打开，也不签发任何实例。
  */
 function resolvePanelContribution(
   contribution: PluginContribution,
@@ -233,7 +246,12 @@ function resolvePanelContribution(
   if (contribution.slot !== slot || contribution.scope !== "session") return undefined;
   if (!contribution.capabilities.includes(PANEL_CAPABILITY_ID)) return undefined;
   const runner = contribution.runner !== undefined;
-  if (runner && slot === NATIVE_PLUGIN_PANEL_MESSAGE_SLOT) return undefined;
+  if (
+    runner &&
+    (slot === NATIVE_PLUGIN_PANEL_MESSAGE_SLOT || slot === NATIVE_PLUGIN_PANEL_TOOL_SLOT)
+  ) {
+    return undefined;
+  }
   if (runner && !contribution.capabilities.includes(PANEL_RUN_CAPABILITY_ID)) return undefined;
   const resolution = resolvePluginUiContribution({
     contribution,
@@ -554,6 +572,8 @@ async function serveStoredSessionPanel(input: {
   target: PanelTarget;
 }): Promise<NativePluginPanelOutcome> {
   const { attachment, operation, resolveStoredSession, runtime, slot, target } = input;
+  // 展开区块按附件、会话作用域与租约逐条裁决：没有活会话租约就不交付，且不启动归属证明。
+  if (slot === CAPSULE_SECTION_SLOT) return panelError("plugin_capability_detached");
   // 没接解析器时保持既有行为：没有活会话就没有面板。
   if (!resolveStoredSession) return panelError("plugin_capability_detached");
   let verified = false;
@@ -725,12 +745,25 @@ export function createProtocolNativePluginPanel(
   /** 用户选区读口（`session.selection.read`）：没接时该能力保持不可用。 */
   readSessionSelection?: import("./native-plugin-runtime-runner.js").NativePluginSessionSelectionReader,
   /** 失效观察的有界预算：缺省用共享协议的 `NATIVE_PLUGIN_PANEL_OBSERVATION_LIMITS`。 */
-  observationLimits?: Pick<NativePluginPanelObservationOptions, "holdMs" | "maxPerAttachment">,
+  observationLimits?: Pick<
+    NativePluginPanelObservationOptions,
+    "holdMs" | "maxPerAttachment" | "scheduleDeadline"
+  >,
   /**
    * 选中消息归属证明（`session.message.actions`）：没接时该扩展点不可打开。
    * 实现见 `native-plugin-session-message.ts`，与 3.3/3.4 同一份会话元数据与内容源。
    */
   verifySessionMessage?: NativePluginSessionMessageResolver,
+  /**
+   * 历史更新通知（3.3 增量切面）：接了才为声明 `session.history.changed` 的会话面板打开订阅；
+   * 没接时面板照常展示与执行，只是没有失效通知。
+   */
+  historyUpdates?: import("./native-plugin-runtime-runner.js").NativePluginHistoryUpdatesPort,
+  /**
+   * 选中工具调用归属证明（`session.tool.detail`）：没接时该扩展点不可打开。
+   * 实现见 `native-plugin-session-tool.ts`，复用消息操作栏的归属证明与工具元数据投影。
+   */
+  verifySessionTool?: NativePluginSessionToolResolver,
 ) {
   /** 本进程的 runner 面板实例（有界、单所有者）；生命周期挂钩按需注册到运行时 owner。 */
   const runnerPanels = new NativePluginPanelRunnerInstances(
@@ -739,6 +772,7 @@ export function createProtocolNativePluginPanel(
     readSessionContent,
     submitSessionInput,
     readSessionSelection,
+    historyUpdates,
   );
   /**
    * 快照失效观察：每视图一份、每水位一个挂起窗口，随附件/会话/撤权/dispose 结算。
@@ -763,14 +797,46 @@ export function createProtocolNativePluginPanel(
       if (resolved.status === "error") return panelError(resolved.code);
       const { attachment, target } = resolved.envelope;
 
-      // 会话消息操作栏的选中资源选择器：手势冻结的 `messageId` 必须属于本次请求的会话。
+      // 选中资源选择器：消息操作栏冻结 `messageId`，工具附页另外冻结 `toolCallId`。
       // 证明只由 Host 注入的读口完成（插件侧没有入口）；缺读口、证明失败或读失败都不交付快照，
-      // 也不降级成"不限消息"。
-      const messageId =
+      // 也不降级成"不限消息/不限工具"。
+      const selected =
         request.operation.kind === "open" || request.operation.kind === "observe"
-          ? request.operation.messageId
-          : undefined;
-      if (messageId !== undefined) {
+          ? {
+              messageId: request.operation.messageId,
+              toolCallId: request.operation.toolCallId,
+            }
+          : { messageId: undefined, toolCallId: undefined };
+      const { messageId, toolCallId } = selected;
+      if (toolCallId !== undefined) {
+        // 严格帧已保证工具附页同时带消息身份；这里只做一次复合证明。
+        if (!verifySessionTool || messageId === undefined) {
+          return panelError("plugin_capability_unavailable");
+        }
+        let resolution: Awaited<ReturnType<NativePluginSessionToolResolver>>;
+        try {
+          resolution = await verifySessionTool({
+            messageId,
+            sessionId: target.sessionId,
+            toolCallId,
+            workspaceKey: target.workspaceKey,
+          });
+        } catch {
+          // 读不到不等于"没有这次调用"：不交付快照，也不把 IO 细节透给客户端。
+          return panelError("plugin_capability_unavailable");
+        }
+        if (
+          resolution.status !== "verified" ||
+          resolution.messageId !== messageId ||
+          resolution.toolCallId !== toolCallId
+        ) {
+          return panelError("plugin_capability_target_unverified");
+        }
+        // 证明期间换了连接或关端口：旧连接的快照不交付。
+        if (runtime.authority.readAttachment(target.attachmentId) !== attachment) {
+          return panelError("plugin_capability_detached");
+        }
+      } else if (messageId !== undefined) {
         if (!verifySessionMessage) return panelError("plugin_capability_unavailable");
         let resolution: Awaited<ReturnType<NativePluginSessionMessageResolver>>;
         try {

@@ -726,10 +726,12 @@ const enUS: Record<string, string> = {
   "nativePluginPanel.historyUnavailable": "Stored history is unavailable.",
   "nativePluginPanel.capsuleEntry": "Open {title} from {pluginId} in the session status panel",
   "nativePluginPanel.capsuleBody": "Plugin content in the session status panel",
+  "nativePluginPanel.capsuleSection": "Session status panel block {title} from {pluginId}",
   "nativePluginPanel.sessionHeaderEntry": "Session header plugins: open {title} from {pluginId}",
   "nativePluginPanel.composerToolbarEntry":
     "Composer toolbar plugins: open {title} from {pluginId}",
   "nativePluginPanel.messageActionEntry": "Message plugins: open {title} from {pluginId}",
+  "nativePluginPanel.toolDetailEntry": "Tool plugins: open {title} from {pluginId}",
   "nativePluginPanel.sessionSlotBody": "{title} from {pluginId}",
   "whiteboard.title": "Whiteboard",
   "whiteboard.defaultName": "Whiteboard",
@@ -4390,6 +4392,10 @@ const enUS: Record<string, string> = {
   "settings.plugins.uiCapability.state.revoked": "Revoked",
   "settings.plugins.uiCapability.state.unsupported": "Unsupported",
   "settings.plugins.uiCapability.state.untrusted_source": "Source not eligible",
+  "settings.plugins.uiCapability.session.menu.openDetails":
+    "Open installed plugin details from session menus",
+  "settings.plugins.uiCapability.session.menu.openDetails.description":
+    "Show a session menu item that opens this plugin’s installed details in the current client.",
   "settings.plugins.uiCapability.session.panel.view": "Show session panel",
   "settings.plugins.uiCapability.session.panel.view.description":
     "Display the plugin’s declared panel without reading session content or executing actions.",

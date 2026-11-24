@@ -18,6 +18,7 @@ import {
   assertCopyTextWithoutExecutor,
   assertDeferredClipboardSupport,
 } from "./native-plugin-page-browser/copy-text-scenario.mjs";
+import { runNativePluginPageNavigationScenario } from "./native-plugin-page-browser/navigation-scenario.mjs";
 import { assertDocumentBoundSelectionReceipt } from "./native-plugin-page-browser/selection-scenario.mjs";
 import {
   assertNativePluginPageLegacySettings,
@@ -544,8 +545,10 @@ try {
     [],
     "the isolated page host must not raise renderer errors",
   );
+  phase = "navigation launcher";
+  await runNativePluginPageNavigationScenario(window);
   console.log(
-    "Native plugin page browser regression passed (opaque sandbox + verified channel + port settings + trusted copy-text + self-navigation isolation)",
+    "Native plugin page browser regression passed (opaque sandbox + verified channel + port settings + trusted copy-text + self-navigation isolation + navigation launcher)",
   );
 } finally {
   clearTimeout(watchdog);

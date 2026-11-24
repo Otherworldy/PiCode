@@ -12,6 +12,10 @@ import {
   useNativePluginPanelList,
   useNativePluginPanelSnapshot,
 } from "../hooks/useNativePluginPanel.js";
+import type {
+  DeliverComposerContext,
+  NativePluginComposerContextHandler,
+} from "../domain/inputContext.js";
 import { NativePluginPanelContent } from "./NativePluginPanelContent.js";
 import { NativePluginSessionSlotEntryList } from "./NativePluginSessionSlotEntryList.js";
 
@@ -21,11 +25,17 @@ interface NativePluginSessionSlotTargetProps {
   remoteSessionId?: string | undefined;
   /** 挂载点都是会话级扩展点；草稿态（null）不列举也不渲染。 */
   sessionId: string | null;
+  onAddComposerContext?: NativePluginComposerContextHandler | undefined;
   /**
-   * 选中消息身份（`session.message.actions`）：由调用方在手势那一刻冻结后传入，
-   * 只用于打开快照时向 Host 证明目标；其它挂载点不传。
+   * 选中消息身份（`session.message.actions` / `session.tool.detail`）：由调用方在手势那一刻
+   * 冻结后传入，只用于打开快照时向 Host 证明目标；其它挂载点不传。
    */
   messageId?: string | undefined;
+  /**
+   * 选中工具调用身份（`session.tool.detail`）：与 `messageId` 同一手势冻结，只用于证明这次
+   * 工具调用属于那条消息；其它挂载点不传。
+   */
+  toolCallId?: string | undefined;
 }
 
 /**
@@ -75,6 +85,7 @@ function NativePluginSessionSlotItems(
 }
 
 function ConnectedSessionSlotItems({
+  onAddComposerContext,
   remoteSessionId,
   sessionId,
   slot,
@@ -104,6 +115,7 @@ function ConnectedSessionSlotItems({
       renderBody={(entry) => (
         <NativePluginSessionSlotBody
           entry={entry}
+          onAddComposerContext={onAddComposerContext}
           remoteSessionId={remoteSessionId}
           sessionId={sessionId}
           slot={slot}
@@ -123,9 +135,11 @@ function ConnectedSessionSlotItems({
 export function NativePluginSessionSlotBody({
   entry,
   messageId,
+  onAddComposerContext,
   remoteSessionId,
   sessionId,
   slot,
+  toolCallId,
   workspaceIdentity,
   workspacePath,
 }: NativePluginSessionSlotTargetProps & {
@@ -142,9 +156,15 @@ export function NativePluginSessionSlotBody({
     remoteSessionId,
     sessionId,
     slot,
+    ...(toolCallId ? { toolCallId } : {}),
     workspaceIdentity,
     workspacePath,
   });
+  const { snapshot } = state;
+  const addComposerContext: DeliverComposerContext | undefined =
+    slot === "session.composer.toolbar" && snapshot && onAddComposerContext
+      ? (request) => state.addComposerContext(snapshot, request, () => onAddComposerContext(request))
+      : undefined;
   return (
     <section
       aria-label={intl.formatMessage(
@@ -156,9 +176,10 @@ export function NativePluginSessionSlotBody({
       className="flex min-h-0 min-w-0 flex-col"
     >
       <NativePluginPanelContent
+        onAddComposerContext={addComposerContext}
         onInvoke={state.invoke}
         onReadHistory={state.readHistory}
-        snapshot={state.snapshot}
+        snapshot={snapshot}
         status={state.status}
       />
     </section>

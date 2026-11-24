@@ -55,6 +55,8 @@ export interface NativePluginHistoryUpdateSubscribeInput {
   readonly binding: NativePluginBinding;
   /** 交付一格失效。返回 `false` 或抛错表示接收端已不可用。 */
   readonly deliver: (delivery: NativePluginHistoryUpdateDelivery) => boolean | void;
+  /** 订阅结束时归还接收端租约。 */
+  readonly onClose?: () => void;
   /**
    * 该客户端上次看到的序号（重连时回填）。缺席表示新订阅，不判定断档；
    * 与当前序号不相等（含不可信取值）按断档处理，只要求重新查询。
@@ -73,7 +75,8 @@ export interface NativePluginHistoryUpdatePublisherOptions {
 
 interface SubscriptionState {
   readonly binding: NativePluginBinding;
-  readonly deliver: (delivery: NativePluginHistoryUpdateDelivery) => boolean | void;
+  readonly deliver: NativePluginHistoryUpdateSubscribeInput["deliver"];
+  readonly onClose: NativePluginHistoryUpdateSubscribeInput["onClose"];
   readonly sessionId: string;
   readonly requery: boolean;
   /** 已看到的最新序号。 */
@@ -158,6 +161,7 @@ export class NativePluginHistoryUpdatePublisher {
       binding: input.binding,
       closed: false,
       deliver: input.deliver,
+      onClose: input.onClose,
       inFlight: undefined,
       pending: undefined,
       requery: requiresRequery(input.observedRevision, revision),
@@ -250,9 +254,10 @@ export class NativePluginHistoryUpdatePublisher {
     state.inFlight = undefined;
     state.pending = undefined;
     const keyed = this.subscriptions.get(state.sessionId);
-    if (!keyed) return;
-    keyed.delete(state);
-    if (keyed.size === 0) this.subscriptions.delete(state.sessionId);
+    keyed?.delete(state);
+    if (keyed?.size === 0) this.subscriptions.delete(state.sessionId);
+    // 先摘除 owner 状态，再释放 runner；runner 的关闭回调可能同步归还这一份订阅。
+    state.onClose?.();
   }
 }
 

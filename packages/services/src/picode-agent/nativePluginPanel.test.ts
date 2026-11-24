@@ -200,11 +200,11 @@ describe("native plugin session panel", () => {
         slot: "session.capsule.entry",
       },
     });
-    // 未发布的扩展点在选择器解析处就被拒绝，不落到私有帧。
+    // 不属于面板协议的扩展点在选择器解析处就被拒绝，不落到私有帧。
     await expect(
       facade.requestPanel({
         ...desktopTarget,
-        operation: { kind: "list", slot: "session.header" },
+        operation: { kind: "list", slot: "settings.page" },
       } as unknown as ZCodeNativePluginPanelTarget),
     ).rejects.toThrow(NATIVE_PLUGIN_PANEL_INVALID_TARGET_MESSAGE);
     expect(client.panelCalls()).toHaveLength(1);

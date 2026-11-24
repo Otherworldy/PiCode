@@ -5,6 +5,7 @@ import {
   PLUGIN_UI_RUNNER_PANEL_ACTION_CONTRACT,
   PLUGIN_UI_SESSION_CONTENT_CAPABILITY_IDS,
   PLUGIN_UI_SESSION_PANEL_RUN_CAPABILITY,
+  collectPluginUiComposerContextActions,
   type PluginUiActionDeclaration,
   type PluginUiContribution,
   type PluginUiFieldType,
@@ -15,7 +16,10 @@ import type {
   NativePluginGrantTarget,
   NativePluginScope,
 } from "@picode/pi-host";
-import type { ZCodeNativePluginPanelResult } from "@picode/shared";
+import {
+  NATIVE_PLUGIN_PANEL_RUNNER_INSTANCE_LIMIT,
+  type ZCodeNativePluginPanelResult,
+} from "@picode/shared";
 import type { CommandAck } from "@picode/shared/picode-protocol-v4";
 import type { NativePluginPanelErrorCode } from "./native-plugin-panel.js";
 import {
@@ -33,8 +37,11 @@ import type {
 } from "./native-plugin-runtime-authority.js";
 import {
   SESSION_HISTORY_CAPABILITY,
+  SESSION_HISTORY_CHANGED_EVENT,
   SESSION_SELECTION_CAPABILITY,
   createNativePluginRuntimeUiRunner,
+  type NativePluginHistoryUpdateLease,
+  type NativePluginHistoryUpdatesPort,
   type NativePluginRuntimeUiRunner,
   type NativePluginSessionContentReader,
   type NativePluginSessionHistoryReader,
@@ -80,7 +87,8 @@ import {
  * - 在途命令数有上限，超出时明确失败，不排队堆积。
  */
 export const NATIVE_PLUGIN_PANEL_RUNNER_LIMITS = {
-  maxInstances: 8,
+  // 实例预算是整端共享的：客户端按同一个数字给自己的自动挂载（胶囊展开区块）留出余量。
+  maxInstances: NATIVE_PLUGIN_PANEL_RUNNER_INSTANCE_LIMIT,
   maxPendingCommands: 4,
   maxTrackedCommands: 64,
 } as const;
@@ -187,6 +195,7 @@ interface PanelInstance extends PanelOwner {
   /** 本次实例按动作 `requires` 签发的六个内容读绑定：同一能力一份。 */
   contentBindings: ReadonlyMap<string, NativePluginBinding>;
   enabledActionIds: ReadonlySet<string>;
+  localActionIds: ReadonlySet<string>;
   /** 打开时冻结的动作控件口径：invoke 的输入只能取这些键。 */
   controls: PanelActionControls;
   /** 打开时冻结的会话输入路由：声明了的动作提交成一次会话输入，不启动 runner。 */
@@ -197,6 +206,8 @@ interface PanelInstance extends PanelOwner {
   inputReceipts: Map<string, PanelInputReceipt>;
   pending: number;
   runner?: Promise<NativePluginRuntimeUiRunner>;
+  /** 历史更新订阅（声明了 `session.history.changed` 时）：关闭实例时一并释放。 */
+  historyLease?: Promise<NativePluginHistoryUpdateLease | undefined>;
   closed: boolean;
 }
 
@@ -381,6 +392,11 @@ export class NativePluginPanelRunnerInstances {
     private readonly submitSessionInput?: NativePluginPanelSessionInputPort,
     /** 用户选区读口（`session.selection.read`）：没接时该能力保持不可用。 */
     private readonly readSessionSelection?: NativePluginSessionSelectionReader,
+    /**
+     * 历史更新通知（3.3 增量切面）：没接时面板照常工作，只是没有 `session.history.changed`。
+     * 订阅的序号空间与授权都在 owner 侧，这里只转交绑定与 runner 租约。
+     */
+    private readonly historyUpdates?: NativePluginHistoryUpdatesPort,
   ) {
     this.limits = limits;
   }
@@ -415,8 +431,12 @@ export class NativePluginPanelRunnerInstances {
     if (this.instances.size >= this.limits.maxInstances) {
       return { status: "unavailable" };
     }
-    const actions = input.contribution.actions;
-    const candidates = actions.filter((action) => isPanelRunAction(action));
+    // 本地动作 ID 不具有 Host 路由，即使同 ID 还被普通按钮或会话输入引用。
+    const { localActions } = collectPluginUiComposerContextActions(input.view);
+    const localActionIds = new Set(localActions.keys());
+    const candidates = input.contribution.actions.filter(
+      (action) => !localActionIds.has(action.id) && isPanelRunAction(action),
+    );
     if (candidates.length === 0) return { status: "unavailable" };
     // 动作声明的每个读能力都单独签发：没有 `grants` 数组，也没有一次覆盖多项的授权。
     const requiredReads = new Set<string>();
@@ -425,6 +445,12 @@ export class NativePluginPanelRunnerInstances {
         if (!BASE_PANEL_RUN_REQUIREMENTS.has(capabilityId)) requiredReads.add(capabilityId);
       }
     }
+    // 声明订阅 `session.history.changed` 也要那份 `session.read` 绑定：事件只回答「变过」，
+    // 重新查询仍走既有读口，因此展示与失效通知共用一个能力。
+    const historySubscriptionDeclared =
+      input.contribution.slot === "session.panel" &&
+      input.contribution.subscriptions.includes(SESSION_HISTORY_CHANGED_EVENT);
+    if (historySubscriptionDeclared) requiredReads.add(SESSION_HISTORY_CAPABILITY);
     const viewBinding = input.runtime.issueBinding({
       attachmentId: input.attachmentId,
       contributionId: input.contribution.id,
@@ -515,6 +541,7 @@ export class NativePluginPanelRunnerInstances {
       inputReceipts: new Map(),
       inputRoutes: collectNativePluginPanelInputRoutes(input.view),
       instanceId: randomUUID(),
+      localActionIds,
       pending: 0,
       pluginId: input.pluginId,
       runBinding,
@@ -525,6 +552,11 @@ export class NativePluginPanelRunnerInstances {
       workspaceKey: input.workspaceKey,
     };
     this.instances.set(instance.instanceId, instance);
+    if (this.historyUpdates && historySubscriptionDeclared && instance.historyBinding) {
+      // 插件声明了历史失效订阅：打开面板即按需启动 runner 并挂上租约（与设置区块同一口径）。
+      // 启动或订阅失败只关闭这条通道，不影响面板展示与动作调用。
+      void this.ensureRunner(instance).catch(() => undefined);
+    }
     return {
       block: { enabledActionIds: [...enabledActionIds], instanceId: instance.instanceId },
       status: "opened",
@@ -542,6 +574,10 @@ export class NativePluginPanelRunnerInstances {
   async invoke(input: NativePluginPanelRunnerInvokeInput): Promise<NativePluginPanelRunnerInvokeOutcome> {
     const instance = this.find(input);
     if (!instance) return { status: "detached" };
+    // 本地动作在选路和重放前拒绝，避免复用 commandId 时误交付其它动作的回执。
+    if (instance.localActionIds.has(input.actionId)) {
+      return { status: "invoked", ...rejected(input.commandId, "plugin_panel_action_not_enabled") };
+    }
     // 声明成会话输入的连接点不启动 runner，也不占用 runner 的已跟踪命令额度。
     const route = instance.inputRoutes.get(input.actionId);
     if (route) return this.invokeInput(instance, input, route);
@@ -726,7 +762,21 @@ export class NativePluginPanelRunnerInstances {
     event: NativePluginRuntimeCloseEvent,
   ): void | Promise<void> | undefined {
     if (event.kind === "dispose") return this.dispose();
-    if (event.kind === "grantsRevoked") return;
+    if (event.kind === "grantsRevoked") {
+      const releases: Promise<void>[] = [];
+      for (const instance of this.instances.values()) {
+        if (instance.pluginId !== event.pluginId || !instance.historyBinding || !instance.historyLease) continue;
+        try {
+          instance.runtime.authority.verifyBinding(instance.viewBinding);
+          instance.runtime.authority.verifyBinding(instance.historyBinding);
+        } catch {
+          // 没有新通知时也要结束失效租约，中止已经进入读口的重查。
+          const release = this.releaseHistory(instance);
+          if (release) releases.push(release);
+        }
+      }
+      return Promise.all(releases).then(() => undefined);
+    }
     for (const instance of [...this.instances.values()]) {
       const matched =
         event.kind === "attachment"
@@ -857,7 +907,16 @@ export class NativePluginPanelRunnerInstances {
       }).then(
         (runner) => {
           // 创建期间已被关闭：立即回收，不把还活着的子进程交给调用方。
-          if (instance.closed) void runner.dispose().catch(() => undefined);
+          if (instance.closed) {
+            void runner.dispose().catch(() => undefined);
+            return runner;
+          }
+          // 历史更新订阅只在这个实例的绑定上打开：撤权、换代与关闭都会让它失效。
+          if (this.historyUpdates && instance.historyBinding) {
+            instance.historyLease = this.historyUpdates
+              .retain({ binding: instance.historyBinding, runner: runner.runner })
+              .catch(() => undefined);
+          }
           return runner;
         },
         (error: unknown) => {
@@ -901,9 +960,18 @@ export class NativePluginPanelRunnerInstances {
     for (const binding of instance.contentBindings.values()) {
       instance.runtime.authority.releaseBinding(binding.bindingId);
     }
+    // 更新订阅先释放：之后的提交不再向就要关闭的实例交付。
+    const release = this.releaseHistory(instance);
+    if (release) this.track(release);
     const runner = instance.runner;
     instance.runner = undefined;
     if (runner) this.track(runner.then((value) => value.dispose(), () => undefined));
+  }
+
+  private releaseHistory(instance: PanelInstance): Promise<void> | undefined {
+    const lease = instance.historyLease;
+    instance.historyLease = undefined;
+    return lease?.then((value) => value?.release(), () => undefined);
   }
 
   private track(work: Promise<void>): void {

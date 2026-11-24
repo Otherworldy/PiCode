@@ -88,6 +88,8 @@ export interface PluginUiCapabilityGrantRequest {
 
 /** 已持久化的单条授权：绑定目标工作区，所以换工作区要重新批准。 */
 export interface PluginUiCapabilityGrantItem extends PluginUiCapabilityGrantRequest {
+  /** Exact reviewed declarations for the static session menu capability. */
+  contributionIds?: string[];
   /** `workspaceIdentity?.trim() || workspacePath`，由宿主从请求目标推导。 */
   workspaceKey: string;
   grantedAt: string;

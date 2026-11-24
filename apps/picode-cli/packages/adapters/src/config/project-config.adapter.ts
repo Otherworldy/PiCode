@@ -32,6 +32,7 @@ export interface ProjectConfigDiscovery {
 export function loadProjectConfigs(
   workingDirectory?: string,
   explicitProjectConfigPath?: string,
+  readOnly?: boolean,
 ): ProjectConfigDiscovery {
   const resolvedWorkingDirectory = resolve(workingDirectory ?? process.cwd());
   const files = discoverWorkspaceHookConfigPaths({
@@ -42,6 +43,7 @@ export function loadProjectConfigs(
       discoveryOrder,
       explicitProjectConfig: ref.explicitProjectConfig,
       workingDirectory: resolvedWorkingDirectory,
+      readOnly,
     }),
   );
 
@@ -54,9 +56,10 @@ export function loadProjectConfigFile(
     discoveryOrder?: number;
     explicitProjectConfig?: boolean;
     workingDirectory?: string;
+    readOnly?: boolean | undefined;
   } = {},
 ): ProjectConfigFile {
-  const result = loadFileConfig(path);
+  const result = loadFileConfig(path, { readOnly: options.readOnly });
   const baseDir = getProjectConfigBaseDir(result.path);
   const diagnostics = [...result.diagnostics];
   const hooks = result.loaded ? result.config.hooks : undefined;

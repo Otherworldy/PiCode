@@ -4,6 +4,7 @@ import {
   ContextMenuSeparator,
 } from "@/components/ui/context-menu.js";
 import { TaskActionMenuContent } from "@/TaskActionMenuContent.js";
+import { NativePluginSessionMenuItems } from "@/native-plugin-sections/NativePluginSessionMenuItems.js";
 import type { NativePluginSessionPanelTarget } from "@/native-plugin-panel/contract.js";
 
 export function TaskListItemContextMenu({
@@ -64,7 +65,10 @@ export function TaskListItemContextMenu({
   disabledReason?: string;
 }) {
   return (
-    <ContextMenuContent className="w-52">
+    <ContextMenuContent className="max-h-(--radix-context-menu-content-available-height) w-52 overflow-y-auto">
+      {nativePluginTarget && !disableTaskActions ? (
+        <NativePluginSessionMenuItems target={nativePluginTarget} />
+      ) : null}
       <TaskActionMenuContent
         sessionPanelTarget={nativePluginTarget}
         intl={intl}

@@ -1,15 +1,12 @@
 import { z } from "zod";
 import { zcodeNativePluginSessionSummarySchema } from "./plugin-session-list.js";
+import { zcodeTaskModeSchema } from "./picode-task-mode-schema.js";
 
 /**
- * 私有 stdio 帧 `nativePlugin/writeSessionMetadata`（OpenSpec `add-native-plugin-platform` 3.2 的
- * 单会话元数据写切片）。
+ * 私有 stdio 帧 `nativePlugin/writeSessionMetadata`（OpenSpec `add-native-plugin-platform` 3.2）。
  *
- * 帧承载：CLI 绑定工作区的 identity/path、动作 ID、实例冻结的会话目标、写绑定身份、本次真实手势的
- * `commandId`，以及原样的插件载荷。工作区只用于与 Host 已托管工作区比对；`sessionId` 是 CLI 在打开
- * 区块实例时按活动 owner 租约冻结的那一行，Host 不按渲染器或宿主的「当前选中行」重新解析。
- * `binding` 只作 Host 回执记忆的键，不是授权：帧里没有能力集合、附件 ID 或插件自报的授权。
- * 插件载荷没有目标字段，也改不了写入目标。
+ * 工作区只用于与 Host 已托管工作区比对。会话行写的 `sessionId` 来自 CLI 冻结的目标；
+ * 工作区创建没有 `sessionId`。`binding` 只作 Host 回执记忆的键，插件载荷没有目标字段。
  *
  * `commandId` 归 CLI：同一手势的重发沿用同一值，Host 按「绑定 + 代次 + 目标 + 动作 + `commandId`」
  * 记忆回执，因此这条字段必须原样透传，不能按请求号另外派生。
@@ -25,19 +22,18 @@ import { zcodeNativePluginSessionSummarySchema } from "./plugin-session-list.js"
  * 目标已恢复时是受归档 guard 保护的空操作（`conflict`），不是第二种成功。
  */
 
-/**
- * 本切片接入的单会话写动作。其余单会话写在各自验收前不放行，能力目录里也仍是 `supported: false`。
- *
- * `session.create` 是工作区作用域（没有冻结的会话目标），`session.group` 会改动 Host 全局组顺序，
- * 两者都不在这条帧上。`session.deleteArchived` 走的是下面那一支**独立的严格删除结果**：它的归档
- * guard 结论（`conflict`）与 `retryable: true` 在元数据回执里没有位置。
- */
-export const NATIVE_PLUGIN_SESSION_METADATA_WRITE_ACTIONS = [
+/** 会话行写必须带冻结目标；创建属于工作区，分组仍不接入。 */
+const TARGETED_SESSION_WRITE_ACTIONS = [
   "session.rename",
   "session.unread",
   "session.pin",
   "session.archive",
   "session.deleteArchived",
+] as const;
+
+export const NATIVE_PLUGIN_SESSION_METADATA_WRITE_ACTIONS = [
+  "session.create",
+  ...TARGETED_SESSION_WRITE_ACTIONS,
 ] as const;
 
 export type ZCodeNativePluginSessionMetadataWriteAction =
@@ -70,18 +66,15 @@ export type PluginSessionMetadataWriteErrorCode =
  * 请求帧：CLI 绑定工作区 + 动作 + 实例冻结的会话目标 + 写绑定身份 + 本次手势的 `commandId` + 原样载荷。
  * 没有能力集合、附件 ID 或插件自报的授权；顶层的额外字段一律整帧拒绝。
  */
-export const zcodeNativePluginSessionMetadataWriteParamsSchema = z.strictObject({
+export const zcodeNativePluginSessionCreateInputSchema = z.strictObject({
+  mode: zcodeTaskModeSchema.optional(),
+});
+
+const writeParamsShape = {
   workspace: z.strictObject({
     workspacePath: z.string().trim().min(1),
     workspaceIdentity: z.string().trim().min(1).optional(),
   }),
-  action: z.enum(NATIVE_PLUGIN_SESSION_METADATA_WRITE_ACTIONS),
-  /** CLI 冻结的目标会话：没有它就没有可写的那一行，Host 也不按环境推断。 */
-  sessionId: z
-    .string()
-    .trim()
-    .min(1)
-    .max(NATIVE_PLUGIN_SESSION_METADATA_WRITE_LIMITS.maxSessionIdChars),
   /** CLI 侧写绑定的身份：只用于 Host 的回执记忆，不参与授权判定。 */
   binding: z.strictObject({
     bindingId: z
@@ -96,8 +89,22 @@ export const zcodeNativePluginSessionMetadataWriteParamsSchema = z.strictObject(
     .trim()
     .min(1)
     .max(NATIVE_PLUGIN_SESSION_METADATA_WRITE_LIMITS.maxCommandIdChars),
-  input: z.unknown(),
-});
+};
+
+export const zcodeNativePluginSessionMetadataWriteParamsSchema = z.discriminatedUnion("action", [
+  z.strictObject({
+    ...writeParamsShape,
+    action: z.literal("session.create"),
+    input: zcodeNativePluginSessionCreateInputSchema,
+  }),
+  z.strictObject({
+    ...writeParamsShape,
+    action: z.enum(TARGETED_SESSION_WRITE_ACTIONS),
+    // 会话行写只认 CLI 冻结的目标。
+    sessionId: z.string().trim().min(1).max(NATIVE_PLUGIN_SESSION_METADATA_WRITE_LIMITS.maxSessionIdChars),
+    input: z.unknown(),
+  }),
+]);
 
 export type ZCodeNativePluginSessionMetadataWriteParams = z.infer<
   typeof zcodeNativePluginSessionMetadataWriteParamsSchema

@@ -23,6 +23,7 @@ import {
   type ZCodeNativePluginPanelTarget,
   type ZCodeWorkspaceRef,
 } from "@picode/shared";
+import { createNativePluginSessionMenuReader, type NativePluginSessionMenuReader } from "./nativePluginSessionMenuReader.js";
 import type { IZCodeAgentService } from "./picodeAgent.js";
 import {
   NATIVE_PLUGIN_PANEL_INVALID_TARGET_MESSAGE,
@@ -68,7 +69,6 @@ export type NativePluginAttachmentOutcome =
   | { status: "error"; code: NativePluginAttachmentErrorCode };
 
 type PageControlResult = Exclude<ZCodeNativePluginPageResult, { status: "resource" }>;
-type PageResource = Extract<ZCodeNativePluginPageResult, { status: "resource" }>;
 const PAGE_UNAVAILABLE = "Plugin page is not available";
 
 export interface NativePluginAttachmentFacade extends NativePluginSelectionAttestationMethods {
@@ -89,6 +89,7 @@ export interface NativePluginAttachmentFacade extends NativePluginSelectionAttes
    * 从不返回未授权快照，也不为面板启动任何进程。
    */
   requestPanel(params: ZCodeNativePluginPanelTarget): Promise<ZCodeNativePluginPanelResult>;
+  readSessionMenu: NativePluginSessionMenuReader;
   requestPage(target: ZCodeNativePluginPageTarget): Promise<PageControlResult>;
   requestPageSettings(
     workspace: ZCodeNativePluginPageTarget["workspace"],
@@ -103,7 +104,7 @@ export interface NativePluginAttachmentFacade extends NativePluginSelectionAttes
   readPageResource(
     workspace: ZCodeNativePluginPageTarget["workspace"],
     request: ZCodeNativePluginPageRead,
-  ): Promise<PageResource | undefined>;
+  ): Promise<Extract<ZCodeNativePluginPageResult, { status: "resource" }> | undefined>;
   /** 端口关闭：按同一代次断开本 facade 登记过的全部附件。 */
   dispose(): void;
 }
@@ -373,6 +374,7 @@ export function createNativePluginAttachment(input: {
       }
       return result;
     },
+    readSessionMenu: createNativePluginSessionMenuReader(input, withPageOwner, () => facade),
     async requestPage(rawTarget) {
       const target = zcodeNativePluginPageTargetSchema.safeParse(rawTarget);
       if (!target.success || disposed) throw new Error(PAGE_UNAVAILABLE);
@@ -386,8 +388,8 @@ export function createNativePluginAttachment(input: {
           : {}),
       });
       if (!frame.success) throw new Error(PAGE_UNAVAILABLE);
-      // 复制复核是只读的：它只对已经存在的实例作答，不登记新附件、也不换代。
-      if (kind !== "close" && kind !== "invokeSection" && kind !== "recheckCopyText") {
+      // 实例操作不登记附件，避免关闭、撤权复核或保存请求重新激活旧连接。
+      if (kind !== "close" && kind !== "invokeSection" && kind !== "recheckCopyText" && kind !== "configureSettingsPage") {
         const outcome = await facade.attachWorkspace({
           ...workspace,
           workspaceKey: workspaceKeyOf(workspace),

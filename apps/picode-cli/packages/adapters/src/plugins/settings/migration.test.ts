@@ -129,6 +129,24 @@ describe("plugin settings migration", () => {
     assert.match(result.diagnostics[0]?.message ?? "", /migration from version 1/);
   });
 
+  it("fails a step chain that overshoots the host schema version", async () => {
+    // 形如 schema=1，唯一一步 0→5：中间值不能当可用值，也不能把 5 写进信封
+    // （写进去之后每次读取都会因为「已存版本比宿主 schema 新」而失败）。
+    const result = await migratePluginSettingsLayer({
+      layer: layer({ region: "eu" }),
+      pluginId: "demo@market",
+      schema,
+      scope: "user",
+      steps: [{ from: 0, to: 5, migrate: ({ values }) => values }],
+    });
+    assert.equal(result.status, "failed");
+    assert.equal(result.version, 0);
+    assert.deepEqual(result.values, {});
+    assert.deepEqual(result.set, {});
+    assert.deepEqual(result.clear, []);
+    assert.equal(result.diagnostics[0]?.code, "plugin_settings_migration_failed");
+  });
+
   it("keeps a pure step's output and reports cleared keys", async () => {
     const steps: PluginSettingsMigrationStep[] = [
       {
@@ -207,6 +225,18 @@ describe("plugin settings stored scalar validation", () => {
     assert.deepEqual(
       inspection.diagnostics.map((diagnostic) => diagnostic.key),
       ["region", "retries"],
+    );
+  });
+
+  it("keeps own keys such as __proto__ instead of dropping them", () => {
+    // 键名是数据：`__proto__` 是 JSON 里的自有属性，既不能丢，也不能当作原型写入。
+    const stored = JSON.parse(`{"__proto__":"x","region":"eu"}`) as PluginOptionValues;
+    const inspection = inspectStoredPluginSettings({ values: stored });
+    assert.equal(inspection.status, "ok");
+    assert.deepEqual(Object.keys(inspection.values).sort(), ["__proto__", "region"]);
+    assert.equal(
+      Object.getOwnPropertyDescriptor(inspection.values, "__proto__")?.value,
+      "x",
     );
   });
 

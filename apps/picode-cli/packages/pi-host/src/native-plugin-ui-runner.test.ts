@@ -10,6 +10,7 @@ import type {
   NativePluginUiRunnerAuthorityPort,
   NativePluginUiRunnerBinding,
   NativePluginUiRunnerHostRead,
+  NativePluginUiRunnerHostWrite,
   NativePluginUiRunnerOptions,
   NativePluginUiRunnerResourcePort,
 } from "./native-plugin-ui-runner-types.js";
@@ -36,10 +37,15 @@ interface FixtureSpec {
   /** `call` 帧的分支体；`frame`、`send`、`log` 在作用域里。 */
   onCall?: string;
   onHostReadResult?: string;
+  onHostWriteResult?: string;
   hostSettingsEvents?: boolean;
   onHostSettingsEvent?: string;
   hostWorkspaceChangesEvents?: boolean;
   onHostWorkspaceChangesEvent?: string;
+  hostPluginSettingsChangesEvents?: boolean;
+  onHostPluginSettingsChangesEvent?: string;
+  sessionHistoryEvents?: boolean;
+  onHostSessionHistoryEvent?: string;
   onSubscribe?: string;
   onUnsubscribe?: string;
   /** `shutdown` 帧的处理；缺省立即退出。用于验证「等到真正退出才归还租约」。 */
@@ -79,6 +85,8 @@ export async function main() {
   ${spec.sendReady === false ? "" : `send({ type: "ready", version: 1${[
     spec.hostSettingsEvents ? ", hostSettingsEvents: true" : "",
     spec.hostWorkspaceChangesEvents ? ", hostWorkspaceChangesEvents: true" : "",
+    spec.hostPluginSettingsChangesEvents ? ", hostPluginSettingsChangesEvents: true" : "",
+    spec.sessionHistoryEvents ? ", sessionHistoryEvents: true" : "",
   ].join("")} });`}
   const lines = createInterface({ input: process.stdin });
   for await (const line of lines) {
@@ -97,12 +105,24 @@ export async function main() {
         ${spec.onHostReadResult ?? ""}
         break;
       }
+      case "hostWriteResult": {
+        ${spec.onHostWriteResult ?? ""}
+        break;
+      }
       case "hostSettingsEvent": {
         ${spec.onHostSettingsEvent ?? ""}
         break;
       }
       case "hostWorkspaceChangesEvent": {
         ${spec.onHostWorkspaceChangesEvent ?? ""}
+        break;
+      }
+      case "hostPluginSettingsChangesEvent": {
+        ${spec.onHostPluginSettingsChangesEvent ?? ""}
+        break;
+      }
+      case "hostSessionHistoryEvent": {
+        ${spec.onHostSessionHistoryEvent ?? ""}
         break;
       }
       case "subscribe": {
@@ -148,6 +168,7 @@ function nativeContribution(overrides: Partial<PluginUiContribution> = {}): Plug
 
 interface TestHostInput extends FixtureSpec {
   contribution?: PluginUiContribution;
+  scope?: NativePluginUiRunnerBinding["scope"];
   granted?: readonly string[];
   /** 覆盖授权复核行为；默认全部通过。 */
   verify?: (requirement?: { capabilities?: readonly string[] }) => void;
@@ -155,6 +176,7 @@ interface TestHostInput extends FixtureSpec {
   beforeAcquireResolve?: () => Promise<void>;
   options?: NativePluginUiRunnerOptions;
   hostRead?: NativePluginUiRunnerHostRead;
+  hostWrite?: NativePluginUiRunnerHostWrite;
 }
 
 interface TestHost {
@@ -180,11 +202,12 @@ function createTestHost(input: TestHostInput = {}): TestHost {
   let releases = 0;
   const leaseEvents: string[] = [];
   const scope: NativePluginUiRunnerBinding["scope"] =
-    input.contribution?.scope === "app"
+    input.scope ??
+    (input.contribution?.scope === "app"
       ? { kind: "app" }
       : input.contribution?.scope === "workspace"
         ? { kind: "workspace", workspaceKey: "workspace-1" }
-        : { kind: "session", sessionId: "session-1", workspaceKey: "workspace-1" };
+        : { kind: "session", sessionId: "session-1", workspaceKey: "workspace-1" });
   const binding: NativePluginUiRunnerBinding = {
     contribution: input.contribution ?? nativeContribution(),
     generation: 1,
@@ -239,6 +262,7 @@ function createTestHost(input: TestHostInput = {}): TestHost {
       authority,
       binding,
       hostRead: input.hostRead,
+      hostWrite: input.hostWrite,
       options: input.options,
       resources,
     }),
@@ -1528,5 +1552,692 @@ describe("native plugin UI runner: authorization and cleanup", () => {
     assert.equal(host.releaseCount(), 1);
     assert.equal(host.runner.state, "closed");
     await expectCode(host.runner.invoke("refresh"), "plugin_runner_closed");
+  });
+});
+
+describe("native plugin UI runner: host writes", () => {
+  const contribution = nativeContribution({
+    actions: [
+      { access: "read", id: "inspect", requires: ["session.read"], title: "Inspect" },
+      { access: "write", id: "persist", requires: ["plugin.settings.write"], title: "Persist" },
+    ],
+    capabilities: ["session.read", "plugin.settings.write"],
+    scope: "workspace",
+    slot: "settings.page",
+  });
+  const writeOnCall = `send({ type: "hostWrite", id: frame.id, version: 1, sequence: 1, capability: "plugin.settings.write", input: { set: { note: "x" } } });`;
+  const replyAsResult = `send({ type: "result", id: frame.id, version: 1, output: frame });`;
+
+  it("allows the declared write and denies it from an action without that requirement", async (t) => {
+    const received: unknown[] = [];
+    const host = createTestHost({
+      contribution,
+      granted: ["plugin.settings.write", "session.read"],
+      hostWrite(capability, input) {
+        received.push([capability, input]);
+        return { appliedKeys: ["note"], status: "ok" };
+      },
+      onCall: writeOnCall,
+      onHostWriteResult: replyAsResult,
+    });
+    t.after(() => host.runner.dispose());
+    assert.deepEqual(await host.runner.invoke("persist", undefined), {
+      output: { appliedKeys: ["note"], status: "ok" },
+      status: "ok",
+      type: "hostWriteResult",
+      id: "call:1",
+      version: 1,
+      sequence: 1,
+    });
+    // 读动作没有声明写能力：写帧按 denied 回执，端口不被调用。
+    assert.deepEqual(await host.runner.invoke("inspect", undefined), {
+      type: "hostWriteResult",
+      id: "call:2",
+      version: 1,
+      sequence: 1,
+      status: "denied",
+    });
+    assert.deepEqual(received, [["plugin.settings.write", { set: { note: "x" } }]]);
+  });
+
+  it("advertises writes only for actions that require a write capability", async (t) => {
+    const host = createTestHost({
+      contribution,
+      granted: ["plugin.settings.write", "session.read"],
+      hostWrite() {
+        return { status: "ok" };
+      },
+      onCall: `
+        if (frame.action === "persist" && frame.hostWrite !== true) throw new Error("write not advertised");
+        if (frame.action === "inspect" && frame.hostWrite === true) throw new Error("write advertised for a read action");
+        send({ type: "result", id: frame.id, version: 1, output: frame });
+      `,
+    });
+    t.after(() => host.runner.dispose());
+    const written = (await host.runner.invoke("persist", undefined)) as { hostWrite?: true };
+    assert.equal(written.hostWrite, true);
+    const read = (await host.runner.invoke("inspect", undefined)) as { hostWrite?: true };
+    assert.equal(read.hostWrite, undefined);
+  });
+
+  it("never delivers the receipt if authorization is revoked during the write", async (t) => {
+    let revoked = false;
+    let writes = 0;
+    const host = createTestHost({
+      contribution,
+      granted: ["plugin.settings.write", "session.read"],
+      hostWrite() {
+        writes += 1;
+        revoked = true;
+        return { status: "ok" };
+      },
+      onCall: writeOnCall,
+      onHostWriteResult: replyAsResult,
+      verify() {
+        if (revoked) throw new Error("revoked");
+      },
+    });
+    t.after(() => host.runner.dispose());
+    await assert.rejects(host.runner.invoke("persist", undefined), /revoked/);
+    assert.equal(writes, 1);
+    // 写入已经越过 owner 提交点，但回执不再交给子进程。
+    assert.ok(!host.frames().includes("hostWriteResult:call:1"));
+  });
+
+  it("keeps one write in flight per runner and rejects the rest as unavailable", async (t) => {
+    const gate = createGate();
+    let writes = 0;
+    const host = createTestHost({
+      contribution,
+      granted: ["plugin.settings.write", "session.read"],
+      hostWrite() {
+        writes += 1;
+        return gate.promise.then(() => ({ status: "ok" }));
+      },
+      onCall: `
+        send({ type: "hostWrite", id: frame.id, version: 1, sequence: 1, capability: "plugin.settings.write", input: { set: { a: "1" } } });
+        send({ type: "hostWrite", id: frame.id, version: 1, sequence: 2, capability: "plugin.settings.write", input: { set: { b: "2" } } });
+      `,
+      onHostWriteResult: `
+        if (frame.sequence === 2) send({ type: "result", id: frame.id, version: 1, output: frame });
+      `,
+    });
+    t.after(() => host.runner.dispose());
+    assert.deepEqual(await host.runner.invoke("persist", undefined), {
+      type: "hostWriteResult",
+      id: "call:1",
+      version: 1,
+      sequence: 2,
+      status: "unavailable",
+    });
+    assert.equal(writes, 1);
+    gate.open();
+  });
+
+  it("drops a repeated sequence without answering it", async (t) => {
+    const host = createTestHost({
+      contribution,
+      granted: ["plugin.settings.write", "session.read"],
+      hostWrite() {
+        return { status: "ok" };
+      },
+      onCall: `
+        send({ type: "hostWrite", id: frame.id, version: 1, sequence: 1, capability: "plugin.settings.write", input: { set: { a: "1" } } });
+      `,
+      onHostWriteResult: `
+        if (frame.sequence !== 1) throw new Error("unexpected sequence");
+        send({ type: "hostWrite", id: frame.id, version: 1, sequence: 1, capability: "plugin.settings.write", input: { set: { a: "1" } } });
+        send({ type: "result", id: frame.id, version: 1, output: frame });
+      `,
+    });
+    t.after(() => host.runner.dispose());
+    await host.runner.invoke("persist", undefined);
+    await waitFor(() => host.runner.stats.lateFrames >= 1);
+    // 重复序号既不回执也不重复提交：只有第一帧产生了一次回执。
+    assert.equal(host.frames().filter((line) => line.startsWith("hostWriteResult:")).length, 1);
+  });
+
+  it("cancels the write when the action is aborted mid-flight", async (t) => {
+    const controller = new AbortController();
+    let observedSignal: AbortSignal | undefined;
+    const host = createTestHost({
+      contribution,
+      granted: ["plugin.settings.write", "session.read"],
+      hostWrite(_capability, _input, signal) {
+        observedSignal = signal;
+        controller.abort();
+        return { status: "ok" };
+      },
+      onCall: writeOnCall,
+      onHostWriteResult: replyAsResult,
+    });
+    t.after(() => host.runner.dispose());
+    await assert.rejects(host.runner.invoke("persist", undefined, { signal: controller.signal }), {
+      code: "plugin_runner_aborted",
+    });
+    assert.equal(observedSignal?.aborted, true);
+    assert.ok(!host.frames().includes("hostWriteResult:call:1"));
+  });
+
+  it("terminates the child and settles the call when the successful write receipt cannot be enqueued", async (t) => {
+    // 帧上限调小，让成功回执必然超出单帧预算：`process.write` 返回 false（有界写缓冲不接收），
+    // 此时写入已经越过 owner 提交点，不能静默丢弃。
+    const host = createTestHost({
+      contribution,
+      granted: ["plugin.settings.write", "session.read"],
+      hostWrite() {
+        return { appliedKeys: ["note"], padding: "x".repeat(1024) };
+      },
+      onCall: writeOnCall,
+      // 单次调用预算调小：回执静默丢失时会退化成 timeout，此时断言仍能快速失败。
+      options: { callTimeoutMs: 1_000, maxFrameBytes: 512, shutdownGraceMs: 500 },
+    });
+    t.after(() => host.runner.dispose());
+    const error = await expectCode(
+      host.runner.invoke("persist", { set: { note: "x" } }),
+      "plugin_runner_limits_exceeded",
+    );
+    // 措辞只说明回执丢失，不能把已提交的写入说成未落盘。
+    assert.match(error.message, /may already be persisted/);
+    assert.ok(!/not (written|persisted|saved)/i.test(error.message));
+    // 同一代子进程被终止（shutdown 帧 + 租约随退出归还），子进程从未收到回执。
+    await waitFor(() => host.runner.state === "idle" && host.releaseCount() === 1);
+    assert.ok(host.frames().includes("shutdown:"));
+    assert.ok(!host.frames().some((line) => line.startsWith("hostWriteResult:")));
+    const diagnostics = host.runner.diagnostics();
+    assert.equal(diagnostics.at(-1)?.category, "limits");
+    assert.match(diagnostics.at(-1)?.message ?? "", /may already be persisted/);
+  });
+});
+
+describe("native plugin UI runner: Host session history", () => {
+  const contribution = nativeContribution({
+    actions: [{ access: "read", id: "read", requires: ["session.read"], title: "Read" }],
+    capabilities: ["session.read", "session.panel.run"],
+    subscriptions: ["session.history.changed"],
+  });
+  const granted = ["session.read", "session.panel.run"];
+  /** 回执原样返回，并把收到的载荷键名记进帧日志：帧形状必须只有 `revision`。 */
+  const echoAck = `
+    log("history:" + frame.sequence + ":" + Object.keys(frame.payload).join(","));
+    send({ type: "hostSessionHistoryEventAck", version: 1, id: frame.id, sequence: frame.sequence });
+  `;
+
+  it("refuses a runner without the session read grant and never starts the child", async (t) => {
+    const host = createTestHost({ contribution, granted: ["session.panel.run"], sessionHistoryEvents: true });
+    t.after(() => host.runner.dispose());
+    await expectCode(host.runner.watchHostSessionHistory(), "plugin_runner_capability_not_granted");
+    assert.equal(host.acquireCount(), 0);
+    assert.deepEqual(host.frames(), []);
+  });
+
+  it("requires the contribution to declare the history event", async (t) => {
+    const host = createTestHost({
+      contribution: nativeContribution({
+        capabilities: ["session.read", "session.panel.run"],
+        subscriptions: [],
+      }),
+      granted,
+      sessionHistoryEvents: true,
+    });
+    t.after(() => host.runner.dispose());
+    await expectCode(
+      host.runner.watchHostSessionHistory(),
+      "plugin_runner_undeclared_subscription",
+    );
+    assert.equal(host.acquireCount(), 0);
+  });
+
+  it("does not open a lease with a legacy ready frame", async (t) => {
+    const host = createTestHost({ contribution, granted });
+    t.after(() => host.runner.dispose());
+    assert.equal(await host.runner.watchHostSessionHistory(), undefined);
+    assert.equal(
+      host.frames().some((line) => line.startsWith("hostSessionHistoryEvent:")),
+      false,
+    );
+  });
+
+  it("does not accept a child-origin subscription to the Host history event", async (t) => {
+    const host = createTestHost({ contribution, granted, sessionHistoryEvents: true });
+    t.after(() => host.runner.dispose());
+    await expectCode(
+      host.runner.subscribe("session.history.changed", () => undefined),
+      "plugin_runner_undeclared_subscription",
+    );
+    assert.equal(host.acquireCount(), 0);
+  });
+
+  it("writes one narrow payload per delivery and forwards the acknowledgment", async (t) => {
+    const acked: number[] = [];
+    const host = createTestHost({
+      contribution,
+      granted,
+      onHostSessionHistoryEvent: echoAck,
+      sessionHistoryEvents: true,
+    });
+    t.after(() => host.runner.dispose());
+    const lease = await host.runner.watchHostSessionHistory({ onAck: (n) => acked.push(n) });
+    assert.ok(lease);
+    assert.equal(lease.offer({ revision: 3, sequence: 1 }), true);
+    await waitFor(() => acked.length === 1);
+    // 交付再走一格：序号是 owner 给的，runner 不自己生成。
+    assert.equal(lease.offer({ revision: 4, sequence: 2 }), true);
+    await waitFor(() => acked.length === 2);
+    assert.deepEqual(acked, [1, 2]);
+    // 帧里只有 `revision`：没有会话、条目、正文或游标。
+    assert.ok(host.frames().includes("history:1:revision"));
+    assert.ok(host.frames().includes("history:2:revision"));
+    lease.release();
+    assert.equal(lease.closed, true);
+  });
+
+  it("allows only a lease-bound session.read and returns its result", async (t) => {
+    const reads: unknown[] = [];
+    const host = createTestHost({
+      contribution,
+      granted,
+      hostRead(capability, input) {
+        reads.push([capability, input]);
+        return { entries: [{ role: "user" }] };
+      },
+      onHostSessionHistoryEvent: `
+        send({ type: "hostSessionHistoryEventAck", version: 1, id: frame.id, sequence: frame.sequence });
+        send({ type: "hostRead", version: 1, id: frame.id, historyLeaseId: frame.id, sequence: 1, capability: "session.read", input: { kind: "page" } });
+      `,
+      sessionHistoryEvents: true,
+    });
+    t.after(() => host.runner.dispose());
+    const lease = await host.runner.watchHostSessionHistory();
+    assert.ok(lease);
+    lease.offer({ revision: 1, sequence: 1 });
+    await waitFor(() => host.frames().some((line) => line.startsWith("hostReadResult:")));
+    assert.deepEqual(reads, [["session.read", { kind: "page" }]]);
+    assert.ok(host.frames().some((line) => line.startsWith("hostReadResult:")));
+    lease.release();
+  });
+
+  it("requeries after ACK advances the notification slot and keeps delivering during the read", async (t) => {
+    let started = false;
+    const read = Promise.withResolvers<unknown>();
+    const acked: number[] = [];
+    const host = createTestHost({
+      contribution,
+      granted,
+      sessionHistoryEvents: true,
+      onHostSessionHistoryEvent: `${echoAck}
+        if (frame.sequence === 1) {
+          send({ type: "hostRead", version: 1, id: frame.id, historyLeaseId: frame.id, sequence: 1, capability: "session.read" });
+        }
+      `,
+      onHostReadResult: `log("read:" + frame.sequence + ":" + frame.status);`,
+      hostRead() {
+        started = true;
+        return read.promise;
+      },
+    });
+    t.after(() => host.runner.dispose());
+    const lease = await host.runner.watchHostSessionHistory({
+      onAck(sequence) {
+        acked.push(sequence);
+        if (sequence === 1) lease?.offer({ revision: 2, sequence: 2 });
+      },
+    });
+    assert.ok(lease);
+    assert.equal(lease.offer({ revision: 1, sequence: 1 }), true);
+    await waitFor(() => acked.length === 2);
+    await waitFor(() => host.frames().includes("history:2:revision"));
+    await waitFor(() => started);
+    assert.equal(lease.offer({ revision: 3, sequence: 3 }), true);
+    await waitFor(() => acked.length === 3);
+    read.resolve({ page: { entries: [] } });
+    await waitFor(() => host.frames().includes("read:1:ok"));
+    assert.deepEqual(acked, [1, 2, 3]);
+  });
+
+  it("replies unavailable once to a busy sequence and closes right after read 16", async (t) => {
+    const first = Promise.withResolvers<unknown>();
+    let reads = 0;
+    let closed = 0;
+    const host = createTestHost({
+      contribution,
+      granted,
+      sessionHistoryEvents: true,
+      preamble: `const request = (id, sequence) => send({ type: "hostRead", version: 1, id, historyLeaseId: id, sequence, capability: "session.read" });`,
+      onHostSessionHistoryEvent: `${echoAck}
+        request(frame.id, 1);
+        request(frame.id, 2);
+        request(frame.id, 2);
+      `,
+      onHostReadResult: `
+        log("read:" + frame.sequence + ":" + frame.status);
+        if (frame.sequence === 1) request(frame.id, 3);
+        if (frame.sequence >= 3 && frame.sequence < 17) request(frame.id, frame.sequence + 1);
+      `,
+      hostRead() {
+        reads += 1;
+        if (reads === 1) return first.promise;
+        if (reads === 16) throw new Error("read failed");
+        return { page: { entries: [] } };
+      },
+    });
+    t.after(() => host.runner.dispose());
+    const lease = await host.runner.watchHostSessionHistory({ onClose: () => closed++ });
+    assert.ok(lease);
+    assert.equal(lease.offer({ revision: 1, sequence: 1 }), true);
+    await waitFor(() => host.frames().includes("read:2:unavailable"));
+    assert.equal(reads, 1);
+    first.resolve({ page: { entries: [] } });
+    await waitFor(() => host.frames().includes("read:17:unavailable"));
+    assert.equal(reads, 16);
+    assert.equal(lease.closed, true);
+    lease.release();
+    assert.equal(closed, 1);
+    assert.equal(host.runner.stats.lateFrames, 1);
+    assert.deepEqual(host.frames().filter((line) => line.startsWith("read:2:")), ["read:2:unavailable"]);
+  });
+
+  for (const rejects of [false, true]) {
+    it(`aborts released reads and counts late ${rejects ? "rejection" : "completion"}`, async (t) => {
+      const read = Promise.withResolvers<unknown>();
+      let signal: AbortSignal | undefined;
+      const host = createTestHost({
+        contribution,
+        granted,
+        sessionHistoryEvents: true,
+        onHostSessionHistoryEvent: `${echoAck}
+          send({ type: "hostRead", version: 1, id: frame.id, historyLeaseId: frame.id, sequence: 1, capability: "session.read" });
+        `,
+        hostRead(_capability, _input, abortSignal) {
+          signal = abortSignal;
+          return read.promise;
+        },
+      });
+      t.after(() => host.runner.dispose());
+      const lease = await host.runner.watchHostSessionHistory();
+      assert.ok(lease);
+      assert.equal(lease.offer({ revision: 1, sequence: 1 }), true);
+      await waitFor(() => signal !== undefined);
+      lease.release();
+      assert.equal(signal?.aborted, true);
+      if (rejects) read.reject(new Error("read failed"));
+      else read.resolve({ page: { entries: [] } });
+      await waitFor(() => host.runner.stats.lateFrames === 1);
+      assert.equal(host.frames().some((line) => line.startsWith("hostReadResult:")), false);
+    });
+  }
+
+  it("keeps one in-flight frame and one lease per runner", async (t) => {
+    const acked: number[] = [];
+    const host = createTestHost({ contribution, granted, sessionHistoryEvents: true });
+    t.after(() => host.runner.dispose());
+    const lease = await host.runner.watchHostSessionHistory({ onAck: (n) => acked.push(n) });
+    assert.ok(lease);
+    // 没有子进程回执时第二格不写帧，也不推进已发序号。
+    assert.equal(lease.offer({ revision: 1, sequence: 1 }), true);
+    assert.equal(lease.offer({ revision: 2, sequence: 2 }), true);
+    await waitFor(() => host.frames().some((line) => line.startsWith("hostSessionHistoryEvent:")));
+    assert.equal(
+      host.frames().filter((line) => line.startsWith("hostSessionHistoryEvent:")).length,
+      1,
+    );
+    await expectCode(host.runner.watchHostSessionHistory(), "plugin_runner_limits_exceeded");
+    // 重复或倒退的序号不重发。
+    assert.equal(lease.offer({ revision: 3, sequence: 1 }), true);
+    await waitFor(() => host.runner.stats.lateFrames >= 1);
+    assert.deepEqual(acked, []);
+  });
+});
+
+describe("native plugin UI runner: private settings changes", () => {
+  const eventId = "plugin.settings.changed";
+  const read = "plugin.settings.read";
+  const write = "plugin.settings.write";
+  const contribution = nativeContribution({
+    actions: [{ access: "read", id: "sync", requires: [], title: "Sync" }],
+    capabilities: [read, write, "workspace.git.read"],
+    scope: "workspace",
+    slot: "workspace.git.section",
+    subscriptions: [eventId, "workspace.changed"],
+  });
+  const enabled = { eventSupported: (event: string) => event === eventId };
+  const options = { idleStopMs: 0 };
+  const framePrefix = "hostPluginSettingsChangesEvent:";
+  const logPrivate = 'received = frame; log("private:" + frame.payload.revision);';
+  const ackPrivate =
+    'send({ type: "hostPluginSettingsChangesEventAck", version: 1, id: received.id, sequence: received.sequence });';
+  const result = 'send({ type: "result", version: 1, id: frame.id });';
+
+  it("requires a supported and declared subscription, a workspace binding and an independent read grant", async (t) => {
+    for (const [entry, granted, code] of [
+      [
+        { ...contribution, subscriptions: ["workspace.changed"] },
+        [read],
+        "plugin_runner_undeclared_subscription",
+      ],
+      [
+        { ...contribution, capabilities: [write] },
+        [read, write],
+        "plugin_runner_capability_not_granted",
+      ],
+      [contribution, [write, "workspace.git.read"], "plugin_runner_capability_not_granted"],
+    ] as const) {
+      const host = createTestHost({
+        contribution: entry,
+        granted,
+        hostPluginSettingsChangesEvents: true,
+      });
+      t.after(() => host.runner.dispose());
+      await expectCode(host.runner.watchHostPluginSettingsChanges(enabled), code);
+      assert.equal(host.acquireCount(), 0);
+    }
+    for (const scope of [
+      { kind: "session", workspaceKey: "workspace-1", sessionId: "session-1" },
+      { kind: "resource", workspaceKey: "workspace-1", resourceRef: "resource-1" },
+      { kind: "app" },
+      { kind: "workspace" },
+    ] as const) {
+      const host = createTestHost({
+        contribution,
+        scope,
+        granted: [read],
+        hostPluginSettingsChangesEvents: true,
+      });
+      t.after(() => host.runner.dispose());
+      await expectCode(
+        host.runner.watchHostPluginSettingsChanges(enabled),
+        "plugin_runner_capability_not_granted",
+      );
+      assert.equal(host.acquireCount(), 0);
+    }
+    const host = createTestHost({
+      contribution,
+      granted: [read],
+      hostPluginSettingsChangesEvents: true,
+    });
+    t.after(() => host.runner.dispose());
+    assert.equal(await host.runner.watchHostPluginSettingsChanges(), undefined);
+    await expectCode(
+      host.runner.subscribe(eventId, () => undefined),
+      "plugin_runner_undeclared_subscription",
+    );
+    assert.equal(host.acquireCount(), 0);
+  });
+
+  it("gives older peers no lease even if they advertise all existing event channels", async (t) => {
+    const host = createTestHost({
+      contribution,
+      granted: [read],
+      hostSettingsEvents: true,
+      hostWorkspaceChangesEvents: true,
+      sessionHistoryEvents: true,
+      options,
+    });
+    t.after(() => host.runner.dispose());
+    assert.equal(await host.runner.watchHostPluginSettingsChanges(enabled), undefined);
+    await waitFor(() => host.frames().includes("shutdown:"));
+    assert.equal(
+      host.frames().some((line) => line.startsWith(framePrefix)),
+      false,
+    );
+  });
+
+  it("coalesces revisions and isolates ACKs even when the two channels use the same sequence", async (t) => {
+    const host = createTestHost({
+      contribution,
+      granted: [read, "workspace.git.read"],
+      hostPluginSettingsChangesEvents: true,
+      hostWorkspaceChangesEvents: true,
+      preamble: "let received, workspace;",
+      onHostPluginSettingsChangesEvent: logPrivate,
+      onHostWorkspaceChangesEvent: 'workspace = frame; log("workspace:" + frame.payload.revision);',
+      onCall: `
+        if (frame.input === "wrong") {
+          send({ type: "hostWorkspaceChangesEventAck", version: 1, id: received.id, sequence: received.sequence });
+          send({ type: "hostPluginSettingsChangesEventAck", version: 1, id: workspace.id, sequence: workspace.sequence });
+          send({ type: "hostPluginSettingsChangesEventAck", version: 1, id: received.id, sequence: received.sequence + 1 });
+        } else {
+          ${ackPrivate}
+        }
+        ${result}
+      `,
+    });
+    t.after(() => host.runner.dispose());
+    const workspace = await host.runner.watchHostWorkspaceChanges("workspace.git.read");
+    const lease = await host.runner.watchHostPluginSettingsChanges(enabled);
+    assert.ok(workspace && lease);
+    assert.equal(lease.eventId, eventId);
+    await expectCode(
+      host.runner.watchHostPluginSettingsChanges(enabled),
+      "plugin_runner_limits_exceeded",
+    );
+    assert.equal(workspace.offer({ revision: 1 }), true);
+    assert.equal(workspace.offer({ revision: 2 }), true);
+    assert.equal(lease.offer({ revision: 1 }), true);
+    assert.equal(lease.offer({ revision: 2 }), true);
+    assert.equal(lease.offer({ revision: 3 }), true);
+    assert.equal(lease.offer({ revision: 2 }), false);
+    const extra = { revision: 4, workspaceKey: "other" };
+    assert.equal(lease.offer(extra), false);
+    assert.equal(lease.offer({ revision: 0 }), false);
+    await host.runner.invoke("sync", "wrong");
+    assert.equal(host.runner.stats.lateFrames, 3);
+    await host.runner.invoke("sync");
+    await waitFor(() => host.frames().includes("private:3"));
+    assert.deepEqual(
+      host.frames().filter((line) => /^private:|^workspace:/u.test(line)),
+      ["workspace:1", "private:1", "private:3"],
+    );
+    const privateIds = host.frames().filter((line) => line.startsWith(framePrefix));
+    assert.equal(new Set(privateIds).size, 1);
+    assert.match(privateIds[0], /^hostPluginSettingsChangesEvent:plugin-settings-changes:/u);
+    assert.equal(lease.offer({ revision: 4 }), true);
+    lease.release();
+    assert.equal(lease.closed, true);
+    assert.equal(workspace.closed, false);
+    await host.runner.invoke("sync");
+    assert.equal(host.runner.stats.lateFrames, 4);
+    assert.equal(host.frames().includes("private:4"), false);
+  });
+
+  it("rechecks the read grant before spawn and after a matching ACK", async (t) => {
+    const gate = createGate();
+    let denied = false;
+    const host = createTestHost({
+      beforeAcquireResolve: () => gate.promise,
+      contribution,
+      granted: [read],
+      hostPluginSettingsChangesEvents: true,
+      preamble: "let received;",
+      onHostPluginSettingsChangesEvent: logPrivate,
+      onCall: `${ackPrivate}\n${result}`,
+      verify(requirement) {
+        if (denied && requirement?.capabilities?.includes(read)) throw new Error("read revoked");
+      },
+    });
+    t.after(() => host.runner.dispose());
+    const preSpawn = assert.rejects(
+      host.runner.watchHostPluginSettingsChanges(enabled),
+      /read revoked/u,
+    );
+    await waitFor(() => host.acquireCount() === 1);
+    denied = true;
+    gate.open();
+    await preSpawn;
+    assert.equal(host.runner.stats.children, 0);
+    denied = false;
+    const lease = await host.runner.watchHostPluginSettingsChanges(enabled);
+    assert.ok(lease);
+    assert.equal(lease.offer({ revision: 1 }), true);
+    assert.equal(lease.offer({ revision: 2 }), true);
+    denied = true;
+    await host.runner.invoke("sync");
+    assert.equal(lease.closed, true);
+    assert.equal(lease.offer({ revision: 3 }), false);
+    await waitFor(() => host.frames().includes("shutdown:"));
+    assert.deepEqual(
+      host.frames().filter((line) => line.startsWith("private:")),
+      ["private:1"],
+    );
+  });
+
+  it("closes synchronously on detach/revoke and drops queued state across runner generations", async (t) => {
+    const controller = new AbortController();
+    let closed = 0;
+    const host = createTestHost({
+      contribution,
+      granted: [read],
+      hostPluginSettingsChangesEvents: true,
+      preamble: "let received;",
+      onHostPluginSettingsChangesEvent: logPrivate,
+      onCall: 'if (frame.input === "exit") process.exit(1); ' + result,
+    });
+    t.after(() => host.runner.dispose());
+    const detached = await host.runner.watchHostPluginSettingsChanges({
+      ...enabled,
+      signal: controller.signal,
+      onClose: () => closed++,
+    });
+    assert.ok(detached);
+    assert.equal(detached.offer({ revision: 1 }), true);
+    assert.equal(detached.offer({ revision: 2 }), true);
+    controller.abort();
+    assert.equal(detached.closed, true);
+    assert.equal(detached.offer({ revision: 3 }), false);
+    detached.release();
+    assert.equal(closed, 1);
+
+    const exited = await host.runner.watchHostPluginSettingsChanges(enabled);
+    assert.ok(exited);
+    assert.equal(exited.offer({ revision: 3 }), true);
+    assert.equal(exited.offer({ revision: 4 }), true);
+    await expectCode(host.runner.invoke("sync", "exit"), "plugin_runner_exited");
+    assert.equal(exited.closed, true);
+    const current = await host.runner.watchHostPluginSettingsChanges(enabled);
+    assert.ok(current);
+    assert.equal(exited.offer({ revision: 5 }), false);
+    await host.runner.invoke("sync");
+    assert.deepEqual(
+      host.frames().filter((line) => line.startsWith("private:")),
+      ["private:1", "private:3"],
+    );
+    const ids = host.frames().filter((line) => line.startsWith(framePrefix));
+    assert.equal(new Set(ids).size, 2);
+    const disposal = host.runner.dispose();
+    assert.equal(current.closed, true);
+    await disposal;
+  });
+
+  it("rejects malformed or unnegotiated ACKs as protocol errors", async (t) => {
+    for (const advertised of [true, false]) {
+      const host = createTestHost({
+        contribution,
+        granted: [read],
+        hostPluginSettingsChangesEvents: advertised,
+        onCall: `send({ type: "hostPluginSettingsChangesEventAck", version: 1, id: "plugin-settings-changes:1", sequence: 1${advertised ? ", payload: {}" : ""} });`,
+      });
+      t.after(() => host.runner.dispose());
+      await expectCode(host.runner.invoke("sync"), "plugin_runner_protocol_error");
+    }
   });
 });

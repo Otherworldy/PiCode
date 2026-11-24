@@ -88,6 +88,7 @@ import {
   buildNativePluginCapsuleEntryId,
   NativePluginCapsuleBody,
   NativePluginCapsuleEntryItems,
+  NativePluginCapsuleSections,
   resolveNativePluginCapsuleBodyRef,
 } from "@/native-plugin-panel/index.js";
 import type {
@@ -96,7 +97,10 @@ import type {
   OpenSubagentSideTabRequest,
 } from "@/lib/workspaceSidePane.js";
 import type { ChatViewSummaryPanelVariant } from "@/v4/legacyChatViewTypes.js";
-import { resolveConversationStatusPanelVariant } from "@/v4/conversationLayout.js";
+import {
+  isConversationStatusPanelExpanded,
+  resolveConversationStatusPanelVariant,
+} from "@/v4/conversationLayout.js";
 import {
   buildConversationStatusPanelModel,
   type ConversationStatusPanelRunningSubagent,
@@ -1683,6 +1687,10 @@ function ConversationStatusPanelImpl({
 }: ConversationStatusPanelProps) {
   const miniMeasureRef = useRef<HTMLDivElement | null>(null);
   const [miniWidth, setMiniWidth] = useState(320);
+  // `auto` 的展开／收起由容器查询在 CSS 里裁决，React 拿不到开关：只测展开区是否真的参与
+  // 布局（`display: none` 时宽度为 0），插件挂载点据此判断此刻是否真的展开。
+  const expandedMeasureRef = useRef<HTMLDivElement | null>(null);
+  const [autoExpandedWidth, setAutoExpandedWidth] = useState(0);
   const model = useMemo(
     () =>
       buildConversationStatusPanelModel({
@@ -1767,6 +1775,9 @@ function ConversationStatusPanelImpl({
   // 展开体只能用入口回执里的 `bodyContributionId`：入口与正文是两个不同贡献 ID，
   // 拿入口自己的 ID 去开 `session.capsule.body` 永远解析不到。
   const capsuleBody = resolveNativePluginCapsuleBodyRef(capsuleContribution);
+  // 插件入口与自动区块只在胶囊真的渲染成展开态时列举、打开与观察：窄屏 `auto` 下拉宽的
+  // 面板被 CSS 隐藏，若仍按展开态挂载，就会在用户看不见的地方占住 runner 实例与观察。
+  const isExpanded = isConversationStatusPanelExpanded({ autoExpandedWidth, variant });
   const handleCapsuleSelect = useCallback(
     (contribution: NativePluginCapsuleRef) => {
       setCapsuleSelection({ contribution, sessionId: capsuleSessionId });
@@ -1774,6 +1785,33 @@ function ConversationStatusPanelImpl({
     },
     [capsuleSessionId, onVariantChange],
   );
+
+  // 展开区一旦被容器查询隐藏就不再参与布局，测量只回答「此刻真的能看到展开内容吗」。
+  useEffect(() => {
+    if (variant === "mini") {
+      setAutoExpandedWidth(0);
+      return;
+    }
+    const element = expandedMeasureRef.current;
+    if (!element) {
+      return;
+    }
+    const updateExpandedWidth = () => {
+      const nextWidth = Math.ceil(element.getBoundingClientRect().width);
+      setAutoExpandedWidth((currentWidth) =>
+        currentWidth === nextWidth ? currentWidth : nextWidth,
+      );
+    };
+
+    updateExpandedWidth();
+
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver(updateExpandedWidth);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [variant]);
 
   useEffect(() => {
     const element = miniMeasureRef.current;
@@ -1902,6 +1940,7 @@ function ConversationStatusPanelImpl({
           // 单个区块限高后，多区块同时展开仍可能超过 shell；外层必须提供
           // 第二层兜底滚动，保证后续区块标题和操作始终可达，不能继续直接裁切。
           <div
+            ref={expandedMeasureRef}
             className={cn(
               "min-h-0 flex-1 flex-col gap-2 overflow-x-hidden overflow-y-auto p-2",
               variant === "auto" ? "hidden @min-[1280px]/conversation:flex" : "flex",
@@ -1981,12 +2020,20 @@ function ConversationStatusPanelImpl({
                 onOpenSubagentDirectory={onOpenSubagentDirectory}
               />
             ) : null}
-            {/* 胶囊正文：只在展开态挂载，卸载即交还快照与 runner 实例。 */}
+            {/* 胶囊展开区块：随展开自动挂载，不需要先选中入口；窄屏隐藏时不挂载。 */}
+            <NativePluginCapsuleSections
+              enabled={isExpanded}
+              workspacePath={workspacePath}
+              workspaceIdentity={workspaceIdentity}
+              remoteSessionId={remoteSessionId}
+              sessionId={capsuleSessionId}
+            />
+            {/* 胶囊正文：只在真的展开时挂载，卸载或隐藏即交还快照与 runner 实例。 */}
             {capsuleBody ? (
               <NativePluginCapsuleBody
                 contributionId={capsuleBody.contributionId}
                 pluginId={capsuleBody.pluginId}
-                enabled
+                enabled={isExpanded}
                 workspacePath={workspacePath}
                 workspaceIdentity={workspaceIdentity}
                 remoteSessionId={remoteSessionId}

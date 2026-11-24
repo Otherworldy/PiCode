@@ -130,6 +130,12 @@ export interface PluginModelCatalogContribution extends PluginContributionBase {
  * 以及该贡献自己声明的动作、所需能力与事件订阅。
  * `primary` 在声明版本高于宿主时缺省：此时只保留经同一套校验的 `fallback`。
  */
+export interface PluginUiSessionMenuAction {
+  version: 1;
+  kind: "open-own-installed-details";
+  title: string;
+}
+
 export interface PluginUiContribution extends PluginContributionBase {
   kind: "ui";
   slot: string;
@@ -145,6 +151,10 @@ export interface PluginUiContribution extends PluginContributionBase {
    * `slot: "session.capsule.body"` 的 `kind: "ui"` 贡献（同一插件、同一安装副本）。
    */
   bodyContributionId?: string;
+  /** 同一清单内的 `app.page` 目标，仅用于应用和工作区导航。 */
+  pageContributionId?: string;
+  /** Static Host intent, never an executable runner action. */
+  menuAction?: PluginUiSessionMenuAction;
   primary?: PluginUiRendererDeclaration;
   fallback?: PluginUiRendererDeclaration;
   actions: PluginUiActionDeclaration[];

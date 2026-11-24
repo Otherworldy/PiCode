@@ -8,13 +8,14 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { atomicWritePrivateTextFile, withFileLock } from "@picode/shared/node";
-import type { PluginOptionValues } from "@picode/contracts";
+import type { PluginOptionValue, PluginOptionValues } from "@picode/contracts";
 import { sanitizePluginId } from "../helpers.js";
 import {
   PluginSettingsError,
   type PluginSettingsScope,
   type PluginSettingsValueMap,
 } from "./contract.js";
+import { setOwnProperty } from "./own-property.js";
 import { pluginSettingsWorkspaceNamespace } from "./schema.js";
 
 export const PLUGIN_PRIVATE_STORAGE_MAX_KEYS = 64;
@@ -107,11 +108,11 @@ function parseStorageDocument(
   const values: PluginOptionValues = {};
   for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
     if (typeof value === "string" || typeof value === "boolean") {
-      values[key] = value;
+      setOwnProperty<PluginOptionValue>(values, key, value);
       continue;
     }
     if (typeof value === "number" && Number.isFinite(value)) {
-      values[key] = value;
+      setOwnProperty<PluginOptionValue>(values, key, value);
       continue;
     }
     throw new PluginSettingsError(
@@ -148,6 +149,7 @@ export async function updatePluginPrivateStorageDocument(
   location: PluginPrivateStorageLocation,
   input: { set: PluginSettingsValueMap; clear?: readonly string[] },
   authorizeCommit: () => unknown,
+  onCommit?: () => void | Promise<void>,
 ): Promise<void> {
   await withFileLock(location.documentPath, async () => {
     const document = await readPluginPrivateStorageDocument(location);
@@ -155,6 +157,14 @@ export async function updatePluginPrivateStorageDocument(
     for (const key of input.clear ?? []) delete next[key];
     await authorizeCommit();
     await writePluginPrivateStorageDocument(location, next);
+    if (onCommit) {
+      // 先在锁内同步通知，以确保计数顺序与替换顺序一致；提交已成功，不等待投递或传播其错误。
+      try {
+        void Promise.resolve(onCommit()).catch(() => undefined);
+      } catch {
+        // 同步通知失败也不能改变写入回执。
+      }
+    }
   });
 }
 

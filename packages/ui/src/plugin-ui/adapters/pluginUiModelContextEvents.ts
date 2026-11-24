@@ -34,12 +34,23 @@ export function usePluginUiModelContexts(
   hasContexts: boolean;
   removeContext: (id: string) => void;
   clearContexts: () => void;
+  addContext: (context: PluginUiModelContext) => boolean;
 } {
   const [contexts, setContexts] = useState<readonly PluginUiModelContext[]>([]);
   const key = input.sessionId
     ? buildPluginUiSessionKey({ ...input, sessionId: input.sessionId })
     : null;
   const { sessionId, workspacePath, workspaceIdentity } = input;
+  const addContext = useCallback((context: PluginUiModelContext) => {
+    if (context.sessionId !== sessionId) return false;
+    setContexts((items) => {
+      const existing = items.some((item) => item.id === context.id);
+      return existing
+        ? items.map((item) => (item.id === context.id ? context : item))
+        : [...items, context];
+    });
+    return true;
+  }, [sessionId]);
   useEffect(() => {
     setContexts([]);
   }, [key]);
@@ -47,20 +58,13 @@ export function usePluginUiModelContexts(
     if (!sessionId) return;
     return registerPluginUiModelContextReceiver(
       { workspacePath, workspaceIdentity, sessionId },
-      (context) => {
-        setContexts((items) => {
-          const index = items.findIndex((item) => item.id === context.id);
-          return index < 0
-            ? [...items, context]
-            : items.map((item) => (item.id === context.id ? context : item));
-        });
-      },
+      addContext,
     );
-  }, [sessionId, workspacePath, workspaceIdentity]);
+  }, [addContext, sessionId, workspacePath, workspaceIdentity]);
   const removeContext = useCallback(
     (id: string) => setContexts((items) => items.filter((item) => item.id !== id)),
     [],
   );
   const clearContexts = useCallback(() => setContexts([]), []);
-  return { contexts, hasContexts: contexts.length > 0, removeContext, clearContexts };
+  return { addContext, contexts, hasContexts: contexts.length > 0, removeContext, clearContexts };
 }

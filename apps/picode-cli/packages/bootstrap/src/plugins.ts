@@ -192,7 +192,13 @@ export interface UpdateZCodeMarketplaceOptions extends ResolveZCodePluginsOption
   marketplace?: string;
 }
 
-export interface InstallZCodeMarketplacePluginOptions extends ResolveZCodePluginsOptions {
+interface PluginInventoryCommitOptions {
+  /** 在提交后同步记录 ID，仍处于安装锁内，不在此执行运行时复核。 */
+  onInventoryCommitted?: (pluginIds: readonly string[]) => void;
+}
+
+export interface InstallZCodeMarketplacePluginOptions
+  extends ResolveZCodePluginsOptions, PluginInventoryCommitOptions {
   abortSignal?: AbortSignal;
   dryRun?: boolean;
   marketplace: string;
@@ -202,7 +208,8 @@ export interface InstallZCodeMarketplacePluginOptions extends ResolveZCodePlugin
   scope?: "user" | "workspace";
 }
 
-export interface InstallZCodeLocalPluginOptions extends ResolveZCodePluginsOptions {
+export interface InstallZCodeLocalPluginOptions
+  extends ResolveZCodePluginsOptions, PluginInventoryCommitOptions {
   abortSignal?: AbortSignal;
   /** 本机 ZIP 文件或插件目录路径；只由本地 Host 解析，不经远端传输。 */
   path: string;
@@ -210,7 +217,8 @@ export interface InstallZCodeLocalPluginOptions extends ResolveZCodePluginsOptio
   review?: "preview" | readonly PluginInstallReview[];
 }
 
-export interface UninstallZCodeMarketplacePluginOptions extends ResolveZCodePluginsOptions {
+export interface UninstallZCodeMarketplacePluginOptions
+  extends ResolveZCodePluginsOptions, PluginInventoryCommitOptions {
   pluginId?: string;
   pluginName?: string;
   marketplace?: string;
@@ -233,7 +241,8 @@ export interface ZCodePluginUpdateData extends ZCodePluginInstallData {
   previousVersion: string;
 }
 
-interface RestoreBuiltinPluginOptions extends ResolveZCodePluginsOptions {
+interface RestoreBuiltinPluginOptions
+  extends ResolveZCodePluginsOptions, PluginInventoryCommitOptions {
   pluginId: string;
 }
 
@@ -248,6 +257,8 @@ interface ConfigureZCodePluginOptions extends ResolveZCodePluginsOptions {
   credentialStore?: PluginSettingsCredentialStore;
   /** 认证附件的工作区身份（远端 workspace）；缺省回退 workspacePath。 */
   workspaceIdentity?: string;
+  /** 设置页的人类提交在安装锁内复核已打开的实例。 */
+  validateSettingsPage?: () => void;
 }
 
 interface ResetZCodePluginConfigOptions extends ResolveZCodePluginsOptions {
@@ -841,6 +852,9 @@ export async function installZCodeMarketplacePlugin(
       ],
     };
   }
+  // 安装库存已换代，后续配置失败也不能跳过旧租约的复核。
+  const committedIds = installed.installed.map((record) => record.id);
+  options.onInventoryCommitted?.(committedIds);
   if (options.marketplace === ZCODE_OFFICIAL_PLUGIN_MARKETPLACE) {
     // 官方 marketplace 复用内置插件的 id 空间。若同名 CDN 插件重新安装，
     // 清掉历史内置 suppression，否则 Runtime 仍会把已拥有的安装误判为 suppressed。
@@ -853,7 +867,7 @@ export async function installZCodeMarketplacePlugin(
   // 仅作用于用户配置里尚未显式声明的 id（停用后重装等显式选择不被覆盖）。
   const { enabledIds } = await enablePluginsByDefaultInFileConfig(
     configResult.sources.user.path,
-    installed.installed.map((record) => record.id),
+    committedIds,
   );
   const enabledIdSet = new Set(enabledIds);
   // 已有显式配置的，沿用其当前启用态；本次新置默认启用的标记为 true。
@@ -915,10 +929,12 @@ export async function installZCodeLocalPlugin(
         diagnostics: [toLocalInstallDiagnostic(error)],
       };
     }
+    const committedIds = installed.installed.map((record) => record.id);
+    options.onInventoryCommitted?.(committedIds);
     // 重导入沿用显式启用设置，只有首装时为尚未配置的 ID 补默认值。
     const { enabledIds } = await enablePluginsByDefaultInFileConfig(
       configResult.sources.user.path,
-      installed.installed.map((record) => record.id),
+      committedIds,
     );
     const enabledIdSet = new Set(enabledIds);
     const enabledById = (id: string): boolean =>
@@ -960,6 +976,7 @@ export async function uninstallZCodeMarketplacePlugin(
         storageRoot: pluginStorageRoot,
       });
       if (!removed) return null;
+      options.onInventoryCommitted?.([removed.id]);
       // CLI 和 Desktop 共用卸载入口，同 id 重装必须重新授权。
       await forgetPluginCapabilityGrants({ pluginId: removed.id, storageRoot: pluginStorageRoot });
       await removeConfig(configResult.sources.user.path, removed.id);
@@ -986,6 +1003,7 @@ export async function uninstallZCodeMarketplacePlugin(
         await rm(getPluginDataDir(pluginStorageRoot, pluginId), { force: true, recursive: true });
       }
       await addSuppressedBuiltinInFileConfig(configResult.sources.user.path, pluginId);
+      options.onInventoryCommitted?.([pluginId]);
       await forgetPluginCapabilityGrants({ pluginId, storageRoot: pluginStorageRoot });
       await removeConfig(configResult.sources.user.path, pluginId);
       const now = new Date().toISOString();
@@ -1087,6 +1105,7 @@ async function restoreBuiltinPluginCore(options: RestoreBuiltinPluginOptions): P
   }
   const { configResult } = resolvePluginContext(options);
   await removeSuppressedBuiltinInFileConfig(configResult.sources.user.path, options.pluginId);
+  options.onInventoryCommitted?.([options.pluginId]);
   // 重读磁盘上的最新 config（patch 后），确保抑制集合不再包含刚恢复的 id；
   // 不能复用 patch 前可能被传入的 configResult。
   const fresh = resolvePluginContext({ ...options, configResult: undefined });
@@ -1334,7 +1353,17 @@ export async function configureZCodePlugin(options: ConfigureZCodePluginOptions)
       pluginStorageRoot,
       workingDirectory,
     });
+    options.validateSettingsPage?.();
     const plugin = resolvePluginSelector(options.pluginId, outcome.plugins);
+    if (options.validateSettingsPage) {
+      const keys = [...Object.keys(normalizedOptions), ...clearOptionKeys];
+      const credentials = new Set(options.credentialOptionKeys);
+      // 停留在旧表单时字段声明可能已变化。仅接受当前安装声明的字段，敏感值不允许走明文路径。
+      if (plugin.id !== options.pluginId || keys.some((key) => !Object.hasOwn(plugin.userConfig ?? {}, key)) ||
+          Object.keys(normalizedOptions).some((key) => plugin.userConfig?.[key]?.sensitive && !credentials.has(key))) {
+        throw new Error("Plugin settings no longer match the installed schema");
+      }
+    }
     if (options.dryRun === true) return;
     const settingsScope: PluginSettingsScope =
       options.scope === "workspace" ? "workspace" : "user";
@@ -1374,7 +1403,7 @@ export async function configureZCodePlugin(options: ConfigureZCodePluginOptions)
       pluginStorageRoot,
       workingDirectory,
     });
-    await settings.writeBatch(undefined, {
+    const receipt = await settings.writeBatch(undefined, {
       ...splitNativePluginSettingsWrite({
         clearOptionKeys,
         options: normalizedOptions,
@@ -1387,6 +1416,7 @@ export async function configureZCodePlugin(options: ConfigureZCodePluginOptions)
         ...(options.workspaceIdentity ? { workspaceIdentity: options.workspaceIdentity } : {}),
       },
     });
+    if (receipt.status !== "ok") throw new Error("Plugin configuration save failed");
   });
 }
 

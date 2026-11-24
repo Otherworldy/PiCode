@@ -130,6 +130,8 @@ export {
   computePluginInstallDigest,
   computePluginInstallDigestAsync,
   digestPluginInstallEntries,
+  scanPluginInstallTree,
+  readVerifiedPluginInstallCopyFile,
   type PluginInstallCopyLimits,
   type PluginInstallTreeEntry,
 } from "./install-digest.js";

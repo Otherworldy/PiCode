@@ -1,8 +1,10 @@
 import {
   isRemoteWorkspaceIdentity,
   resolveWorkspaceKey,
+  zcodeNativePluginSessionCreateInputSchema,
   zcodeNativePluginSessionMetadataWriteFrameResultSchema,
   zcodeNativePluginSessionMetadataWriteParamsSchema,
+  type ZCodeNativePluginSessionMetadataWriteAction,
   type ZCodeNativePluginSessionMetadataWriteFrameResult,
   type ZCodeProtocolRequestId,
 } from "@picode/shared";
@@ -23,11 +25,11 @@ import {
 } from "./nativePluginSessionDeletionOutcome.js";
 
 /**
- * 选中会话元数据写入的 Host 侧私有派发（OpenSpec 3.2 的单会话写切片）。
+ * 会话元数据写入的 Host 侧私有派发（OpenSpec 3.2）。
  *
  * ```text
- * Host 已复核的写请求（托管工作区 + 绑定 + 选中会话 + 一次性手势）
- *   → 动作/能力复核（只放行本切片接入的四个单会话写动作）
+ * Host 已复核的写请求（托管工作区 + 绑定 + 一次性手势）
+ *   → 动作、能力与目标作用域复核
  *   → 绑定预复核（换代的附件不消耗手势，也不进入领域写）
  *   → plugin-session-metadata 适配器 commit：领域单写入口
  *   → 交付前再复核绑定 → 有界回执（不带路径，也不带列表/删除字段）
@@ -50,24 +52,7 @@ import {
  * 能力只按动作派生，一次请求只派发一次写，写前写后各复核一次。
  */
 
-/**
- * 本切片接入的单会话写动作。其余单会话写（`session.create` 工作区作用域、`session.group` 全局组顺序）
- * 在各自验收前不放行：能力目录里它们仍是 `supported: false`，这里也不接受调用。
- *
- * `session.deleteArchived` 是本切片里唯一返回**删除结果**的动作：适配器的批量归档删除把「已恢复」
- * 记进 `skippedTaskIds` 并回 `conflict`，这是受归档 guard 保护的空操作，也是唯一 `retryable: true`
- * 的写动作；因此它的回执走独立严格形状（`deleted`/`conflict`/`failed` + `deletion`）。
- */
-export const NATIVE_PLUGIN_SESSION_METADATA_WRITE_ACTIONS = [
-  "session.rename",
-  "session.unread",
-  "session.pin",
-  "session.archive",
-  "session.deleteArchived",
-] as const;
-
-type NativePluginSessionMetadataWriteAction =
-  (typeof NATIVE_PLUGIN_SESSION_METADATA_WRITE_ACTIONS)[number];
+type NativePluginSessionMetadataWriteAction = ZCodeNativePluginSessionMetadataWriteAction;
 
 /**
  * 动作 → 授权 ID。能力目录里两者同名，映射仍显式写出：动作 ID 面向产品语义，
@@ -78,6 +63,7 @@ const NATIVE_PLUGIN_SESSION_METADATA_WRITE_CAPABILITIES: Record<
   string
 > = {
   "session.archive": "session.archive",
+  "session.create": "session.create",
   "session.deleteArchived": "session.deleteArchived",
   "session.pin": "session.pin",
   "session.rename": "session.rename",
@@ -98,7 +84,7 @@ export interface NativePluginSessionMetadataWriteWorkspace {
  * Host 已复核的写授权。字段全部由 Host 从绑定、授权与用户手势推导，插件载荷里没有这些字段：
  * - `bindingId` / `generation`：回执记忆的键；换代后不再复用旧回执。
  * - `capabilities`：该绑定实际获得的会话写能力 ID，不是插件自报的列表。
- * - `sessionId`：用户当前操作的那一行，来自绑定作用域。
+ * - `sessionId`：会话行写的冻结目标。工作区创建不带会话。
  * - `authorize`：复核绑定仍当前（安装/授权代次、附件、租约）；失败即抛出。
  * - `consumeUserGesture`：Host 接纳的一次性手势；缺失、抛错或非 true 都按没有手势处理。
  */
@@ -106,7 +92,7 @@ export interface NativePluginSessionMetadataWriteGrant {
   bindingId: string;
   generation: number;
   capabilities: readonly string[];
-  sessionId: string;
+  sessionId?: string | undefined;
   authorize(): void;
   consumeUserGesture(): boolean | Promise<boolean>;
 }
@@ -161,15 +147,13 @@ export type NativePluginSessionMetadataWriteReader = (call: {
 
 function isLocalWorkspace(workspace: NativePluginSessionMetadataWriteWorkspace): boolean {
   // 空串按无远端会话处理，与其它远端判定一致；非空就是不属本窗口 Host 的写方。
-  return (
-    !workspace.remoteSessionId && !isRemoteWorkspaceIdentity(workspace.workspaceIdentity ?? "")
-  );
+  return !workspace.remoteSessionId && !isRemoteWorkspaceIdentity(workspace.workspaceIdentity ?? "");
 }
 
 function isSessionMetadataWriteAction(
   action: string,
 ): action is NativePluginSessionMetadataWriteAction {
-  return (NATIVE_PLUGIN_SESSION_METADATA_WRITE_ACTIONS as readonly string[]).includes(action);
+  return Object.hasOwn(NATIVE_PLUGIN_SESSION_METADATA_WRITE_CAPABILITIES, action);
 }
 
 function toWriteSession(
@@ -198,9 +182,9 @@ const REJECTED_BEFORE_DOMAIN: ReadonlySet<PluginTaskMetadataErrorCode> = new Set
 function toOutcome(
   result: PluginTaskMetadataResult,
   action: NativePluginSessionMetadataWriteAction,
-  sessionId: string,
+  sessionId: string | undefined,
 ): NativePluginSessionMetadataWriteOutcome {
-  if (action === "session.deleteArchived") {
+  if (action === "session.deleteArchived" && sessionId !== undefined) {
     // 未进入领域就没有可重发的删除：帧口径固定 `retryable: false`。
     if (result.status === "rejected") {
       return { code: result.code ?? "task-service-failed", retryable: false, status: "rejected" };
@@ -225,10 +209,7 @@ function toOutcome(
 }
 
 /**
- * 写路径的 owner 端口：把「绑定仍当前 + 作用域恰是选中会话」接到适配器的复核点上。
- *
- * 与只读帧的 owner 不同，这里 `commit` 是合法的；作用域必须逐字段等于绑定的工作区与会话，
- * 因此即便调用方给出别的目标也写不到别的会话或工作区。
+ * 作用域必须逐字段等于绑定的工作区与可选的冻结会话。无会话目标的绑定只能提交工作区写。
  *
  * `onDispatch` 在「领域写即将开始」时回调（`write` 之前与重放交付之前）：调用方用它把写前失败
  * 与写后失败分开，不把一个已经派发过的请求当成「没跑」。
@@ -243,12 +224,13 @@ export function createNativePluginSessionMetadataWriteOwner(
     // 先复核附件/工作区绑定：换代的附件既不写也不交付，顺序与其它私有帧一致。
     binding.grant.authorize();
     if (!scope) return;
+    const sessionId = binding.grant.sessionId;
     if (
-      scope.kind !== "session" ||
-      scope.sessionId !== binding.grant.sessionId ||
+      scope.kind !== (sessionId === undefined ? "workspace" : "session") ||
+      scope.sessionId !== sessionId ||
       scope.workspaceKey !== binding.workspaceKey
     ) {
-      throw new Error("Selected-session metadata write scope is outside the bound session");
+      throw new Error("Metadata write scope is outside the bound workspace or session");
     }
   };
 
@@ -339,6 +321,13 @@ export function createNativePluginSessionMetadataWriteDispatcher(input: {
       return { code: "plugin_capability_unsupported", retryable: false, status: "rejected" };
     }
 
+    const sessionId = call.grant.sessionId;
+    if ((action === "session.create") !== (sessionId === undefined)) {
+      return { code: "invalid-target", retryable: false, status: "rejected" };
+    }
+    if (action === "session.create" && !zcodeNativePluginSessionCreateInputSchema.safeParse(call.input).success) {
+      return { code: "invalid-input", retryable: false, status: "rejected" };
+    }
     const workspaceIdentity = call.workspace.workspaceIdentity?.trim();
     const binding: NativePluginSessionMetadataWriteBinding = {
       bindingId: `${call.grant.bindingId}@${call.grant.generation}`,
@@ -364,7 +353,7 @@ export function createNativePluginSessionMetadataWriteDispatcher(input: {
         input: call.input,
         // 目标只取绑定：插件载荷里的会话/工作区字段不参与寻址。
         target: {
-          sessionId: call.grant.sessionId,
+          ...(sessionId === undefined ? {} : { sessionId }),
           workspacePath: binding.workspacePath,
           ...(binding.workspaceIdentity ? { workspaceIdentity: binding.workspaceIdentity } : {}),
         },
@@ -385,7 +374,7 @@ export function createNativePluginSessionMetadataWriteDispatcher(input: {
         ? { retryable: false, status: "unknown" }
         : { status: "unavailable" };
     }
-    return toOutcome(result, action, call.grant.sessionId);
+    return toOutcome(result, action, sessionId);
   };
 }
 
@@ -412,9 +401,7 @@ export interface NativePluginSessionMetadataWriteFailure {
   readonly error?: unknown;
 }
 
-const UNAVAILABLE_WRITE_RESULT: ZCodeNativePluginSessionMetadataWriteFrameResult = {
-  status: "unavailable",
-};
+const UNAVAILABLE_WRITE_RESULT: ZCodeNativePluginSessionMetadataWriteFrameResult = { status: "unavailable" };
 
 /** 已派发、但这一次拿不到终态：不交付会话数据，也不谎称「没跑」。 */
 const UNKNOWN_WRITE_RESULT: ZCodeNativePluginSessionMetadataWriteFrameResult = {
@@ -437,7 +424,7 @@ function isSameWorkspace(
 }
 
 /**
- * 私有 stdio `nativePlugin/writeSessionMetadata` 的 Host 侧应答（OpenSpec 3.2 的单会话写帧）。
+ * 私有 stdio `nativePlugin/writeSessionMetadata` 的 Host 侧应答（OpenSpec 3.2）。
  *
  * 窗口 Host 是唯一能写的一方：只有本窗口托管的**主** stdio 客户端、非远端工作区、且帧里的
  * identity/path 与 Host 已连接的工作区完全一致时才写入。写入目标始终取 Host 侧托管工作区与 Host 侧
@@ -522,21 +509,20 @@ export async function respondToNativePluginSessionMetadataWriteRequest(input: {
     return;
   }
 
-  // 授权只由 Host 派生：能力取动作→授权 ID 的常量映射，目标取 CLI 冻结的会话。
+  // 授权只由 Host 派生：能力取动作→授权 ID 的常量映射，会话行写使用 CLI 冻结的目标。
   let gestureAccepted = false;
   const grant: NativePluginSessionMetadataWriteGrant = {
     authorize,
     bindingId: params.data.binding.bindingId,
     capabilities: [NATIVE_PLUGIN_SESSION_METADATA_WRITE_CAPABILITIES[params.data.action]],
-    // 一次请求只接纳一次手势闩：CLI 已在副作用之前消费 commandId，Host 不重复推断用户是否点过，
-    // 也不把这条闩当成验证过的真实点击（渲染器接纳点仍未接入，见切面文档）。
+    // CLI 从可信原生区块接纳动作。Host 闩只限制每帧的手势消费次数，commandId 用于去重。
     consumeUserGesture: () => {
       if (gestureAccepted) return false;
       gestureAccepted = true;
       return true;
     },
     generation: params.data.binding.generation,
-    sessionId: params.data.sessionId,
+    ...(params.data.action === "session.create" ? {} : { sessionId: params.data.sessionId }),
   };
 
   let written: unknown;

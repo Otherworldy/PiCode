@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, type Ref } from "react";
 import { XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
@@ -14,6 +14,7 @@ import { NativePluginPageFrame } from "./NativePluginPageFrame.js";
 import type { NativePluginPageWorkspaceFileOpen } from "./useNativePluginPageWorkspaceFileOpen.js";
 
 export interface NativePluginPageViewProps {
+  ref?: Ref<HTMLDivElement>;
   /** 宿主给的页面标题；客户端不自造名称。 */
   title: string;
   /** 本次实例绑定：`instanceId` 与 `generation` 只来自 `open` 回执。 */
@@ -48,6 +49,7 @@ export function NativePluginPageView({
   copyText,
   onClose,
   openWorkspaceFile,
+  ref,
   selectFile,
   settingsService,
   source,
@@ -87,7 +89,9 @@ export function NativePluginPageView({
       aria-modal="true"
       className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-background text-foreground [app-region:no-drag]"
       data-testid="native-plugin-page-view"
+      ref={ref}
       role="dialog"
+      tabIndex={-1}
     >
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-2">
         <h2 className="min-w-0 flex-1 truncate text-ui-base font-medium">{title}</h2>

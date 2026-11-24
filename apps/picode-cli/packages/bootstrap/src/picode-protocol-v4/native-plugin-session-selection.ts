@@ -5,13 +5,23 @@
 //   对象，插件不能指定「读哪一条」，也不能用消息 ID 探别的内容。
 // - 授权不在这里推导：`verifyBinding` / `deliver` 由 Host 注入，读取前复核一次，`deliver` 在
 //   读取前后再各复核一次；撤权、重装、附件换代或租约轮换期间读到的内容不交付。
-// - 「交付」这个事实归权威会话转录：composer 把 `# userselect:` 块拼进用户消息正文，块随消息
-//   落盘，解析器只有 `@picode/shared` 的一份实现。读取不依赖 UI 内存、选区登记表或订阅水位。
+// - 交付正文归权威会话转录：composer 把 `# userselect:` 块拼进用户消息正文，块随消息落盘，
+//   解析器只有 `@picode/shared` 的一份实现。读取不依赖 UI 内存、选区登记表或订阅水位。
+// - 但转录文本不能证明块由哪个入口写入（旧文本、插件代发与其它注入路径都可能带同样的尾块），
+//   所以「用户亲手交付」只由 Host 的输入接纳账本证实：同会话、已晋升为转录用户消息、无代发
+//   来源、`sendText`，且账本正文与交付行正文相等（相等性由 promotion 事务保证）。
 // - 证明链：从新到旧找第一条带交付块的可见用户行（交付行），块里每条选段都必须出现在**更早**
 //   的可见用户/助手正文原文里（严格子串）。交付行自己含这段文本，因此不参与自证。
+//   最新交付块无法证实时不回退到更早的交付，整次读取按 `empty` 结束。
 // - 可见性与截断沿用 3.3 历史（`plugin-session-history.ts` 的可见正文原文读口）；发布条目只有
 //   `{ messageId, role, text, truncated }`，路径、行号、思考与工具载荷都不发布。
-import { getPluginUiCapability, type SessionId, type SessionInfo } from "@picode/contracts";
+import {
+  getPluginUiCapability,
+  type SessionId,
+  type SessionInfo,
+  type SessionInputRecord,
+  type SessionInputStatus,
+} from "@picode/contracts";
 import type { NativePluginBinding } from "@picode/pi-host";
 import {
   NATIVE_PLUGIN_SELECTION_MAX_ENTRIES,
@@ -66,10 +76,24 @@ export interface NativePluginSessionSelectionAuthority {
   deliver<T>(binding: NativePluginBinding, input: { produce: () => Promise<T> }): Promise<T>;
 }
 
+/**
+ * 交付证实口：Host 的输入接纳账本（`session_input`）。
+ * 转录正文只能证明「块写了什么」，不能证明「谁写的」；只有 Host 接纳并晋升的用户输入
+ * 才是用户亲手交付。插件没有任何写入这条账本的路径。
+ */
+export interface NativePluginSessionSelectionProvenanceSource {
+  listSessionInputs(input: {
+    sessionID: SessionId;
+    status?: SessionInputStatus;
+  }): Promise<readonly SessionInputRecord[]>;
+}
+
 export interface NativePluginSessionSelectionDispatchOptions extends PluginSessionReadWiring {
   /** Host 装配阶段签发的绑定：本适配器唯一接受的身份来源。 */
   binding: NativePluginBinding;
   authority: NativePluginSessionSelectionAuthority;
+  /** 交付证实口：Host 的输入接纳账本。缺少时按空结果处理。 */
+  provenance?: NativePluginSessionSelectionProvenanceSource;
 }
 
 /** 公开 DTO 就是共享协议的 schema：本层不多发一个字段。 */
@@ -103,7 +127,23 @@ export async function dispatchNativePluginSessionSelection(
         sessionId,
       });
       options.signal?.throwIfAborted();
-      return selectLatestDelivery(visible.rows, visible.sessionId);
+      const delivery = findLatestDelivery(visible.rows);
+      // 没有交付块，或块不是用户亲手交付的那条正文：都不发布选段，也不回退到更早的交付。
+      const provenance = options.provenance ?? asProvenanceSource(options.source);
+      if (
+        !delivery ||
+        !provenance ||
+        !(await isUserDeliveredText(provenance, sessionId, delivery.row.text))
+      ) {
+        return { kind: "empty" };
+      }
+      options.signal?.throwIfAborted();
+      return proveSelections(
+        delivery.selections,
+        delivery.evidenceRows,
+        visible.sessionId,
+        delivery.row,
+      );
     },
   });
 }
@@ -178,16 +218,23 @@ function assertBoundWorkspace(binding: NativePluginBinding, session: SessionInfo
   return true;
 }
 
+interface DeliveryCandidate {
+  /** 交付行：块所在的那条可见用户行。 */
+  row: PluginSessionVisibleTextRow;
+  selections: readonly DeliveredConversationSelection[];
+  /** 证据行候选：更早的可见行，用户行已去掉自己的交付块。 */
+  evidenceRows: PluginSessionVisibleTextRow[];
+}
+
 /**
  * 最近一次交付：活跃分支上从新到旧找第一条带交付块的可见用户行。
  *
  * 交付行必须自己是一条可见真实用户输入——思考、工具与结构行既不是交付者，也不作证据。
- * 找不到可读交付块时回答 `empty`：不发布任何正文，也不用旧分支的块顶替。
+ * 这里只回答「转录里写了什么」，是不是用户亲手交付由接纳账本另行证实。
  */
-function selectLatestDelivery(
+function findLatestDelivery(
   rows: readonly PluginSessionVisibleTextRow[],
-  sessionId: string,
-): NativePluginSessionSelectionResult {
+): DeliveryCandidate | undefined {
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index]!;
     if (row.role !== "user") continue;
@@ -195,13 +242,57 @@ function selectLatestDelivery(
     if (parsed.status !== "delivered") continue;
     // 证据只认用户看到的正文：更早的用户行同样按可见正文取，交付块（含旧选段的 JSON）
     // 不是可见正文，不能拿去给后面的选段作证。
-    const earlier = rows.slice(0, index).map((candidate) => ({
-      ...candidate,
-      text: parseDeliveredConversationSelections(candidate.text).visibleContent,
-    }));
-    return proveSelections(parsed.selections, earlier, sessionId, row);
+    return {
+      evidenceRows: rows.slice(0, index).map((candidate) => ({
+        ...candidate,
+        text: parseDeliveredConversationSelections(candidate.text).visibleContent,
+      })),
+      row,
+      selections: parsed.selections,
+    };
   }
-  return { kind: "empty" };
+  return undefined;
+}
+
+function asProvenanceSource(
+  source: PluginSessionReadWiring["source"],
+): NativePluginSessionSelectionProvenanceSource | undefined {
+  const candidate = source as PluginSessionReadWiring["source"] &
+    Partial<NativePluginSessionSelectionProvenanceSource>;
+  const listSessionInputs = candidate.listSessionInputs?.bind(candidate);
+  return listSessionInputs ? { listSessionInputs } : undefined;
+}
+
+/**
+ * 交付证实：交付行正文必须等于本会话某条已晋升的首方 `sendText` 接纳正文。
+ *
+ * 正文相等不是文本嗅探：`promoteSessionInput` 在同一事务里校验接纳正文、用户消息正文与
+ * parts 正文一致，所以账本正文就是落盘的用户消息正文。插件既写不了账本，也不能用自己的
+ * 载荷指定比较对象；无法证实时按「没有交付」处理，不给插件任何探测差异。
+ */
+async function isUserDeliveredText(
+  provenance: NativePluginSessionSelectionProvenanceSource,
+  sessionId: SessionId,
+  deliveryText: string,
+): Promise<boolean> {
+  const records = await provenance.listSessionInputs({ sessionID: sessionId, status: "promoted" });
+  const target = deliveryText.trim();
+  return records.some(
+    (record) =>
+      record.kind === "sendText" &&
+      !carriesDelegatedSource(record) &&
+      record.payload.text.trim() === target,
+  );
+}
+
+/** 代发来源（插件 UI、面板、genUi）不算用户亲手交付，即使正文一模一样。 */
+function carriesDelegatedSource(record: SessionInputRecord): boolean {
+  for (const field of ["intent", "conversationInputIntent"]) {
+    const intent = record.payload[field];
+    if (!intent || typeof intent !== "object" || Array.isArray(intent)) continue;
+    if ("source" in intent && (intent as { source?: unknown }).source !== undefined) return true;
+  }
+  return false;
 }
 
 /** 逐条证明：证据行必须更早、必须是可见用户/助手正文、必须严格包含该选段。 */

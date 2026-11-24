@@ -68,6 +68,7 @@ const PROJECTS_READ_CAPABILITY = { id: "projects.read", scope: "workspace", vers
 /** 项目目录的显式分页（3.1）：公开目录已登记，但 `supported` 仍为 false。 */
 const PROJECTS_LIST_CAPABILITY = { id: "projects.list", scope: "workspace", version: 1 } as const;
 const SESSION_LIST_CAPABILITY = { id: "session.list", scope: "workspace", version: 1 } as const;
+const SESSION_CREATE_CAPABILITY = { id: "session.create", scope: "workspace", version: 1 } as const;
 const SESSION_RENAME_CAPABILITY = { id: "session.rename", scope: "session", version: 1 } as const;
 const SESSION_UNREAD_CAPABILITY = { id: "session.unread", scope: "session", version: 1 } as const;
 const SESSION_PIN_CAPABILITY = { id: "session.pin", scope: "session", version: 1 } as const;
@@ -127,6 +128,9 @@ const SETTINGS_SECTION: UiEntry = {
   view: { type: "form", fields: [{ id: "appearance.theme", title: "Theme" }], submitAction: "save" },
 };
 
+const PRIVATE_READ = { id: "plugin.settings.read", scope: "workspace", version: 1 } as const;
+const PRIVATE_WRITE = { id: "plugin.settings.write", scope: "workspace", version: 1 } as const;
+
 const GIT_SECTION: UiEntry = {
   id: "git-section",
   slot: "workspace.git.actions",
@@ -136,6 +140,19 @@ const GIT_SECTION: UiEntry = {
   runner: "section/runner.mjs",
   actions: [{ id: "git", title: "Git", gesture: true, access: "write", requires: [GIT_RUN_CAPABILITY.id, GIT_READ_CAPABILITY.id] }],
   view: { type: "button", title: "Git", action: "git" },
+};
+
+const PRIVATE_STORAGE_SECTION: UiEntry = {
+  id: "private-storage",
+  slot: "workspace.git.actions",
+  scope: "workspace",
+  renderer: "native",
+  capabilities: [GIT_SECTION_CAPABILITY.id, GIT_RUN_CAPABILITY.id, PRIVATE_READ.id, PRIVATE_WRITE.id],
+  runner: "section/runner.mjs",
+  actions: [PRIVATE_READ, PRIVATE_WRITE].map(({ id }) => ({
+    id, title: id, gesture: true, access: "write", requires: [GIT_RUN_CAPABILITY.id, id],
+  })),
+  view: { type: "button", title: "Read", action: PRIVATE_READ.id },
 };
 
 const FILES_SECTION: UiEntry = {
@@ -247,6 +264,24 @@ const SESSION_RENAME_SECTION: UiEntry = {
   capabilities: [GIT_SECTION_CAPABILITY.id, SESSION_RENAME_CAPABILITY.id],
   actions: [{ id: "rename", title: "Rename", gesture: true, access: "write", requires: [SESSION_RENAME_CAPABILITY.id] }],
   view: { type: "form", fields: [{ id: "title", title: "Title" }], submitAction: "rename" },
+};
+
+const SESSION_CREATE_SECTION: UiEntry = {
+  id: "session-create", slot: "workspace.automations.actions", scope: "workspace", renderer: "native",
+  capabilities: [GIT_SECTION_CAPABILITY.id, GIT_RUN_CAPABILITY.id, SESSION_CREATE_CAPABILITY.id],
+  actions: [
+    { id: "create", title: "Create", gesture: true, access: "write", requires: [GIT_RUN_CAPABILITY.id, SESSION_CREATE_CAPABILITY.id] },
+    { id: "create-default", title: "Create with default", gesture: true, access: "write", requires: [SESSION_CREATE_CAPABILITY.id, GIT_RUN_CAPABILITY.id] },
+    { id: "missing-run", title: "Missing run", gesture: true, access: "write", requires: [SESSION_CREATE_CAPABILITY.id] },
+  ],
+  view: {
+    type: "list",
+    items: [
+      { type: "form", fields: [{ id: "mode", title: "Mode" }], submitAction: "create" },
+      { type: "button", title: "Create with default", action: "create-default" },
+      { type: "button", title: "Missing run", action: "missing-run" },
+    ],
+  },
 };
 
 const SESSION_UNREAD_SECTION: UiEntry = {
@@ -503,7 +538,7 @@ async function createHarness(root: string): Promise<Harness> {
   const deniedInstallPath = join(root, "installs", DENIED_PLUGIN_NAME);
   await Promise.all([
     writeInstallTree({
-      entries: [BOARD_PAGE, DISPLAY_ONLY_PAGE, READ_ONLY_PAGE, SETTINGS_SECTION, GIT_SECTION, FILES_SECTION, DETAIL_SECTION, TODOS_COMPLETE_SECTION, PROJECT_SECTION, PROJECT_PAGE_SECTION, PROJECT_CHANGE_SECTION, SESSION_LIST_SECTION, PROJECT_MENU_SECTION, SESSION_RENAME_SECTION, SESSION_UNREAD_SECTION, SESSION_FLAGS_SECTION, SESSION_DELETE_SECTION, SESSION_RENAME_EXTRA_SECTION, TODOS_WRONG_EVENT_SECTION, ...TASK_SECTIONS],
+      entries: [BOARD_PAGE, DISPLAY_ONLY_PAGE, READ_ONLY_PAGE, SETTINGS_SECTION, GIT_SECTION, FILES_SECTION, DETAIL_SECTION, TODOS_COMPLETE_SECTION, PROJECT_SECTION, PROJECT_PAGE_SECTION, PROJECT_CHANGE_SECTION, SESSION_LIST_SECTION, PROJECT_MENU_SECTION, SESSION_CREATE_SECTION, SESSION_RENAME_SECTION, SESSION_UNREAD_SECTION, SESSION_FLAGS_SECTION, SESSION_DELETE_SECTION, SESSION_RENAME_EXTRA_SECTION, TODOS_WRONG_EVENT_SECTION, PRIVATE_STORAGE_SECTION, ...TASK_SECTIONS],
       files: {
         ...BOARD_FILES,
         "section/runner.mjs": `
@@ -520,6 +555,12 @@ async function createHarness(root: string): Promise<Harness> {
               if (frame.type === "call") {
                 if (frame.action === "models" && frame.hostRead === true) {
                   send({type:"hostRead",id:frame.id,sequence:1,capability:"app.models.read",input:{}});
+                } else if (frame.action === "plugin.settings.read" && frame.hostRead === true) {
+                  send({type:"hostRead",id:frame.id,sequence:1,capability:frame.action,input:{}});
+                } else if (frame.action === "plugin.settings.write" && frame.hostWrite === true) {
+                  send({type:"hostWrite",id:frame.id,sequence:1,capability:frame.action,input:{set:{marker:"saved"}}});
+                } else if (frame.action === "plugin.settings.read" || frame.action === "plugin.settings.write") {
+                  send({type:"error",id:frame.id,code:"storage-port-unavailable",message:"Storage port unavailable"});
                 } else if (frame.action === "git" && frame.hostRead === true) {
                   send({type:"hostRead",id:frame.id,sequence:1,capability:"workspace.git.read",input:{view:"status"}});
                 } else if (frame.action === "files" && frame.hostRead === true) {
@@ -551,10 +592,15 @@ async function createHarness(root: string): Promise<Harness> {
                   Array.isArray(frame.output?.models) && typeof frame.output?.truncated === "boolean" ||
                   Array.isArray(frame.output?.projects) && typeof frame.output?.revision === "number" ||
                   frame.output?.status === "page" && Array.isArray(frame.output?.view?.projects) ||
-                  frame.output?.status === "available" && frame.output?.view?.offset === 2 && Array.isArray(frame.output?.view?.items));
+                  frame.output?.status === "available" && frame.output?.view?.offset === 2 && Array.isArray(frame.output?.view?.items) ||
+                  frame.output?.values?.marker === "saved");
                 if (valid && frame.id === watching) continue;
                 if (valid) send({type:"result",id:frame.id});
                 else send({type:"error",id:frame.id,code:"read-unavailable",message:"Model projection unavailable"});
+              }
+              if (frame.type === "hostWriteResult") {
+                if (frame.status === "ok") send({type:"result",id:frame.id});
+                else send({type:"error",id:frame.id,code:"write-unavailable",message:"Storage unavailable"});
               }
               if (frame.type === "hostSettingsEvent") {
                 send({type:"hostSettingsEventAck",id:frame.id,sequence:frame.sequence});
@@ -932,7 +978,7 @@ test("discovers workspace sections by slot and preserves attachment isolation", 
       await harness.regrant([GIT_SECTION_CAPABILITY]);
       const result = await protocol.request(list);
       assert.equal(result.status, "listedSections");
-      assert.deepEqual(result.sections.map(({ contributionId }) => contributionId), ["git-section"]);
+      assert.deepEqual(result.sections.map(({ contributionId }) => contributionId).sort(), ["git-section", "private-storage"]);
       const withoutSlot = await protocol.request({ ...open, slot: undefined });
       assert.equal(withoutSlot.status, "error");
       const opened = await protocol.request(open);
@@ -971,6 +1017,43 @@ test("runs a scoped Git read using the workspace opened by the attachment", asyn
       assert.deepEqual(await protocol.request({ ...invoke, commandId: "a".repeat(32) }), { status: "sectionAction", outcome: "rejected" });
     } finally {
       await protocol.dispose();
+    }
+  });
+});
+
+test("authorizes each private storage action in the workspace section", async () => {
+  await withHarness(async (harness) => {
+    await harness.regrant([GIT_SECTION_CAPABILITY, GIT_RUN_CAPABILITY, PRIVATE_READ, PRIVATE_WRITE]);
+    const request = {
+      ...harness.client, kind: "openSection", slot: "workspace.git.actions",
+      pluginId: harness.pluginId, contributionId: "private-storage",
+    };
+    const disabled = createProtocolNativePluginPage(() => harness.authority);
+    try {
+      const result = await disabled.request(request);
+      assert.equal(result.status, "openedSection");
+      assert.deepEqual(result.instance.allowedActions, []);
+    } finally {
+      await disabled.dispose();
+    }
+    const enabled = createProtocolNativePluginPage(() => harness.authority, {
+      capabilitySupported: (id) => id === PRIVATE_READ.id || id === PRIVATE_WRITE.id || getPluginUiCapability(id)?.supported === true,
+    });
+    try {
+      const result = await enabled.request(request);
+      assert.equal(result.status, "openedSection");
+      assert.deepEqual(result.instance.allowedActions, [PRIVATE_READ.id, PRIVATE_WRITE.id]);
+      for (const [actionId, commandId] of [[PRIVATE_WRITE.id, "a".repeat(32)], [PRIVATE_READ.id, "b".repeat(32)]]) {
+        assert.deepEqual(await enabled.request({
+          ...harness.client, kind: "invokeSection", instanceId: result.instance.instanceId, actionId, commandId,
+        }), { status: "sectionAction", outcome: "ok" });
+      }
+      await harness.revoke(PRIVATE_WRITE.id);
+      const readOnly = await enabled.request(request);
+      assert.equal(readOnly.status, "openedSection");
+      assert.deepEqual(readOnly.instance.allowedActions, [PRIVATE_READ.id]);
+    } finally {
+      await enabled.dispose();
     }
   });
 });
@@ -2236,6 +2319,63 @@ function sessionDeletionReceipt(status: "deleted" | "conflict" | "unknown" = "de
     status,
   } as const;
 }
+
+test("creates from an authorized workspace section with no selected session or domain read", async () => {
+  await withHarness(async (harness) => {
+    const writes: SessionWriteCall[] = [];
+    const protocol = createProtocolNativePluginPage(() => harness.authority, {
+      async writeSessionMetadata(workspace, request) {
+        writes.push({ request, workspace });
+        return sessionWriteReceipt();
+      },
+    });
+    const open = {
+      ...harness.client, contributionId: "session-create", kind: "openSection",
+      pluginId: harness.pluginId, slot: "workspace.automations.actions",
+    };
+    const ok = { status: "sectionAction", outcome: "ok", receipt: { status: "ok" } };
+    const rejected = { status: "sectionAction", outcome: "rejected" };
+    try {
+      await harness.regrant([GIT_SECTION_CAPABILITY, SESSION_CREATE_CAPABILITY]);
+      const denied = await protocol.request(open);
+      assert.equal(denied.status, "openedSection");
+      assert.deepEqual(denied.instance.allowedActions, []);
+      const invoke = {
+        ...harness.client, actionId: "create", commandId: "1".repeat(32),
+        instanceId: denied.instance.instanceId, kind: "invokeSection",
+      };
+      assert.deepEqual(await protocol.request({ ...invoke, input: { mode: "plan" } }), rejected);
+      await harness.regrant([GIT_SECTION_CAPABILITY, GIT_RUN_CAPABILITY, SESSION_CREATE_CAPABILITY]);
+      const opened = await protocol.request(open);
+      assert.equal(opened.status, "openedSection", JSON.stringify(opened));
+      assert.deepEqual(opened.instance.allowedActions, ["create", "create-default"]);
+      const submit = { ...invoke, instanceId: opened.instance.instanceId };
+      assert.deepEqual(await protocol.request({ ...submit, ...harness.otherClient, input: {} }), rejected);
+      assert.deepEqual(await protocol.request({ ...submit, actionId: "missing-run", input: {} }), rejected);
+      for (const input of [{ title: "injected" }, { workspacePath: "/other" }, { sessionId: "other" }, { mode: "bogus" }]) {
+        assert.deepEqual(await protocol.request({ ...submit, input }), rejected);
+      }
+      assert.deepEqual(await protocol.request({ ...submit, actionId: "create-default", input: { mode: "plan" } }), rejected);
+      assert.deepEqual(writes, []);
+      assert.deepEqual(await protocol.request({ ...submit, input: { mode: "plan" } }), ok);
+      assert.deepEqual(await protocol.request({ ...submit, input: { mode: "edit" } }), ok);
+      assert.deepEqual(await protocol.request({ ...submit, actionId: "create-default", commandId: "2".repeat(32) }), ok);
+      assert.deepEqual(writes.map(({ workspace, request }) => ({
+        workspace, action: request.action, input: request.input, commandId: request.commandId,
+        hasSessionTarget: Object.hasOwn(request, "sessionId"),
+      })), [
+        { workspace: harness.client.workspace, action: "session.create", input: { mode: "plan" }, commandId: "1".repeat(32), hasSessionTarget: false },
+        { workspace: harness.client.workspace, action: "session.create", input: {}, commandId: "2".repeat(32), hasSessionTarget: false },
+      ]);
+      await harness.revoke(GIT_RUN_CAPABILITY.id);
+      assert.deepEqual(await protocol.request({ ...submit, input: {} }), rejected);
+      assert.deepEqual(await protocol.request({ ...submit, commandId: "3".repeat(32), input: {} }), rejected);
+      assert.equal(writes.length, 2);
+    } finally {
+      await protocol.dispose();
+    }
+  });
+});
 
 /** 会话行的打开目标：只有 `session.row` 可以带冻结的选中行。 */
 function sessionRowOpen(harness: Harness, contributionId: string, sessionId?: string) {

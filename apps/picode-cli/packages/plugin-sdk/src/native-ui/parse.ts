@@ -7,10 +7,12 @@ import {
   PLUGIN_UI_PLATFORM_SELECT_FILE_CAPABILITY,
   PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY,
   PLUGIN_UI_RENDERER_KINDS,
+  PLUGIN_UI_SESSION_MENU_OPEN_DETAILS,
   PLUGIN_UI_SCOPE_KINDS,
   type PluginUiRendererKind,
   type PluginUiScopeKind,
 } from "./catalog.js";
+import { parseNavigationPageId } from "./parse-navigation.js";
 import { parseViewNode } from "./parse-view.js";
 import {
   boundedText,
@@ -68,6 +70,33 @@ export function parsePluginUiContribution(input: PluginUiParseInput): PluginUiPa
     return { contribution: null, issues: state.issues };
   }
 
+  if (raw.menuAction !== undefined || (Array.isArray(raw.capabilities) &&
+    raw.capabilities.some((value) => typeof value === "string" && value.trim() === PLUGIN_UI_SESSION_MENU_OPEN_DETAILS))) {
+    const action = raw.menuAction;
+    if (
+      slot.id !== "session.menu" || input.declaredVersion !== 1 || input.hostVersion < 1 ||
+      raw.renderer !== "native" || !isRecord(action) || action.version !== 1 ||
+      action.kind !== "open-own-installed-details" ||
+      Object.keys(action).some((key) => !["version", "kind", "title"].includes(key)) ||
+      !Array.isArray(raw.capabilities) || raw.capabilities.length !== 1 ||
+      raw.capabilities[0] !== PLUGIN_UI_SESSION_MENU_OPEN_DETAILS ||
+      Object.keys(raw).some((key) => !["id", "kind", "version", "required", "slot", "scope", "renderer", "capabilities", "menuAction"].includes(key))
+    ) {
+      fail(state, "Invalid static session.menu declaration");
+      return { contribution: null, issues: state.issues };
+    }
+    const title = boundedText(action.title, PLUGIN_UI_LIMITS.maxTitleChars, "`menuAction.title`", state);
+    return {
+      issues: state.issues,
+      contribution: title ? {
+        kind: "ui", id: typeof raw.id === "string" ? raw.id : "", version: 1,
+        required: raw.required !== false, slot: slot.id, scope,
+        menuAction: { kind: action.kind, version: 1, title },
+        capabilities: [PLUGIN_UI_SESSION_MENU_OPEN_DETAILS], actions: [], subscriptions: [],
+      } : null,
+    };
+  }
+
   const capabilities = parseCapabilities(raw.capabilities, slot.id, scope, state);
   const subscriptions = parseSubscriptions(raw.subscriptions, scope, state);
   const actions = parseActions(raw.actions, capabilities, state);
@@ -88,6 +117,7 @@ export function parsePluginUiContribution(input: PluginUiParseInput): PluginUiPa
       renderer,
       raw,
       path: "",
+      slot: slot.id,
       slotRenderers: slot.renderers,
       state,
     });
@@ -112,6 +142,7 @@ export function parsePluginUiContribution(input: PluginUiParseInput): PluginUiPa
         renderer,
         raw: raw.fallback,
         path: "fallback.",
+        slot: slot.id,
         slotRenderers: slot.renderers,
         state,
       }) ?? undefined;
@@ -160,6 +191,7 @@ export function parsePluginUiContribution(input: PluginUiParseInput): PluginUiPa
       fail(state, "`bodyContributionId` must match [A-Za-z0-9][A-Za-z0-9_.-]{0,63}");
     }
   }
+  const pageContributionId = parseNavigationPageId(raw.pageContributionId, slot.id, state);
   if (hasErrors(state)) return { contribution: null, issues: state.issues };
 
   return {
@@ -171,6 +203,7 @@ export function parsePluginUiContribution(input: PluginUiParseInput): PluginUiPa
       capabilities,
       id: typeof raw.id === "string" ? raw.id : "",
       kind: "ui",
+      ...(pageContributionId ? { pageContributionId } : {}),
       required: raw.required !== false,
       ...(runner ? { runner } : {}),
       scope,
@@ -396,10 +429,11 @@ function parseRendererDeclaration(input: {
   renderer: PluginUiRendererKind;
   raw: Record<string, unknown>;
   path: string;
+  slot: string;
   slotRenderers: readonly PluginUiRendererKind[];
   state: ParseState;
 }): PluginUiRendererDeclaration | null {
-  const { raw, renderer, path, slotRenderers, state } = input;
+  const { raw, renderer, path, slot, slotRenderers, state } = input;
   if (!slotRenderers.includes(renderer)) {
     fail(state, `\`${path}renderer\` "${renderer}" is not allowed in this slot`);
     return null;
@@ -413,7 +447,7 @@ function parseRendererDeclaration(input: {
       fail(state, `\`${path}view\` is required for renderer "native"`);
       return null;
     }
-    const node = parseViewNode(raw.view, `${path}view`, state);
+    const node = parseViewNode(raw.view, `${path}view`, state, slot);
     return node ? { renderer: "native", view: node } : null;
   }
   if (raw.view !== undefined) {

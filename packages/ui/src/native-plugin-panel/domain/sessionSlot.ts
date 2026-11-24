@@ -3,24 +3,28 @@ import type { ZCodeNativePluginPanelSlot } from "@picode/shared";
 import type { NativePluginPanelRef } from "../contract.js";
 
 /**
- * 会话页头与输入工具栏的扩展点投影
- * （见 docs/specs/picode-native-plugin-session-header-composer.md）。
+ * 会话级挂载点的扩展点投影
+ * （见 docs/specs/picode-native-plugin-session-header-composer.md 与
+ * docs/specs/picode-native-plugin-session-message-actions.md）。
  *
- * 与胶囊一样只认 Host 回报的扩展点：`session.panel` 是侧栏详情面板，不能被复用成页头或
- * 工具条入口，所以没有 `slot` 或 slot 不符的列举结果一律不投影（fail closed）。
- * 这里只做纯过滤与稳定排序，不发请求、不持有授权或开合状态。
+ * 与胶囊一样只认 Host 回报的扩展点：`session.panel` 是侧栏详情面板，不能被复用成页头、
+ * 工具条、消息操作或工具附页入口，所以没有 `slot` 或 slot 不符的列举结果一律不投影
+ * （fail closed）。这里只做纯过滤与稳定排序，不发请求、不持有授权或开合状态。
  */
 
 /**
  * 会话级挂载点共用的扩展点 ID：与 SDK 目录、共享协议白名单一致。
  *
  * 页头与输入工具栏是入口组；消息操作栏挂在每条真实消息的操作行里，打开时另外冻结手势那一刻的
- * `messageId`（见 docs/specs/picode-native-plugin-session-message-actions.md）。
+ * `messageId`（见 docs/specs/picode-native-plugin-session-message-actions.md）；工具附页挂在
+ * 真实工具行里，打开时冻结同一时刻的 `messageId` 与 `toolCallId`
+ * （见 docs/specs/picode-native-plugin-session-tool-detail.md）。
  */
 export const NATIVE_PLUGIN_SESSION_MOUNT_SLOTS = [
   "session.header",
   "session.composer.toolbar",
   "session.message.actions",
+  "session.tool.detail",
 ] as const satisfies readonly ZCodeNativePluginPanelSlot[];
 export type NativePluginSessionMountSlot = (typeof NATIVE_PLUGIN_SESSION_MOUNT_SLOTS)[number];
 

@@ -2,16 +2,17 @@
 import { create } from "zustand";
 import type {
   ZCodeAvailablePluginSummary,
-  ZCodeInstalledPluginSummary,
+  ZCodeInstalledPluginSummaryWithIdentity,
   ZCodePluginDiagnostic,
   ZCodePluginInfo,
   ZCodePluginInstallReview,
+  ZCodeNativePluginPageTarget,
   ZCodePluginMarketplaceSummary,
   ZCodePluginScope,
   ZCodePluginsDescribeResult,
   ZCodePluginsInstallResult,
 } from "@picode/shared";
-import type { IPluginManagementService } from "@picode/services";
+import type { IPluginManagementService, IServiceAccessor } from "@picode/services";
 import { logger } from "@/logger.js";
 import {
   loadInto,
@@ -26,6 +27,12 @@ import {
   discardInstallReview,
   previewInstall,
 } from "@/store/pluginManagementStoreInstallReview.js";
+
+export type PluginConfigPageTarget = {
+  service: NonNullable<IServiceAccessor["nativePluginPageService"]>;
+  target: Pick<Extract<ZCodeNativePluginPageTarget, { kind: "configureSettingsPage" }>, "instanceId" | "workspace">;
+  contextGeneration: number;
+};
 
 // 市场详情按需拉取的组件清单缓存：按 pluginId 记 loading/data/error，避免重复请求与切换闪烁。
 export interface PluginDescribeEntry {
@@ -59,7 +66,7 @@ export interface PluginManagementState {
   /** 最近一次 overview 是否成功；false 表示来源存在性未知，不能推导孤立状态。 */
   marketplaceAvailabilityKnown: boolean;
   availablePlugins: ZCodeAvailablePluginSummary[];
-  installedPlugins: ZCodeInstalledPluginSummary[];
+  installedPlugins: ZCodeInstalledPluginSummaryWithIdentity[];
   restorableBuiltins: ZCodeAvailablePluginSummary[];
   diagnostics: ZCodePluginDiagnostic[];
   loading: boolean;
@@ -158,6 +165,7 @@ export interface PluginManagementState {
     scope?: ZCodePluginScope,
     clearOptionKeys?: string[],
     credentialOptionKeys?: string[],
+    settingsPage?: PluginConfigPageTarget,
   ) => Promise<boolean>;
   resetPluginConfig: (
     pluginId: string,
@@ -502,7 +510,15 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
     scope = "user",
     clearOptionKeys = [],
     credentialOptionKeys = [],
+    settingsPage,
   ) {
+    if (settingsPage) {
+      const state = get();
+      const { workspace } = settingsPage.target;
+      if (state.contextGeneration !== settingsPage.contextGeneration || state.configScope !== scope ||
+          state.workspacePath !== workspace.workspacePath ||
+          state.workspaceIdentity !== (workspace.workspaceIdentity?.trim() || null) || state.remoteSessionId) return false;
+    }
     return await runWorkspaceOperation(
       set,
       get,
@@ -510,6 +526,18 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
       `plugin:configure:${pluginId}`,
       async (workspace) => {
         try {
+          if (settingsPage) {
+            const receipt = await settingsPage.service.control({
+              ...settingsPage.target,
+              kind: "configureSettingsPage",
+              scope,
+              options,
+              ...(credentialOptionKeys.length > 0 ? { credentialOptionKeys } : {}),
+              ...(clearOptionKeys.length > 0 ? { clearOptionKeys } : {}),
+            });
+            if (receipt.status !== "saved") throw new Error("Plugin configuration save failed");
+            return;
+          }
           await pluginService.configurePlugin({
             ...workspace,
             pluginId,
