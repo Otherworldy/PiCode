@@ -43,7 +43,7 @@ export async function readWorkspacePresentation(
   rawParams: unknown,
 ) {
   const params = parseParams(zcodeWorkspaceReadPresentationParamsSchema, rawParams);
-  const catalog = await listPiCatalog().catch(() => null);
+  const catalog = await listPiCatalog({ refreshAvailability: true }).catch(() => null);
   return {
     workspace: params.workspace,
     mode: "build" as const,

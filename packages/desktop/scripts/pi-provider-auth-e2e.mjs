@@ -78,6 +78,9 @@ try {
       const fillTestId = (id, value) => wait('(() => { const el = [...document.querySelectorAll("[data-testid]")].find(n => n.dataset.testid === "' + id + '"); if (!el) return false; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, ' + JSON.stringify(value) + '); el.dispatchEvent(new Event("input", { bubbles: true })); return true; })()');
       const gone = (id) => wait('(() => ![...document.querySelectorAll("[data-testid]")].some(n => n.dataset.testid === "' + id + '"))()');
       const text = (value) => wait('document.body.innerText.includes(' + JSON.stringify(value) + ')');
+      const focusAfterExternalCredentialChange = async (isConnected) => {
+        await direct('document.dispatchEvent(new CustomEvent("fixture-external-credential-change", { detail: ' + isConnected + ' })); window.dispatchEvent(new Event("focus"))');
+      };
       await text('Available models');
       await text('fixture-model');
       await clickTestId('pi-thought-high');
@@ -138,8 +141,27 @@ try {
       await gone('pi-provider-auth-dialog');
       await text('No provider matches this search.');
       await fillTestId('pi-provider-search', '');
+      await text('fixture-model');
       assert.equal(await direct('document.querySelector("#root").dataset.refreshes'), '3');
-      process.stdout.write('Electron model settings passed: summary, model picker, provider list, OAuth dialog, cancel, login, OAuth model visibility, logout removal.\\n');
+      const readRefreshCount = () => direct('Number(document.querySelector("#root").dataset.refreshes)');
+      const beforeExternalLogin = await readRefreshCount();
+      await focusAfterExternalCredentialChange(true);
+      await wait('Number(document.querySelector("#root").dataset.refreshes) > ' + beforeExternalLogin);
+      await text('fixture-oauth-model');
+      await text('fixture-model');
+      await wait('[...document.querySelectorAll("[data-testid]")].some(n => n.dataset.testid === "pi-provider-more-fixture")');
+      await click('Default Model');
+      await clickTestId('pi-default-model-change');
+      await wait('[...document.querySelectorAll("[data-testid]")].some(n => n.dataset.testid === "pi-model-option-fixture-oauth/fixture-oauth-model")');
+      await click('Close');
+      await click('Providers');
+      const beforeExternalLogout = await readRefreshCount();
+      await focusAfterExternalCredentialChange(false);
+      await wait('Number(document.querySelector("#root").dataset.refreshes) > ' + beforeExternalLogout);
+      await wait('!document.body.innerText.includes("fixture-oauth-model")');
+      await wait('[...document.querySelectorAll("[data-testid]")].some(n => n.dataset.testid === "pi-provider-more-fixture")');
+      await text('fixture-model');
+      process.stdout.write('Electron model settings passed: summary, model picker, provider list, OAuth dialog, cancel, login, OAuth model visibility, logout removal, external credential focus refresh.\\n');
       app.exit(0);
     }).catch((error) => { process.stderr.write(String(error) + '\\n'); app.exit(1); });
   `,

@@ -16,3 +16,4 @@
 - [x] 3.1 Add unit coverage for the filtering helper and update the Desktop E2E fixture/script for the new entry point, dialog, and provider rows.
 - [x] 3.2 Run affected package tests, `pnpm typecheck`, `pnpm lint`, and `pnpm architecture:check --changed`. Resolve regressions introduced by this change.
 - [x] 3.3 Project configured providers and runtime-available models into both the model picker and searchable provider list, preserve configuration-only CRUD, and cover OAuth login/logout visibility in Desktop E2E.
+- [x] 3.4 Recheck registered provider availability on catalog reads, refresh Desktop views on window focus, and cover external OAuth login/logout and failure recovery.

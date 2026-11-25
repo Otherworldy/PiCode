@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ZCodePiModelsMutateParams,
   ZCodePiModelsMutateResult,
@@ -68,29 +68,54 @@ export function PiModelCatalogSection({
     [workspaceIdentity, workspacePath],
   );
 
-  const load = useCallback(async () => {
-    if (showProviderAuth && !workspace.workspacePath) return;
-    setLoading(true);
-    try {
-      setView(await session.mutatePiModels({ ...workspace, action: "get" }));
-    } catch (error) {
-      logger.warn("[pi-model-catalog] load failed", { error });
-      toast(intl.formatMessage({ id: "settings.modelProvider.pi.loadFailed" }));
-    } finally {
-      setLoading(false);
-    }
-  }, [intl, session, showProviderAuth, workspace]);
+  const catalogRequest = useRef({ revision: 0 });
+  const load = useCallback(
+    async (background = false) => {
+      if (showProviderAuth && !workspace.workspacePath) return;
+      const scope = catalogRequest.current;
+      const revision = ++scope.revision;
+      const isCurrent = () => catalogRequest.current === scope && scope.revision === revision;
+      if (!background) setLoading(true);
+      try {
+        const next = await session.mutatePiModels({ ...workspace, action: "get" });
+        if (isCurrent()) setView(next);
+      } catch (error) {
+        if (!isCurrent()) return;
+        logger.warn("[pi-model-catalog] load failed", { error });
+        if (!background) toast(intl.formatMessage({ id: "settings.modelProvider.pi.loadFailed" }));
+      } finally {
+        if (isCurrent()) setLoading(false);
+      }
+    },
+    [intl, session, showProviderAuth, workspace],
+  );
 
   useEffect(() => {
     void load();
+    return () => {
+      catalogRequest.current = { revision: 0 };
+    };
   }, [load]);
+
+  useEffect(() => {
+    if (!showProviderAuth || !workspacePath || busy) return;
+    const onFocus = () => void load(true);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [busy, load, showProviderAuth, workspacePath]);
 
   const mutate = useCallback(
     async (params: ZCodePiModelsMutateParams) => {
+      const scope = catalogRequest.current;
       setBusy(true);
       try {
         const next = await session.mutatePiModels({ ...workspace, ...params });
-        if (params.action !== "discover") setView(next);
+        if (catalogRequest.current === scope && params.action !== "discover") {
+          // 设置写入返回更新后的目录，较早的后台读取不能覆盖它。
+          ++scope.revision;
+          setView(next);
+          setLoading(false);
+        }
         return next;
       } catch (error) {
         logger.warn("[pi-model-catalog] mutate failed", { error });

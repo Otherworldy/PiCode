@@ -82,6 +82,17 @@ OAuth provider management SHALL be reachable from one entry beside the add-provi
 - **WHEN** the user closes the dialog or dismisses the guided view while a login is running
 - **THEN** the login is cancelled and the previous credential state is preserved
 
+### Requirement: Reconcile model availability with external Pi authentication
+
+The Pi runtime SHALL reevaluate registered providers against the Pi credential store on settings catalog reads and workspace presentation catalog reads. Concurrent reads on the same runtime share the active availability check. A failed or cancelled check preserves the last available snapshot. A successful empty snapshot is a valid result. The runtime remains the owner of model availability.
+
+#### Scenario: External Pi CLI login or logout
+- **GIVEN** the Desktop local Host has already registered the provider and shares its Pi agent directory with the Pi CLI
+- **WHEN** the user signs in or out in the CLI and opens model settings or returns focus to the Desktop window
+- **THEN** the relevant settings or chat view requests a fresh catalog through its existing Host route and reflects the new availability
+- **AND** the settings model picker and provider list use the same response, retaining any manually configured entries
+- **AND** this refresh does not start sessions, load extensions, or request a network model catalog
+
 ### Requirement: Keep the layout honest about host capability
 
 The page SHALL only offer provider authentication where the local Desktop Host supports it.

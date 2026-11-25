@@ -8,7 +8,7 @@ See proposal.md for the approved mock (designs/model-settings-redesign.html) and
 
 - One summary strip, one primary card, one searchable provider list, one OAuth dialog.
 - Every existing capability (default model, thinking level, title summary, compaction, provider add/edit/test/delete, OAuth login/logout) stays reachable.
-- Reuse `PROVIDER`-level data already fetched; no new Host requests and no duplicate state.
+- **Reuse Host routes.** Settings and workspace presentation retain their existing catalog requests and the runtime owns availability.
 
 **Non-Goals:**
 
@@ -19,7 +19,7 @@ See proposal.md for the approved mock (designs/model-settings-redesign.html) and
 ## Decisions
 
 - **Single owner stays the section.** `PiModelCatalogSection` keeps the catalog view, mutation path, and tab state, and renders the summary strip from that view. Provider authentication keeps a single `usePiProviderAuth` instance inside `PiProviderAuthSection`, which reports provider statuses upward for the OAuth figure; the section never calls `pi/providerAuth` itself.
-- **OAuth entry is a trigger, not a section.** `PiProviderAuthSection` renders only an `OAuth 登录` button and its dialog, so the entry can sit next to the segmented tabs and the dialog owns the guided flow.
+- **OAuth entry is a trigger, not a section.** `PiProviderAuthSection` renders only an `OAuth 登录` button and its dialog, so the entry sits beside the add-provider action on the provider tab and the dialog owns the guided flow.
 - **Guided flow is a dialog state, not a route.** `busy` plus the provider the user started determines the guided view; cancelling or closing during the flow calls the existing `cancel` action, so credential semantics stay with the current view state machine.
 - **Searching is a pure helper.** Provider and model filtering live in `modelCatalogFilters.ts` so the filter rules are unit-testable without rendering.
 - **Overflow menu reuses `dropdown-menu`.** Row actions become `设为默认` plus a kebab menu to keep row width stable at 320px columns and variable translations.
@@ -59,6 +59,18 @@ The provider list and model picker project the same catalog snapshot. `providers
 Pi runtime OAuth settlement -> catalog refresh -> one catalog snapshot
                                                  |-> model picker
                                                  `-> provider rows
+```
+
+## External Pi credential changes
+
+Settings opens with an availability check. On desktop window focus, visible settings or the active local workspace requests the catalog again through its existing route. The Host coalesces concurrent availability checks per Pi runtime. A failed check leaves the last runtime snapshot in place. The settings view uses the latest read response for both lists, and workspace presentation publishes its catalog through the existing model selection service. Web and remote clients retain their existing read triggers and routes.
+
+```text
+Pi CLI -> shared Pi credential store
+                      |
+Settings get / workspace presentation -> Pi ModelRuntime availability check
+                                         |-> settings picker and provider list
+                                         `-> workspace presentation and chat picker
 ```
 
 ## Migration Plan

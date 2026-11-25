@@ -20,6 +20,10 @@ let refreshes = 0;
 let modelId = "fixture-model";
 let thought = "medium";
 
+document.addEventListener("fixture-external-credential-change", (event) => {
+  if (event instanceof CustomEvent) connected = event.detail === true;
+});
+
 function fixtureModel(id: string, name: string) {
   return {
     id,
