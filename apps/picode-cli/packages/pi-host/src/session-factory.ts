@@ -9,6 +9,7 @@ import type {
   ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
 import { createGoalSessionAdapter } from "./goal-session-adapter.js";
+import { refreshPiModelAvailability } from "./pi-model-availability.js";
 import { createPiOAuthCredentialStore } from "./pi-oauth-credential-store.js";
 import { createPiProviderAuthAdapter } from "./pi-provider-auth.js";
 import { ensurePiSdk, piCoding } from "./pi-sdk.js";
@@ -212,7 +213,7 @@ function catalogContextWindow(model: { contextWindow?: number }): number | undef
   return Math.floor(value);
 }
 
-export async function listPiCatalog(): Promise<{
+export async function listPiCatalog(options?: { refreshAvailability?: boolean }): Promise<{
   models: Array<{
     providerId: string;
     modelId: string;
@@ -225,6 +226,7 @@ export async function listPiCatalog(): Promise<{
   defaultThought?: string;
 }> {
   const runtime = await getProductionModelRuntime();
+  if (options?.refreshAvailability) await refreshPiModelAvailability(runtime);
   const settings = piCoding().SettingsManager.create(process.cwd(), piCoding().getAgentDir());
   return {
     models: runtime.getAvailableSnapshot().map((model) => {
@@ -243,8 +245,9 @@ export async function listPiCatalog(): Promise<{
   };
 }
 
-async function listPiAvailableModelEntries() {
+async function listPiAvailableModelEntries(refreshAvailability: boolean) {
   const runtime = await getProductionModelRuntime();
+  if (refreshAvailability) await refreshPiModelAvailability(runtime);
   return runtime.getAvailableSnapshot().map((model) => ({
     providerId: model.provider,
     providerName: runtime.getProvider(model.provider)?.name ?? model.provider,
@@ -307,7 +310,7 @@ export async function mutatePiCatalog(input: {
     }
     const availableModels = input.action === "discover"
       ? undefined
-      : await listPiAvailableModelEntries().catch(() => undefined);
+      : await listPiAvailableModelEntries(input.action === "get").catch(() => undefined);
     return {
       ...view,
       ...(availableModels ? { availableModels } : {}),

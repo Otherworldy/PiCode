@@ -189,12 +189,38 @@ export function App({
   // Settings tab 覆盖 workspace 时 active tab 不是 workspace tab。
   // 这里必须使用 Root 传入的 workspaceIdentity 兜底，否则远程断连态会把 /home/... 当成本地 base workspace 预热。
   const workspaceIdentity = workspaceRpcTarget.workspaceIdentity;
-  const { rpcReady: workspaceRpcReady } = useWorkspaceServicesResolution(
+  const {
+    rpcReady: workspaceRpcReady,
+    isRemoteTarget,
+    services: { zcodeSessionService },
+  } = useWorkspaceServicesResolution(
     workspaceAbsPath,
     workspaceRpcTarget.remoteSessionId,
     workspaceIdentity,
     workspaceRpcTarget.remoteTarget,
   );
+  useEffect(() => {
+    if (!isDesktop || !isWorkspaceVisible || isRemoteTarget || !workspaceAbsPath) return;
+    const onFocus = () => {
+      // Host 会把 presentation 目录发布到 Composer 订阅的模型选择服务。
+      void zcodeSessionService
+        .readWorkspacePresentation({
+          workspacePath: workspaceAbsPath,
+          ...(workspaceIdentity ? { workspaceIdentity } : {}),
+        })
+        .catch(() => undefined);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [
+    isDesktop,
+    isRemoteTarget,
+    isWorkspaceVisible,
+    workspaceAbsPath,
+    workspaceIdentity,
+    zcodeSessionService,
+  ]);
+
   const workspaceReadOnly = useTabStore((state) =>
     isWorkspaceReadOnly(state, workspaceAbsPath, workspaceIdentity),
   );

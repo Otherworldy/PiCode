@@ -6,6 +6,7 @@ import test from "node:test";
 import { createProvider, type AuthInteraction, type OAuthCredential } from "@earendil-works/pi-ai";
 import { AuthStorage, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createDelegateProvider } from "./model-delegate.js";
+import { refreshPiModelAvailability } from "./pi-model-availability.js";
 import { createPiOAuthCredentialStore } from "./pi-oauth-credential-store.js";
 import { createPiProviderAuthAdapter } from "./pi-provider-auth.js";
 import { PiToV4Projector } from "./projector.js";
@@ -83,6 +84,44 @@ function register(
   runtime.registerNativeProvider(provider);
   return { model, usedKeys };
 }
+
+test("catalog reads reconcile external Pi login and logout on the same runtime", async (t) => {
+  const { store, otherStore } = await fixture(t);
+  let failAvailability = false;
+  const runtime = await ModelRuntime.create({
+    credentials: {
+      ...store.credentials,
+      async list(options) {
+        if (failAvailability) throw new Error("simulated credential-store failure");
+        return store.credentials.list(options);
+      },
+    },
+    modelsPath: null,
+    refreshOnCreate: false,
+    allowModelNetwork: false,
+  });
+  const { model } = register(runtime, async () => assert.fail("unexpected login"));
+  await runtime.refresh({ allowNetwork: false });
+  const visible = () => runtime.getAvailableSnapshot().some((entry) => entry.id === model.id);
+  assert.equal(visible(), false);
+
+  await otherStore.modify(providerId, async () => credential);
+  assert.equal(visible(), false);
+  const settingsRead = refreshPiModelAvailability(runtime);
+  assert.equal(refreshPiModelAvailability(runtime), settingsRead);
+  await settingsRead;
+  assert.equal(visible(), true);
+
+  await otherStore.delete(providerId);
+  assert.equal(visible(), true);
+  failAvailability = true;
+  await refreshPiModelAvailability(runtime);
+  assert.equal(visible(), true, "a failed check preserves the last successful snapshot");
+
+  failAvailability = false;
+  await refreshPiModelAvailability(runtime);
+  assert.equal(visible(), false);
+});
 
 test("Pi model availability, refresh and logout use the Pi store", async (t) => {
   const { store, otherStore, modelsPath, modelConfig, accountPath } = await fixture(t);
