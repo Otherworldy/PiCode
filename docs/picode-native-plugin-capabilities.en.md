@@ -119,13 +119,21 @@ All 11 approved node types support `when: { "$bind": string, "fallback"?: boolea
 
 - `text`: `text` (literal / `$i18n` / `$bind`), `tone` (`default | subtle | subtlest | mono`), `size` (`sm | base`), `weight` (`normal | medium`), `clamp` (`1 | 2 | 3`), `elapsedSince` (`$bind` timestamp in ms for client-side second ticking).
 - `status` / `badge`: `label` (literal / `$i18n` / `$bind`), `tone` (literal or `$bind`: `neutral | info | warning | danger | success`).
-- `icon`: `name` (literal or `$bind` from `terminal | cpu | activity | stop | play | logs | refresh | trash | clock | check | alert | chevronRight`), `tone`.
+- `icon`: `name` (literal or `$bind` from `terminal | cpu | activity | stop | play | logs | refresh | trash | clock | check | alert | chevronRight | lightbulb | layout | target | listChecks`), `tone`.
 - `row` / `column`: `gap` (`none | xs | sm | md`), `justify` (`start | between | end`), `align` (`start | center | stretch`), `density` (`default | compact | header | item | toolbar`), `grow`; `row` also accepts `wrap` and click interactions (`action`, `params`, `openSurface`).
 - `list`: static `items` or dynamic `each` + `template` (`$item` scope), `direction` (`column | row`), `wrap`, `gap` (`none | xs | sm`), `emptyText`.
 - `table`: `columns` (supports `$i18n`), `rows`.
 - `log`: `streamId` or static `lines`, `maxLines` (`1..5000`), `presentation` (`card | panel` for full-height frameless pane logs), `running`.
 - `form`: `fields`, `submitAction`, `submitTitle`, `submits?: "session-input"`, `textField`.
 - `button`: `title`, `action`, `tone` (`default | primary | destructive | ghost`), `size` (`xs | sm`), `icon`, `active` (boolean or `$bind`, highlights active selection via `aria-pressed` & `bg-selected`), `disabled`, `params`, `openSurface`, `submits`, `adds`.
+
+## Session Mode Plugins, Dynamic `toolPolicy`, and Review Holds
+
+Plugins can declare host-arbitrated session modes and mode-scoped tightening policies in `.picode-plugin/plugin.json`:
+
+- **Declarative modes (`kind: "mode"`)**: supports `modeId`, `title`/`titleI18n`, `description`/`descriptionI18n`, `icon`, `exclusive` (default `true`), `exclusiveGroup` (default `"session-mode"`), optional `slashCommand` (e.g. `"plan"`), and optional static `promptSection`. Pre-selected draft modes activate atomically via `createSession.config.activePluginMode` before the first turn; zero enabled mode plugins render zero extra Composer UI.
+- **Dynamic `toolPolicy` (`whenMode` / `readOnly`)**: `whenMode` binds a policy to a `modeId` in the same plugin so it applies only while active; `readOnly: true` allows only built-in read-only tools plus whitelisted plugin `tools`; any active policy automatically blocks nested bypass entries (`codemode`, `node_repl`/`js`, `picode_subagent`).
+- **Pi Extension mode & review-hold API (`pi.gui`)**: `getActiveMode()`, `onModeChange((active, modeId) => ...)`, `requestModeChange(modeId | null)` (scoped to the plugin's own mode), and `beginReviewHold(holdId, { modeId? })` / `settleReviewHold(holdId)` (auto-settled on mode exit, global Stop, or plugin revocation).
 
 ## Unified Mount Matrix (4 Containers × 30 Slots)
 
