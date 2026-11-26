@@ -201,3 +201,84 @@ test("supports bindable active state on button nodes and rejects invalid values"
     null,
   );
 });
+
+test("supports stepGlyph, text.strikethrough, and collapsible (section/composerDrawer)", () => {
+  const view = {
+    type: "collapsible",
+    variant: "composerDrawer",
+    defaultOpen: false,
+    when: { $bind: "hasPendingSteps", fallback: false },
+    header: {
+      type: "row",
+      gap: "sm",
+      align: "center",
+      children: [
+        { type: "stepGlyph", status: { $bind: "activeStepStatus", fallback: "pending" } },
+        { type: "text", text: { $bind: "activeStepTitle", fallback: "" }, clamp: 1 },
+      ],
+    },
+    body: {
+      type: "list",
+      gap: "none",
+      each: { $bind: "steps" },
+      template: {
+        type: "row",
+        gap: "sm",
+        align: "start",
+        children: [
+          { type: "stepGlyph", status: { $bind: "$item.status", fallback: "pending" } },
+          {
+            type: "text",
+            text: { $bind: "$item.title", fallback: "" },
+            strikethrough: { $bind: "$item.isCompleted", fallback: false },
+          },
+        ],
+      },
+    },
+  };
+  assert.deepEqual(parsePluginUiView(view, []), view);
+  assert.equal(parsePluginUiView({ type: "stepGlyph", status: "unknown" }, []), null);
+  assert.equal(parsePluginUiView({ type: "text", text: "x", strikethrough: "yes" }, []), null);
+  assert.equal(
+    parsePluginUiView(
+      {
+        type: "collapsible",
+        variant: "invalid",
+        header: { type: "text", text: "a" },
+        body: { type: "text", text: "b" },
+      },
+      [],
+    ),
+    null,
+  );
+  // Reject interactive descendants inside collapsible.header (nested buttons break a11y)
+  assert.equal(
+    parsePluginUiView(
+      {
+        type: "collapsible",
+        header: {
+          type: "row",
+          children: [{ type: "button", title: "Bad", action: "act" }],
+        },
+        body: { type: "text", text: "b" },
+      },
+      ["act"],
+    ),
+    null,
+  );
+  assert.equal(
+    parsePluginUiView(
+      {
+        type: "collapsible",
+        header: {
+          type: "row",
+          openSurface: { surfaceId: "panel" },
+          children: [{ type: "text", text: "Bad" }],
+        },
+        body: { type: "text", text: "b" },
+      },
+      [],
+    ),
+    null,
+  );
+});

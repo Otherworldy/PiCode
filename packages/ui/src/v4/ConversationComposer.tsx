@@ -2087,7 +2087,6 @@ function ConversationComposerImpl({
         onChange={attachmentsApi.handleAttachmentInputChange}
       />
       <ExtensionChrome snapshot={snapshot} placement="aboveEditor" />
-      <PluginSectionHost sessionId={sessionId ?? undefined} slot="session.composer.above" />
       {visibleError ? (
         // 仅展示附件错误会漏掉会话级 lastError，任务失败后也应在输入框上方显示原因。
         // 这里复用旧 ChatErrorBanner 壳，只接收 SessionPane 已归一化后的当前错误。
@@ -2104,6 +2103,11 @@ function ConversationComposerImpl({
         </div>
       ) : null}
       {aboveInput}
+      <PluginSectionHost
+        appearance="inline"
+        sessionId={sessionId ?? undefined}
+        slot="session.composer.above"
+      />
       <div
         className={cn(
           "chat-composer-input-surface w-full",

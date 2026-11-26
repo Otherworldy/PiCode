@@ -20,7 +20,7 @@ function repository(branchName: string): GitRepositorySummary {
 }
 
 describe("buildConversationStatusPanelModel", () => {
-  it("ignores legacy extension widgets and only builds todo plan from explicit plan state", () => {
+  it("ignores legacy extension widgets and legacy plan todo state (extracted to plan plugin)", () => {
     const widgets = [
       {
         key: "plannotator-progress",
@@ -28,11 +28,9 @@ describe("buildConversationStatusPanelModel", () => {
       },
     ];
     const fromWidgetsOnly = buildConversationStatusPanelModel({ extensionWidgets: widgets });
-    expect(fromWidgetsOnly.plan).toBeNull();
-    expect(fromWidgetsOnly.sessionPlans).toBeNull();
     expect(fromWidgetsOnly.hasContent).toBe(false);
 
-    const explicitPlan = buildConversationStatusPanelModel({
+    const legacyPlanOnly = buildConversationStatusPanelModel({
       extensionWidgets: widgets,
       plan: {
         updatedAt: 1,
@@ -42,10 +40,7 @@ describe("buildConversationStatusPanelModel", () => {
         ],
       },
     });
-    expect(explicitPlan.plan?.completedCount).toBe(1);
-    expect(explicitPlan.plan?.totalCount).toBe(2);
-    expect(explicitPlan.plan?.items[0]?.content).toBe("已完成步骤");
-    expect(explicitPlan.hasContent).toBe(true);
+    expect(legacyPlanOnly.hasContent).toBe(false);
   });
 
   it("git repositories keep the git tool even when the worktree is clean", () => {

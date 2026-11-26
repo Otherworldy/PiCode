@@ -3,6 +3,7 @@ import { collectPluginUiComposerContextActions } from "./composer-context.js";
 import {
   BUTTON_SIZES,
   BUTTON_TONES,
+  COLLAPSIBLE_VARIANTS,
   COMPOSER_CONTEXT_SLOTS,
   GAP_SIZES,
   ICON_NAMES,
@@ -11,10 +12,8 @@ import {
   LAYOUT_JUSTIFIES,
   LIST_DIRECTIONS,
   LIST_GAP_SIZES,
-  LOG_PRESENTATIONS,
   parseBindableBoolean,
   parseBindableParams,
-  parseBindableString,
   parseBindableText,
   parseBinding,
   parseFormFields,
@@ -23,7 +22,13 @@ import {
   parseOptionalEnum,
   parseSessionInputSubmit,
 } from "./parse-view-helpers.js";
-import { parseIconNode, parseStatusOrBadgeNode, parseTextNode } from "./parse-view-leaf.js";
+import {
+  parseIconNode,
+  parseLogNode,
+  parseStatusOrBadgeNode,
+  parseStepGlyphNode,
+  parseTextNode,
+} from "./parse-view-leaf.js";
 import {
   PLUGIN_UI_NODE_TYPES,
   type PluginUiLocalizedText,
@@ -36,6 +41,20 @@ interface NodeContext {
   depth: number;
   path: string;
   state: ParseState;
+}
+
+function containsInteractiveDescendant(node: PluginUiNode): boolean {
+  if (node.type === "button" || node.type === "form" || node.type === "collapsible") return true;
+  if (node.type === "row") {
+    if (node.action || node.openSurface) return true;
+    return node.children.some(containsInteractiveDescendant);
+  }
+  if (node.type === "column") return node.children.some(containsInteractiveDescendant);
+  if (node.type === "list") {
+    if (node.items?.some(containsInteractiveDescendant)) return true;
+    return node.template ? containsInteractiveDescendant(node.template) : false;
+  }
+  return false;
 }
 
 function parseNode(raw: unknown, context: NodeContext): PluginUiNode | null {
@@ -73,6 +92,32 @@ function parseNode(raw: unknown, context: NodeContext): PluginUiNode | null {
       return parseStatusOrBadgeNode(raw, path, state, cond);
     case "icon":
       return parseIconNode(raw, path, state, cond);
+    case "stepGlyph":
+      return parseStepGlyphNode(raw, path, state, cond);
+    case "collapsible": {
+      const variant = parseOptionalEnum(raw.variant, COLLAPSIBLE_VARIANTS, `${path}.variant`, state);
+      if (variant === null) return null;
+      if (raw.defaultOpen !== undefined && typeof raw.defaultOpen !== "boolean") {
+        fail(state, `\`${path}.defaultOpen\` must be a boolean`);
+        return null;
+      }
+      const header = parseNode(raw.header, { ...context, depth: depth + 1, path: `${path}.header` });
+      if (!header) return null;
+      if (containsInteractiveDescendant(header)) {
+        fail(state, `\`${path}.header\` cannot contain interactive nodes (button, form, collapsible, or clickable row)`);
+        return null;
+      }
+      const body = parseNode(raw.body, { ...context, depth: depth + 1, path: `${path}.body` });
+      if (!body) return null;
+      return {
+        ...cond,
+        type: "collapsible",
+        ...(variant !== undefined ? { variant } : {}),
+        ...(typeof raw.defaultOpen === "boolean" ? { defaultOpen: raw.defaultOpen } : {}),
+        header,
+        body,
+      };
+    }
     case "row":
     case "column": {
       if (!Array.isArray(raw.children) || raw.children.length > PLUGIN_UI_LIMITS.maxListItems) {
@@ -229,42 +274,8 @@ function parseNode(raw: unknown, context: NodeContext): PluginUiNode | null {
       }
       return { ...cond, columns, rows, type: "table" };
     }
-    case "log": {
-      const presentation = parseOptionalEnum(raw.presentation, LOG_PRESENTATIONS, `${path}.presentation`, state);
-      if (presentation === null) return null;
-      const running = parseBindableBoolean(raw.running, `${path}.running`, state);
-      if (running === null) return null;
-      const logExtra = {
-        ...(presentation !== undefined ? { presentation } : {}),
-        ...(running !== undefined ? { running } : {}),
-      };
-      if (raw.streamId !== undefined) {
-        const streamId = parseBindableString(raw.streamId, 200, `${path}.streamId`, state);
-        if (!streamId) return null;
-        let maxLines: number | undefined;
-        if (raw.maxLines !== undefined) {
-          if (typeof raw.maxLines !== "number" || !Number.isInteger(raw.maxLines) || raw.maxLines < 1 || raw.maxLines > 5000) {
-            fail(state, `\`${path}.maxLines\` must be an integer between 1 and 5000`);
-            return null;
-          }
-          maxLines = raw.maxLines;
-        }
-        return { ...cond, ...logExtra, streamId, type: "log", ...(maxLines ? { maxLines } : {}) };
-      }
-      if (!Array.isArray(raw.lines) || raw.lines.length > PLUGIN_UI_LIMITS.maxLogLines) {
-        fail(state, `\`${path}.lines\` must be an array of at most ${PLUGIN_UI_LIMITS.maxLogLines} lines`);
-        return null;
-      }
-      const lines: string[] = [];
-      for (const [index, value] of raw.lines.entries()) {
-        if (typeof value !== "string") {
-          fail(state, `\`${path}.lines[${index}]\` must be a string`);
-          return null;
-        }
-        lines.push(value);
-      }
-      return { ...cond, ...logExtra, lines, type: "log" };
-    }
+    case "log":
+      return parseLogNode(raw, path, state, cond);
     case "form": {
       const fields = parseFormFields(raw.fields, path, state);
       if (!fields) return null;

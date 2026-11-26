@@ -178,6 +178,54 @@ describe("native plugin page GUI Bridge MessagePort", () => {
       state: { count: 1 },
     });
 
+    // 5. Host appearance updates push over the MessagePort and deduplicate identical values
+    bridge.pushAppearance({ theme: "dark", locale: "zh-CN" });
+    bridge.pushAppearance({ theme: "dark", locale: "zh-CN" });
+    expect(p.posted[3]).toMatchObject({
+      type: "hostAppearance",
+      theme: "dark",
+      locale: "zh-CN",
+    });
+    expect(p.posted).toHaveLength(4);
+
+    // 6. Spoofed surfaceId in guiSubscribe is rejected, and other surface/session events never leak
+    p.sendFromPage({
+      protocol: NATIVE_PLUGIN_PAGE_PROTOCOL,
+      version: 1,
+      channel: token,
+      instanceId: binding.instanceId,
+      type: "guiSubscribe",
+      surfaceId: "other-surface",
+    });
+    await Promise.resolve();
+    expect(request).toHaveBeenCalledTimes(2);
+
+    emitter.fire({
+      sequence: 3,
+      workspaceKey: "id-a",
+      event: {
+        type: "state",
+        pluginId: binding.pluginId,
+        surfaceId: "other-surface",
+        sessionId: "sess-1",
+        stateRevision: 1,
+        state: { secret: true },
+      },
+    });
+    emitter.fire({
+      sequence: 4,
+      workspaceKey: "id-a",
+      event: {
+        type: "state",
+        pluginId: binding.pluginId,
+        surfaceId: "process-panel",
+        sessionId: undefined,
+        stateRevision: 3,
+        state: { wrongScope: true },
+      },
+    });
+    expect(p.posted).toHaveLength(4);
+
     bridge.dispose();
     expect(p.closed).toBe(true);
   });

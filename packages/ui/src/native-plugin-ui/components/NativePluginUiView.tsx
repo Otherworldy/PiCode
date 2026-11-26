@@ -32,6 +32,9 @@ export interface NativePluginUiViewProps {
 
 function hasPanelLogDescendant(node: NativePluginUiNode): boolean {
   if (node.type === "log") return node.presentation === "panel";
+  if (node.type === "collapsible") {
+    return hasPanelLogDescendant(node.header) || hasPanelLogDescendant(node.body);
+  }
   if (node.type === "row" || node.type === "column") return node.children.some(hasPanelLogDescendant);
   return false;
 }

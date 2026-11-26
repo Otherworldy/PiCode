@@ -751,7 +751,6 @@ export function SettingsPage({
     setDesktopChromiumHardwareAccelerationEnabled,
   ] = useState(true);
   const [messageStreamShowReasoning, setMessageStreamShowReasoning] = useState(true);
-  const [messageStreamShowTodos, setMessageStreamShowTodos] = useState(false);
   const [toolGroupingExploreEnabled, setToolGroupingExploreEnabled] = useState(true);
   const [toolGroupingTerminalEnabled, setToolGroupingTerminalEnabled] = useState(true);
   const [toolGroupingChangesEnabled, setToolGroupingChangesEnabled] = useState(false);
@@ -833,7 +832,6 @@ export function SettingsPage({
           settings.desktopChromiumHardwareAccelerationEnabled ?? true,
         );
         setMessageStreamShowReasoning(settings.messageStreamShowReasoning ?? true);
-        setMessageStreamShowTodos(settings.messageStreamShowTodos ?? false);
         setToolGroupingExploreEnabled(settings.toolGroupingExploreEnabled ?? true);
         setToolGroupingTerminalEnabled(settings.toolGroupingTerminalEnabled ?? true);
         setToolGroupingChangesEnabled(settings.toolGroupingChangesEnabled ?? false);
@@ -847,7 +845,6 @@ export function SettingsPage({
       return;
     }
     setMessageStreamShowReasoning(sharedSettings.messageStreamShowReasoning ?? true);
-    setMessageStreamShowTodos(sharedSettings.messageStreamShowTodos ?? false);
     setToolGroupingExploreEnabled(sharedSettings.toolGroupingExploreEnabled ?? true);
     setToolGroupingTerminalEnabled(sharedSettings.toolGroupingTerminalEnabled ?? true);
     setToolGroupingChangesEnabled(sharedSettings.toolGroupingChangesEnabled ?? false);
@@ -968,13 +965,6 @@ export function SettingsPage({
     async (enabled: boolean) => {
       await updateSharedSettings({ messageStreamShowReasoning: enabled });
       setMessageStreamShowReasoning(enabled);
-    },
-    [updateSharedSettings],
-  );
-  const handleMessageStreamShowTodosChange = useCallback(
-    async (enabled: boolean) => {
-      await updateSharedSettings({ messageStreamShowTodos: enabled });
-      setMessageStreamShowTodos(enabled);
     },
     [updateSharedSettings],
   );
@@ -1353,7 +1343,6 @@ export function SettingsPage({
                             setNotificationEnabled={setNotificationEnabled}
                             setNotificationSoundEnabled={setNotificationSoundEnabled}
                             messageStreamShowReasoning={messageStreamShowReasoning}
-                            messageStreamShowTodos={messageStreamShowTodos}
                             toolGroupingExploreEnabled={toolGroupingExploreEnabled}
                             toolGroupingTerminalEnabled={toolGroupingTerminalEnabled}
                             toolGroupingChangesEnabled={toolGroupingChangesEnabled}
@@ -1373,7 +1362,6 @@ export function SettingsPage({
                             onMessageStreamShowReasoningChange={
                               handleMessageStreamShowReasoningChange
                             }
-                            onMessageStreamShowTodosChange={handleMessageStreamShowTodosChange}
                             onToolGroupingExploreEnabledChange={
                               handleToolGroupingExploreEnabledChange
                             }

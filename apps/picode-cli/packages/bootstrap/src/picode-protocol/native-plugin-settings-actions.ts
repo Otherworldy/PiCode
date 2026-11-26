@@ -254,6 +254,7 @@ export function parseSectionSessionMetadataInput(
 /** 视图里是否有本次提交动作对应的表单，且该表单声明了这些字段。 */
 function hasSubmitFields(view: PluginUiNode, actionId: string, ids: readonly string[]): boolean {
   function accepts(node: PluginUiNode): boolean {
+    if (node.type === "collapsible") return accepts(node.header) || accepts(node.body);
     if (node.type === "list") return (node.items ?? []).some(accepts) || (node.template ? accepts(node.template) : false);
     if (node.type === "row" || node.type === "column") return node.children.some(accepts);
     return node.type === "form" && node.submitAction === actionId &&
