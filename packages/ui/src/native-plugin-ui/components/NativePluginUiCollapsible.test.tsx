@@ -80,6 +80,8 @@ describe("native plugin ui collapsible + stepGlyph + strikethrough", () => {
     expect(html).toContain('data-plugin-ui-collapsible="composerDrawer"');
     expect(html).toContain('data-open="false"');
     expect(html).toContain("rounded-t-2xl");
+    expect(html).toContain("bg-background-win-alt/90");
+    expect(html).toContain("backdrop-blur-xl");
     expect(html).toContain("实现审阅页面");
   });
 });
