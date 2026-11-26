@@ -206,7 +206,7 @@ sequenceDiagram
 
 壳上新增：输入框 Extension Widget 槽。非计划插件的 status 收成上下文用量圆环左侧的一个 popup，不再平铺 chips，也不再占输入框上方。点开后列表向上展开。
 
-宿主 UI 带上纯文本 `theme`（`fg` / `bg` / `bold` / `italic` / `underline` / `inverse` / `strikethrough` 原样返回文字，不发 ANSI）。缺 `theme` 时 Plannotator 在 `ctx.ui.theme.fg` 上抛错：批准计划后的 `plannotator_submit_plan` 和 `plannotator_mark_done` 都失败，`plannotator-progress` 清单也写不出去。清单仍由插件 `setWidget` 持有，输入框下不平铺这份原文。没有 TodoWrite 的 `plan` 时，状态面板的原 Todo 段用这份 widget 列出进度，不另写一份 plan。常规设置「显示待办」打开时，同一份 widget 在输入框上方画成可收起的待办抽屉，不写入会话行，也不进消息流。
+宿主 UI 带上纯文本 `theme`（`fg` / `bg` / `bold` / `italic` / `underline` / `inverse` / `strikethrough` 原样返回文字，不发 ANSI）。会话内计划模式、计划审阅与计划进度待办已迁出至通用模式插件平台与独立原生插件（如 `picode-plan`），宿主不再在状态面板或输入框硬编码消费 `plannotator-progress` widget 或提供「显示待办」开关。
 
 计划审查不占着工具调用。`plannotator_submit_plan` 的结果带 `details.pending: true` 时，这一轮的 `turnHeader` 保持 `running`，时间线继续显示「工作中」，时长接着走。`control.phase` 仍收成完成：输入框可以接着发消息，不因为审查而排队或停住。所有者是投影器里的这一轮 id。插件用 `sendUserMessage` 把批准、拒绝或批注送进来时，这条仍是用户消息，右侧气泡保留。input source 是 `extension`；对上原文后先把审查轮收成 `completedSuccess`，再开新回合。审查期间自己打的字 source 不是 `extension`，不收口。审查还开着时，时间线是「工作中」，输入框也是停止键，不是发送键。离开计划模式、状态 `plannotator` 被清掉时也收口。插件通知审查页已关、没有批注或已批准时同样收口，不另开一轮。用户停止这一轮时按中断收口，不继续挂着。冷重放的工具结果没有 `details`，历史会话不会停在工作中；已经落盘的审查决定仍按同一条规则不画用户气泡。
 

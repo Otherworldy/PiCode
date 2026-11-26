@@ -115,11 +115,13 @@ Top-level manifest metadata and contributions support full localization (`zh-CN`
 
 ## Declarative `PluginUiNode` Primitives
 
-All 11 approved node types support `when: { "$bind": string, "fallback"?: boolean }`:
+All 13 approved node types support `when: { "$bind": string, "fallback"?: boolean }`:
 
-- `text`: `text` (literal / `$i18n` / `$bind`), `tone` (`default | subtle | subtlest | mono`), `size` (`sm | base`), `weight` (`normal | medium`), `clamp` (`1 | 2 | 3`), `elapsedSince` (`$bind` timestamp in ms for client-side second ticking).
+- `text`: `text` (literal / `$i18n` / `$bind`), `tone` (`default | subtle | subtlest | mono`), `size` (`sm | base`), `weight` (`normal | medium`), `clamp` (`1 | 2 | 3`), `strikethrough` (boolean or `$bind`), `elapsedSince` (`$bind` timestamp in ms for client-side second ticking).
 - `status` / `badge`: `label` (literal / `$i18n` / `$bind`), `tone` (literal or `$bind`: `neutral | info | warning | danger | success`).
 - `icon`: `name` (literal or `$bind` from `terminal | cpu | activity | stop | play | logs | refresh | trash | clock | check | alert | chevronRight | lightbulb | layout | target | listChecks`), `tone`.
+- `stepGlyph`: `status` (literal or `$bind` from `pending | in_progress | inProgress | completed`), rendering PiCode's 14px step indicator (hollow ring / animated running arc / solid green check).
+- `collapsible`: `header` (`PluginUiNode`), `body` (`PluginUiNode`), `variant` (`section | composerDrawer`), `defaultOpen` (boolean).
 - `row` / `column`: `gap` (`none | xs | sm | md`), `justify` (`start | between | end`), `align` (`start | center | stretch`), `density` (`default | compact | header | item | toolbar`), `grow`; `row` also accepts `wrap` and click interactions (`action`, `params`, `openSurface`).
 - `list`: static `items` or dynamic `each` + `template` (`$item` scope), `direction` (`column | row`), `wrap`, `gap` (`none | xs | sm`), `emptyText`.
 - `table`: `columns` (supports `$i18n`), `rows`.
@@ -144,7 +146,7 @@ Plugins can declare host-arbitrated session modes and mode-scoped tightening pol
 
 ## Isolated Pages (`renderer: "page"`) & `guiBridge`
 
-Any `panel` or `section` slot accepts `"renderer": "page"` with `"page": { "entry": "ui/index.html" }` (sandboxed `allow-scripts`, opaque `"null"` origin, strict CSP, per-instance token). Sending `{ type: "ready", guiBridge: true }` with a transferred `MessagePort` connects the isolated page to `nativePlugin/gui`:
+Any `panel` or `section` slot accepts `"renderer": "page"` with `"page": { "entry": "ui/index.html" }` (sandboxed `allow-scripts`, opaque `"null"` origin, strict CSP, per-instance token). Sending `{ type: "ready", guiBridge: true }` with a transferred `MessagePort` connects the isolated page to `nativePlugin/gui` (the host also pushes read-only `{ type: "hostAppearance", theme: "light" | "dark", locale }` frames on connect and whenever theme/locale changes):
 - Page → Host: `guiSubscribe`, `guiCall`, `guiOpenSurface`
 - Host → Page: `guiState`, `guiStream`, `guiCallResult`
 
