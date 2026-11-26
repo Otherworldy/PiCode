@@ -8,8 +8,14 @@ import {
   type NativePluginPageHostSettingsPort,
 } from "../contract.js";
 
+export interface NativePluginPageHostAppearance {
+  theme: "light" | "dark";
+  locale: string;
+}
+
 export interface NativePluginPageGuiBridge {
   adoptPort(port: NativePluginPageHostSettingsPort): void;
+  pushAppearance(appearance: NativePluginPageHostAppearance): void;
   dispose(): void;
 }
 
@@ -32,6 +38,7 @@ export function createNativePluginPageGuiBridge(input: {
   let eventSub: IDisposable | null = null;
   let disposed = false;
   let subscribedSurfaceId: string | null = null;
+  let latestAppearance: NativePluginPageHostAppearance | null = null;
 
   const post = (frame: Record<string, unknown>) => {
     if (disposed || !port) return;
@@ -86,10 +93,17 @@ export function createNativePluginPageGuiBridge(input: {
       return;
     }
     if (data.type === "guiSubscribe") {
-      const surfaceId = typeof data.surfaceId === "string" && data.surfaceId.trim() ? data.surfaceId.trim() : config.surfaceId;
+      // 宿主绑定唯一决定 surfaceId，拒绝页面通过消息篡改或订阅同插件其它表面。
+      if (
+        typeof data.surfaceId === "string" &&
+        data.surfaceId.trim() &&
+        data.surfaceId.trim() !== config.surfaceId
+      ) {
+        return;
+      }
       const sinceStateRevision = typeof data.sinceStateRevision === "number" ? data.sinceStateRevision : undefined;
       const sinceStreamWatermark = typeof data.sinceStreamWatermark === "string" ? data.sinceStreamWatermark : undefined;
-      void subscribeSurface(surfaceId, sinceStateRevision, sinceStreamWatermark);
+      void subscribeSurface(config.surfaceId, sinceStateRevision, sinceStreamWatermark);
       return;
     }
     if (data.type === "guiCall") {
@@ -189,13 +203,22 @@ export function createNativePluginPageGuiBridge(input: {
       port = next;
       next.onmessage = handleMessage;
       next.start?.();
+      if (latestAppearance) {
+        post({
+          type: "hostAppearance",
+          theme: latestAppearance.theme,
+          locale: latestAppearance.locale,
+        });
+      }
       if (config.service.onGuiEvent) {
+        const matchesSession = (eventSessionId: string | undefined) =>
+          config.sessionId ? eventSessionId === config.sessionId : !eventSessionId;
         eventSub = config.service.onGuiEvent(binding.scopeKey)((packet) => {
           if (disposed) return;
           const ev = packet.event;
           if (ev.type === "state" && ev.pluginId === binding.pluginId) {
-            if (ev.sessionId && config.sessionId && ev.sessionId !== config.sessionId) return;
-            if (subscribedSurfaceId && ev.surfaceId !== subscribedSurfaceId) return;
+            if (!matchesSession(ev.sessionId)) return;
+            if (ev.surfaceId !== config.surfaceId) return;
             post({
               type: "guiState",
               surfaceId: ev.surfaceId,
@@ -203,7 +226,7 @@ export function createNativePluginPageGuiBridge(input: {
               state: ev.state,
             });
           } else if (ev.type === "stream" && ev.pluginId === binding.pluginId) {
-            if (ev.sessionId && config.sessionId && ev.sessionId !== config.sessionId) return;
+            if (!matchesSession(ev.sessionId)) return;
             post({
               type: "guiStream",
               streamId: ev.streamId,
@@ -212,6 +235,24 @@ export function createNativePluginPageGuiBridge(input: {
               chunk: ev.chunk,
             });
           }
+        });
+      }
+    },
+    pushAppearance(appearance) {
+      if (disposed) return;
+      if (
+        latestAppearance &&
+        latestAppearance.theme === appearance.theme &&
+        latestAppearance.locale === appearance.locale
+      ) {
+        return;
+      }
+      latestAppearance = { ...appearance };
+      if (port) {
+        post({
+          type: "hostAppearance",
+          theme: appearance.theme,
+          locale: appearance.locale,
         });
       }
     },

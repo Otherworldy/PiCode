@@ -3,9 +3,11 @@ import {
   isPluginUiI18nText,
   isPluginUiStateBinding,
   PLUGIN_UI_ICON_NAMES,
+  PLUGIN_UI_STEP_GLYPH_STATUSES,
   type PluginUiBindable,
   type PluginUiButtonSize,
   type PluginUiButtonTone,
+  type PluginUiCollapsibleVariant,
   type PluginUiFormField,
   type PluginUiGapSize,
   type PluginUiI18nText,
@@ -20,6 +22,7 @@ import {
   type PluginUiSessionInputSubmit,
   type PluginUiStateBinding,
   type PluginUiStatusTone,
+  type PluginUiStepGlyphStatus,
   type PluginUiTextBindable,
   type PluginUiTextSize,
   type PluginUiTextTone,
@@ -32,6 +35,11 @@ import { boundedText, fail, PLUGIN_UI_LIMITS, type ParseState } from "./parse-st
 export const STATUS_TONES: readonly PluginUiStatusTone[] = ["neutral", "info", "warning", "danger", "success"];
 export const ICON_TONES = ["default", "subtle", "subtlest", ...STATUS_TONES] as const;
 export const ICON_NAMES: readonly PluginUiIconName[] = PLUGIN_UI_ICON_NAMES;
+export const STEP_GLYPH_STATUSES: readonly PluginUiStepGlyphStatus[] = PLUGIN_UI_STEP_GLYPH_STATUSES;
+export const COLLAPSIBLE_VARIANTS: readonly PluginUiCollapsibleVariant[] = [
+  "section",
+  "composerDrawer",
+];
 export const BUTTON_TONES: readonly PluginUiButtonTone[] = ["default", "primary", "destructive", "ghost"];
 export const BUTTON_SIZES: readonly PluginUiButtonSize[] = ["xs", "sm"];
 export const TEXT_TONES: readonly PluginUiTextTone[] = ["default", "subtle", "subtlest", "mono"];

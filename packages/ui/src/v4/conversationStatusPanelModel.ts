@@ -19,26 +19,6 @@ export interface ConversationStatusPanelGitModel {
   isClean: boolean;
 }
 
-export interface ConversationStatusPanelPlanModel {
-  items: PlanState["items"];
-  displayItems: PlanState["items"];
-  completedCount: number;
-  waitingCount: number;
-  totalCount: number;
-}
-
-export interface ConversationStatusPanelSessionPlanItem {
-  rowId: number;
-  toolCallId: string;
-  markdown: string;
-  title?: string;
-  planFilePath?: string;
-}
-
-export interface ConversationStatusPanelSessionPlansModel {
-  items: ConversationStatusPanelSessionPlanItem[];
-}
-
 export interface ConversationStatusPanelRunningSubagent extends RunningSubagentSummary {
   controlWorkId?: string;
   cancellable?: boolean;
@@ -48,8 +28,6 @@ export interface ConversationStatusPanelModel {
   hasContent: boolean;
   git: ConversationStatusPanelGitModel | null;
   goal: GoalState | null;
-  sessionPlans: ConversationStatusPanelSessionPlansModel | null;
-  plan: ConversationStatusPanelPlanModel | null;
   runningBashWorks: BackgroundWorkSummary[];
   /** 原生插件进程没有终端输出，必须与终端分区分开渲染。 */
   runningNativeProcessWorks: BackgroundWorkSummary[];
@@ -61,8 +39,10 @@ interface BuildConversationStatusPanelModelInput {
   gitDirtyFileCount?: number;
   gitWorktreeChangeSummary?: { added: number; removed: number } | null;
   goal?: GoalState | null;
+  /** 历史兼容字段（不再由主仓渲染；会话内计划进度已迁出至原生插件）。 */
   sessionPlans?: readonly ToolCallRow[];
   workspacePath?: string;
+  /** 历史兼容字段（不再由主仓渲染；会话内待办清单已迁出至原生插件）。 */
   plan?: PlanState | null;
   extensionWidgets?: ReadonlyArray<{ key: string; lines: readonly string[] }> | null;
   backgroundWorks?: readonly BackgroundWorkSummary[];
@@ -102,29 +82,11 @@ function buildGitModel({
   };
 }
 
-function buildPlanModel(plan: PlanState | null | undefined) {
-  if (!plan || plan.items.length === 0) {
-    return null;
-  }
-  const completed = plan.items.filter((item) => item.status === "completed");
-  return {
-    items: plan.items,
-    // 按状态重新分组会让 Todo 完成时从原位置跳到列表末尾，破坏 TodoWrite
-    // snapshot 的权威顺序。这里完整保留原数组，只由 renderer 负责滚动和状态样式。
-    displayItems: plan.items,
-    completedCount: completed.length,
-    waitingCount: plan.items.length - completed.length,
-    totalCount: plan.items.length,
-  };
-}
-
 export function buildConversationStatusPanelModel(
   input: BuildConversationStatusPanelModelInput,
 ): ConversationStatusPanelModel {
   const git = buildGitModel(input);
   const goal = input.goal ?? null;
-  const sessionPlans = null;
-  const plan = buildPlanModel(input.plan);
   const runningBashWorks: BackgroundWorkSummary[] = [];
   const runningNativeProcessWorks: BackgroundWorkSummary[] = [];
   const subagentControlByChildSessionId = new Map<string, BackgroundWorkSummary | null>();
@@ -180,16 +142,12 @@ export function buildConversationStatusPanelModel(
   return {
     git,
     goal,
-    sessionPlans,
-    plan,
     runningBashWorks,
     runningNativeProcessWorks,
     runningSubagentWorks,
     hasContent: Boolean(
       git ||
       goal ||
-      sessionPlans ||
-      plan ||
       runningBashWorks.length > 0 ||
       runningNativeProcessWorks.length > 0 ||
       runningSubagentWorks.length > 0,

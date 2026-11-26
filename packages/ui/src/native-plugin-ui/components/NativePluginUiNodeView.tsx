@@ -1,17 +1,9 @@
-import type {
-  PluginUiGapSize,
-  PluginUiLayoutAlign,
-  PluginUiLayoutDensity,
-  PluginUiLayoutJustify,
-  PluginUiTextSize,
-  PluginUiTextTone,
-  PluginUiTextWeight,
-} from "@picode/plugin-sdk";
 import { useEffect, useState } from "react";
 import { formatBackgroundTaskElapsedLabel } from "@/BackgroundTaskElapsedLabel.js";
 import { cn } from "@/components/lib/utils.js";
+import { TodoStepGlyph, type TodoStepStatus } from "@/components/TodoStepGlyph.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
-import type { NativePluginUiNode, NativePluginUiStatusTone } from "../contract.js";
+import type { NativePluginUiNode } from "../contract.js";
 import {
   evaluateWhen,
   resolveBindable,
@@ -21,88 +13,24 @@ import {
 } from "../domain/binding.js";
 import { isTrustedGesture } from "../domain/gesture.js";
 import { NativePluginUiButton } from "./NativePluginUiButton.js";
+import { NativePluginUiCollapsible } from "./NativePluginUiCollapsible.js";
 import { NativePluginUiForm } from "./NativePluginUiForm.js";
+import {
+  ALIGN_CLASS,
+  CLAMP_CLASS,
+  DENSITY_CLASS,
+  GAP_CLASS,
+  ICON_TONE_CLASS,
+  JUSTIFY_CLASS,
+  LIST_GAP_CLASS,
+  STATUS_TONE_CLASS,
+  TEXT_SIZE_CLASS,
+  TEXT_TONE_CLASS,
+  TEXT_WEIGHT_CLASS,
+} from "./nativePluginUiNodeClasses.js";
 import { PluginLogStreamView } from "./PluginLogStreamView.js";
 import { PluginUiIcon } from "./PluginUiIcon.js";
 import type { NativePluginUiRuntime } from "./nativePluginUiRuntime.js";
-
-const STATUS_TONE_CLASS: Record<NativePluginUiStatusTone, string> = {
-  neutral: "border-border bg-surface text-foreground-subtle",
-  info: "border-border bg-accent text-foreground",
-  success: "border-success/40 bg-success/10 text-success",
-  warning: "border-warning/40 bg-warning/10 text-warning",
-  danger: "border-destructive/40 bg-destructive/10 text-destructive",
-};
-
-const ICON_TONE_CLASS: Record<
-  "default" | "subtle" | "subtlest" | NativePluginUiStatusTone,
-  string
-> = {
-  default: "text-foreground",
-  subtle: "text-foreground-subtle",
-  subtlest: "text-foreground-subtlest",
-  neutral: "text-foreground-subtle",
-  info: "text-foreground",
-  success: "text-success",
-  warning: "text-warning",
-  danger: "text-destructive",
-};
-
-const TEXT_TONE_CLASS: Record<PluginUiTextTone, string> = {
-  default: "leading-5 text-foreground",
-  subtle: "text-foreground-subtle",
-  subtlest: "text-foreground-subtlest",
-  mono: "font-mono text-foreground",
-};
-
-const TEXT_SIZE_CLASS: Record<PluginUiTextSize, string> = {
-  sm: "text-ui-sm",
-  base: "text-ui-base",
-};
-
-const TEXT_WEIGHT_CLASS: Record<PluginUiTextWeight, string> = {
-  normal: "font-normal",
-  medium: "font-medium",
-};
-
-const CLAMP_CLASS: Record<1 | 2 | 3, string> = {
-  1: "line-clamp-1",
-  2: "line-clamp-2",
-  3: "line-clamp-3",
-};
-
-const GAP_CLASS: Record<PluginUiGapSize, string> = {
-  none: "gap-0",
-  xs: "gap-1",
-  sm: "gap-2",
-  md: "gap-3",
-};
-
-const LIST_GAP_CLASS: Record<"none" | "xs" | "sm", string> = {
-  none: "gap-0",
-  xs: "gap-1",
-  sm: "gap-1.5",
-};
-
-const JUSTIFY_CLASS: Record<PluginUiLayoutJustify, string> = {
-  start: "justify-start",
-  between: "justify-between",
-  end: "justify-end",
-};
-
-const ALIGN_CLASS: Record<PluginUiLayoutAlign, string> = {
-  start: "items-start",
-  center: "items-center",
-  stretch: "items-stretch",
-};
-
-const DENSITY_CLASS: Record<PluginUiLayoutDensity, string> = {
-  default: "",
-  compact: "px-1 py-0.5",
-  header: "h-8 shrink-0 px-2",
-  item: "rounded-lg px-2 py-2 transition-colors hover:bg-hover",
-  toolbar: "shrink-0 border-b border-border/60 bg-panel px-4 py-2",
-};
 
 function ElapsedSinceText({
   className,
@@ -146,12 +74,17 @@ export function NativePluginUiNodeView({
     case "text": {
       const tone = node.tone ?? "default";
       const size = node.size ?? (tone === "mono" || tone === "subtle" ? "sm" : "base");
+      const strikethrough =
+        node.strikethrough !== undefined
+          ? Boolean(resolveBindable(node.strikethrough, bindingScope))
+          : false;
       const className = cn(
         "min-w-0 whitespace-pre-wrap break-words",
         TEXT_SIZE_CLASS[size],
         TEXT_TONE_CLASS[tone],
         node.weight ? TEXT_WEIGHT_CLASS[node.weight] : "",
         node.clamp ? CLAMP_CLASS[node.clamp] : "",
+        strikethrough && "text-foreground-subtlest line-through",
       );
       if (node.elapsedSince) {
         const startedAt = resolveBindable<unknown>(node.elapsedSince, bindingScope);
@@ -184,6 +117,39 @@ export function NativePluginUiNodeView({
       const name = resolveBindableString(node.name, bindingScope);
       const toneClass = ICON_TONE_CLASS[node.tone ?? "subtle"];
       return <PluginUiIcon className={cn("mt-0.5 size-4 shrink-0", toneClass)} name={name} />;
+    }
+    case "stepGlyph": {
+      const rawStatus = resolveBindableString(node.status, bindingScope);
+      const status: TodoStepStatus =
+        rawStatus === "completed" ||
+        rawStatus === "in_progress" ||
+        rawStatus === "inProgress" ||
+        rawStatus === "pending"
+          ? rawStatus
+          : "pending";
+      return <TodoStepGlyph className="mt-0.5" status={status} />;
+    }
+    case "collapsible": {
+      return (
+        <NativePluginUiCollapsible
+          body={
+            <NativePluginUiNodeView
+              bindingScope={bindingScope}
+              node={node.body}
+              runtime={runtime}
+            />
+          }
+          defaultOpen={node.defaultOpen}
+          header={
+            <NativePluginUiNodeView
+              bindingScope={bindingScope}
+              node={node.header}
+              runtime={runtime}
+            />
+          }
+          variant={node.variant}
+        />
+      );
     }
     case "row":
     case "column": {

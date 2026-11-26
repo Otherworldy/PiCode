@@ -258,4 +258,38 @@ describe("mode and dynamic toolPolicy contributions", () => {
     assert.equal(parsed.issues[0]?.code, "plugin_contribution_duplicate_id");
     assert.match(parsed.issues[1]?.message ?? "", /must reference a `mode`/u);
   });
+
+  it("validates dangling row.openSurface references inside collapsible bodies", () => {
+    const parsed = parsePluginContributions({
+      raw: {
+        schemaVersion: 1,
+        entries: [
+          {
+            id: "drawer",
+            kind: "ui",
+            version: 1,
+            slot: "session.composer.above",
+            scope: "session",
+            surfaceId: "drawer",
+            title: "Drawer",
+            renderer: "native",
+            capabilities: [],
+            view: {
+              type: "collapsible",
+              variant: "composerDrawer",
+              header: { type: "text", text: "Header" },
+              body: {
+                type: "row",
+                openSurface: { surfaceId: "missing-panel" },
+                children: [{ type: "text", text: "Click" }],
+              },
+            },
+          },
+        ],
+      },
+    });
+    assert.equal(parsed.contributions.length, 0);
+    assert.equal(parsed.issues.length, 1);
+    assert.match(parsed.issues[0]?.message ?? "", /openSurface\.surfaceId.*missing-panel/u);
+  });
 });

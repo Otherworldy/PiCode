@@ -10,7 +10,10 @@ export function collectPluginUiComposerContextActions(view: PluginUiNode): {
   let conflictingActionId: string | undefined;
 
   function visit(node: PluginUiNode): void {
-    if (node.type === "list") {
+    if (node.type === "collapsible") {
+      visit(node.header);
+      visit(node.body);
+    } else if (node.type === "list") {
       if (node.items) {
         for (const item of node.items) visit(item);
       }

@@ -19,6 +19,10 @@ export function collectViewActions(view: NativePluginUiNode): string[] {
       case "column":
         for (const child of node.children) visit(child);
         return;
+      case "collapsible":
+        visit(node.header);
+        visit(node.body);
+        return;
       case "list":
         for (const item of node.items ?? []) visit(item);
         if (node.template) visit(node.template);

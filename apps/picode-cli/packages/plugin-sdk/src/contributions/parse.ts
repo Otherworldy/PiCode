@@ -120,7 +120,13 @@ function collectButtonSurfaceTargets(node: PluginUiNode | undefined, out: Set<st
   if (node.type === "button" && node.openSurface) {
     out.add(node.openSurface.surfaceId);
   } else if (node.type === "row" || node.type === "column") {
+    if (node.type === "row" && node.openSurface) {
+      out.add(node.openSurface.surfaceId);
+    }
     for (const child of node.children) collectButtonSurfaceTargets(child, out);
+  } else if (node.type === "collapsible") {
+    collectButtonSurfaceTargets(node.header, out);
+    collectButtonSurfaceTargets(node.body, out);
   } else if (node.type === "list") {
     if (node.items) {
       for (const item of node.items) collectButtonSurfaceTargets(item, out);

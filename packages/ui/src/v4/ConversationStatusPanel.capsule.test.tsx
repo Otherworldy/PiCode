@@ -1,5 +1,5 @@
 import type { IServiceAccessor } from "@picode/services";
-import type { PlanState } from "@picode/shared/picode-protocol-v4";
+import type { GitRepositorySummary } from "@picode/shared";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip.js";
@@ -13,14 +13,25 @@ import {
 import { guiSurfaceKeyOf } from "@/native-plugin-gui/domain/directoryState.js";
 import { ConversationStatusPanel } from "./ConversationStatusPanel.js";
 
-function plan(items: PlanState["items"]): PlanState {
-  return { items, updatedAt: 1_700_000_000_000 };
-}
+const SAMPLE_GIT_SUMMARY: GitRepositorySummary = {
+  workspacePath: "D:/Study/Code/Github/ZCode",
+  repoRoot: "D:/Study/Code/Github/ZCode",
+  workspaceInRepoPath: ".",
+  autoRefreshWatchPaths: [],
+  branchName: "main",
+  trackingBranchName: null,
+  headRefType: "branch",
+  ahead: 0,
+  behind: 0,
+  isDirty: false,
+  isGitAvailable: true,
+  isRepository: true,
+};
 
 function render(input: {
   parentSessionId?: string;
   variant?: "mini" | "panel";
-  omitPlan?: boolean;
+  omitHostContent?: boolean;
   contributions?: PluginGuiContribution[];
   surfaces?: Record<string, PluginGuiSurfaceSnapshot>;
 }): string {
@@ -43,8 +54,9 @@ function render(input: {
             workspace={{ workspacePath: "D:/Study/Code/Github/ZCode" }}
           >
             <ConversationStatusPanel
+              gitSummary={input.omitHostContent ? null : SAMPLE_GIT_SUMMARY}
+              onRefreshGit={input.omitHostContent ? undefined : vi.fn()}
               parentSessionId={input.parentSessionId}
-              plan={input.omitPlan ? null : plan([{ content: "Step 1", id: "1", status: "inProgress" }])}
               summaryPanelVariantOverride={input.variant}
               workspacePath="D:/Study/Code/Github/ZCode"
             />
@@ -58,7 +70,7 @@ function render(input: {
 describe("ConversationStatusPanel 统一胶囊插件挂载", () => {
   it("零贡献时胶囊徽章与区块均静默", () => {
     const html = render({ parentSessionId: "session-1", variant: "mini" });
-    expect(html).toContain("Step 1");
+    expect(html).toContain("main");
     expect(html).not.toContain("plugin-badges:session.capsule.badge");
     expect(html).not.toContain("plugin-section-host:session.capsule.section");
   });
@@ -137,7 +149,7 @@ describe("ConversationStatusPanel 统一胶囊插件挂载", () => {
     const hiddenHtml = render({
       parentSessionId: "session-1",
       variant: "panel",
-      omitPlan: true,
+      omitHostContent: true,
       contributions,
       surfaces: {
         [key]: {
@@ -155,7 +167,7 @@ describe("ConversationStatusPanel 统一胶囊插件挂载", () => {
     const visibleHtml = render({
       parentSessionId: "session-1",
       variant: "panel",
-      omitPlan: true,
+      omitHostContent: true,
       contributions,
       surfaces: {
         [key]: {
@@ -173,7 +185,7 @@ describe("ConversationStatusPanel 统一胶囊插件挂载", () => {
     const miniFallbackHtml = render({
       parentSessionId: "session-1",
       variant: "mini",
-      omitPlan: true,
+      omitHostContent: true,
       contributions,
       surfaces: {
         [key]: {

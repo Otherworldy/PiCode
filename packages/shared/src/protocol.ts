@@ -365,7 +365,9 @@ export interface AppSettings {
   // TODO(settings-schema-version): 能证明所有受支持升级路径都已执行本次迁移后，改用统一 settings schema version，并一起删除此 marker、迁移函数和持久化判断。
   /** 显示模型思考过程的默认值是否已执行过一次性迁移；只用于设置迁移，不参与消息渲染判断。 */
   messageStreamShowReasoningMigrationInitialized?: boolean;
-  /** 是否在消息流中展示 todo 工具渲染；不影响摘要面板的 todo */
+  /**
+   * @deprecated 历史兼容字段（旧 Plannotator 输入框待办抽屉已提取迁出至原生插件 `picode-plan`，UI 不再展示此开关）。
+   */
   messageStreamShowTodos?: boolean;
   /** 是否把连续的只读工具调用聚合成 Explore。 */
   toolGroupingExploreEnabled?: boolean;

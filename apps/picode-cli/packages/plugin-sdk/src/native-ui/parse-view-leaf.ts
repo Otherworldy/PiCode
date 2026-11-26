@@ -3,11 +3,15 @@ import { boundedText, fail, PLUGIN_UI_LIMITS } from "./parse-state.js";
 import {
   ICON_NAMES,
   ICON_TONES,
+  LOG_PRESENTATIONS,
+  parseBindableBoolean,
   parseBindableEnum,
+  parseBindableString,
   parseBindableText,
   parseBinding,
   parseOptionalEnum,
   STATUS_TONES,
+  STEP_GLYPH_STATUSES,
   TEXT_SIZES,
   TEXT_TONES,
   TEXT_WEIGHTS,
@@ -43,6 +47,8 @@ export function parseTextNode(raw: Record<string, unknown>, path: string, state:
     }
     clamp = raw.clamp;
   }
+  const strikethrough = parseBindableBoolean(raw.strikethrough, `${path}.strikethrough`, state);
+  if (strikethrough === null) return null;
   return {
     ...cond,
     text,
@@ -51,6 +57,7 @@ export function parseTextNode(raw: Record<string, unknown>, path: string, state:
     ...(size !== undefined ? { size } : {}),
     ...(weight !== undefined ? { weight } : {}),
     ...(clamp !== undefined ? { clamp } : {}),
+    ...(strikethrough !== undefined ? { strikethrough } : {}),
     ...(elapsedSince ? { elapsedSince } : {}),
   };
 }
@@ -77,6 +84,62 @@ export function parseIconNode(raw: Record<string, unknown>, path: string, state:
   const tone = parseOptionalEnum(raw.tone, ICON_TONES, `${path}.tone`, state);
   if (tone === null) return null;
   return { ...cond, name, type: "icon", ...(tone !== undefined ? { tone } : {}) };
+}
+
+export function parseStepGlyphNode(
+  raw: Record<string, unknown>,
+  path: string,
+  state: ParseState,
+  cond: Cond,
+): PluginUiNode | null {
+  const status = parseBindableEnum(raw.status, STEP_GLYPH_STATUSES, `${path}.status`, state);
+  if (!status) {
+    if (raw.status === undefined) fail(state, `\`${path}.status\` is required`);
+    return null;
+  }
+  return { ...cond, status, type: "stepGlyph" };
+}
+
+export function parseLogNode(
+  raw: Record<string, unknown>,
+  path: string,
+  state: ParseState,
+  cond: Cond,
+): PluginUiNode | null {
+  const presentation = parseOptionalEnum(raw.presentation, LOG_PRESENTATIONS, `${path}.presentation`, state);
+  if (presentation === null) return null;
+  const running = parseBindableBoolean(raw.running, `${path}.running`, state);
+  if (running === null) return null;
+  const logExtra = {
+    ...(presentation !== undefined ? { presentation } : {}),
+    ...(running !== undefined ? { running } : {}),
+  };
+  if (raw.streamId !== undefined) {
+    const streamId = parseBindableString(raw.streamId, 200, `${path}.streamId`, state);
+    if (!streamId) return null;
+    let maxLines: number | undefined;
+    if (raw.maxLines !== undefined) {
+      if (typeof raw.maxLines !== "number" || !Number.isInteger(raw.maxLines) || raw.maxLines < 1 || raw.maxLines > 5000) {
+        fail(state, `\`${path}.maxLines\` must be an integer between 1 and 5000`);
+        return null;
+      }
+      maxLines = raw.maxLines;
+    }
+    return { ...cond, ...logExtra, streamId, type: "log", ...(maxLines ? { maxLines } : {}) };
+  }
+  if (!Array.isArray(raw.lines) || raw.lines.length > PLUGIN_UI_LIMITS.maxLogLines) {
+    fail(state, `\`${path}.lines\` must be an array of at most ${PLUGIN_UI_LIMITS.maxLogLines} lines`);
+    return null;
+  }
+  const lines: string[] = [];
+  for (const [index, value] of raw.lines.entries()) {
+    if (typeof value !== "string") {
+      fail(state, `\`${path}.lines[${index}]\` must be a string`);
+      return null;
+    }
+    lines.push(value);
+  }
+  return { ...cond, ...logExtra, lines, type: "log" };
 }
 
 export function parseBoundedTextValue(value: unknown, maxChars: number, path: string, state: ParseState): string | null {

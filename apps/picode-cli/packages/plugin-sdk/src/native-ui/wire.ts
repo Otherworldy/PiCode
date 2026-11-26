@@ -89,8 +89,10 @@ export const PLUGIN_UI_NODE_TYPES = [
   "status",
   "badge",
   "icon",
+  "stepGlyph",
   "row",
   "column",
+  "collapsible",
   "list",
   "table",
   "log",
@@ -99,6 +101,17 @@ export const PLUGIN_UI_NODE_TYPES = [
 ] as const;
 
 export type PluginUiNodeType = (typeof PLUGIN_UI_NODE_TYPES)[number];
+
+export const PLUGIN_UI_STEP_GLYPH_STATUSES = [
+  "pending",
+  "in_progress",
+  "inProgress",
+  "completed",
+] as const;
+
+export type PluginUiStepGlyphStatus = (typeof PLUGIN_UI_STEP_GLYPH_STATUSES)[number];
+
+export type PluginUiCollapsibleVariant = "section" | "composerDrawer";
 
 export const PLUGIN_UI_ICON_NAMES = [
   "terminal",
@@ -164,6 +177,7 @@ export type PluginUiNode =
       size?: PluginUiTextSize;
       weight?: PluginUiTextWeight;
       clamp?: 1 | 2 | 3;
+      strikethrough?: PluginUiBindable<boolean>;
       elapsedSince?: PluginUiStateBinding<number>;
     })
   | (PluginUiNodeCondition & {
@@ -180,6 +194,10 @@ export type PluginUiNode =
       type: "icon";
       name: PluginUiBindable<PluginUiIconName>;
       tone?: "default" | "subtle" | "subtlest" | PluginUiStatusTone;
+    })
+  | (PluginUiNodeCondition & {
+      type: "stepGlyph";
+      status: PluginUiBindable<PluginUiStepGlyphStatus>;
     })
   | (PluginUiNodeCondition & {
       type: "row";
@@ -202,6 +220,13 @@ export type PluginUiNode =
       density?: PluginUiLayoutDensity;
       grow?: boolean;
       children: PluginUiNode[];
+    })
+  | (PluginUiNodeCondition & {
+      type: "collapsible";
+      variant?: PluginUiCollapsibleVariant;
+      defaultOpen?: boolean;
+      header: PluginUiNode;
+      body: PluginUiNode;
     })
   | (PluginUiNodeCondition & {
       type: "list";
