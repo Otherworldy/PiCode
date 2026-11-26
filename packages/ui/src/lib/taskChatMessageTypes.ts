@@ -56,10 +56,6 @@ export interface TaskChatMessage {
   role: "user" | "assistant";
   content: string;
   timestamp: number;
-  /** assistant 归属的 legacy goal 展示迭代；仅用于历史区状态文案，不参与 verifier 轮次判定。 */
-  goalIteration?: number;
-  /** UI-only streaming 分组；用于切开 model-only goal 续跑，不参与 goal 轮次语义。 */
-  streamGroupId?: string;
   mailboxMessage?: {
     content: string;
     createdAt?: string;

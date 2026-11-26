@@ -688,9 +688,6 @@ async function rebuildConversationDerivedState(
     ...branchOptions,
   });
   rebuildContextPrefix(this);
-  this.injectTargetStateIntoMessageHistory(
-    await this.readSessionTargetForContext(options.traceContext),
-  );
 
   const activeMessages = activeSessionMessages(options.persistedMessages, branchOptions);
   const timelineActiveMessages = activeSessionMessages(options.persistedMessages, {

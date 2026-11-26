@@ -55,9 +55,6 @@ import {
 } from "./subagent-history-view.js";
 import { mapThought } from "./model-delegate.js";
 import { PiToV4Projector } from "./projector.js";
-import { HostedGoalController } from "./goal-controller.js";
-import { goalQueueInput } from "./goal-input-ledger.js";
-import type { HostedGoalCapability } from "./goal-capability.js";
 import type { ToolPermissionCheck } from "./permission-gate.js";
 import { scheduleLiveSessionTitleSummary } from "./session-title-live.js";
 import { completePiPrompt } from "./session-factory.js";
@@ -102,7 +99,6 @@ import {
 } from "./types.js";
 
 export interface HostedSession {
-  readonly goal: HostedGoalCapability;
   readonly sessionId: string;
   readonly identity: string;
   readonly workspacePath: string;
@@ -1405,10 +1401,6 @@ export class HostSessionRegistry {
     const pendingDeltas: ConversationDelta[] = [];
     const sessionAllowed = new Set<string>();
     const setCollaborationMode = (mode: string) => {
-      if (mode === "plan" && goal.blocksModes)
-        throw Object.assign(new Error("Unfinished Goal blocks Plan"), {
-          reasonCode: "guard.goalModeActive",
-        });
       ui.autoConfirm = mode === "yolo";
       const released = mode === "yolo" && ui.allowPendingApprovals();
       if (mode && mode !== projector.getSnapshot().config.mode) {
@@ -1530,42 +1522,6 @@ export class HostSessionRegistry {
       },
       (text) => this.options.resolveDeclarativeCommand?.(meta.cwd, text) ?? Promise.resolve(undefined),
     );
-    const goal = new HostedGoalController({
-      sessionId: meta.sessionId,
-      pi,
-      queue,
-      bridge,
-      beforeAbort: () => {
-        // Goal 关闭/暂停也要解除授权等待；仅由 Goal owner 在中止所属执行时调用。
-        cancelPendingInteractions();
-        projector.markAborted();
-        abortInflightNetwork();
-      },
-      publish: (state, verifying) => {
-        emit(projector.replaceGoal(state, verifying));
-        projector.replaceQueue(queue.snapshot());
-      },
-      hasBackgroundWork: () =>
-        projector
-          .getSnapshot()
-          .backgroundWorks.some(
-            (work) => work.status === "running" || work.status === "resultPending",
-          ) || (projector.getSnapshot().subagents?.running.length ?? 0) > 0,
-      error: (error) => console.error("pi-host Goal failed", error),
-      modeBlocked: () =>
-        projector.getSnapshot().config.mode === "plan" ||
-        Boolean(activePluginMode && activePluginModeExclusive),
-    });
-    bridge.goal = {
-      get busy() {
-        return goal.busy;
-      },
-      get blocksModes() {
-        return goal.blocksModes;
-      },
-      submitQueued: (item, consumer) => goal.submit(goalQueueInput(item, consumer)),
-      wake: () => goal.wake(),
-    };
     const publishContext = () => {
       emit(projector.setCompactionModel(pi.compactionModel?.()));
       const usage = pi.contextUsage?.();
@@ -1626,11 +1582,6 @@ export class HostSessionRegistry {
         throw new Error(`Plugin mode "${pluginId}/${modeId}" is unavailable`);
       }
       const exclusive = modeEntry?.exclusive !== false;
-      if (exclusive && goal.blocksModes) {
-        throw Object.assign(new Error("Unfinished Goal blocks mode"), {
-          reasonCode: "guard.goalModeActive",
-        });
-      }
       // 修复安全 fail-open：已有或预热会话创建后才启用插件时，需实时刷新 toolPolicy 绑定；
       // 若模式声明了 whenMode toolPolicy 但刷新后仍未装入，拒绝激活模式。
       const hasBoundPolicy = (host: NativePluginCapabilityHost | undefined) =>
@@ -1807,7 +1758,6 @@ export class HostSessionRegistry {
       subagentKey = key;
       const works = subagentControlWorks(next.running, hasLiveSubagent);
       emit(projector.replaceSubagentState(next, works));
-      goal.wake();
     };
     // 侧栏读的是子会话 jsonl，不是正在写它的那个 runtime。不重读的话工具停在打开瞬间，工时也被收成 1 秒。
     let historyWatch: ReturnType<typeof setInterval> | undefined;
@@ -1882,7 +1832,6 @@ export class HostSessionRegistry {
       pi.notePersistedMessage?.((notice) => {
         if (notice.role === "user" && notice.picodeInput) {
           emit(projector.bindPersistedUserEntry(notice.picodeInput, notice.entryId));
-          goal.notePersisted(notice.picodeInput, notice.entryId);
         } else if (notice.role === "assistant") {
           emit(projector.bindPersistedEntry(notice.entryId, notice.toolCallIds));
         }
@@ -1915,7 +1864,6 @@ export class HostSessionRegistry {
       pi.setSessionName?.(title);
     };
     const unsubscribe = pi.subscribe((event: PiHostEvent) => {
-      goal.onEvent(event);
       try {
         if (event.type === "extension_ui_request") {
           handleUi(event);
@@ -2224,7 +2172,6 @@ export class HostSessionRegistry {
       // reload 没有模型回合；consumer 本身也要阻止常驻池把正在重建的 runtime 回收。
       return (
         queue.consumerReleased !== undefined ||
-        goal.busy ||
         piHostBlocksResidency({
           pi,
           phase: snapshot.control.phase,
@@ -2258,13 +2205,12 @@ export class HostSessionRegistry {
       queue,
       ui,
       bridge,
-      goal,
       viaRegistry: meta.viaRegistry,
       listModels: () => pi.listModels?.() ?? (pi.currentModel ? [pi.currentModel] : []),
       listSkills: () => pi.listSkills?.() ?? [],
       listSlashCommands: () => pi.listSlashCommands?.() ?? [],
       get isIdle() {
-        return !goal.busy && (pi.isIdle ?? !pi.isStreaming);
+        return pi.isIdle ?? !pi.isStreaming;
       },
       get hasResidencyBlockingWork() {
         return hasResidencyBlockingWork();
@@ -2326,7 +2272,9 @@ export class HostSessionRegistry {
           pi.abortBranchSummary?.();
           return;
         }
-        await goal.pause();
+        projector.markAborted();
+        abortInflightNetwork();
+        await pi.abort();
         // 审查等待时模型已经停了，abort 不会再来一轮 agent_end。停止键要自己收口。
         if (pi.isIdle ?? !pi.isStreaming) {
           emit(projector.settleAllReviewHolds());
@@ -2605,7 +2553,6 @@ export class HostSessionRegistry {
         this.nativePluginScopeReleases.get(hosted)?.();
         this.nativePluginScopeReleases.delete(hosted);
         this.pluginModeRevokers.delete(hosted);
-        goal.dispose();
         memoryExtractionController?.abort();
         flushPendingTitleName();
         titleGate.close();

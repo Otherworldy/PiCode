@@ -31,8 +31,6 @@ export function mapSyntheticSourceToAnchorOrigin(
     case "background_task":
     case "subagent":
       return "backgroundResult";
-    case "goal-continuation":
-      return "goalContinuation";
     default:
       return "synthetic";
   }

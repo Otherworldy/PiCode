@@ -94,7 +94,7 @@ export function normalizeSlashCommandValue(name: string): string {
 export function buildSlashSuggestions(commands: ZCodeSlashCommand[]): PromptInputSuggestionItem[] {
   return commands.flatMap((command) => {
     const value = normalizeSlashCommandValue(command.name);
-    // UI 曾同时维护内建白名单、GLM `/goal` fallback 和 v4 追加目录，
+    // UI 曾同时维护内建白名单与额外 fallback 目录，
     // CLI catalog 丢失时仍会显示部分命令，掩盖 `/init` 与自定义命令缺失。命令发现
     // 统一以 CLI protocol catalog 为权威，UI 不再追加命令或维护内建白名单。
     // 终端命令和 Pi 的 skill: 命令不进命令区：技能已经在技能分组里。

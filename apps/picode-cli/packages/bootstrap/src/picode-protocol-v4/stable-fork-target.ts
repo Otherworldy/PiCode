@@ -1,10 +1,4 @@
-import {
-  SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION,
-  type MessageId,
-  type MessageWithParts,
-  type SessionStorePort,
-  type StableForkGoalBoundaryMetadata,
-} from "@picode/contracts";
+import type { MessageId, MessageWithParts, SessionStorePort } from "@picode/contracts";
 import { isConversationRealUserTurnStarter } from "@picode/shared";
 import type { StableForkTarget } from "@picode/shared/picode-protocol-v4";
 import type { V4StableForkTargetResolution } from "./commands/types.js";
@@ -35,10 +29,7 @@ function idsAreOrdered(
 function persistedTarget(
   messages: readonly MessageWithParts[],
   candidate: StableForkCandidate,
-):
-  | { goalBoundary?: StableForkGoalBoundaryMetadata; target: StableForkTarget }
-  | null
-  | "ambiguous" {
+): { target: StableForkTarget } | null | "ambiguous" {
   const boundary = messages.find(
     (message) => String(message.info.id) === candidate.boundaryMessageId,
   );
@@ -61,7 +52,6 @@ function persistedTarget(
       orderedMessageIds: anchor.orderedMessageIds.map(String),
       boundaryMessageId: anchor.boundaryMessageId,
     },
-    ...(anchor.goalBoundary ? { goalBoundary: anchor.goalBoundary } : {}),
   };
 }
 
@@ -80,17 +70,13 @@ export async function resolveStableForkTargetFromTranscript(options: {
     return { ok: false, reasonCode: "guard.forkTargetAmbiguous" };
   }
   if (persisted) {
-    const goalBoundary =
-      persisted.goalBoundary ??
-      (await legacyGoalBoundary(options.store, options.messages, persisted.target.boundaryMessageId));
-    if (!goalBoundary) return { ok: false, reasonCode: "guard.forkTargetAmbiguous" };
     const boundary = options.messages.find(
       (message) => String(message.info.id) === persisted.target.boundaryMessageId,
     );
-    if (!persisted.goalBoundary || boundary?.info.anchor?.productTurnId === undefined) {
-      await persistResolvedAnchor(options, persisted.target, goalBoundary);
+    if (boundary?.info.anchor?.productTurnId === undefined) {
+      await persistResolvedAnchor(options, persisted.target);
     }
-    return { ok: true, target: persisted.target, goalBoundary };
+    return { ok: true, target: persisted.target };
   }
 
   const boundaryIndex = options.messages.findIndex(
@@ -135,32 +121,8 @@ export async function resolveStableForkTargetFromTranscript(options: {
     orderedMessageIds,
     boundaryMessageId: options.candidate.boundaryMessageId,
   };
-  const goalBoundary = await legacyGoalBoundary(
-    options.store,
-    options.messages,
-    target.boundaryMessageId,
-  );
-  if (!goalBoundary) return { ok: false, reasonCode: "guard.forkTargetAmbiguous" };
-  await persistResolvedAnchor(options, target, goalBoundary);
-  return { ok: true, target, goalBoundary };
-}
-
-async function legacyGoalBoundary(
-  store: SessionStorePort,
-  messages: readonly MessageWithParts[],
-  boundaryMessageId: string,
-): Promise<StableForkGoalBoundaryMetadata | null> {
-  const boundary = messages.find((message) => String(message.info.id) === boundaryMessageId);
-  if (!boundary) return null;
-  // Legacy transcript 没有 fork 点 goal 版本；parent 当前仍有 target 时不能把未来状态
-  // 冒充历史。无 current target 且无 verifier ledger 才可无歧义降级为 explicit none。
-  if (await store.readTarget({ sessionID: boundary.info.sessionID })) return null;
-  if (!store.sessionEntries) return { kind: "none" };
-  const entries = await store.sessionEntries({
-    sessionID: boundary.info.sessionID,
-    type: SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION,
-  });
-  return entries.length === 0 ? { kind: "none" } : null;
+  await persistResolvedAnchor(options, target);
+  return { ok: true, target };
 }
 
 async function persistResolvedAnchor(
@@ -170,7 +132,6 @@ async function persistResolvedAnchor(
     store: SessionStorePort;
   },
   target: StableForkTarget,
-  goalBoundary: StableForkGoalBoundaryMetadata,
 ): Promise<void> {
   const boundary = options.messages.find(
     (message) => String(message.info.id) === target.boundaryMessageId,
@@ -183,7 +144,6 @@ async function persistResolvedAnchor(
       productTurnId: target.productTurnId,
       orderedMessageIds: target.orderedMessageIds as MessageId[],
       boundaryMessageId: target.boundaryMessageId as MessageId,
-      goalBoundary,
     },
   });
 }

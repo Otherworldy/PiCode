@@ -51,7 +51,7 @@ export function buildSyntheticUserNoticeSemantics(
     uiVisibility: providerVisible ? "hidden" : "visible",
     providerVisibility: providerVisible ? "visible" : "hidden",
     // provider-visible 的 user-role runtime context 不是用户 transcript。
-    // fork/goal/background 等 synthetic notice 如果标成 transcript visible，
+    // fork/background 等 synthetic notice 如果标成 transcript visible，
     // v4 hydration 会把它们误当作真实用户 turn。
     transcriptVisibility: providerVisible ? "hidden" : "visible",
   };
@@ -63,10 +63,8 @@ function syntheticUserNoticeKind(source: SyntheticUserMessageSource): MessageSem
       return "background_notification";
     case "fork":
       return "fork_notice";
-    // goal_state_change 是 trajectory 分支新增的 runtime 注入源（target.ts 目标变更通知），
-    // 与 goal-continuation 同属 system reminder 语义。
+    // 只读历史兼容：Goal 模式已移除，但旧 transcript 仍可能含 goal_state_change / goal-continuation。
     case "goal_state_change":
-      return "system_reminder";
     case "goal-continuation":
       return "system_reminder";
     case "plugin_reference":

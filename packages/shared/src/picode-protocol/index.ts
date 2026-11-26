@@ -59,9 +59,6 @@ import {
   zcodePermissionUpdateSchema,
   zcodeSessionApiRetryStatusSchema,
   zcodeSessionContextUsageSchema,
-  zcodeSessionGoalSchema,
-  zcodeSessionGoalVerificationSchema,
-  zcodeSessionGoalVerificationTimelineSchema,
   zcodeSessionInfoSchema,
   zcodeSessionKindSchema,
   zcodeSessionModeSchema,
@@ -773,7 +770,6 @@ export type ZCodeProviderAccountAccess = z.infer<typeof zcodeProviderAccountAcce
 
 export type ZCodeSessionMode = z.infer<typeof zcodeSessionModeSchema>;
 export type ZCodeSessionKind = z.infer<typeof zcodeSessionKindSchema>;
-export type ZCodeSessionGoal = z.infer<typeof zcodeSessionGoalSchema>;
 
 export const zcodeSessionTodoItemSchema = z
   .object({
@@ -782,26 +778,12 @@ export const zcodeSessionTodoItemSchema = z
     priority: z.enum(["high", "medium", "low"]),
   })
   .strict();
-export const zcodeSessionGoalStatsSchema = z
-  .object({
-    timeUsedSeconds: z.number().int().nonnegative(),
-    tokensUsed: z.number().int().nonnegative(),
-    tokenBudget: z.number().int().positive().nullable(),
-    contextUsed: z.number().int().nonnegative(),
-    contextWindow: z.number().int().nonnegative(),
-    toolCallCount: z.number().int().nonnegative(),
-    iterationCount: z.number().int().nonnegative(),
-  })
-  .strict();
-export type ZCodeSessionGoalStats = z.infer<typeof zcodeSessionGoalStatsSchema>;
-export type ZCodeSessionGoalVerification = z.infer<typeof zcodeSessionGoalVerificationSchema>;
-export type ZCodeSessionGoalVerificationTimeline = z.infer<
-  typeof zcodeSessionGoalVerificationTimelineSchema
->;
 
 export const zcodeSessionTodoGroupSchema = z
   .object({
     id: nonEmptyString,
+    // "goal_iteration" 仅为旧 Host 快照的只读兼容保留：新快照只会产出 "session"，
+    // 但收窄成字面量会让更早版本 Host 发来的历史会话整帧校验失败。
     source: z.enum(["goal_iteration", "session"]),
     goalIteration: z.number().int().positive().optional(),
     targetId: nonEmptyString.optional(),
@@ -883,7 +865,6 @@ export const zcodeSessionProjectionSchema = z
     pendingPermissions: z.array(zcodePendingPermissionSchema),
     activeToolCalls: z.array(zcodeActiveToolCallSchema),
     backgroundJobs: z.array(jsonObjectSchema),
-    target: zcodeSessionGoalSchema.nullable().optional(),
     lastError: z
       .object({
         type: nonEmptyString,
@@ -956,7 +937,6 @@ export const zcodeSessionStateSnapshotSchema = z
     projection: zcodeSessionProjectionSchema,
     runtime: zcodeSessionRuntimeStateSchema,
     messages: z.array(zcodeMessageWithPartsSchema),
-    goalStats: zcodeSessionGoalStatsSchema.optional(),
     todos: z.array(zcodeSessionTodoItemSchema).optional(),
     todoGroups: z.array(zcodeSessionTodoGroupSchema).optional(),
     slashCommands: z.array(zcodeSlashCommandSchema).optional(),
@@ -1105,7 +1085,6 @@ export const zcodeTurnStartedEventPayloadSchema = z
     inputSource: zcodeTurnInputSourceSchema.optional(),
     inputVisibility: zcodeMessageVisibilitySchema.optional(),
     executionKind: z.enum(["agent", "controlOnly"]).optional(),
-    targetId: nonEmptyString.optional(),
     messageId: nonEmptyString.optional(),
     foregroundExecutionId: nonEmptyString.optional(),
     intent: jsonObjectSchema.optional(),
@@ -1116,7 +1095,7 @@ export const zcodeTurnStartedEventPayloadSchema = z
   })
   .strict();
 const zcodeTurnSteerSourceSchema = z.enum(["plan_approval_feedback"]);
-const zcodeTurnSteerCommandKindSchema = z.enum(["sendText", "sendGoalCommand", "compact"]);
+const zcodeTurnSteerCommandKindSchema = z.enum(["sendText", "compact"]);
 const zcodeTurnSteerDeliverySchema = z.enum(["queue", "guide"]);
 
 export const zcodeTurnSteerQueuedEventPayloadSchema = z
@@ -1776,44 +1755,6 @@ export const zcodeSessionCompactResultSchema = z
   })
   .strict();
 export type ZCodeSessionCompactResult = z.infer<typeof zcodeSessionCompactResultSchema>;
-
-// 关闭范围由客户端看到的目标与 Goal 队列身份确定，避免迟到关闭误删新目标。
-export const zcodeSessionGoalClearScopeSchema = z.object({
-  expectedTargetId: nonEmptyString.nullable(),
-  expectedQueuedGoalItemIds: z.array(nonEmptyString),
-});
-
-export const zcodeSessionGoalActionSchema = z.enum([
-  "show",
-  "set",
-  "replace",
-  "pause",
-  "resume",
-  "clear",
-]);
-export type ZCodeSessionGoalAction = z.infer<typeof zcodeSessionGoalActionSchema>;
-
-export const zcodeSessionGoalParamsSchema = z
-  .object({
-    sessionId: nonEmptyString,
-    inputId: nonEmptyString.optional(),
-    action: zcodeSessionGoalActionSchema,
-    objective: z.string().optional(),
-    // HostedSession 的 clear 与 V4 clearGoal 共用同一 scope 和唯一 Host owner。
-    clearScope: zcodeSessionGoalClearScopeSchema.optional(),
-    expectedRevision: z.number().int().nonnegative().optional(),
-  })
-  .strict();
-export type ZCodeSessionGoalParams = z.infer<typeof zcodeSessionGoalParamsSchema>;
-
-export const zcodeSessionGoalResultSchema = z
-  .object({
-    response: z.string(),
-    snapshot: zcodeSessionStateSnapshotSchema,
-    startedTurn: z.boolean().optional(),
-  })
-  .strict();
-export type ZCodeSessionGoalResult = z.infer<typeof zcodeSessionGoalResultSchema>;
 
 export const zcodeSessionStopParamsSchema = z
   .object({
@@ -3804,7 +3745,6 @@ export const zcodeProtocolMethods = {
   // fork params/result schema 保留＝op 存活面；fork record 归 v4 原生重写。
   sessionFork: "session/fork",
   sessionCompact: "session/compact",
-  sessionGoal: "session/goal",
   sessionClose: "session/close",
   sessionDelete: "session/delete",
   sessionSummarizeTitle: "session/summarizeTitle",

@@ -26,7 +26,6 @@ import {
 } from "../helpers/index.js";
 import {
   buildForkHistoryMessages,
-  copyGoalStateForFork,
   createForkedSession,
   forkSourceMessagesForSession,
   resolveForkHistoryEndIndex,
@@ -245,11 +244,6 @@ export async function forkWorkspaceFromCheckpoint(
   const { copiedMessageCount, messageIdMap } = await this.copySessionMessagesForFork({
     forkedSessionId,
     messages: forkHistoryMessages,
-    traceContext,
-  });
-  await copyGoalStateForFork.call(this, {
-    forkedSessionId,
-    messageIdMap,
     traceContext,
   });
   const restoredFiles = await this.restoreWorkspaceCheckpointArtifact(

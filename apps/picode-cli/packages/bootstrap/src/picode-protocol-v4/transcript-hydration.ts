@@ -87,12 +87,6 @@ interface SynthesizeOptions {
   /** 合成基准时间戳（确定性：不用 Date.now，由调用方传入首条消息时间兜底）。 */
   baseTimestampMs?: number;
   /**
-   * session_entry legacy 源的 goal verify 事实：
-   * 有 anchor 的按 anchorAssistantMessageId 落到对应 assistant 之后，
-   * 无 anchor/anchor 失配的落到已知时间线末尾；与 timeline part 按 key 去重。
-   */
-  goalVerificationEntries?: readonly HydratedGoalVerificationEntry[];
-  /**
    * workspace checkpoint artifact 按真实 user messageId 重建出的单轮摘要。
    * transcript 没有该字段，必须显式注入合成 ModelComplete 才能保持 live/cold 等价。
    */
@@ -369,12 +363,7 @@ function inputIntentOfMessage(message: MessageWithParts): TurnInputIntentMetadat
       queueItemId: value.queueItemId,
       clientId: value.clientId,
       kind: value.kind,
-      // 可见 text 是展示事实；goal 的 canonical objective 只能读取持久 intent.text，
-      // 禁止从 `/goal replace ...` 文案再做大小写/关键字解析。
       text: value.text,
-      ...(value.initialInputText !== undefined
-        ? { initialInputText: value.initialInputText }
-        : {}),
       ...(value.modelSelection ? { modelSelection: value.modelSelection } : {}),
 
       ...(value.mode ? { mode: value.mode } : {}),
@@ -406,7 +395,7 @@ function inputIntentOfMessage(message: MessageWithParts): TurnInputIntentMetadat
     typeof intent.sourceCommandId !== "string" ||
     typeof intent.queueItemId !== "string" ||
     typeof intent.clientId !== "string" ||
-    (intent.kind !== "sendText" && intent.kind !== "sendGoalCommand") ||
+    intent.kind !== "sendText" ||
     typeof intent.admissionSeq !== "number" ||
     typeof intent.admittedAt !== "number" ||
     (intent.requestedDelivery !== "auto" &&
@@ -834,212 +823,6 @@ function synthesizeCompactPart(
   return true;
 }
 
-// ── goal verification timeline part──
-// 持久化契约（core events.ts persistDurableSessionEvent）：verifier 每次生命周期变化
-// upsert 同一个 timeline part，身份 targetId_goalIteration，status 为最终生命周期态。
-// 反向合成为 started(+终态) 事件对，复用投影既有 goalVerify marker 状态机。
-// 旧 hydration 只认 context_compaction，goal_verification part 落入无人
-// 消费的分支——每次冷恢复 goalVerify marker 都消失。
-function goalVerificationKeyOfPart(part: Extract<MessagePart, { type: "timeline" }>): string {
-  if (part.timelineType !== "goal_verification") return String(part.id);
-  return part.goalIteration !== undefined
-    ? `${part.targetId}_${part.goalIteration}`
-    : part.verificationId;
-}
-
-// 冷恢复无法证明历史 verifier 仍在运行（同 pending tool 收口为 cancelled 的先例）：
-// started/未知态收口为 cancelled；completed/failed_closed 原样还原。
-function goalVerificationTerminalStatus(
-  status: string | undefined,
-): "completed" | "failed_closed" | "cancelled" {
-  switch (status) {
-    case "completed":
-      return "completed";
-    case "failed":
-    case "failed_closed":
-      return "failed_closed";
-    default:
-      return "cancelled";
-  }
-}
-
-/** goal verify 事实的归一形态：timeline part（新契约）与 session_entry（legacy 主体）共用。 */
-interface GoalVerificationFact {
-  key: string;
-  targetId: string;
-  verificationId: string;
-  goalIteration?: number;
-  anchorAssistantMessageId?: string;
-  anchorTurnId?: string;
-  status?: string;
-  verification?: unknown;
-}
-
-function pushGoalVerificationFact(
-  fact: GoalVerificationFact,
-  emittedGoalVerifications: Set<string>,
-  push: PushEvent,
-  turnId: string | undefined,
-): boolean {
-  if (emittedGoalVerifications.has(fact.key)) return false;
-  emittedGoalVerifications.add(fact.key);
-  const base = {
-    targetId: fact.targetId,
-    verificationId: fact.verificationId,
-    ...(fact.goalIteration !== undefined ? { goalIteration: fact.goalIteration } : {}),
-    ...(fact.anchorAssistantMessageId
-      ? { anchorAssistantMessageId: fact.anchorAssistantMessageId }
-      : {}),
-    ...(fact.anchorTurnId ? { anchorTurnId: fact.anchorTurnId } : {}),
-  };
-  push(SessionEventType.TargetCompletionVerification, { ...base, status: "started" }, turnId);
-  push(
-    SessionEventType.TargetCompletionVerification,
-    {
-      ...base,
-      status: goalVerificationTerminalStatus(fact.status),
-      ...(fact.verification ? { verification: fact.verification } : {}),
-    },
-    turnId,
-  );
-  return true;
-}
-
-function goalVerificationFactOfPart(
-  part: Extract<MessagePart, { type: "timeline" }>,
-): GoalVerificationFact | null {
-  if (part.timelineType !== "goal_verification") return null;
-  return {
-    key: goalVerificationKeyOfPart(part),
-    targetId: part.targetId,
-    verificationId: part.verificationId,
-    ...(part.goalIteration !== undefined ? { goalIteration: part.goalIteration } : {}),
-    ...(part.anchorMessageId ? { anchorAssistantMessageId: String(part.anchorMessageId) } : {}),
-    ...(part.anchorTurnId ? { anchorTurnId: String(part.anchorTurnId) } : {}),
-    ...(part.status ? { status: part.status } : {}),
-    ...(part.verification ? { verification: part.verification } : {}),
-  };
-}
-
-function synthesizeGoalVerificationPart(
-  part: MessagePart,
-  emittedGoalVerifications: Set<string>,
-  push: PushEvent,
-  turnId: string,
-): boolean {
-  if (part.type !== "timeline") return false;
-  const fact = goalVerificationFactOfPart(part);
-  if (!fact) return false;
-  pushGoalVerificationFact(fact, emittedGoalVerifications, push, turnId);
-  return true;
-}
-
-// ── session_entry legacy 源──
-// 历史上 goal verify 主要持久化在 session_entry（本机观测 1,402 行 vs timeline part
-// 仅 10 行）；entry.data 保留了原始事件 payload。读取端跨源按 targetId_goalIteration
-// 去重：timeline part 与 entry 表达同一事实时只发一次（先到先得，anchor 语义一致）。
-export interface HydratedGoalVerificationEntry {
-  payload: {
-    targetId: string;
-    status?: string;
-    verificationId: string;
-    verification?: unknown;
-    goalIteration?: number;
-    anchorAssistantMessageId?: string;
-    anchorTurnId?: string;
-  };
-  sequenceNumber?: number;
-  timeCreated: number;
-}
-
-/** SessionEntryInfo（target_completion_verification）→ 归一 entry；非法数据静默剔除。 */
-export function goalVerificationEntriesFromSessionEntries(
-  entries: readonly { data: unknown; time: { created: number } }[],
-): HydratedGoalVerificationEntry[] {
-  const parsed: HydratedGoalVerificationEntry[] = [];
-  for (const entry of entries) {
-    const data =
-      entry.data && typeof entry.data === "object" && !Array.isArray(entry.data)
-        ? (entry.data as Record<string, unknown>)
-        : null;
-    const payload =
-      data?.payload && typeof data.payload === "object" && !Array.isArray(data.payload)
-        ? (data.payload as Record<string, unknown>)
-        : null;
-    if (!payload) continue;
-    const targetId = typeof payload.targetId === "string" ? payload.targetId : null;
-    const verificationId =
-      typeof payload.verificationId === "string" ? payload.verificationId : null;
-    if (!targetId || !verificationId) continue;
-    parsed.push({
-      payload: {
-        targetId,
-        verificationId,
-        ...(typeof payload.status === "string" ? { status: payload.status } : {}),
-        ...(typeof payload.goalIteration === "number"
-          ? { goalIteration: payload.goalIteration }
-          : {}),
-        ...(typeof payload.anchorAssistantMessageId === "string"
-          ? { anchorAssistantMessageId: payload.anchorAssistantMessageId }
-          : {}),
-        ...(typeof payload.anchorTurnId === "string" ? { anchorTurnId: payload.anchorTurnId } : {}),
-        ...(payload.verification !== undefined ? { verification: payload.verification } : {}),
-      },
-      ...(typeof data?.sequenceNumber === "number" ? { sequenceNumber: data.sequenceNumber } : {}),
-      timeCreated: entry.time.created,
-    });
-  }
-  // 同一 key 多条（started/terminal 各一条 entry）：按事件序取最新终态。
-  parsed.sort(
-    (left, right) =>
-      (left.sequenceNumber ?? left.timeCreated) - (right.sequenceNumber ?? right.timeCreated),
-  );
-  return parsed;
-}
-
-function goalVerificationFactOfEntry(entry: HydratedGoalVerificationEntry): GoalVerificationFact {
-  const payload = entry.payload;
-  return {
-    key:
-      payload.goalIteration !== undefined
-        ? `${payload.targetId}_${payload.goalIteration}`
-        : payload.verificationId,
-    targetId: payload.targetId,
-    verificationId: payload.verificationId,
-    ...(payload.goalIteration !== undefined ? { goalIteration: payload.goalIteration } : {}),
-    ...(payload.anchorAssistantMessageId
-      ? { anchorAssistantMessageId: payload.anchorAssistantMessageId }
-      : {}),
-    ...(payload.anchorTurnId ? { anchorTurnId: payload.anchorTurnId } : {}),
-    ...(payload.status ? { status: payload.status } : {}),
-    ...(payload.verification !== undefined ? { verification: payload.verification } : {}),
-  };
-}
-
-/** 同一 key 的多条 entry（生命周期各一条）合并为单个 fact：终态覆盖 started。 */
-function mergeGoalVerificationEntryFacts(
-  entries: readonly HydratedGoalVerificationEntry[],
-): GoalVerificationFact[] {
-  const byKey = new Map<string, GoalVerificationFact>();
-  for (const entry of entries) {
-    const fact = goalVerificationFactOfEntry(entry);
-    const existing = byKey.get(fact.key);
-    if (!existing) {
-      byKey.set(fact.key, fact);
-      continue;
-    }
-    // entries 已按事件序排序：后到的生命周期态（终态）覆盖，anchor 取先有值。
-    byKey.set(fact.key, {
-      ...existing,
-      ...fact,
-      anchorAssistantMessageId: existing.anchorAssistantMessageId ?? fact.anchorAssistantMessageId,
-      anchorTurnId: existing.anchorTurnId ?? fact.anchorTurnId,
-      verification: fact.verification ?? existing.verification,
-    });
-  }
-  return [...byKey.values()];
-}
-
 // ── 轮次选型事实──
 // modelChange marker 由投影在 TurnStarted 时对比 lastTurnModel 与 config 生成；
 // 冷恢复没有 ModelSelected 事件，这里按每轮的持久化选型事实重建。
@@ -1111,9 +894,9 @@ function assistantMessageHasSynthesizableContent(message: MessageWithParts): boo
       case "compaction":
         return true;
       case "timeline":
-        return (
-          part.timelineType === "context_compaction" || part.timelineType === "goal_verification"
-        );
+        // 历史 SQLite part 中可能残留已移除的未知 timelineType（例如历史 goal_verification）；
+        // 仅认当前支持的 context_compaction，未知类型静默跳过。
+        return part.timelineType === "context_compaction";
       default:
         return false;
     }
@@ -1143,7 +926,6 @@ function synthesizeAssistantParts(
   message: MessageWithParts,
   emittedCompactOperations: Set<string>,
   durableCompactPartsByOperation: ReadonlyMap<string, Extract<MessagePart, { type: "compaction" }>>,
-  emittedGoalVerifications: Set<string>,
   push: PushEvent,
   turnId: string,
 ): AssistantSynthesisState {
@@ -1183,16 +965,17 @@ function synthesizeAssistantParts(
         break;
       }
       case "timeline":
-        if (synthesizeGoalVerificationPart(part, emittedGoalVerifications, push, turnId)) {
-          break;
+        // 历史 SQLite 中可能残留未知 timelineType（如历史 goal_verification）；
+        // 只合成当前支持的 context_compaction，未知 timelineType 静默跳过不抛错。
+        if (part.timelineType === "context_compaction") {
+          synthesizeCompactPart(
+            part,
+            emittedCompactOperations,
+            durableCompactPartsByOperation,
+            push,
+            turnId,
+          );
         }
-        synthesizeCompactPart(
-          part,
-          emittedCompactOperations,
-          durableCompactPartsByOperation,
-          push,
-          turnId,
-        );
         break;
       case "compaction":
         synthesizeCompactPart(
@@ -1222,7 +1005,7 @@ function synthesizeAssistantParts(
 }
 
 // ── model-only 唤醒轮──
-// live 路径的 background wake / goal continuation 以 TurnStarted(inputVisibility=
+// live 路径的 background wake 等以 TurnStarted(inputVisibility=
 // model-only) 开独立轮；冷路径不能把这类 synthetic user 跳过、让其后的 assistant 并进
 // 上一轮——live/cold 必须结构一致。触发 source 由 shared projection policy
 // 唯一维护；compact summary / rewind notice 等非触发型 synthetic context 照旧不开轮。
@@ -1240,7 +1023,7 @@ function steerDeliveryOfMessage(message: MessageWithParts): "guide" | "queue" | 
 
 /**
  * 轮边界判定：真实 user starter（guide steer 除外——内联当前轮）或 model-only
- * 唤醒触发（background wake / goal continuation 各开一轮）。
+ * 唤醒触发（如 background wake 各开一轮）。
  * 注：live 的「合流」场景（active loop 未结束时通知并入当前轮）冷路径无法从持久
  * 事实区分，统一按边界处理——内容不丢、无气泡，仅轮归属与 live 合流场景有已知差异。
  */
@@ -1311,8 +1094,6 @@ function collectTurnOutput(options: {
   turnStartedAtMs: number;
   emittedCompactOperations: Set<string>;
   durableCompactPartsByOperation: ReadonlyMap<string, Extract<MessagePart, { type: "compaction" }>>;
-  emittedGoalVerifications: Set<string>;
-  goalVerificationsByAnchor: ReadonlyMap<string, GoalVerificationFact[]>;
   onModelChange: (selection: HydratedTimelineModel) => void;
   push: PushEvent;
 }): TurnOutputCollection {
@@ -1424,7 +1205,6 @@ function collectTurnOutput(options: {
       message,
       options.emittedCompactOperations,
       options.durableCompactPartsByOperation,
-      options.emittedGoalVerifications,
       push,
       turnId,
     );
@@ -1456,14 +1236,6 @@ function collectTurnOutput(options: {
         turnId,
         messageEnd,
       );
-    }
-    // session_entry 源的 goal verify：锚定本条 assistant 的事实紧随其后落位
-    //（与 timeline part 同 key 去重，先到先得）。
-    const anchored = options.goalVerificationsByAnchor.get(String(message.info.id));
-    if (anchored) {
-      for (const fact of anchored) {
-        pushGoalVerificationFact(fact, options.emittedGoalVerifications, push, turnId);
-      }
     }
     index += 1;
   }
@@ -1540,17 +1312,6 @@ export function synthesizeEventsFromMessages(
         durableCompactPartsByOperation.set(operationId, part);
       }
     }
-  }
-  const emittedGoalVerifications = new Set<string>();
-  let lastTurnId: string | undefined;
-
-  const entryFacts = mergeGoalVerificationEntryFacts(options.goalVerificationEntries ?? []);
-  const goalVerificationsByAnchor = new Map<string, GoalVerificationFact[]>();
-  for (const fact of entryFacts) {
-    if (!fact.anchorAssistantMessageId) continue;
-    const list = goalVerificationsByAnchor.get(fact.anchorAssistantMessageId) ?? [];
-    list.push(fact);
-    goalVerificationsByAnchor.set(fact.anchorAssistantMessageId, list);
   }
 
   // MC-cold：modelChange marker 由投影在 TurnStarted 时
@@ -1681,15 +1442,13 @@ export function synthesizeEventsFromMessages(
       continue;
     }
     if (!isRealUserTurnStarter(message)) {
-      // model-only 唤醒轮：background wake /
-      // goal continuation 触发的 synthetic user 开独立 model-only 轮（无可见气泡，
-      // 通知文本不进 rows），其后 assistant 归本轮——与 live 的 TurnStarted
+      // model-only 唤醒轮：background wake 等触发的 synthetic user 开独立 model-only 轮
+      //（无可见气泡，通知文本不进 rows），其后 assistant 归本轮——与 live 的 TurnStarted
       // (inputVisibility=model-only) 结构一致，不再并进上一轮。
       const wakeSource = getConversationModelOnlyTurnTriggerSource(message);
       if (wakeSource) {
         turnNumber += 1;
         const turnId = `hydrate-turn-${turnNumber}`;
-        lastTurnId = turnId;
         const turnStartedAtMs = messageCreatedAtMs(message) ?? baseMs + seq;
         selectAcceptedTurnModel(turnModelSelectionOfUserMessage(message));
         push(
@@ -1720,8 +1479,6 @@ export function synthesizeEventsFromMessages(
           turnStartedAtMs,
           emittedCompactOperations,
           durableCompactPartsByOperation,
-          emittedGoalVerifications,
-          goalVerificationsByAnchor,
           onModelChange: recordTimelineModel,
           push,
         });
@@ -1749,7 +1506,6 @@ export function synthesizeEventsFromMessages(
       }
       turnNumber += 1;
       const turnId = `hydrate-turn-${turnNumber}`;
-      lastTurnId = turnId;
       const turnStartedAtMs = messageCreatedAtMs(message) ?? baseMs + seq;
       selectAcceptedTurnModel(assistantModelSelectionOf(message));
       push(
@@ -1765,8 +1521,6 @@ export function synthesizeEventsFromMessages(
         turnStartedAtMs,
         emittedCompactOperations,
         durableCompactPartsByOperation,
-        emittedGoalVerifications,
-        goalVerificationsByAnchor,
         onModelChange: recordTimelineModel,
         push,
       });
@@ -1785,7 +1539,6 @@ export function synthesizeEventsFromMessages(
 
     turnNumber += 1;
     const turnId = `hydrate-turn-${turnNumber}`;
-    lastTurnId = turnId;
     const userText = textOfMessage(message.parts);
     const attachments = attachmentMetasOfMessage(message.parts);
     const intent = inputIntentOfMessage(message);
@@ -1823,8 +1576,6 @@ export function synthesizeEventsFromMessages(
       turnStartedAtMs,
       emittedCompactOperations,
       durableCompactPartsByOperation,
-      emittedGoalVerifications,
-      goalVerificationsByAnchor,
       onModelChange: recordTimelineModel,
       push,
     });
@@ -1839,12 +1590,6 @@ export function synthesizeEventsFromMessages(
       turnStartedAtMs,
       turnEndedAtMs: collected.turnEndedAtMs,
     });
-  }
-
-  // anchor 缺失或指向未在 transcript 中出现的消息的 entry 事实：落到已知时间线末尾
-  //（已按 key 去重，锚定成功的在上面循环里已发射；不猜 timestamp，不静默丢）。
-  for (const fact of entryFacts) {
-    pushGoalVerificationFact(fact, emittedGoalVerifications, push, lastTurnId);
   }
 
   return events;

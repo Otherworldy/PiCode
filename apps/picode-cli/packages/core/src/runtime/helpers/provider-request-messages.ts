@@ -21,7 +21,6 @@ import {
   getSystemReminderDescriptor,
   isMidConversationSystemSource,
   wrapSystemReminderForSource,
-  type SystemReminderSource,
 } from "../../system-reminder/source.js";
 
 export interface ProviderRequestMessageProjectionResult {
@@ -39,11 +38,6 @@ export interface ProviderRequestMessageProjectionResult {
 // 相邻 user 合并是 Anthropic provider 的协议序列化责任；
 // MCS/provider projection 保持 provider-neutral，避免影响 OpenAI-compatible 请求形态。
 const ENABLE_MCS_ADJACENT_USER_MERGE = false;
-
-// State changes must keep their causal position relative to older target continuations.
-const NON_BUBBLING_ATTACHMENT_SOURCES: ReadonlySet<SystemReminderSource> = new Set([
-  "goal_state_change",
-]);
 
 export function buildProviderRequestMessages(input: {
   entries: readonly RuntimeMessageEntry[];
@@ -143,7 +137,6 @@ function isAttachmentLikeUserEntry(entry: RuntimeMessageEntry): boolean {
   if (isRuntimeAttachmentEntry(entry)) {
     const source = entry.metadata.source;
     if (!isKnownSystemReminderSource(source)) return false;
-    if (NON_BUBBLING_ATTACHMENT_SOURCES.has(source)) return false;
     const descriptor = getSystemReminderDescriptor(source);
     if (descriptor.channel === "history_continuity") return false;
     return (

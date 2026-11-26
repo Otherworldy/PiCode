@@ -9,10 +9,6 @@ import type {
 } from "../deps.js";
 import type { AgentRuntimeInternal } from "../internal.js";
 import {
-  persistFallbackGoalSummaryTitle,
-  persistGeneratedGoalSummaryTitle,
-} from "./goal-summary-title.js";
-import {
   SESSION_TITLE_QUERY_SOURCE,
   generateTitleCandidate,
   normalizeTitleInput,
@@ -32,12 +28,10 @@ export function maybeStartSessionTitleGeneration(
   traceContext: TraceContext,
   options?: {
     deferIfProviderRuntimeHeadersRefresh?: boolean;
-    goalSummaryTargetID?: string;
   },
 ): boolean {
   return maybeStartSessionTitleGenerationFromSeed.call(this, input, {
     deferIfProviderRuntimeHeadersRefresh: options?.deferIfProviderRuntimeHeadersRefresh,
-    goalSummaryTargetID: options?.goalSummaryTargetID,
     messageID,
     traceContext,
   });
@@ -58,13 +52,12 @@ export function maybeStartDeferredSessionTitleGeneration(
 export function maybeStartSessionTitleGenerationFromExternalInput(
   this: AgentRuntimeInternal,
   input: string,
-  options?: { goalSummaryTargetID?: string; traceContext?: TraceContext },
+  options?: { traceContext?: TraceContext },
 ): void {
-  // /goal 这类协议命令不走普通 executeTurn，但 objective 仍是用户可见的首条意图。
+  // 外部协议命令不走普通 executeTurn，但输入仍是用户可见的首条意图。
   // 这里复用 title seed，不额外持久化 user message，避免为了标题生成污染聊天 transcript。
   maybeStartSessionTitleGenerationFromSeed.call(this, input, {
     bypassShortInputGuard: true,
-    goalSummaryTargetID: options?.goalSummaryTargetID,
     traceContext: options?.traceContext ?? this.rootTraceContext,
   });
 }
@@ -74,7 +67,6 @@ function maybeStartSessionTitleGenerationFromSeed(
   input: string,
   options: {
     deferIfProviderRuntimeHeadersRefresh?: boolean;
-    goalSummaryTargetID?: string;
     messageID?: MessageId;
     traceContext: TraceContext;
     bypassShortInputGuard?: boolean;
@@ -97,10 +89,8 @@ function maybeStartSessionTitleGenerationFromSeed(
   }
   this.sessionTitleGenerationAttempted = true;
   const generation = generateAndPersistSessionTitle
-    .call(this, input, options.messageID, options.traceContext, {
-      goalSummaryTargetID: options.goalSummaryTargetID,
-    })
-    .catch(async (error) => {
+    .call(this, input, options.messageID, options.traceContext)
+    .catch((error) => {
       this.logger?.warn("Session title generation failed", {
         ...traceContextToLogContext(options.traceContext),
         errorMessage: error instanceof Error ? error.message : String(error),
@@ -108,14 +98,6 @@ function maybeStartSessionTitleGenerationFromSeed(
         module: "core.runtime",
         status: "failed",
       });
-      if (options.goalSummaryTargetID) {
-        await persistFallbackGoalSummaryTitle.call(this, {
-          objective: input,
-          reason: "session_title_generation_failed",
-          targetID: options.goalSummaryTargetID,
-          traceContext: options.traceContext,
-        });
-      }
     });
   void this.trackResidencyBlockingWork(generation).catch((error) => {
     this.logger?.warn("Session title fallback persistence failed", {
@@ -170,9 +152,6 @@ async function generateAndPersistSessionTitle(
   input: string,
   messageID: MessageId | undefined,
   traceContext: TraceContext,
-  options: {
-    goalSummaryTargetID?: string;
-  } = {},
 ): Promise<void> {
   const initialSession = await this.sessionStore?.getSession(this.sessionId);
   if (!initialSession || initialSession.parentID || initialSession.taskType !== "interactive") {
@@ -190,8 +169,7 @@ async function generateAndPersistSessionTitle(
     return;
   }
 
-  const shouldPersistSessionTitle = initialSession.titleSource !== "custom";
-  if (!shouldPersistSessionTitle && !options.goalSummaryTargetID) {
+  if (initialSession.titleSource === "custom") {
     this.logger?.debug("Session title generation skipped", {
       ...traceContextToLogContext(traceContext),
       event: "session_title_generation.skipped",
@@ -200,16 +178,6 @@ async function generateAndPersistSessionTitle(
     });
     return;
   }
-  if (options.goalSummaryTargetID) {
-    this.logger?.info("Goal summary title generation started", {
-      ...traceContextToLogContext(traceContext),
-      event: "goal_summary_title_generation.started",
-      module: "core.runtime",
-      querySource: SESSION_TITLE_QUERY_SOURCE,
-      status: "started",
-      targetId: options.goalSummaryTargetID,
-    });
-  }
 
   const generated = await generateTitleCandidate.call(this, input, {
     messageID,
@@ -217,35 +185,15 @@ async function generateAndPersistSessionTitle(
     traceContext,
   });
   if (!generated) {
-    if (options.goalSummaryTargetID) {
-      // 首次 /goal 会把 session title sidecar 同时当作 summaryTitle 来源；
-      // 这个 sidecar 空响应时必须给目标摘要写兜底，否则第一轮迭代没有语义标题。
-      await persistFallbackGoalSummaryTitle.call(this, {
-        objective: input,
-        reason: "session_title_empty",
-        targetID: options.goalSummaryTargetID,
-        traceContext,
-      });
-    }
     return;
   }
 
-  if (shouldPersistSessionTitle) {
-    await persistGeneratedSessionTitle.call(this, {
-      messageID,
-      modelSelection: generated.modelSelection,
-      title: generated.title,
-      traceContext: generated.traceContext,
-    });
-  }
-
-  if (options.goalSummaryTargetID) {
-    await persistGeneratedGoalSummaryTitle.call(this, {
-      targetID: options.goalSummaryTargetID,
-      title: generated.title,
-      traceContext: generated.traceContext,
-    });
-  }
+  await persistGeneratedSessionTitle.call(this, {
+    messageID,
+    modelSelection: generated.modelSelection,
+    title: generated.title,
+    traceContext: generated.traceContext,
+  });
 }
 
 /**

@@ -29,7 +29,6 @@ import {
   preemptActiveTurnAndWait,
   V4InputAdmissionRejectedError,
 } from "./session-flow.js";
-import { applyGoalCommand } from "./goal-compact.js";
 import {
   CONVERSATION_COMMAND_LOG_MODULE,
   restoreUserQueryToInput,
@@ -138,7 +137,6 @@ async function editUserQuery(
   if (record.activeAbortController) {
     await preemptActiveTurnAndWait(host, record, {
       abortMessage: "v4 editUserQuery preempts active turn",
-      goalPausedMutationReason: "edit_user_query_goal_paused",
     });
   }
   let conversationRewindCommitted = false;
@@ -316,7 +314,6 @@ async function forkAssistant(
   }
   const { forkedSessionId } = await host.forkStableConversation(sessionIdOf(record), {
     target: resolution.target,
-    goalBoundary: resolution.goalBoundary,
     sourceCommandId: envelope.commandId,
     revisionAtDecision: envelope.baseRevision ?? 0,
   });
@@ -377,14 +374,6 @@ async function startCanonicalIntent(
     },
     text,
   );
-  if (editTarget.intent.kind === "sendGoalCommand") {
-    await applyGoalCommand(host, record, {
-      inputId: envelope.commandId,
-      objective: text,
-      intent,
-    });
-    return;
-  }
   await startPromptTurn(host, record, {
     content: text,
     inputId: envelope.commandId,

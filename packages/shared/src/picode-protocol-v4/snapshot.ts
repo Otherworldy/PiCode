@@ -41,8 +41,6 @@ export const stopTargetKindSchema = z.enum([
   "tool",
   "subagent",
   "compact",
-  "goalVerifier",
-  "goalContinuation",
   "turnSteer",
   "mixed",
   "unknown",
@@ -50,14 +48,7 @@ export const stopTargetKindSchema = z.enum([
 export type StopTargetKind = z.infer<typeof stopTargetKindSchema>;
 
 export const activeWorkSummarySchema = z.object({
-  kind: z.enum([
-    "primaryTurn",
-    "foregroundSubagent",
-    "compact",
-    "goalVerifier",
-    "goalContinuation",
-    "turnSteer",
-  ]),
+  kind: z.enum(["primaryTurn", "foregroundSubagent", "compact", "turnSteer"]),
   foregroundExecutionId: z.string().min(1).optional(),
   startedAt: timestampSchema,
 });
@@ -162,8 +153,6 @@ export const sessionActionAvailabilitySchema = z.object({
   setFollowupMode: actionAvailabilitySchema,
   queueEdit: actionAvailabilitySchema,
   sendQueuedNow: actionAvailabilitySchema,
-  pauseGoal: actionAvailabilitySchema,
-  resumeGoal: actionAvailabilitySchema,
 });
 export type SessionActionAvailability = z.infer<typeof sessionActionAvailabilitySchema>;
 
@@ -451,45 +440,13 @@ export const subagentProjectionStateSchema = z.object({
 });
 export type SubagentProjectionState = z.infer<typeof subagentProjectionStateSchema>;
 
-// ── goal / plan ──
+// ── plan ──
 export const planItemSchema = z.object({
   id: z.string(),
   content: z.string(),
   status: z.enum(["pending", "inProgress", "completed"]),
 });
 export type PlanItem = z.infer<typeof planItemSchema>;
-
-export const goalIterationStateSchema = z.object({
-  iteration: z.number().int().positive(),
-  items: z.array(planItemSchema),
-  updatedAt: timestampSchema,
-});
-export type GoalIterationState = z.infer<typeof goalIterationStateSchema>;
-
-export const goalStateSchema = z.object({
-  // default 仅用于旧快照兼容；新投影始终携带当前 target 身份和计时事实。
-  targetId: z.string().default(""),
-  objective: z.string(),
-  summaryTitle: z.string().nullable().default(null),
-  timeUsedSeconds: z.number().int().nonnegative().default(0),
-  activeRunStartedAtMs: z.number().int().nonnegative().nullable().default(null),
-  // paused：stop 作用于任何 foreground work 时 target 强制进入（stopPausesActiveGoalTarget）。
-  // notSatisfied 与 failed 分离：前者是有效结论，后者是验证过程失败。
-  status: z.enum(["active", "paused", "verifying", "verified", "notSatisfied", "failed"]),
-  iteration: z.number(),
-  verifications: z.array(
-    z.object({
-      iteration: z.number(),
-      outcome: z.enum(["pass", "notSatisfied", "failed"]),
-      at: timestampSchema,
-      anchorRowId: z.number().nullable(),
-      reason: z.string().optional(),
-      nextAction: z.string().optional(),
-    }),
-  ),
-  iterations: z.array(goalIterationStateSchema).default([]),
-});
-export type GoalState = z.infer<typeof goalStateSchema>;
 
 export const planStateSchema = z.object({
   items: z.array(planItemSchema),
@@ -544,7 +501,6 @@ export const conversationSnapshotSchema = z.object({
   backgroundWorks: z.array(backgroundWorkSummarySchema),
   // optional 只服务旧快照 wire 兼容；新 CLI 的初始态和每次投影都始终携带该字段。
   subagents: subagentProjectionStateSchema.optional(),
-  goal: goalStateSchema.nullable(),
   plan: planStateSchema.nullable(),
   // 软门禁(Soft Gate)：additive 字段,必须带 default(null)。
   // 旧快照/旧发送端不携带此字段 → 解析得 null,不破坏兼容性(遵守冻结规则)。

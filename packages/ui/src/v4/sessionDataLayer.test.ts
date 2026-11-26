@@ -61,8 +61,6 @@ function createLayer(keepWarmMs = 60_000) {
         setFollowupMode: { allowed: true },
         queueEdit: { allowed: true },
         sendQueuedNow: { allowed: true },
-        pauseGoal: { allowed: true },
-        resumeGoal: { allowed: true },
       },
       inputRouting: { mode: "enqueue" },
       config: { provider: "test", model: "test", thought: "off", followupMode: "queue" },
@@ -74,7 +72,6 @@ function createLayer(keepWarmMs = 60_000) {
       pendingInteractions: [],
       pendingCommands: [],
       backgroundWorks: [],
-      goal: null,
       plan: null,
       rows: {
         firstRowId: 1,

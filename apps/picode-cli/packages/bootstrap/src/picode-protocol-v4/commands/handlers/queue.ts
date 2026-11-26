@@ -3,7 +3,6 @@ import {
   setSessionFollowupMode,
 } from "../../../picode-protocol/session-config.js";
 import { legacyApp, sessionIdOf } from "../../../picode-protocol/session-owner.js";
-import { submitHostedGoal } from "../../../picode-protocol/session-goal.js";
 // queue 命令组：deleteQueueItem / editQueueItem / reorderQueueItem / setAutoDrain /
 // setFollowupMode / sendQueuedNow（原生重做，组文件样板见 session-flow.ts）。
 // 决策逻辑直驱 core（app 层 queue API，批1 已搬运）；queueItemId ≡ core 的
@@ -19,12 +18,7 @@ import { inputIntentMetadataFromQueueItem } from "../input-intent.js";
 import { startPromptTurn } from "../prompt-turn.js";
 import { requireRecord } from "../record-access.js";
 import type { V4CommandCoreHost } from "../types.js";
-import {
-  applyGoalCommand,
-  parseGoalObjectiveFromCommandText,
-  startManualCompact,
-  V4GoalCompactRejectedError,
-} from "./goal-compact.js";
+import { startManualCompact } from "./compact.js";
 import { preemptActiveTurnAndWait } from "./session-flow.js";
 import { V4CommandNoopError } from "../../v4-gateway.js";
 import { commandExecutionContextOf } from "../executor.js";
@@ -150,7 +144,7 @@ async function editQueueItem(
   if (record.hosted?.queue.consumerReleased)
     throw new V4QueueItemReservedError(payload.queueItemId);
   const queueItem = host.getQueueItem?.(sessionIdOf(record), payload.queueItemId) ?? null;
-  if (queueItem?.kind === "compact" || (record.hosted && queueItem?.kind === "sendGoalCommand")) {
+  if (queueItem?.kind === "compact") {
     // compact 是 typed maintenance intent；允许改文本会把它伪装成普通输入，
     // 但 commandKind 仍是 compact，消费时产生与 UI 文案不一致的压缩副作用。
     throw new V4QueueItemNotEditableError(payload.queueItemId);
@@ -219,8 +213,6 @@ async function setFollowupMode(
 /**
  * sendQueuedNow：reserve → Core promotion lease → stop barrier → start/promote → remove。
  * - 必须读取完整 QueueItem；text-only fallback 会丢 sourceCommandId/附件/client/order，禁止使用。
- * - stop 复用 session-flow 的语义：goal-pause barrier（否则 verifier 未收 abort 时
- *   queue 无法 drain）→ abort；只 abort 不 await。
  * - 等 idle 语义：锁由后台 turn 的 finally 释放（见 prompt-turn 文件头 3），
  *   abort 后立刻重发会撞 "A prompt is already running"，必须轮询等锁释放。
  * - start 之前任一步失败都 release reservation，原项原位保留；start 成功后才 remove。
@@ -250,7 +242,6 @@ async function sendQueuedNow(
       if (!automatic)
         await preemptActiveTurnAndWait(host, record, {
           abortMessage: "send queued now",
-          goalPausedMutationReason: "send_queued_now",
           preserveQueueAutoDrainOnCancel: true,
         });
       if (item.kind === "compact")
@@ -261,15 +252,7 @@ async function sendQueuedNow(
           undefined,
           item.modelSelection,
         );
-      else if (item.kind === "sendGoalCommand") {
-        await submitHostedGoal(record, {
-          objective: item.text,
-          inputId: item.sourceCommandId,
-          intent: inputIntentMetadataFromQueueItem(item, item.text),
-          consumer,
-          requireIdle: true,
-        });
-      } else {
+      else {
         if (item.kind !== "sendText") throw new Error("guard.capabilityUnsupported");
         const attachments = await mapAttachmentRefsToTurnAttachments(record.app, item.attachments);
         const started = await startPromptTurn(host, record, {
@@ -325,13 +308,6 @@ async function sendQueuedNow(
       throw new V4QueueItemReservedError(payload.queueItemId);
     }
     queueItemReserved = true;
-    const objective =
-      queueItem.kind === "sendGoalCommand"
-        ? parseGoalObjectiveFromCommandText(queueItem.text)
-        : undefined;
-    if (queueItem.kind === "sendGoalCommand" && !objective) {
-      throw new V4GoalCompactRejectedError("emptyObjective", "Usage: /goal <objective>");
-    }
     const attachments =
       queueItem.kind === "compact"
         ? undefined
@@ -341,7 +317,6 @@ async function sendQueuedNow(
     if (!autoDrainPromotion) {
       preempted = await preemptActiveTurnAndWait(host, record, {
         abortMessage: "v4 sendQueuedNow preempts active turn",
-        goalPausedMutationReason: "send_queued_now_goal_paused",
         preserveQueueAutoDrainOnCancel: true,
       });
     }
@@ -363,22 +338,6 @@ async function sendQueuedNow(
         queueItem.modelSelection,
       );
       leaseReleaseOwnedByBackground = true;
-    } else if (queueItem.kind === "sendGoalCommand") {
-      const intent = inputIntentMetadataFromQueueItem(queueItem, objective ?? queueItem.text);
-      const goalContinuationWillStart = !(
-        intent.planEnabled ??
-        legacyApp(record).runtime?.getPlanEnabled?.() ??
-        legacyApp(record).getMode?.() === "plan"
-      );
-      await applyGoalCommand(host, record, {
-        displayText: queueItem.text,
-        foregroundPromotionLeaseId,
-        inputId: queueItem.sourceCommandId,
-        intent,
-        objective: objective!,
-        ...(attachments ? { attachments } : {}),
-      });
-      leaseReleaseOwnedByBackground = goalContinuationWillStart;
     } else {
       const intent = inputIntentMetadataFromQueueItem(queueItem, queueItem.text);
       const started = await startPromptTurn(host, record, {

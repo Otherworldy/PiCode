@@ -1,4 +1,3 @@
-import { reconcileHostedGoalInputs } from "./pi-goal-input-recovery.js";
 import { withSessionCreation } from "./runtime-resources.js";
 import { abortInflightNetworkFetches } from "@picode/adapters/network";
 import { setInflightNetworkAbort } from "@picode/pi-host";
@@ -133,21 +132,6 @@ async function bindHostedSessionRecord(
     workspace,
     persistence: summary ? "immediate" : "deferred",
   };
-  const store = context.deps.sessionStore;
-  if (store?.readTarget) {
-    await reconcileHostedGoalInputs({ store, sessionId, readJsonl: async () => storedContent });
-    hosted.goal.configure({
-      store,
-      ensureSession: async () => {
-        if (record.persistence === "deferred") {
-          await record.persistSession?.("");
-          record.persistence = "immediate";
-        }
-      },
-    });
-    // 必须先对账 JSONL input 与账本再开放命令；否则已执行 Goal 会被冷加载清扫成 discarded。
-    await hosted.goal.restore();
-  }
   // 必须先恢复模式再入注册表。命令进来时若还是 build，完全访问下的工具会先弹窗。
   await restoreHostedCollaborationMode(context, hosted);
   // 创建与恢复跨 await，EOF 后迟到的结果只能释放，不能重新入表。

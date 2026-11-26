@@ -20,7 +20,6 @@ import type { PrepareUserExecutionBoundary, SubmitPromptOptions, ZCodeApp } from
 
 type InputFacade = Pick<
   ZCodeApp,
-  | "continueActiveTarget"
   | "enqueueDeferredInput"
   | "recordInputHistory"
   | "editQueueItem"
@@ -116,26 +115,6 @@ export function createInputFacade(deps: CreateInputFacadeDeps): InputFacade {
   };
 
   return {
-    continueActiveTarget: async (options) => {
-      const unsubscribe = options?.onEvent
-        ? deps.runtime.subscribeEvents({ onSessionEvent: options.onEvent })
-        : undefined;
-      try {
-        // cold resume 会在 prepare boundary 内触发 SessionStart Hook review。必须先订阅，
-        // 否则 ReviewRequested 发生在订阅窗口之前，Dual ACK 永远拿不到释放 authority。
-        await preparePromptBoundary(options);
-        return await deps.runtime.continueActiveTargetLoop({
-          abortSignal: options?.abortSignal,
-          inputId: options?.inputId,
-          intent: options?.intent,
-          traceContext: options?.traceContext ?? deps.traceContext,
-          trigger: "manual",
-          verifyBeforeFirstContinue: false,
-        });
-      } finally {
-        unsubscribe?.();
-      }
-    },
     recordInputHistory: async (input, kind = "slash_command") => {
       const promptInput = normalizePromptInput(input);
       const attachments = await externalizePromptAttachments(promptInput.attachments, {

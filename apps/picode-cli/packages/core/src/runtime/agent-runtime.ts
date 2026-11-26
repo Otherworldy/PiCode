@@ -29,8 +29,6 @@ import type {
   SessionId,
   SessionProjection,
   SessionStorePort,
-  SessionGoal,
-  TargetChangedPayload,
   UserInputAutoResolutionUpdatedPayload,
   ContextSourcePort,
   ExecutionPort,
@@ -84,7 +82,6 @@ import type {
   ActiveTurnSteeringState,
   AgentRuntimeConfig,
   AgentRuntimeDeps,
-  ContinueActiveTargetLoopOptions,
   ConversationBeforeInputForkOptions,
   ConversationRewindResult,
   ExecuteToolsOptions,
@@ -333,19 +330,13 @@ export interface AgentRuntime {
   ): Promise<void>;
   maybeStartSessionTitleGenerationFromExternalInput(
     input: string,
-    options?: { goalSummaryTargetID?: string; traceContext?: TraceContext },
+    options?: { traceContext?: TraceContext },
   ): void;
   /** renameSession：用户显式重命名（titleSource=custom，发 SessionTitleUpdated）。 */
   setCustomSessionTitle(input: { title: string; traceContext: TraceContext }): Promise<void>;
-  maybeStartGoalSummaryTitleGeneration(
-    input: string,
-    targetID: string,
-    options?: { traceContext?: TraceContext },
-  ): boolean;
   recordExternalUserPrompt(
     input: string,
     options?: {
-      goalSummaryTargetID?: string;
       traceContext?: TraceContext;
       intent?: TurnInputIntentMetadata;
       attachments?: TurnAttachment[];
@@ -493,26 +484,12 @@ export interface AgentRuntime {
   /** Composer 使用的 Session Skill 快照；同一 runtime 冻结，runtime 重建后重新发现。 */
   getSkillCatalog(traceContext: TraceContext): Promise<SkillLoadOutcome>;
   resumeFromStore(options?: ResumeSessionOptions): Promise<ResumeSessionResult>;
-  recordTargetChanged(input: TargetChangedPayload & { traceContext: TraceContext }): Promise<void>;
   recordUserInputAutoResolutionUpdate(
     input: UserInputAutoResolutionUpdatedPayload & { traceContext?: TraceContext },
   ): Promise<void>;
-  recordGoalStateChangeReminder(input: {
-    text: string;
-    traceContext?: TraceContext;
-  }): Promise<void>;
-  continueActiveTargetIfIdle(options?: {
-    abortSignal?: AbortSignal;
-    inputId?: string;
-    intent?: TurnInputIntentMetadata;
-    traceContext?: TraceContext;
-    verifyBeforeContinue?: boolean;
-  }): Promise<TurnResult | null>;
-  continueActiveTargetLoop(options: ContinueActiveTargetLoopOptions): Promise<TurnResult | null>;
   stopActiveForegroundExecution(
     options?: StopActiveForegroundExecutionOptions,
   ): StopActiveForegroundExecutionResult;
-  activatePausedTargetAfterResume(traceContext: TraceContext): Promise<SessionGoal | null>;
   executeTurn(
     input: string,
     attachments?: TurnState["attachments"],

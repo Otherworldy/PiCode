@@ -2,17 +2,13 @@ import type { SessionOwner } from "../../picode-protocol/session-owner.js";
 // v4 原生命令层的 core 能力契约（原生重做版）。
 //
 // 分层纪律（不做桥接）：
-// - 本目录是命令的原生实现：决策逻辑（steer 分流 / draft 提升 / abort 生命周期 /
-//   goal-pause barrier）在 handler 里直驱 core（ZCodeApp / runtime），不经旧协议 op。
+// - 本目录是命令的原生实现：决策逻辑（steer 分流 / draft 提升 / abort 生命周期）
+//   在 handler 里直驱 core（ZCodeApp / runtime），不经旧协议 op。
 // - 会话注册表仍归宿主：通过 V4CommandCoreHost 以「结构化窄视图」透传旧
 //   ZCodeProtocolSessionRecord（同一对象引用，字段变更双向可见，不产生第二份注册表）。
 // - 环境能力（模型就绪 / legacy 广播 / shell 解析）是注入钩子：旧协议 binder 在过渡期
 //   提供实现，与旧协议同生命周期——每个钩子都标注过渡归宿，新增钩子必须标注。
-import type {
-  SessionTaskType,
-  StableForkGoalBoundaryMetadata,
-  TraceContext,
-} from "@picode/contracts";
+import type { SessionTaskType, TraceContext } from "@picode/contracts";
 import type {
   CommandAck,
   CommandEnvelope,
@@ -44,7 +40,6 @@ export type V4StableForkTargetResolution =
   | {
       ok: true;
       target: StableForkTarget;
-      goalBoundary: StableForkGoalBoundaryMetadata;
     }
   | Extract<StableForkTargetResolution, { ok: false }>;
 
@@ -113,7 +108,7 @@ export interface V4CommandCoreHost {
   discardSharedContext?(sessionId: string, contextId: string): Promise<boolean>;
   /**
    * 当前输入路由模式（数据源 = v4 投影 inputRouting.mode）。
-   * sendText/sendGoalCommand 的 held choice 裁决（heldQueueInputRequiresChoice）依赖它判定是否必须携带 heldQueueDisposition。
+   * sendText 的 held choice 裁决（heldQueueInputRequiresChoice）依赖它判定是否必须携带 heldQueueDisposition。
    * 会话无投影（尚无事件）→ null（按非 held 处理）。
    */
   getInputRoutingMode?(
@@ -272,7 +267,6 @@ export interface V4CommandCoreHost {
     sessionId: string,
     options: {
       target: StableForkTarget;
-      goalBoundary: StableForkGoalBoundaryMetadata;
       sourceCommandId: string;
       revisionAtDecision: number;
     },

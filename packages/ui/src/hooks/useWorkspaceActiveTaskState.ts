@@ -57,8 +57,7 @@ function areResolvedTaskMetasEqual(left: ZCodeTaskMeta | null, right: ZCodeTaskM
     left.unreadAt === right.unreadAt &&
     left.status === right.status &&
     areTaskMetaJsonFieldsEqual(left.lastError, right.lastError) &&
-    areTaskMetaJsonFieldsEqual(left.changeSummary, right.changeSummary) &&
-    areTaskMetaJsonFieldsEqual(left.target, right.target)
+    areTaskMetaJsonFieldsEqual(left.changeSummary, right.changeSummary)
   );
 }
 

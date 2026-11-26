@@ -41,8 +41,6 @@ export function cloneMessageForFork(
     nextMessageId: MessageId;
     turnIdMap?: Map<string, string>;
     productTurnIdMap?: Map<string, string>;
-    targetIdMap?: Map<string, string>;
-    verificationEntryIdMap?: Map<string, string>;
     strictLocalReferences?: boolean;
   },
 ): MessageInfo {
@@ -101,27 +99,6 @@ function cloneMessageAnchorForFork(
     }
     return mapped ?? id;
   };
-  const goalBoundary =
-    anchor.goalBoundary?.kind === "snapshot"
-      ? {
-          kind: "snapshot" as const,
-          target: {
-            ...anchor.goalBoundary.target,
-            sessionID: options.forkedSessionId,
-            targetID: mapIdentity(
-              anchor.goalBoundary.target.targetID,
-              options.targetIdMap,
-              "goal target",
-            ),
-            activeInputId: null,
-            activeRunStartedAtMs: null,
-            activeRunLastSeenAtMs: null,
-          },
-          verificationEntryIds: anchor.goalBoundary.verificationEntryIds.map((id) =>
-            mapIdentity(id, options.verificationEntryIdMap, "goal verifier entry"),
-          ),
-        }
-      : anchor.goalBoundary;
   return {
     ...anchor,
     ...(anchor.turnId
@@ -157,7 +134,6 @@ function cloneMessageAnchorForFork(
           ),
         }
       : {}),
-    ...(goalBoundary ? { goalBoundary } : {}),
   };
 }
 
@@ -170,8 +146,6 @@ export function clonePartForFork(
     partIdMap?: Map<MessagePart["id"], MessagePart["id"]>;
     messageIdMap?: Map<MessageId, MessageId>;
     turnIdMap?: Map<string, string>;
-    targetIdMap?: Map<string, string>;
-    verificationIdMap?: Map<string, string>;
     toolCallIdMap?: Map<string, string>;
     strictLocalReferences?: boolean;
   },
@@ -234,15 +208,6 @@ export function clonePartForFork(
         cloned.summaryMessageId,
         "timeline summaryMessageId",
       );
-    }
-    if (cloned.timelineType === "goal_verification") {
-      const targetId = options.targetIdMap?.get(cloned.targetId);
-      const verificationId = options.verificationIdMap?.get(cloned.verificationId);
-      if ((!targetId || !verificationId) && options.strictLocalReferences) {
-        throw new Error("Fork goal verification timeline has no child-local identity");
-      }
-      cloned.targetId = targetId ?? cloned.targetId;
-      cloned.verificationId = verificationId ?? cloned.verificationId;
     }
   }
   // compaction 内部引用是 provider-context 语义（非 UI 落位）：可 remap 则换，

@@ -48,7 +48,6 @@ import { createModelUsageSummary } from "../model/index.js";
 import type { CheckpointCreatedPayload, RewindTriggeredPayload } from "../rewind/index.js";
 import type { ModelApiErrorPhase, ModelFailureExceptionKind } from "../model/apiCall.js";
 import type { ToolSideEffectScope } from "../tools/contract.js";
-import type { GoalCompletionVerificationOutput, SessionGoal } from "../tools/target.js";
 import type { ToolResultDisplayPayload } from "../tools/tool-result-metadata.js";
 import type {
   StreamRecoveryAnchorPayload,
@@ -163,8 +162,6 @@ export const SessionEventType = {
   MicrocompactBoundary: "microcompact_boundary",
   RewindTriggered: "rewind_triggered",
   CheckpointCreated: "checkpoint_created",
-  TargetChanged: "target_changed",
-  TargetCompletionVerification: "target_completion_verification",
   SubagentSpawned: "subagent_spawned",
   SubagentMessage: "subagent_message",
   SubagentStopped: "subagent_stopped",
@@ -273,7 +270,7 @@ export interface TurnStartedPayloadBase {
   messageId?: MessageId;
   inputId?: string;
   /** 仅 admission 透传给无正文 telemetry fact；不能从 session 归属反推。 */
-  /** 同一 runtime command 内覆盖 primary turn → goal verify/continue 的稳定取消身份。 */
+  /** 同一 runtime command 的稳定取消身份。 */
   foregroundExecutionId?: string;
   queryId?: QueryId;
   inputSource?: SyntheticUserMessageSource;
@@ -284,7 +281,6 @@ export interface TurnStartedPayloadBase {
   originMeta?: BackgroundResultOriginMeta;
   /** 仅当一个 background notification batch 的所有成员来源一致时透传；混合来源留空。 */
   backgroundSource?: BackgroundResultOriginMeta["backgroundSource"];
-  targetId?: string;
   /** 本轮用户输入的附件元信息（无附件时缺省）。 */
   attachments?: TurnAttachmentMeta[];
   /** CLI admission metadata；inputId 继续作为 sourceCommandId 兼容锚点。 */
@@ -459,26 +455,6 @@ export interface SessionModeChangedPayload {
   previousMode: CollaborationMode;
   source: "tool" | "command" | "system";
   toolCallId?: ToolCallId;
-}
-
-export type TargetCompletionVerificationStatus =
-  | "started"
-  | "completed"
-  | "failed_closed"
-  | "cancelled";
-
-export interface TargetCompletionVerificationPayload {
-  targetId: string;
-  status: TargetCompletionVerificationStatus;
-  verificationId: string;
-  /** 与触发该验证的前台 runtime command 共用，供 Stop 做 stale guard。 */
-  foregroundExecutionId?: string;
-  /** sendQueuedNow 抢占 verifier 时只暂停 goal，不暂停 future queue。 */
-  preserveQueueAutoDrainOnCancel?: boolean;
-  verification?: GoalCompletionVerificationOutput;
-  goalIteration?: number;
-  anchorAssistantMessageId?: MessageId;
-  anchorTurnId?: TurnId;
 }
 
 export interface ModelRequestPayload {
@@ -848,24 +824,6 @@ export interface WorkspaceHookAdmissionUpdatedPayload {
 
 export type PermissionDecision = "allow" | "deny" | "escalate" | "modify";
 
-export type TargetChangedAction =
-  | "set"
-  | "status_updated"
-  | "cleared"
-  | "usage_accounted"
-  | "run_started"
-  | "run_finished"
-  | "summary_updated";
-
-export type TargetChangedSource = "command" | "tool" | "runtime";
-
-export interface TargetChangedPayload {
-  action: TargetChangedAction;
-  source: TargetChangedSource;
-  target: SessionGoal | null;
-  previousTarget?: SessionGoal | null;
-}
-
 // -----------------------------------------------
 // Supporting Types
 // -----------------------------------------------
@@ -1027,7 +985,6 @@ export type SessionEventPayload =
   | ModelAnomalyWarningPayload
   | NetworkRequestStatusPayload
   | ModelCompletePayload
-  | TargetCompletionVerificationPayload
   | ModelErrorPayload
   | ToolCallScheduledPayload
   | ToolCallStartedPayload

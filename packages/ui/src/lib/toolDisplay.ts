@@ -220,23 +220,6 @@ const searchToolStrategy: ToolDisplayStrategy = {
   },
 };
 
-const goalToolStrategy: ToolDisplayStrategy = {
-  matches(context) {
-    return context.identity.family === "goal";
-  },
-  build(context) {
-    // Goal 工具的 input 是模型给 runtime 的状态变更参数，不是用户要读的结果。
-    // 之前走通用 fallback 会同时摊开 Parameters、Result 和整包 raw，goal 状态反而被噪音淹没。
-    return {
-      inlinePreview: { type: "none" },
-      showSummaryFileLink: false,
-      showInput: false,
-      showOutput: context.toolCall.output !== undefined || Boolean(context.errorText),
-      showKind: false,
-    };
-  },
-};
-
 const nodeReplToolStrategy: ToolDisplayStrategy = {
   matches(context) {
     return context.identity.family === "node-repl";
@@ -260,7 +243,6 @@ const TOOL_DISPLAY_STRATEGIES: ToolDisplayStrategy[] = [
   writeToolStrategy,
   executeToolStrategy,
   searchToolStrategy,
-  goalToolStrategy,
   nodeReplToolStrategy,
   genericImageStrategy,
 ];

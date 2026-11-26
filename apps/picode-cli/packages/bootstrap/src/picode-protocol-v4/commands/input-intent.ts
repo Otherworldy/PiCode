@@ -5,12 +5,11 @@ import type { SubmissionMode } from "@picode/shared/picode-protocol-v4";
 import { commandAdmissionOf } from "./executor.js";
 
 interface CanonicalCommandIntent {
-  kind: "sendText" | "sendGoalCommand";
+  kind: "sendText";
   text: string;
   modelSelection?: ModelSelection;
   mode?: SubmissionMode;
   planEnabled?: boolean;
-  initialInputText?: string;
   sourceCommandId?: string;
   clientId?: string;
   queueItemId?: string;
@@ -34,7 +33,6 @@ export function inputIntentMetadata(
     modelSelection?: ModelSelection;
     mode?: SubmissionMode;
     planEnabled?: boolean;
-    initialInputText?: string;
     sharedContextRefs?: TurnInputIntentMetadata["sharedContextRefs"];
     source?: TurnInputIntentMetadata["source"];
   },
@@ -44,18 +42,8 @@ export function inputIntentMetadata(
     sourceCommandId: envelope.commandId,
     queueItemId: admission.queueItemId,
     clientId: envelope.clientId || "cli",
-    kind:
-      envelope.type === "compact"
-        ? "compact"
-        : envelope.type === "sendGoalCommand"
-          ? "sendGoalCommand"
-          : "sendText",
-    // live intent 过去只带 kind/来源，projection 只能回退可见 command 文案；
-    // goal 的 displayText（如 `/GoAl replace X`）不是 runtime 已解析的 canonical objective。
+    kind: envelope.type === "compact" ? "compact" : "sendText",
     text: options.text,
-    ...(options.initialInputText !== undefined
-      ? { initialInputText: options.initialInputText }
-      : {}),
     ...(options.modelSelection ? { modelSelection: options.modelSelection } : {}),
     ...(options.mode ? { mode: options.mode } : {}),
     ...(options.planEnabled !== undefined ? { planEnabled: options.planEnabled } : {}),
@@ -91,9 +79,6 @@ export function inputIntentMetadataFromCanonical(
     clientId: envelope.clientId || canonical.clientId || "cli",
     kind: canonical.kind,
     text,
-    ...(canonical.initialInputText !== undefined
-      ? { initialInputText: canonical.initialInputText }
-      : {}),
     ...(canonical.modelSelection ? { modelSelection: canonical.modelSelection } : {}),
     ...(canonical.mode ? { mode: canonical.mode } : {}),
     ...(canonical.planEnabled !== undefined ? { planEnabled: canonical.planEnabled } : {}),
@@ -128,7 +113,6 @@ export function inputIntentMetadataFromQueueItem(
     clientId: item.clientId,
     kind: item.kind,
     text: canonicalText,
-    ...(item.initialInputText !== undefined ? { initialInputText: item.initialInputText } : {}),
     ...(item.modelSelection ? { modelSelection: item.modelSelection } : {}),
     ...(item.mode ? { mode: item.mode } : {}),
     ...(item.planEnabled !== undefined ? { planEnabled: item.planEnabled } : {}),

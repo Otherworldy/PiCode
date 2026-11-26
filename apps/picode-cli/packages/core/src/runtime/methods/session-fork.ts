@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { resolveExecutionState, type ExecutionState } from "@picode/shared";
 import { buildExecutionStateEntry, readRuntimeExecutionState } from "../execution-state.js";
 import {
@@ -12,7 +11,6 @@ import {
   CoreErrorType,
   RewindStrategy,
   SESSION_ENTRY_MODEL_SELECTION,
-  SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION,
   SessionEventType,
   createCoreError,
   createMessageId,
@@ -24,16 +22,12 @@ import {
   traceContextToLogContext,
 } from "../deps.js";
 import type {
-  GoalStatus,
   MessageId,
   PartId,
   SessionEntryInfo,
-  SessionGoal,
-  TargetCompletionVerificationPayload,
   MessageWithParts,
   SessionId,
   SessionInfo,
-  SessionStorePort,
   TraceContext,
   TurnId,
 } from "../deps.js";
@@ -48,7 +42,6 @@ import type { AgentRuntimeInternal } from "../internal.js";
 import { buildSyntheticUserNoticePartMetadata } from "./synthetic-notice-metadata.js";
 import type {
   StableConversationForkChildMetadata,
-  StableConversationForkGoalBoundary,
   StableConversationForkOptions,
   ConversationBeforeInputForkOptions,
   SelectionSideChatCreateOptions,
@@ -130,9 +123,6 @@ interface ForkIdentityMap {
   partIds: Map<PartId, PartId>;
   turnIds: Map<string, string>;
   productTurnIds: Map<string, string>;
-  targetIds: Map<string, string>;
-  verifierEntryIds: Map<string, string>;
-  verificationIds: Map<string, string>;
   toolCallIds: Map<string, string>;
   notice: {
     hiddenMessageId: MessageId;
@@ -173,42 +163,8 @@ function buildForkedSessionInput(
   };
 }
 
-function collectForkGoalSnapshots(
-  messages: readonly MessageWithParts[],
-  boundary: StableConversationForkGoalBoundary,
-): SessionGoal[] {
-  const byId = new Map<string, SessionGoal>();
-  for (const message of messages) {
-    const goalBoundary = message.info.anchor?.goalBoundary;
-    if (goalBoundary?.kind === "snapshot") {
-      byId.set(goalBoundary.target.targetID, goalBoundary.target);
-    }
-  }
-  if (boundary.kind === "snapshot") byId.set(boundary.target.targetID, boundary.target);
-  return [...byId.values()];
-}
-
-function collectVerifierEntryIds(
-  messages: readonly MessageWithParts[],
-  boundary: StableConversationForkGoalBoundary,
-): Set<string> {
-  const ids = new Set<string>();
-  for (const message of messages) {
-    const goalBoundary = message.info.anchor?.goalBoundary;
-    if (goalBoundary?.kind === "snapshot") {
-      for (const id of goalBoundary.verificationEntryIds) ids.add(id);
-    }
-  }
-  if (boundary.kind === "snapshot") {
-    for (const id of boundary.verificationEntryIds) ids.add(id);
-  }
-  return ids;
-}
-
 function createForkIdentityMap(options: {
   childSessionId: SessionId;
-  entries: readonly SessionEntryInfo[];
-  goalSnapshots: readonly SessionGoal[];
   messages: readonly MessageWithParts[];
   parentSessionId: SessionId;
 }): ForkIdentityMap {
@@ -216,9 +172,6 @@ function createForkIdentityMap(options: {
   const partIds = new Map<PartId, PartId>();
   const turnIds = new Map<string, string>();
   const productTurnIds = new Map<string, string>();
-  const targetIds = new Map<string, string>();
-  const verifierEntryIds = new Map<string, string>();
-  const verificationIds = new Map<string, string>();
   const toolCallIds = new Map<string, string>();
   const noticeHiddenMessageId = createMessageId();
   const notice = {
@@ -260,33 +213,9 @@ function createForkIdentityMap(options: {
     for (const part of message.parts) {
       if (part.type === "timeline") {
         addTurn(part.anchorTurnId);
-        if (part.timelineType === "goal_verification") {
-          if (!targetIds.has(part.targetId)) {
-            targetIds.set(part.targetId, `fork_target_${randomUUID()}`);
-          }
-          if (!verificationIds.has(part.verificationId)) {
-            verificationIds.set(part.verificationId, `fork_verify_${randomUUID()}`);
-          }
-        }
       }
       if (part.type === "compaction") addTurn(part.compactBoundary?.turnId);
     }
-  }
-  for (const goal of options.goalSnapshots) {
-    if (!targetIds.has(goal.targetID)) {
-      targetIds.set(goal.targetID, `fork_target_${randomUUID()}`);
-    }
-  }
-  for (const entry of options.entries) {
-    verifierEntryIds.set(entry.id, `fork_goal_verify_${randomUUID()}`);
-    const payload = asRecord(asRecord(entry.data).payload);
-    if (
-      typeof payload.verificationId === "string" &&
-      !verificationIds.has(payload.verificationId)
-    ) {
-      verificationIds.set(payload.verificationId, `fork_verify_${randomUUID()}`);
-    }
-    addTurn(payload.anchorTurnId);
   }
   return {
     parentSessionId: options.parentSessionId,
@@ -295,82 +224,8 @@ function createForkIdentityMap(options: {
     partIds,
     turnIds,
     productTurnIds,
-    targetIds,
-    verifierEntryIds,
-    verificationIds,
     toolCallIds,
     notice,
-  };
-}
-
-function mapForkIdentity(map: ReadonlyMap<string, string>, id: string, field: string): string {
-  const mapped = map.get(id);
-  if (!mapped) throw stableForkError(`Stable fork cannot remap ${field}`, { id });
-  return mapped;
-}
-
-function remapGoalForFork(goal: SessionGoal, identities: ForkIdentityMap): SessionGoal {
-  return {
-    ...goal,
-    sessionID: identities.childSessionId,
-    targetID: mapForkIdentity(identities.targetIds, goal.targetID, "goal target"),
-    activeInputId: null,
-    activeRunStartedAtMs: null,
-    activeRunLastSeenAtMs: null,
-  };
-}
-
-function cloneVerifierEntryForAtomicFork(
-  entry: SessionEntryInfo,
-  identities: ForkIdentityMap,
-): { entry: SessionEntryInfo; payload: TargetCompletionVerificationPayload } {
-  const data = asRecord(entry.data);
-  const payload = asRecord(data.payload);
-  if (typeof payload.targetId !== "string" || typeof payload.verificationId !== "string") {
-    throw stableForkError("Stable fork verifier entry has invalid identity", { entryId: entry.id });
-  }
-  const clonedPayload: Record<string, unknown> = {
-    ...payload,
-    targetId: mapForkIdentity(identities.targetIds, payload.targetId, "verifier target"),
-    verificationId: mapForkIdentity(
-      identities.verificationIds,
-      payload.verificationId,
-      "verification id",
-    ),
-  };
-  if (typeof payload.anchorAssistantMessageId === "string") {
-    clonedPayload.anchorAssistantMessageId = mapForkIdentity(
-      identities.messageIds,
-      payload.anchorAssistantMessageId,
-      "verifier assistant anchor",
-    );
-  }
-  if (typeof payload.anchorTurnId === "string") {
-    clonedPayload.anchorTurnId = mapForkIdentity(
-      identities.turnIds,
-      payload.anchorTurnId,
-      "verifier turn anchor",
-    );
-  }
-  const nextEntryId = mapForkIdentity(identities.verifierEntryIds, entry.id, "verifier entry");
-  const nextPayload = clonedPayload as unknown as TargetCompletionVerificationPayload;
-  return {
-    entry: {
-      ...entry,
-      id: nextEntryId,
-      sessionID: identities.childSessionId,
-      data: {
-        ...data,
-        eventId: randomUUID(),
-        payload: nextPayload,
-        forkOrigin: {
-          entryId: entry.id,
-          eventId: data.eventId,
-          verificationId: payload.verificationId,
-        },
-      },
-    },
-    payload: nextPayload,
   };
 }
 
@@ -557,27 +412,12 @@ function buildSelectionSideChatBoundary(
   };
 }
 
-function withoutSelectionSideChatGoalBoundary(message: MessageWithParts): MessageWithParts {
-  const anchor = message.info.anchor;
-  if (!anchor?.goalBoundary) return message;
-  const anchorWithoutGoalBoundary = { ...anchor };
-  delete anchorWithoutGoalBoundary.goalBoundary;
-  return {
-    ...message,
-    info: {
-      ...message.info,
-      anchor: anchorWithoutGoalBoundary,
-    },
-  };
-}
-
 async function commitAtomicConversationFork(
   runtime: AgentRuntimeInternal,
   options: {
     commandFact?: ForkCommitBundle["commandFact"];
     modelSelection?: ModelSelection;
     forkedSessionId?: SessionId;
-    goalBoundary: StableConversationForkGoalBoundary;
     initialInput?: ForkCommitBundle["initialInput"];
     messages: readonly MessageWithParts[];
     parentSession: SessionInfo;
@@ -604,45 +444,10 @@ async function commitAtomicConversationFork(
     kind === "selection_side_chat" || historicalInfo?.role !== "assistant"
       ? currentExecutionState
       : resolveExecutionState(historicalInfo);
-  // 辅助对话明确不复制 Goal target/verifier entries，不能仍将
-  // 父消息的 goalBoundary 交给 strict fork clone，否则任意 Goal 状态都会要求不存在的
-  // child-local identity。只移除用于 Goal 恢复的 boundary，保留父对话正文作为模型上下文。
-  const sourceMessages =
-    kind === "selection_side_chat"
-      ? options.messages.map(withoutSelectionSideChatGoalBoundary)
-      : options.messages;
+  const sourceMessages = options.messages;
   const modelSelection = resolveForkModelSelection(runtime, sourceMessages, options.modelSelection);
-  const referencedEntryIds =
-    kind === "selection_side_chat"
-      ? new Set<string>()
-      : collectVerifierEntryIds(sourceMessages, options.goalBoundary);
-  const allEntries = referencedEntryIds.size
-    ? await store.sessionEntries?.({
-        sessionID: runtime.sessionId,
-        type: SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION,
-      })
-    : [];
-  if (referencedEntryIds.size && !allEntries) {
-    throw stableForkError("Stable fork verifier boundary cannot be loaded");
-  }
-  const entryById = new Map((allEntries ?? []).map((entry) => [entry.id, entry]));
-  const entries = [...referencedEntryIds].map((id) => {
-    const entry = entryById.get(id);
-    if (!entry) {
-      throw stableForkError("Stable fork verifier boundary references missing entries", {
-        verificationEntryId: id,
-      });
-    }
-    return entry;
-  });
-  const goalSnapshots =
-    kind === "selection_side_chat"
-      ? []
-      : collectForkGoalSnapshots(sourceMessages, options.goalBoundary);
   const identities = createForkIdentityMap({
     childSessionId,
-    entries,
-    goalSnapshots,
     messages: sourceMessages,
     parentSessionId: runtime.sessionId,
   });
@@ -655,8 +460,6 @@ async function commitAtomicConversationFork(
         nextMessageId,
         turnIdMap: identities.turnIds,
         productTurnIdMap: identities.productTurnIds,
-        targetIdMap: identities.targetIds,
-        verificationEntryIdMap: identities.verifierEntryIds,
         strictLocalReferences: true,
       }),
       parts: message.parts.map((part) =>
@@ -667,8 +470,6 @@ async function commitAtomicConversationFork(
           partIdMap: identities.partIds,
           messageIdMap: identities.messageIds,
           turnIdMap: identities.turnIds,
-          targetIdMap: identities.targetIds,
-          verificationIdMap: identities.verificationIds,
           toolCallIdMap: identities.toolCallIds,
           strictLocalReferences: true,
         }),
@@ -692,7 +493,6 @@ async function commitAtomicConversationFork(
       },
     };
   });
-  const clonedEntries = entries.map((entry) => cloneVerifierEntryForAtomicFork(entry, identities));
   const modelSelectionEntry = buildModelSelectionEntry(childSessionId, modelSelection);
   if (kind === "selection_side_chat") {
     copiedMessages.push(buildSelectionSideChatBoundary(runtime, childSessionId, modelSelection));
@@ -727,13 +527,6 @@ async function commitAtomicConversationFork(
       ...(options.target ? { forkTarget: options.target } : {}),
     },
   };
-  const goal =
-    kind !== "selection_side_chat" && options.goalBoundary.kind === "snapshot"
-      ? {
-          source: remapGoalForFork(options.goalBoundary.target, identities),
-          status: options.goalBoundary.target.status,
-        }
-      : undefined;
   const committedChild = await store.commitForkBundle({
     child: buildForkedSessionInput(runtime, options.parentSession, childSessionId, kind),
     messages: copiedMessages,
@@ -745,15 +538,10 @@ async function commitAtomicConversationFork(
         [...identities.partIds].map(([source, target]) => [target, source]),
       ),
     },
-    // 选型 entry 与 child/message/verifier 同事务提交；否则 child 首次注册能读到
+    // 选型 entry 与 child/message 同事务提交；否则 child 首次注册能读到
     // 运行态，冷恢复却会回到 workspace 默认 thought。entry 的磁盘包装由 adapter 负责。
     // Plan 必须与权限一并进入原子的 child bundle，不能只复制创建时的旧 permission。
-    entries: [
-      ...clonedEntries.map((item) => item.entry),
-      modelSelectionEntry,
-      buildExecutionStateEntry(childSessionId, executionState),
-    ],
-    ...(goal ? { goal } : {}),
+    entries: [modelSelectionEntry, buildExecutionStateEntry(childSessionId, executionState)],
     ...(options.initialInput ? { initialInput: options.initialInput } : {}),
     commandFact,
   });
@@ -799,7 +587,7 @@ async function commitAtomicConversationFork(
 
 /**
  * 副屏创建使用父 active transcript 的稳定落盘边界。正在生成时只保留已提交的本轮
- * real-user input，排除其后的 assistant/tool 增量；goal、queue 与阻塞运行态不复制。
+ * real-user input，排除其后的 assistant/tool 增量；queue 与阻塞运行态不复制。
  */
 export async function createSelectionSideConversation(
   this: AgentRuntimeInternal,
@@ -819,7 +607,6 @@ export async function createSelectionSideConversation(
   const targetMessageId = history.at(-1)?.info.id ?? createMessageId();
   return await commitAtomicConversationFork(this, {
     modelSelection: options.modelSelection,
-    goalBoundary: { kind: "none" },
     kind: "selection_side_chat",
     messages: history,
     parentSession,
@@ -960,11 +747,6 @@ export async function forkConversationFromMessage(
     messages: forkHistoryMessages,
     traceContext: options.traceContext,
   });
-  await copyGoalStateForFork.call(this, {
-    forkedSessionId,
-    messageIdMap,
-    traceContext: options.traceContext,
-  });
   // 纯对话 fork 没有 workspace checkpoint，但 UI 仍需要一条结构化 fork notice 渲染分割线。
   // 之前只复制历史消息，导致 forked session 首屏看不到来源边界。
   const copiedTargetMessageId = messageIdMap.get(options.targetMessageId);
@@ -1065,7 +847,6 @@ export async function forkStableConversationAtMessage(
   return await commitAtomicConversationFork(this, {
     modelSelection: options.modelSelection,
     forkedSessionId: options.forkedSessionId,
-    goalBoundary: options.goalBoundary,
     messages: history,
     parentSession,
     revisionAtDecision: options.revisionAtDecision,
@@ -1095,7 +876,6 @@ export async function forkConversationBeforeMessage(
     commandFact: options.commandFact,
     modelSelection: options.modelSelection,
     forkedSessionId: options.forkedSessionId,
-    goalBoundary: options.goalBoundary,
     initialInput: options.initialInput,
     messages: prefix,
     parentSession,
@@ -1175,199 +955,6 @@ function stableForkHistoryMessages(
   return [...activeMessages.slice(0, segmentStartIndex), ...selectedSegment];
 }
 
-export async function copyGoalStateForFork(
-  this: AgentRuntimeInternal,
-  options: {
-    forkedSessionId: SessionId;
-    goalBoundary?: StableConversationForkGoalBoundary;
-    messageIdMap: Map<MessageId, MessageId>;
-    traceContext: TraceContext;
-  },
-): Promise<void> {
-  const sessionStore = this.sessionStore;
-  if (!sessionStore?.cloneTargetForFork) {
-    return;
-  }
-
-  if (options.goalBoundary?.kind === "none") {
-    return;
-  }
-
-  const parentTarget =
-    options.goalBoundary?.kind === "snapshot"
-      ? options.goalBoundary.target
-      : await sessionStore.readTarget({ sessionID: this.sessionId });
-  if (!parentTarget) return;
-  if (
-    options.goalBoundary?.kind === "snapshot" &&
-    String(parentTarget.sessionID) !== String(this.sessionId)
-  ) {
-    throw stableForkError("Stable fork goal snapshot belongs to another session", {
-      goalSessionId: parentTarget.sessionID,
-      parentSessionId: this.sessionId,
-    });
-  }
-
-  const copiedVerificationPayloads = await copyGoalVerificationEntriesForFork(sessionStore, {
-    forkedSessionId: options.forkedSessionId,
-    messageIdMap: options.messageIdMap,
-    parentSessionId: this.sessionId,
-    parentTargetId: parentTarget.targetID,
-    ...(options.goalBoundary?.kind === "snapshot"
-      ? {
-          verificationEntryIds: new Set(options.goalBoundary.verificationEntryIds),
-        }
-      : {}),
-  });
-  const forkedStatus =
-    options.goalBoundary?.kind === "snapshot"
-      ? parentTarget.status
-      : deriveForkedGoalStatusFromCopiedVerifications(
-          parentTarget.status,
-          copiedVerificationPayloads,
-        );
-  await sessionStore.cloneTargetForFork({
-    sessionID: options.forkedSessionId,
-    source: parentTarget,
-    status: forkedStatus,
-  });
-
-  this.logger?.debug("Forked session goal state copied", {
-    ...traceContextToLogContext(options.traceContext),
-    copiedGoalVerificationCount: copiedVerificationPayloads.length,
-    event: "session.fork.goal_state.copied",
-    forkedSessionId: options.forkedSessionId,
-    module: "core.runtime",
-    parentSessionId: this.sessionId,
-    targetId: parentTarget.targetID,
-  });
-}
-
-async function copyGoalVerificationEntriesForFork(
-  sessionStore: SessionStorePort,
-  options: {
-    forkedSessionId: SessionId;
-    messageIdMap: Map<MessageId, MessageId>;
-    parentSessionId: SessionId;
-    parentTargetId: string;
-    verificationEntryIds?: ReadonlySet<string>;
-  },
-): Promise<TargetCompletionVerificationPayload[]> {
-  if (!sessionStore.sessionEntries || !sessionStore.saveSessionEntry) {
-    if (options.verificationEntryIds?.size) {
-      throw stableForkError("Stable fork verifier boundary cannot be loaded", {
-        verificationEntryIds: [...options.verificationEntryIds],
-      });
-    }
-    return [];
-  }
-
-  const parentEntries = await sessionStore.sessionEntries({
-    sessionID: options.parentSessionId,
-    type: SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION,
-  });
-  const copiedPayloads: TargetCompletionVerificationPayload[] = [];
-  const remainingEntryIds = options.verificationEntryIds
-    ? new Set(options.verificationEntryIds)
-    : null;
-  for (const parentEntry of parentEntries) {
-    if (options.verificationEntryIds && !options.verificationEntryIds.has(parentEntry.id)) {
-      continue;
-    }
-    remainingEntryIds?.delete(parentEntry.id);
-    const cloned = cloneGoalVerificationEntryForFork(parentEntry, options);
-    if (!cloned) {
-      if (options.verificationEntryIds) {
-        throw stableForkError("Stable fork verifier is outside the fixed transcript cut", {
-          verificationEntryId: parentEntry.id,
-        });
-      }
-      continue;
-    }
-    await sessionStore.saveSessionEntry(cloned.entry);
-    copiedPayloads.push(cloned.payload);
-  }
-  if (remainingEntryIds?.size) {
-    throw stableForkError("Stable fork verifier boundary references missing entries", {
-      verificationEntryIds: [...remainingEntryIds],
-    });
-  }
-  return copiedPayloads;
-}
-
-function cloneGoalVerificationEntryForFork(
-  entry: SessionEntryInfo,
-  options: {
-    forkedSessionId: SessionId;
-    messageIdMap: Map<MessageId, MessageId>;
-    parentTargetId: string;
-  },
-): { entry: SessionEntryInfo; payload: TargetCompletionVerificationPayload } | null {
-  const data = asRecord(entry.data);
-  const payload = asRecord(data.payload);
-  if (payload.targetId !== options.parentTargetId) {
-    return null;
-  }
-  const anchorAssistantMessageId =
-    typeof payload.anchorAssistantMessageId === "string"
-      ? (payload.anchorAssistantMessageId as MessageId)
-      : null;
-  // anchor 在场但不在 messageIdMap = 被验证的 assistant 在 fork 点之后（未复制）：
-  // 这是 fork 历史边界过滤，正确跳过——child 只继承 fork 点前的 verifier timeline。
-  if (anchorAssistantMessageId && !options.messageIdMap.has(anchorAssistantMessageId)) {
-    return null;
-  }
-  const childAnchorAssistantMessageId = anchorAssistantMessageId
-    ? options.messageIdMap.get(anchorAssistantMessageId)
-    : undefined;
-
-  // legacy entry 无 anchor 时不再整条静默跳过——verifier
-  // 事实仍复制（无法按 anchor 判边界，宁可保留供溯源），本地 anchor 缺省、读取端
-  // 按「无 anchor 落已知末尾」处理。anchorTurnId 指向父 runtime turn（child 不存在
-  // 该轮），恒降级 originAnchorTurnId。
-  const clonedPayloadRecord: Record<string, unknown> = { ...payload };
-  if (childAnchorAssistantMessageId) {
-    clonedPayloadRecord.anchorAssistantMessageId = childAnchorAssistantMessageId;
-  }
-  if (typeof payload.anchorTurnId === "string") {
-    delete clonedPayloadRecord.anchorTurnId;
-    clonedPayloadRecord.originAnchorTurnId = payload.anchorTurnId;
-  }
-  const clonedPayload = clonedPayloadRecord as unknown as TargetCompletionVerificationPayload;
-  const eventId = randomUUID();
-  return {
-    entry: {
-      ...entry,
-      id: `fork_goal_verify_${eventId}`,
-      sessionID: options.forkedSessionId,
-      // verifier entry 是 goal iteration 的持久边界；fork 后必须复制到
-      // child session，并把 anchor assistant 改写为 child message id，避免 UI 恢复时丢分割线。
-      data: {
-        ...data,
-        eventId,
-        payload: clonedPayload,
-      },
-    },
-    payload: clonedPayload,
-  };
-}
-
-function deriveForkedGoalStatusFromCopiedVerifications(
-  parentStatus: GoalStatus,
-  copiedVerificationPayloads: readonly TargetCompletionVerificationPayload[],
-): GoalStatus {
-  const latestCompleted = [...copiedVerificationPayloads]
-    .reverse()
-    .find((payload) => payload.status === "completed" && payload.verification);
-  if (latestCompleted?.verification?.passed === true) {
-    return "complete";
-  }
-  if (parentStatus === "complete") {
-    return "active";
-  }
-  return parentStatus;
-}
-
 export function forkSourceMessagesForSession(
   parentMessages: MessageWithParts[],
   parentSession: SessionInfo,
@@ -1378,12 +965,6 @@ export function forkSourceMessagesForSession(
     rewindKeptMessageIds: parentSession.revert?.keptMessageIDs,
     rewindTargetMessageId: parentSession.revert?.targetMessageID,
   });
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
 }
 
 function activeForkTranscriptMessages(

@@ -2,7 +2,6 @@ import { BUILTIN_ZCODE_SLASH_COMMAND_HELP_ENTRIES, type ZCodeSlashCommand } from
 
 /** App `/` 面板与加号菜单按本顺序展示（UI 不维护排序白名单）。 */
 export const APP_PROTOCOL_VISIBLE_BUILTIN_SLASH_COMMAND_NAMES = [
-  "goal",
   "compact",
   "init",
 ] as const;

@@ -11,6 +11,7 @@ const SKIPPED_SYNTHETIC_TEXT_SOURCES = new Set([
   "background_task",
   "subagent_message",
   "diagnostics",
+  // 只读历史兼容：跳过旧 transcript 中已移除 Goal 模式的合成状态通知。
   "goal_state_change",
   "hook_context",
   "model_anomaly",

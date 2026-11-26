@@ -2,7 +2,6 @@ import { memo, useState } from "react";
 import {
   Bot,
   Cable,
-  GoalIcon,
   MessagesSquare,
   ScrollText,
   SquareSlash,
@@ -20,40 +19,6 @@ import {
   formatSkillMentionDisplayLabel,
   parseMentionMarkdown,
 } from "@/mentions/mentionMarkdown.js";
-import { parseV4VisibleSlashCommand } from "@/v4/slashCommands.js";
-
-const GOAL_QUERY_TOKEN_PATTERN = /^(\s*)(\/(?:goal|target))(?=\s|$)([\s\S]*)$/i;
-const EMPTY_ATTACHMENTS: readonly unknown[] = [];
-
-interface V4UserInputGoalQueryDisplay {
-  leadingText: string;
-  commandText: string;
-  trailingText: string;
-}
-
-/**
- * 只解析发送入口会消费的 goal query；普通正文和携带附件的同名文本保持原样。
- * 原因：用户消息展示不能仅凭包含 `/goal` 就重猜 command intent，否则上下文 prompt
- * 在隐藏附加块后会被误画成 goal 控制命令。
- */
-function parseV4UserInputGoalQuery(
-  text: string,
-  attachments: readonly unknown[] = EMPTY_ATTACHMENTS,
-  contextAttachmentCount = 0,
-): V4UserInputGoalQueryDisplay | null {
-  const command = parseV4VisibleSlashCommand(text, attachments, {
-    contextAttachmentCount,
-  });
-  if (!command || command.kind === "compact") return null;
-
-  const match = GOAL_QUERY_TOKEN_PATTERN.exec(text);
-  if (!match) return null;
-  return {
-    leadingText: match[1] ?? "",
-    commandText: match[2] ?? "",
-    trailingText: match[3] ?? "",
-  };
-}
 
 type V4UserInputMentionPart = ReturnType<typeof parseMentionMarkdown>[number];
 
@@ -73,11 +38,9 @@ function mentionClassName(category: Parameters<typeof getPromptMentionVariantCla
 
 function V4UserInputMention({
   part,
-  authoritativeGoal,
   pluginIcon,
 }: {
   part: Exclude<V4UserInputMentionPart, { type: "text" }>;
-  authoritativeGoal: boolean;
   pluginIcon?: string;
 }) {
   if (part.type === "file" || part.type === "directory") {
@@ -134,26 +97,14 @@ function V4UserInputMention({
   }
 
   const commandName = normalizeCommandMentionLabel(part.label);
-  if ((commandName === "goal" || commandName === "target") && !authoritativeGoal) {
-    // 旧版纯文本嗅探会把带附件的 `/goal` 普通 prompt 也画成控制命令。
-    // V4 只允许发送入口确认的首个 goal token 使用特殊 UI，其余情况必须保持用户原文。
-    return `/${part.label}`;
-  }
 
   return (
-    <span
-      {...(authoritativeGoal ? { "data-v4-user-input-command": "goal" } : {})}
-      className={mentionClassName("commands")}
-    >
-      {commandName === "goal" || commandName === "target" ? (
-        <GoalIcon aria-hidden="true" className="size-4 shrink-0" />
-      ) : commandName === "compact" ? (
+    <span className={mentionClassName("commands")}>
+      {commandName === "compact" ? (
         <ScrollText aria-hidden="true" className="size-4 shrink-0" />
       ) : (
         <SquareSlash aria-hidden="true" className="size-4 shrink-0" />
       )}
-      {/* authoritative goal 使用原始 slash token 回显，导致用户气泡重复暴露
-          控制语法。标签保留 Goal 语义，只省略 `/`；复制、编辑和协议仍使用原始 row.text。 */}
       {part.label}
     </span>
   );
@@ -182,23 +133,13 @@ function PluginUserMessageIcon({ src }: { src?: string }) {
 
 export const ConversationUserInputContent = memo(function ConversationUserInputContent({
   text,
-  attachments = EMPTY_ATTACHMENTS,
-  contextAttachmentCount = 0,
 }: {
   text: string;
   attachments?: readonly unknown[];
   contextAttachmentCount?: number;
 }) {
   const pluginIconProjection = usePluginReferenceIconProjection();
-  const goalQuery = parseV4UserInputGoalQuery(text, attachments, contextAttachmentCount);
   const parts = parseMentionMarkdown(text);
-  const authoritativeGoalPartIndex = goalQuery
-    ? parts.findIndex(
-        (part) =>
-          part.type === "command" &&
-          ["goal", "target"].includes(normalizeCommandMentionLabel(part.label)),
-      )
-    : -1;
 
   return (
     <>
@@ -211,7 +152,6 @@ export const ConversationUserInputContent = memo(function ConversationUserInputC
           <V4UserInputMention
             key={`${part.type}-${index}`}
             part={part}
-            authoritativeGoal={index === authoritativeGoalPartIndex}
             pluginIcon={
               part.type === "plugin" && part.pluginId
                 ? pluginIconProjection?.iconByPluginId.get(part.pluginId)

@@ -11,7 +11,6 @@ import type {
   TraceId,
   InputId,
   QueryId,
-  ZCodeTaskGoal,
   ZCodeProvider,
   ZCodeConfigOption,
   ZCodeSlashCommand,
@@ -65,7 +64,6 @@ export function isOffPeakTask(task: Pick<ZCodeTaskMeta, "offPeakTaskId">): boole
 }
 
 // ---- PiCode Provider ----
-export type ZCodeTaskTarget = ZCodeTaskGoal;
 // ---- PiCode task 模式 ----
 // ---- PiCode 运行时状态 ----
 

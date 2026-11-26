@@ -19,20 +19,12 @@ import type { ComposerMentionPrefill } from "@/store/picodeSessionStoreTypes.js"
 
 export interface V4ComposerDraft {
   text: string;
-  /** 撤回 Goal 的未提交首发输入；保留原始尾块，不从展示引用伪造来源身份。 */
-  restoredGoalInput?: {
-    objective: string;
-    initialInputText: string;
-    sharedContextRefs: Array<{ kind: "shared_context_import"; context_id: string }>;
-  };
   editorStateJson?: string;
   mention?: ComposerMentionPrefill;
   /** 有合法 mode 表示已经初始化；没有模型仍是明确空态，不能按旧文本草稿补默认。 */
   mode?: SubmissionMode;
   /** 新建任务草稿预选的通用插件会话模式；随 createSession.config.activePluginMode 原子带入。 */
   activePluginMode?: ActivePluginModeRef | null;
-  /** 尚未提交的 Goal 模式选择；运行事实只读 Host Goal/queue 投影。 */
-  goalModeEnabled?: boolean;
   /** 已处理的工具变更，防止重连快照再次覆盖用户选择。 */
   lastPlanTransitionId?: string;
   lastPermissionGrantId?: string;
@@ -130,26 +122,13 @@ function readDraft(value: unknown): V4ComposerDraft | null {
   const activePluginMode = parseActivePluginModeRef(value.activePluginMode);
   return {
     text: value.text,
-    ...(isRecord(value.restoredGoalInput) &&
-    typeof value.restoredGoalInput.objective === "string" &&
-    typeof value.restoredGoalInput.initialInputText === "string" &&
-    Array.isArray(value.restoredGoalInput.sharedContextRefs) &&
-    value.restoredGoalInput.sharedContextRefs.every(
-      (ref: unknown) =>
-        isRecord(ref) && ref.kind === "shared_context_import" && typeof ref.context_id === "string",
-    )
-      ? { restoredGoalInput: value.restoredGoalInput as V4ComposerDraft["restoredGoalInput"] }
-      : {}),
     ...(typeof value.editorStateJson === "string"
       ? { editorStateJson: value.editorStateJson }
       : {}),
     ...(hasMention ? { mention: mention as unknown as ComposerMentionPrefill } : {}),
     ...(mode.success ? { mode: mode.data === "plan" ? ("build" as const) : mode.data } : {}),
     ...(activePluginMode ? { activePluginMode } : {}),
-    // 历史草稿中废弃的 uiDesignEnabled 在反序列化时静默剥离，不阻断新建会话或首条提交。
-    ...(typeof value.goalModeEnabled === "boolean"
-      ? { goalModeEnabled: value.goalModeEnabled }
-      : {}),
+    // 历史草稿中废弃的 uiDesignEnabled、goalModeEnabled 和 restoredGoalInput 在反序列化时静默剥离，不阻断新建会话或首条提交。
     ...(typeof value.lastPermissionGrantId === "string"
       ? { lastPermissionGrantId: value.lastPermissionGrantId }
       : {}),
@@ -213,7 +192,6 @@ export function persistV4ComposerDraft(
     !draft.mode &&
     !draft.activePluginMode &&
     !draft.modelSelection &&
-    !draft.goalModeEnabled &&
     !draft.initializeFromNewTask
   ) {
     delete file.scopes[scopeId];

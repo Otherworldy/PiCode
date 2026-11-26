@@ -14,7 +14,6 @@ import { ExecuteGroupToolCallBlock } from "@/ToolCallBlocks/renderers/execute-gr
 import { FallbackToolCallBlock } from "@/ToolCallBlocks/renderers/fallback.js";
 import { CuaToolCallBlock, isCuaToolCall } from "@/ToolCallBlocks/renderers/cua.js";
 import { CuaGroupToolCallBlock } from "@/ToolCallBlocks/renderers/cua-group.js";
-import { GoalToolCallBlock } from "@/ToolCallBlocks/renderers/goal.js";
 import { NodeReplToolCallBlock } from "@/ToolCallBlocks/renderers/node-repl.js";
 import { McpToolCallBlock, readMcpToolPresentation } from "@/ToolCallBlocks/renderers/mcp.js";
 import * as PluginUi from "@/plugin-ui/index.js";
@@ -102,8 +101,6 @@ export function resolveToolCallRenderer(context: ToolCallBlockRenderContext) {
       return SearchToolCallBlock;
     case "shell":
       return ExecuteToolCallBlock;
-    case "goal":
-      return GoalToolCallBlock;
     default:
       return FallbackToolCallBlock;
   }

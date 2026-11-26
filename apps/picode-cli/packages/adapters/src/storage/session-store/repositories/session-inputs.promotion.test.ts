@@ -14,20 +14,18 @@ import type {
 import { conversationInputIntentSchema } from "@picode/shared/picode-protocol-v4";
 import { SqliteSessionStore } from "../sqlite-session-store.js";
 
-const sessionId = "goal-promotion-session" as SessionId;
-const sourceCommandId = "goal-promotion-command";
+const sessionId = "input-promotion-session" as SessionId;
+const sourceCommandId = "input-promotion-command";
 const queueItemId = `queue_${sourceCommandId}`;
-const objective = "Finish the requested implementation";
-const firstInputText = `${objective}\n\n<composer-context>selection details</composer-context>`;
+const inputText = "Finish the requested implementation";
 
 function intent() {
   return conversationInputIntentSchema.parse({
     sourceCommandId,
     queueItemId,
     clientId: "desktop",
-    kind: "sendGoalCommand",
-    text: objective,
-    initialInputText: firstInputText,
+    kind: "sendText",
+    text: inputText,
     attachments: [
       {
         ref: "artifact://attachment-1",
@@ -62,7 +60,7 @@ function userMessage(messageId: string, inputIntent = intent()): MessageInfo {
   };
 }
 
-function messageParts(messageId: string, text = firstInputText): MessagePart[] {
+function messageParts(messageId: string, text = inputText): MessagePart[] {
   return [
     {
       id: `${messageId}-text` as PartId,
@@ -92,21 +90,20 @@ describe("session input promotion", () => {
     try {
       await store.createSession({
         id: sessionId,
-        projectID: "goal-promotion-project" as ProjectId,
-        slug: "goal-promotion",
+        projectID: "input-promotion-project" as ProjectId,
+        slug: "input-promotion",
         directory: root,
-        title: "Goal promotion",
+        title: "Input promotion",
         version: "1",
       });
-      await store.setTarget({ sessionID: sessionId, objective, status: "active" });
       const admittedIntent = intent();
       const admittedInput = {
         id: queueItemId,
         sessionID: sessionId,
-        kind: "sendGoalCommand" as const,
+        kind: "sendText" as const,
         delivery: "startNow" as const,
         payload: {
-          text: objective,
+          text: inputText,
           conversationInputIntent: admittedIntent,
           attachments: admittedIntent.attachments,
         },
@@ -117,43 +114,43 @@ describe("session input promotion", () => {
           ...admittedInput,
           payload: {
             ...admittedInput.payload,
-            text: "different objective",
-            conversationInputIntent: { ...admittedIntent, text: "different objective" },
+            text: "different text",
+            conversationInputIntent: { ...admittedIntent, text: "different text" },
           },
         }),
         /conflicts with admitted intent/u,
       );
       assert.equal(
         (await store.getSessionInputById!(queueItemId))?.payload.conversationInputIntent?.text,
-        objective,
+        inputText,
       );
 
       const firstMessageId = await store.promoteSessionInput!({
         id: queueItemId,
         sessionID: sessionId,
-        message: userMessage("goal-message-original", {
+        message: userMessage("input-message-original", {
           ...admittedIntent,
           dispatch: { state: "drained" },
         }),
-        parts: messageParts("goal-message-original"),
+        parts: messageParts("input-message-original"),
       });
-      assert.equal(firstMessageId, "goal-message-original");
+      assert.equal(firstMessageId, "input-message-original");
 
       const replayMessageId = await store.promoteSessionInput!({
         id: queueItemId,
         sessionID: sessionId,
-        message: userMessage("goal-message-replay", {
+        message: userMessage("input-message-replay", {
           ...admittedIntent,
           dispatch: { state: "drained" },
         }),
-        parts: messageParts("goal-message-replay"),
+        parts: messageParts("input-message-replay"),
       });
       assert.equal(replayMessageId, firstMessageId);
 
       const messages = await store.messages({ sessionID: sessionId });
       assert.deepEqual(
         messages.map((message) => String(message.info.id)),
-        ["goal-message-original"],
+        ["input-message-original"],
       );
       assert.equal(messages[0]?.parts.filter((part) => part.type === "file").length, 1);
 
@@ -161,12 +158,12 @@ describe("session input promotion", () => {
         store.promoteSessionInput!({
           id: queueItemId,
           sessionID: sessionId,
-          message: userMessage("goal-message-conflict", {
+          message: userMessage("input-message-conflict", {
             ...admittedIntent,
             dispatch: { state: "drained" },
-            initialInputText: `${firstInputText} changed`,
+            text: `${inputText} changed`,
           }),
-          parts: messageParts("goal-message-conflict", `${firstInputText} changed`),
+          parts: messageParts("input-message-conflict", `${inputText} changed`),
         }),
         /conflicts with admitted intent/u,
       );
@@ -174,11 +171,11 @@ describe("session input promotion", () => {
         store.promoteSessionInput!({
           id: queueItemId,
           sessionID: sessionId,
-          message: userMessage("goal-message-part-conflict", {
+          message: userMessage("input-message-part-conflict", {
             ...admittedIntent,
             dispatch: { state: "drained" },
           }),
-          parts: messageParts("goal-message-part-conflict", `${firstInputText} changed`),
+          parts: messageParts("input-message-part-conflict", `${inputText} changed`),
         }),
         /conflicts with admitted intent/u,
       );
@@ -186,17 +183,14 @@ describe("session input promotion", () => {
         (await store.messages({ sessionID: sessionId })).map((message) =>
           String(message.info.id),
         ),
-        ["goal-message-original"],
+        ["input-message-original"],
       );
 
       recoveredStore = new SqliteSessionStore({ dbPath: join(root, "session.db") });
-      const recoveredGoal = await recoveredStore.readTarget({ sessionID: sessionId });
-      assert.equal(recoveredGoal?.objective, objective);
-      assert.equal(recoveredGoal?.status, "active");
       const recoveredMessages = await recoveredStore.messages({ sessionID: sessionId });
       const recoveredIntent = recoveredMessages[0]?.info.metadata
-        ?.conversationInputIntent as { initialInputText?: string };
-      assert.equal(recoveredIntent.initialInputText, firstInputText);
+        ?.conversationInputIntent as { text?: string };
+      assert.equal(recoveredIntent.text, inputText);
       assert.equal(recoveredMessages[0]?.parts.filter((part) => part.type === "file").length, 1);
     } finally {
       recoveredStore?.close();

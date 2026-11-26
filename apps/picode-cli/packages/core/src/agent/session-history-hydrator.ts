@@ -506,6 +506,7 @@ function metadataFromSyntheticTextPart(
     return todoReminderRuntimeMetadata();
   }
   if (source === "goal-continuation") {
+    // 只读历史兼容：旧 transcript 中的 goal-continuation 消息保持非可见用户语义，避免暴露为普通用户输入或导致 hydration 失败。
     return systemReminderRuntimeMetadata("target_continuation");
   }
   if (source === "rewind" || source === "fork") {

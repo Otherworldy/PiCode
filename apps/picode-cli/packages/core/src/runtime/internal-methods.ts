@@ -4,7 +4,6 @@ import type {
   ModelInputMessage,
   ModelSelection,
   ModelSelectionOrigin,
-  ModelUsageSummary,
   ModelStreamingPayload,
   ModelToolCall,
   ModelToolContract,
@@ -15,9 +14,7 @@ import type {
   SkillLoadOutcome,
   SubagentPort,
   TodoItem,
-  SessionGoal,
   McpConnectionSnapshot,
-  TargetChangedPayload,
   UserInputAutoResolutionUpdatedPayload,
   TraceContext,
   TurnSteerInput,
@@ -50,7 +47,6 @@ import type {
   ContextUsageMessageRoleBreakdown,
   ContextUsageSkillDetail,
   ContextUsageToolDetail,
-  ContinueActiveTargetLoopOptions,
   DrainedPendingInputDiagnostics,
   ForegroundPromotionLeaseMode,
   EnqueueSubagentMessageInput,
@@ -61,7 +57,6 @@ import type {
   SealBackgroundTaskNotificationsInput,
   StopActiveForegroundExecutionOptions,
   StopActiveForegroundExecutionResult,
-  TurnResult,
 } from "./types.js";
 
 export interface AgentRuntimeCoreMethods {
@@ -89,21 +84,15 @@ export interface AgentRuntimeCoreMethods {
   ): Promise<void>;
   maybeStartSessionTitleGenerationFromExternalInput(
     input: string,
-    options?: { goalSummaryTargetID?: string; traceContext?: TraceContext },
+    options?: { traceContext?: TraceContext },
   ): void;
   setCustomSessionTitle(input: { title: string; traceContext: TraceContext }): Promise<void>;
   recordUserInputAutoResolutionUpdate(
     input: UserInputAutoResolutionUpdatedPayload & { traceContext?: TraceContext },
   ): Promise<void>;
-  maybeStartGoalSummaryTitleGeneration(
-    input: string,
-    targetID: string,
-    options?: { traceContext?: TraceContext },
-  ): boolean;
   recordExternalUserPrompt(
     input: string,
     options?: {
-      goalSummaryTargetID?: string;
       traceContext?: TraceContext;
       intent?: TurnInputIntentMetadata;
       attachments?: TurnAttachment[];
@@ -318,48 +307,4 @@ export interface AgentRuntimeCoreMethods {
   toScheduleState(schedule: ToolSchedule): TurnState["scheduledTools"];
   resumeFromStore(options?: ResumeSessionOptions): Promise<ResumeSessionResult>;
   readSessionTodosForContext(traceContext: TraceContext): Promise<TodoItem[]>;
-  readSessionTargetForContext(traceContext: TraceContext): Promise<SessionGoal | null>;
-  injectTargetStateIntoMessageHistory(target: SessionGoal | null): void;
-  recordTargetChanged(input: TargetChangedPayload & { traceContext: TraceContext }): Promise<void>;
-  recordGoalStateChangeReminder(input: {
-    text: string;
-    traceContext?: TraceContext;
-  }): Promise<void>;
-  continueActiveTargetIfIdle(options?: {
-    traceContext?: TraceContext;
-    abortSignal?: AbortSignal;
-    inputId?: string;
-    intent?: TurnInputIntentMetadata;
-    verifyBeforeContinue?: boolean;
-  }): Promise<TurnResult | null>;
-  continueActiveTargetLoop(options: ContinueActiveTargetLoopOptions): Promise<TurnResult | null>;
-  targetContinuationCandidate(traceContext: TraceContext): Promise<SessionGoal | null>;
-  accountTargetTurnCompletion(input: {
-    inputID: string;
-    startedAtMs: number;
-    startedTarget: SessionGoal | null;
-    traceContext: TraceContext;
-    usage?: ModelUsageSummary;
-  }): Promise<void>;
-  startTargetTurnAccounting(input: {
-    inputID: string;
-    startedAtMs: number;
-    startedTarget: SessionGoal | null;
-    traceContext: TraceContext;
-  }): Promise<SessionGoal | null>;
-  heartbeatTargetTurnAccounting(input: {
-    inputID: string;
-    seenAtMs: number;
-    startedTarget: SessionGoal | null;
-    traceContext: TraceContext;
-  }): Promise<void>;
-  finishTargetTurnAccounting(input: {
-    inputID: string;
-    endedAtMs: number;
-    startedTarget: SessionGoal | null;
-    status?: "paused";
-    traceContext: TraceContext;
-  }): Promise<SessionGoal | null>;
-  pauseActiveTargetForCancellation(traceContext: TraceContext): Promise<void>;
-  activatePausedTargetAfterResume(traceContext: TraceContext): Promise<SessionGoal | null>;
 }

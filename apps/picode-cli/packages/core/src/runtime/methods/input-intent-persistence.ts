@@ -25,12 +25,7 @@ export function buildPersistedConversationInputIntent(
     queueItemId: intent.queueItemId,
     clientId: intent.clientId,
     kind: intent.kind,
-    // Goal's visible user message may include serialized Composer context; canonical objective and
-    // first submitted prompt remain separate persisted facts.
     text: intent.text ?? text,
-    ...(intent.initialInputText !== undefined
-      ? { initialInputText: intent.initialInputText }
-      : {}),
     attachments: intent.attachmentRefs ?? [],
     ...(intent.modelSelection ? { modelSelection: intent.modelSelection } : {}),
     ...(intent.mode ? { mode: intent.mode } : {}),

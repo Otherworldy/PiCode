@@ -1,9 +1,5 @@
 import { memo, useCallback, useMemo } from "react";
-import {
-  ChevronDownIcon,
-  TargetIcon,
-  XIcon,
-} from "lucide-react";
+import { ChevronDownIcon, XIcon } from "lucide-react";
 import {
   TID_CHAT_MODE_SELECT_TRIGGER,
   TID_CHAT_MODE_SELECT_ITEM,
@@ -60,7 +56,6 @@ function V4ComposerModeSwitchImpl({
   onConfigPickerOpenChange,
   onSwitchMode,
   activePluginMode = null,
-  goalSelected = false,
 }: Pick<
   V4ComposerToolbarProps,
   | "workspacePath"
@@ -72,8 +67,6 @@ function V4ComposerModeSwitchImpl({
   | "onConfigPickerOpenChange"
   | "onSwitchMode"
   | "activePluginMode"
-  | "goalActive"
-  | "goalSelected"
 >) {
   const { intl, locale } = useZCodeIntl();
   const displayProvider = provider ?? ZCODE_AGENT_PROVIDER;
@@ -163,21 +156,6 @@ function V4ComposerModeSwitchImpl({
                 ?.focus();
           }}
         >
-          <DropdownMenuCheckboxItem
-            checked={goalSelected}
-            disabled={disabled}
-            onCheckedChange={(checked) => onSwitchMode(checked ? "goal" : "goal-off")}
-            data-testid={testId(TID_CHAT_MODE_SELECT_ITEM, "goal")}
-            className="min-h-13 items-start gap-3 py-2"
-          >
-            <TargetIcon className="mt-0.5 size-4.5 shrink-0" />
-            <span className="flex min-w-0 flex-col gap-0.5">
-              <span>{intl.formatMessage({ id: "mode.goal" })}</span>
-              <span className="text-ui-sm text-foreground-subtle">
-                {intl.formatMessage({ id: "mode.description.goal" })}
-              </span>
-            </span>
-          </DropdownMenuCheckboxItem>
           {pluginModes.map((pluginMode) => {
             const checked = samePluginMode(activePluginMode, pluginMode);
             const title = resolvePluginModeTitle(pluginMode, locale);
@@ -213,7 +191,7 @@ function V4ComposerModeSwitchImpl({
               </DropdownMenuCheckboxItem>
             );
           })}
-          <DropdownMenuSeparator />
+          {pluginModes.length > 0 && <DropdownMenuSeparator />}
           <DropdownMenuRadioGroup value={selected.id} onValueChange={onSwitchMode}>
             {permissions.map((mode) => {
               const ModeIcon = resolveModeOptionIcon(mode.id);
@@ -242,33 +220,6 @@ function V4ComposerModeSwitchImpl({
           </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
-      {goalSelected && (
-        <span data-testid="v4-composer-goal-marker" className="flex items-center gap-1">
-          <span
-            role="separator"
-            aria-orientation="vertical"
-            className="h-3 w-px shrink-0 bg-border"
-          />
-          <ControlHintTooltip title={intl.formatMessage({ id: "chat.goal.removeModeMarker" })}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={disabled}
-              data-composer-collapse-priority="2"
-              onClick={() => onSwitchMode("goal-off")}
-              aria-label={intl.formatMessage({ id: "chat.goal.removeModeMarker" })}
-              className="group/goal h-7 gap-1 rounded-lg px-2 text-ui-base text-foreground-subtle hover:text-foreground-subtle data-[composer-compact=true]:w-7 data-[composer-compact=true]:px-0"
-            >
-              <TargetIcon className="size-4 group-hover/goal:hidden group-focus-visible/goal:hidden" />
-              <XIcon className="hidden size-4 group-hover/goal:block group-focus-visible/goal:block" />
-              <span className="inline group-data-[composer-compact=true]/goal:hidden">
-                {intl.formatMessage({ id: "mode.goal" })}
-              </span>
-            </Button>
-          </ControlHintTooltip>
-        </span>
-      )}
       {activePluginModeMeta && (
         <span
           data-testid={`v4-composer-plugin-mode-marker-${activePluginModeMeta.modeId}`}

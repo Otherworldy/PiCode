@@ -2,7 +2,6 @@
 import { z } from "zod";
 import { timestampSchema } from "./core.js";
 import {
-  goalStateSchema,
   interactionAutoResolutionSchema,
   sessionMetaStateSchema,
   sessionPhaseSchema,
@@ -42,7 +41,6 @@ export const sessionSummarySchema = z.object({
   // 侧栏只需要 kind/count，不下发问题、命令或答案等敏感 payload。
   // optional 兼容旧 sessions-index frame / stored summary。
   pendingInteractionSummary: pendingInteractionSummarySchema.optional(),
-  goalStatus: goalStateSchema.shape.status.optional(),
   // 未读推导：客户端本地记 lastSeenActivityAt 比较（不用 seq，epoch 会重置）。
   lastActivityAt: timestampSchema,
   // ≤120 字符。

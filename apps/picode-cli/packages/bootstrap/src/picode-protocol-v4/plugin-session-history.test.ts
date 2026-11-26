@@ -168,7 +168,7 @@ function liveUserRow(input: {
   rowId: number;
   text: string;
   messageId?: string;
-  origin?: "realUser" | "backgroundResult" | "goalContinuation" | "mailbox" | "synthetic";
+  origin?: "realUser" | "backgroundResult" | "mailbox" | "synthetic";
   guided?: boolean;
 }): ConversationRow {
   return liveRow({
@@ -284,7 +284,7 @@ test("cold read uses only the durable read port and never opens a runtime", asyn
 test("only regular user and assistant visible text is projected", async () => {
   const hiddenUser = userMessage("HIDDEN-CONTEXT", {
     synthetic: true,
-    source: "goal-continuation",
+    source: "todo_reminder",
   });
   const assistant = assistantMessage("visible answer", [
     reasoningPart("msg-x", "RAW-THOUGHT"),
@@ -726,8 +726,8 @@ test("an active session serves the same DTO from projection rows only", async ()
   const rows = [
     liveRowOfKind(1, "turnHeader"),
     liveUserRow({ rowId: 2, text: "real question", messageId: "msg-user-1" }),
-    // goal continuation 属于 provider context：冷路径是 providerContextOnly，活跃路径同样不发。
-    liveUserRow({ rowId: 3, text: "HIDDEN-CONTEXT", origin: "goalContinuation" }),
+    // synthetic 属于 provider context：冷路径是 providerContextOnly，活跃路径同样不发。
+    liveUserRow({ rowId: 3, text: "HIDDEN-CONTEXT", origin: "synthetic" }),
     liveRowOfKind(4, "reasoning"),
     liveAssistantRow({ rowId: 5, text: "visible answer", messageId: "msg-assistant-1" }),
     liveRowOfKind(6, "toolCall"),

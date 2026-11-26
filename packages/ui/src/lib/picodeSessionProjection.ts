@@ -8,7 +8,6 @@ import {
   resolveZCodeVisibleSessionTitle,
   ZCODE_AGENT_PROVIDER,
   type ZCodeConfigOption,
-  type ZCodeTaskGoal,
   type ZCodeTaskMode,
   type ZCodeTaskModeInfo,
   type ZCodeTaskMeta,
@@ -197,9 +196,6 @@ export function zcodeSessionSnapshotToTaskMeta(snapshot: ZCodeSessionStateSnapsh
           message: snapshot.projection.lastError.message,
         }
       : undefined,
-    target: snapshot.projection.target
-      ? fromZCodeGoal(snapshot.projection.target)
-      : snapshot.projection.target,
   };
 }
 
@@ -207,7 +203,6 @@ function deriveTitleFromSnapshot(snapshot: ZCodeSessionStateSnapshot): string {
   return resolveZCodeVisibleSessionTitle({
     title: snapshot.session.title,
     messages: snapshot.messages,
-    target: snapshot.projection.target,
   });
 }
 
@@ -225,48 +220,4 @@ function getZCodeAgentModeSelectOptions(): NonNullable<ZCodeConfigOption["option
     name: mode.name,
     description: mode.description,
   }));
-}
-
-function fromZCodeGoal(goal: unknown): ZCodeTaskGoal {
-  const record = asRecord(goal);
-  const time = asRecord(record.time);
-  const status = stringValue(record.status);
-  return {
-    sessionID: stringValue(record.sessionID) ?? stringValue(record.sessionId) ?? "",
-    targetID: stringValue(record.targetID) ?? stringValue(record.targetId) ?? "",
-    objective: stringValue(record.objective) ?? "",
-    summaryTitle: stringValue(record.summaryTitle) ?? null,
-    status: isZCodeTaskGoalStatus(status) ? status : "active",
-    tokenBudget: typeof record.tokenBudget === "number" ? record.tokenBudget : null,
-    tokensUsed: numberValue(record.tokensUsed) ?? 0,
-    timeUsedSeconds: numberValue(record.timeUsedSeconds) ?? 0,
-    activeInputId: stringValue(record.activeInputId) ?? null,
-    activeRunStartedAtMs: numberValue(record.activeRunStartedAtMs) ?? null,
-    activeRunLastSeenAtMs: numberValue(record.activeRunLastSeenAtMs) ?? null,
-    time: {
-      created: numberValue(time.created) ?? numberValue(record.createdAt) ?? 0,
-      updated: numberValue(time.updated) ?? numberValue(record.updatedAt) ?? 0,
-    },
-  };
-}
-
-function isZCodeTaskGoalStatus(status: string | undefined): status is ZCodeTaskGoal["status"] {
-  return (
-    status === "active" ||
-    status === "paused" ||
-    status === "budget_limited" ||
-    status === "complete"
-  );
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
-}
-
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-function numberValue(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }

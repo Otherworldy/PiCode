@@ -190,15 +190,4 @@ export const BUILTIN_ZCODE_SLASH_COMMAND_HELP_ENTRIES: readonly BuiltinZCodeSlas
       summary: "List skills, or force the next prompt to load one.",
       usage: "/skill [<skill-name> [task]]",
     },
-    {
-      aliases: ["target"],
-      details: [
-        "Shows the current session goal when called without arguments.",
-        "Setting a new objective overwrites an existing goal; replace is an explicit alias.",
-        "Use pause, resume, or clear to manage the current goal.",
-      ],
-      name: "goal",
-      summary: "Show or set the current session goal.",
-      usage: "/goal [pause|resume|clear|replace <objective>|<objective>]",
-    },
   ] as const;

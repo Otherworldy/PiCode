@@ -100,7 +100,7 @@ export interface ElicitationFormDraft {
 
 /**
  * store 收尾：TaskUiState 收敛为「远端广播仍需回放的人工介入面」——
- * 权限/问答弹窗 pending 队列、renderer-local 问答草稿 + 错误横幅。plan/goal/token debug 等旧 ChatView
+ * 权限/问答弹窗 pending 队列、renderer-local 问答草稿 + 错误横幅。plan/token debug 等旧 ChatView
  * 展示态的写入方已随旧协议链路删除，读侧由 v4 conversation 投影承接。
  */
 export interface TaskUiState {

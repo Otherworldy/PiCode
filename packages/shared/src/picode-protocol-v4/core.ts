@@ -76,7 +76,6 @@ export const PROTOCOL_V4_LIMITS = {
   rowsRangeMaxLimit: 200,
   toolOutputFinalHeadBytes: 32 * 1024,
   toolOutputFinalTailBytes: 32 * 1024,
-  goalVerificationsRetained: 20,
   pendingCommandsDisplayMax: 32,
   commandPendingTtlMs: 24 * 60 * 60 * 1000,
   idempotencyTablePerSession: 512,

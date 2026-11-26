@@ -19,7 +19,6 @@ import { cloneModelSelection } from "../model-selection.js";
 import { auxiliaryModelOptions } from "../../model/auxiliary-model-options.js";
 
 export const SESSION_TITLE_QUERY_SOURCE = "session_title";
-export const GOAL_SUMMARY_TITLE_QUERY_SOURCE = "goal_summary_title";
 
 const TITLE_GENERATION_TIMEOUT_MS = 60_000;
 const MAX_TITLE_INPUT_CHARS = 1_200;
@@ -108,10 +107,7 @@ async function generateTitleCandidateImpl(
     metadata: traceContextToLogContext(modelTraceContext),
     modelRequestSessionType: "other" as const,
     modelCall: {
-      operation:
-        options.querySource === GOAL_SUMMARY_TITLE_QUERY_SOURCE
-          ? ("goal_title_generation" as const)
-          : ("session_title_generation" as const),
+      operation: "session_title_generation" as const,
       reasoning: { requestedLevel: model.options.reasoningLevel },
     },
     statusSink: this.createModelStatusSink(modelTraceContext, events),
@@ -172,18 +168,13 @@ async function generateTitleCandidateImpl(
   });
 
   if (toolCalls.length > 0) {
-    logTitleGenerationSkipped.call(
-      this,
-      options.querySource,
-      modelTraceContext,
-      "tool_calls_returned",
-    );
+    logTitleGenerationSkipped.call(this, modelTraceContext, "tool_calls_returned");
     return null;
   }
 
   const title = cleanGeneratedTitle(result.text);
   if (!title) {
-    logTitleGenerationSkipped.call(this, options.querySource, modelTraceContext, "empty_title");
+    logTitleGenerationSkipped.call(this, modelTraceContext, "empty_title");
     return null;
   }
 
@@ -267,20 +258,13 @@ function positiveTimeoutMs(value: number | undefined): number {
 
 function logTitleGenerationSkipped(
   this: AgentRuntimeInternal,
-  querySource: string,
   traceContext: TraceContext,
   reason: string,
 ): void {
-  const isGoalSummary = querySource === GOAL_SUMMARY_TITLE_QUERY_SOURCE;
-  this.logger?.debug(
-    isGoalSummary ? "Goal summary title generation skipped" : "Session title generation skipped",
-    {
-      ...traceContextToLogContext(traceContext),
-      event: isGoalSummary
-        ? "goal_summary_title_generation.skipped"
-        : "session_title_generation.skipped",
-      module: "core.runtime",
-      reason,
-    },
-  );
+  this.logger?.debug("Session title generation skipped", {
+    ...traceContextToLogContext(traceContext),
+    event: "session_title_generation.skipped",
+    module: "core.runtime",
+    reason,
+  });
 }

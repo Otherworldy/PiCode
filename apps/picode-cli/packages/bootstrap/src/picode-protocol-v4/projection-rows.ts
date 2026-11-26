@@ -3,7 +3,6 @@
 import type {
   CompactTimelineStatus,
   CompactTrigger,
-  GoalStatus,
   SyntheticUserMessageSource,
   ToolResultPayload,
   TurnResultType,
@@ -11,7 +10,6 @@ import type {
 } from "@picode/contracts";
 import type {
   ConversationRow,
-  GoalState,
   TimelineMarkerPayload,
   ToolOutput,
   TurnHeaderRow,
@@ -33,8 +31,6 @@ function mapTurnHeaderOrigin(
   switch (source) {
     case "background_task":
       return "backgroundResult";
-    case "goal-continuation":
-      return "goalContinuation";
     case "rewind":
       return "editRerun";
     default:
@@ -49,12 +45,12 @@ function mapUserInputOrigin(
   switch (source) {
     case "background_task":
       return "backgroundResult";
-    case "goal-continuation":
-      return "goalContinuation";
     case "subagent":
     case "subagent_message":
       return "mailbox";
     case "fork":
+    case "goal-continuation":
+    case "goal_state_change":
     case "plugin_reference":
     case "rewind":
     case "todo_reminder":
@@ -141,20 +137,6 @@ export function mapCompactMarkerOrigin(
   trigger: CompactTrigger,
 ): Extract<TimelineMarkerPayload, { type: "compact" }>["origin"] {
   return trigger === "manual" ? "manual" : "auto";
-}
-
-// 旧 GoalStatus → v4 GoalState.status。
-// budget_limited 归 paused：预算耗尽与被 stop 一样等待用户显式 resume；
-// complete 归 verified：旧词表没有 verifying/notSatisfied 细分，终态语义等价。
-export function mapGoalStatus(status: GoalStatus): GoalState["status"] {
-  switch (status) {
-    case "active":
-      return "active";
-    case "complete":
-      return "verified";
-    default:
-      return "paused";
-  }
 }
 
 // 终态截断全档统一：head+tail 各 32K，超出部分以 truncated.ref 按需拉取。

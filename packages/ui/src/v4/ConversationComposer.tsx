@@ -3,7 +3,6 @@ import {
   type ComposerRestoreRequest,
 } from "@/v4/composer/queuedComposerRestore.js";
 export type { ComposerRestoreRequest } from "@/v4/composer/queuedComposerRestore.js";
-import { hasUnfinishedGoalMode, goalModeSelected } from "@/v4/composer/goalModeSubmission.js";
 /* oxlint-disable eslint(max-lines) -- composer 集中收口输入区 wiring（附件/草稿/历史/mention），拆分会打散收口粒度。 */
 /**
  * v4 会话 composer（composer parity）。
@@ -137,7 +136,10 @@ import { useComposerAttachments } from "@/v4/composer/useComposerAttachments.js"
 import type { ConversationDropTargetController } from "@/v4/composer/conversationDropTarget.js";
 import { CodeCommentAttachmentChip } from "@/v4/composer/CodeCommentAttachmentChip.js";
 import { removeCodeCommentPreview } from "@/v4/composer/codeCommentPreviewSync.js";
-import { buildComposerGoalInput } from "@/v4/composer/composerPromptContexts.js";
+import {
+  countComposerPromptContexts,
+  serializeComposerPromptContexts,
+} from "@/v4/composer/composerPromptContexts.js";
 import { useCodeCommentContexts } from "@/v4/composer/useCodeCommentContexts.js";
 import { useWebElementContexts } from "@/v4/composer/useWebElementContexts.js";
 import {
@@ -185,13 +187,10 @@ export interface ConversationComposerSendOptions {
   expectedHeldQueueItemIds?: readonly string[];
   /** 附件命令面：已序列化附件（宿主转 AttachmentRef 后随 v4 sendText/createSession 发送）。 */
   attachments?: AttachmentRef[];
-  /** Prompt 文本内携带的上下文附件数量；用于阻止 /goal 等本地命令误消费。 */
+  /** Prompt 文本内携带的上下文附件数量；用于阻止 /compact 等本地命令误消费。 */
   contextAttachmentCount?: number;
-  /** 序列化隐藏上下文前的可见正文；Goal 首发以此作为 canonical objective。 */
-  goalObjective?: string;
   /** 本次 busy input 的一次性投递覆盖，不改 session 偏好。 */
   requestedDelivery?: "startNow" | "queue" | "guide";
-  goalCommand?: boolean;
   sharedContextRefs?: Array<{ kind: "shared_context_import"; context_id: string }>;
   /** 插件 UI 代发：随 sendText 持久化，用户消息卡片显示"来自插件 X"。 */
   source?: import("@picode/shared/picode-protocol-v4").ConversationInputSource;
@@ -312,13 +311,11 @@ interface ConversationComposerProps {
   /** draft 态无 snapshot，但仍可 createSession 首发。 */
   draftMode?: boolean;
   /** renderer 当前草稿配置意图；只在 draftMode 下覆盖迟到的 prewarm projection。 */
-  draftConfig?: Partial<SessionConfigState> & {
-    goalModeEnabled?: boolean;
-  };
+  draftConfig?: Partial<SessionConfigState>;
   /** SessionPane 注入的完整 Draft owner；生产路径不再由编辑器直接覆盖持久记录。 */
   composerDraft: V4ComposerDraft;
   updateComposerContent: (
-    content: Pick<V4ComposerDraft, "text" | "editorStateJson" | "mention" | "restoredGoalInput">,
+    content: Pick<V4ComposerDraft, "text" | "editorStateJson" | "mention">,
   ) => void;
   replaceComposerDraft: (draft: Omit<V4ComposerDraft, "updatedAt">) => void;
   /** 当前 Composer 是否能构造完整 Submission；空模型或空 Reasoning 时为 false。 */
@@ -415,8 +412,6 @@ interface ConversationComposerProps {
    */
   composerRestoreRequest?: ComposerRestoreRequest | null;
   onComposerRestoreApplied?: (requestId: number) => void;
-  /** 副屏会话不提供 goal 能力；协议层仍会拒绝直接调用。 */
-  suppressGoalCommands?: boolean;
   /** App 层本地斜杠命令（如 `/side`），由 SessionPane 按门禁组装后透传。 */
   appSlashCommands?: readonly AppSlashCommand[];
   /** 把 composer 的 drop 路由暴露给整个对话 pane / 桌面草稿标题栏。 */
@@ -479,7 +474,6 @@ function ConversationComposerImpl({
   onExternalTextInsertApplied,
   composerRestoreRequest = null,
   onComposerRestoreApplied,
-  suppressGoalCommands = false,
   appSlashCommands,
   onDropTargetControllerChange,
 }: ConversationComposerProps) {
@@ -490,8 +484,6 @@ function ConversationComposerImpl({
     sessionId == null
       ? (draftConfig?.activePluginMode ?? null)
       : (snapshot?.config.activePluginMode ?? null);
-  const goalActive = hasUnfinishedGoalMode(snapshot);
-  const goalSelected = goalModeSelected(snapshot, draftConfig?.goalModeEnabled === true);
   const draftScopeId = sessionId ?? V4_DRAFT_SCOPE_ROOT;
   const workspaceKey = workspaceIdentity?.trim() || workspacePath;
   const configPickerScopeKey = `${workspaceKey}\0${draftScopeId}`;
@@ -737,7 +729,6 @@ function ConversationComposerImpl({
   const snapshotDraftOfEditor = useCallback((): {
     text: string;
     editorStateJson?: string;
-    restoredGoalInput?: V4ComposerDraft["restoredGoalInput"];
   } => {
     const currentText = textRef.current;
     let editorStateJson: string | undefined;
@@ -750,10 +741,9 @@ function ConversationComposerImpl({
     return currentText.trim()
       ? {
           text: currentText,
-          restoredGoalInput: ownerDraftRef.current.draft.restoredGoalInput,
           ...(editorStateJson ? { editorStateJson } : {}),
         }
-      : { text: "", restoredGoalInput: ownerDraftRef.current.draft.restoredGoalInput };
+      : { text: "" };
   }, []);
 
   const persistDraftNow = useCallback(
@@ -1149,10 +1139,6 @@ function ConversationComposerImpl({
       // session scope；若成功清理时再读可变 ref，会误清新 scope，并把首条输入残留在
       // __draft__，下次新建任务又恢复。发送开始时冻结真正提交的 scope。
       const submittedDraft = snapshotDraftOfEditor();
-      // 恢复数据只保留首发上下文；显式退出 Goal 后不能由旧 metadata 强制新建目标。
-      const submittedGoalCommand = Boolean(
-        submittedDraft.restoredGoalInput && ownerDraftRef.current.draft.goalModeEnabled,
-      );
       let cleanupRevision = contentRevisionRef.current;
       const submission = createSubmissionFromComposer?.() ?? null;
       const submittedAttachmentIds = attachmentsApi.attachments.map((item) => item.id);
@@ -1238,35 +1224,29 @@ function ConversationComposerImpl({
         // 里没有任何东西解析它），唯一作用是驱动一个已被产品裁掉的 chip，代价却是把一个
         // share URL 塞进发给模型的正文。模型侧内容由隐藏的 shared_context 消息经
         // inputIntent.sharedContextRefs 注入，与正文无关。
-        const goalInput = buildComposerGoalInput(
-          trimmed,
-          {
-            codeComments: currentCodeCommentContexts,
-            conversationSelections: currentConversationSelections,
-            webElements: currentWebElementContexts,
-            pptxElements: currentPptxElementReferences,
-            pluginUiContexts: currentPluginUiContexts,
-          },
-          submittedDraft.restoredGoalInput,
-        );
+        const promptContexts = {
+          codeComments: currentCodeCommentContexts,
+          conversationSelections: currentConversationSelections,
+          webElements: currentWebElementContexts,
+          pptxElements: currentPptxElementReferences,
+          pluginUiContexts: currentPluginUiContexts,
+        };
+        const serializedPromptText = serializeComposerPromptContexts(trimmed, promptContexts);
         const mentionSuffix = currentPluginMentionItems
           .map((item) =>
             `\n\n[Plugin context (${item.pluginId}): ${item.label}]\n${typeof item.payload === "string" ? item.payload : JSON.stringify(item.payload)}`,
           )
           .join("");
-        const promptText = `${goalInput.initialInputText}${mentionSuffix}`;
-        const sharedContextRefs = [...(submittedDraft.restoredGoalInput?.sharedContextRefs ?? [])];
-        if (
-          submittedShareContext &&
-          !sharedContextRefs.some((ref) => ref.context_id === submittedShareContext.contextId)
-        ) {
+        const promptText = `${serializedPromptText}${mentionSuffix}`;
+        const sharedContextRefs: Array<{ kind: "shared_context_import"; context_id: string }> = [];
+        if (submittedShareContext) {
           sharedContextRefs.push({
             kind: "shared_context_import",
             context_id: submittedShareContext.contextId,
           });
         }
         const contextAttachmentCount =
-          goalInput.contextAttachmentCount + sharedContextRefs.length;
+          countComposerPromptContexts(promptContexts) + sharedContextRefs.length;
         if (trimmed) {
           promptHistoryBeforeSend = readPromptHistoryEntries(workspacePath);
           promptHistoryAfterAppend = appendPromptHistoryEntry(promptHistoryBeforeSend, trimmed);
@@ -1297,8 +1277,6 @@ function ConversationComposerImpl({
           ...(expectedHeldQueueItemIds ? { expectedHeldQueueItemIds } : {}),
           ...(readyAttachmentRefs.length > 0 ? { attachments: readyAttachmentRefs } : {}),
           ...(contextAttachmentCount > 0 ? { contextAttachmentCount } : {}),
-          goalObjective: goalInput.goalObjective,
-          ...(submittedDraft.restoredGoalInput ? { goalCommand: submittedGoalCommand } : {}),
           ...(sharedContextRefs.length ? { sharedContextRefs } : {}),
         });
         if (sendResult === "blocked") {
@@ -2012,8 +1990,6 @@ function ConversationComposerImpl({
           onConfigPickerOpenChange={handleConfigPickerOpenChange}
           onSwitchMode={onSwitchMode}
           activePluginMode={activePluginMode}
-          goalActive={goalActive}
-          goalSelected={goalSelected}
         />
         <ConversationBackgroundWorkTrigger
           backgroundWorks={snapshot?.backgroundWorks ?? []}
@@ -2035,8 +2011,6 @@ function ConversationComposerImpl({
       draftConfig,
       handleConfigPickerOpenChange,
       activePluginMode,
-      goalActive,
-      goalSelected,
       onOpenRunningBackgroundWorks,
       onSwitchMode,
       provider,
@@ -2153,9 +2127,7 @@ function ConversationComposerImpl({
           inputTestId={TID_V4_COMPOSER_INPUT}
           inputApiRef={inputApiRef}
           promptHistory={promptHistory}
-          // 命令目录必须完整来自 CLI workspace slash catalog；UI 只在
-          // secondary pane 按产品能力隐藏 goal，不再追加任何内建命令或别名。
-          excludedSlashCommandNames={suppressGoalCommands ? ["goal"] : undefined}
+          // 命令目录必须完整来自 CLI workspace slash catalog，不再追加任何内建命令或别名。
           appSlashCommands={appSlashCommands}
           enableMentionPanel
           leadingActions={leadingActionsNode}

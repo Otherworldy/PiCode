@@ -13,8 +13,6 @@ import {
   extractPlanStepsFromToolInput,
   extractPlanStepsFromToolOutput,
   generateTraceId,
-  getZCodeGoalActiveIterationCount,
-  getZCodeGoalIterationByAssistantMessageId,
   getZCodeUserVisibleMessages,
   isMainAgentToolProjectionSource,
   normalizeZCodeApiRetryStatus,
@@ -50,7 +48,6 @@ import {
   type ZCodeConfigOption,
   type ZCodeEnqueueTaskCommandResult,
   type ZCodeError,
-  type ZCodeGoalVerificationTimelineMeta,
   type ZCodeImportSessionsResult,
   type ZCodeImportableSessionCandidate,
   type ZCodeUsage,
@@ -60,8 +57,6 @@ import {
   type ZCodePromptAttachment,
   type ZCodeProvider,
   type ZCodeSessionFile,
-  type ZCodeTaskGoal,
-  type ZCodeTaskGoalStats,
   type ZCodeTaskMode,
   type ZCodePlanStep,
   type ZCodeSlashCommand,
@@ -1277,7 +1272,7 @@ export function createZCodeTaskServiceAdapter(
   /**
    * 会话级配置写（模型/思考深度/模式）的 v4 CAS 命令提交。
    * host 无本地 v4 投影，revision 用 stale ACK 的 revisionAtDecision 收敛（sendHostCasCommandV4）。
-   * 注意与 compact/goal 标注同一坑位：旧协议 stateRevision 与 v4 conversation revision
+   * 注意与 compact 标注同一坑位：旧协议 stateRevision 与 v4 conversation revision
    * 是两套计数器，这里全程只用 v4 ACK 回报的 revision，绝不混入旧 expectedRevision。
    */
   async function sendConfigCasCommandV4<T extends "switchModelConfig" | "switchCollaborationMode">(
@@ -1427,9 +1422,6 @@ export function createZCodeTaskServiceAdapter(
               message: snapshot.projection.lastError.message,
             }
           : undefined,
-        target: snapshot.projection.target
-          ? fromZCodeGoal(snapshot.projection.target)
-          : snapshot.projection.target,
       },
       getOverlay(target),
     );
@@ -1537,11 +1529,6 @@ export function createZCodeTaskServiceAdapter(
         title: typeof event.title === "string" ? event.title : undefined,
         updatedAt: Date.now(),
       };
-      if (event.target) {
-        // session_info_update 经常只携带标题或更新时间；只有事件显式包含
-        // target 时才覆盖 task-index，避免把从 db.sqlite 恢复出的 goal 清成 undefined。
-        patch.target = event.target.target;
-      }
       void taskIndexRepo
         .applyAgentPatch({
           workspacePath: params.workspacePath,
@@ -1618,39 +1605,18 @@ export function createZCodeTaskServiceAdapter(
     options?: { includeEmptyPendingElicitations?: boolean },
   ): ZCodeTaskSnapshot {
     const meta = snapshotToMeta(snapshot);
-    const activeGoalIterationCount = getSnapshotGoalActiveIterationCount(snapshot);
-    const goalIterationByAssistantMessageId = getZCodeGoalIterationByAssistantMessageId(
-      snapshot.messages,
-      {
-        ...(activeGoalIterationCount > 0 ? { maxGoalIteration: activeGoalIterationCount } : {}),
-        target: snapshot.projection.target,
-      },
-    );
     const backgroundTaskNotifications = collectZCodeBackgroundTaskNotificationsByToolUseId(
       snapshot.messages,
     );
     const messages = mergeLiveToolProjectionIntoSnapshotMessages(
       meta,
-      normalizeGoalVerificationTimelineMessageOrder(
-        addGoalVerificationTimelineSnapshotFallback(
-          addSessionForkSnapshotFallback(
-            coalesceConsecutiveZCodeAssistants(
-              getZCodeUserVisibleMessages(snapshot.messages, {
-                target: snapshot.projection.target,
-              }).map((message) =>
-                mapMessage(
-                  message,
-                  message.info.role === "assistant"
-                    ? goalIterationByAssistantMessageId.get(message.info.messageId)
-                    : undefined,
-                  backgroundTaskNotifications,
-                ),
-              ),
-            ),
-            snapshot,
+      addSessionForkSnapshotFallback(
+        coalesceConsecutiveZCodeAssistants(
+          getZCodeUserVisibleMessages(snapshot.messages).map((message) =>
+            mapMessage(message, backgroundTaskNotifications),
           ),
-          snapshot,
         ),
+        snapshot,
       ),
     );
     const pendingPermissions: ZCodePermissionRequest[] = snapshot.projection.pendingPermissions
@@ -1699,9 +1665,6 @@ export function createZCodeTaskServiceAdapter(
         // todo 的权威数据在 agent DB；历史恢复时必须随 snapshot 映射给 UI，
         // 不能只依赖 renderer 运行期收到过的 plan stream event。
         plan: sessionTodosToPlanSteps(snapshot.todos),
-        goalStats: sessionGoalStatsToRuntime(snapshot.goalStats),
-        goalVerifications: snapshot.runtime.goalVerifications ?? null,
-        goalVerificationTimeline: snapshot.runtime.goalVerificationTimeline ?? null,
         todoGroups: sessionTodoGroupsToRuntime(snapshot.todoGroups),
       },
     };
@@ -2199,7 +2162,7 @@ export function createZCodeTaskServiceAdapter(
         workspaceKey: resolveWorkspaceKey(target),
         workspacePath: target.workspacePath,
       });
-      // session/stop → v4 stop 命令（goal-pause barrier 语义由 CLI 原生 handler 承接）。
+      // session/stop → v4 stop 命令。
       const ack = await options.zcodeAgentService.sendConversationCommandV4({
         workspacePath: target.workspacePath,
         workspaceIdentity: target.workspaceIdentity,
@@ -2256,77 +2219,6 @@ export function createZCodeTaskServiceAdapter(
         activePromptInputIds.delete(taskKey(target));
         throw error;
       }
-    },
-
-    async goalSession(params) {
-      // v4 sendGoalCommand 只覆盖 set 语义（text 原文），
-      // 本 facade 的 action=resume/clear/replace/status 依赖旧 op 的结构化 action 面
-      // （v4 侧 resumeGoal 是 CAS 命令，revision 计数器问题同 compactSession）。
-      // 过渡归宿 = replayable v4 读路径收口，与 compactSession 同批。
-      const startedAt = Date.now();
-      const target = params.workspacePath
-        ? {
-            taskId: params.taskId,
-            workspacePath: params.workspacePath,
-            workspaceIdentity: params.workspaceIdentity,
-          }
-        : getTaskTarget(params.taskId);
-      notifySyncerSession(target);
-      const mayStartContinuation =
-        params.action === "set" || params.action === "replace" || params.action === "resume";
-      if (mayStartContinuation) {
-        // goal resume 也可能启动新一轮模型输出，不能继承上一轮 live-only 工具。
-        clearLiveToolProjection(target);
-        clearStreamingToolInputCache(target);
-      }
-      if (params.inputId && mayStartContinuation) {
-        activePromptInputIds.set(taskKey(target), params.inputId);
-      }
-      logger.info(params.inputId, "[zcode-task-service] goalSession start", {
-        action: params.action,
-        hasObjective: Boolean(params.objective?.trim()),
-        mayStartContinuation,
-        taskId: params.taskId,
-        workspaceIdentity: target.workspaceIdentity,
-        workspacePath: target.workspacePath,
-      });
-      const result = await options.zcodeAgentService.goalSession({
-        workspacePath: target.workspacePath,
-        workspaceIdentity: target.workspaceIdentity,
-        sessionId: params.taskId,
-        inputId: params.inputId,
-        action: params.action,
-        objective: params.objective,
-        expectedRevision: params.expectedRevision,
-      });
-      logger.info(params.inputId, "[zcode-task-service] goalSession agent 返回", {
-        action: params.action,
-        durationMs: Date.now() - startedAt,
-        responseLength: result.response?.length ?? 0,
-        startedTurn: result.startedTurn,
-        status: result.snapshot.session.status,
-        taskId: params.taskId,
-        workspaceIdentity: target.workspaceIdentity,
-        workspacePath: target.workspacePath,
-      });
-      const syncStartedAt = Date.now();
-      const meta = await syncTaskIndexSnapshot(result.snapshot);
-      // goal 动作后的快照收敛同为状态同步，不涉及归属，避免全局 membership 重拉。
-      emitWorkspaceTaskListChanged(target, meta, "task_status_changed");
-      logger.info(params.inputId, "[zcode-task-service] goalSession task index 同步完成", {
-        action: params.action,
-        durationMs: Date.now() - startedAt,
-        startedTurn: result.startedTurn,
-        status: result.snapshot.session.status,
-        syncDurationMs: Date.now() - syncStartedAt,
-        taskId: params.taskId,
-        workspaceIdentity: target.workspaceIdentity,
-        workspacePath: target.workspacePath,
-      });
-      if (!mayStartContinuation || result.snapshot.session.status !== "running") {
-        activePromptInputIds.delete(taskKey(target));
-      }
-      return result;
     },
 
     async respondPermission(params): Promise<boolean> {
@@ -3363,7 +3255,6 @@ function deriveTitleFromSnapshot(snapshot: ZCodeSessionStateSnapshot): string {
   return resolveZCodeVisibleSessionTitle({
     title: snapshot.session.title,
     messages: snapshot.messages,
-    target: snapshot.projection.target,
   });
 }
 
@@ -3513,140 +3404,6 @@ function addSessionForkSnapshotFallback(
   ];
 }
 
-function addGoalVerificationTimelineSnapshotFallback(
-  messages: ZCodePersistedMessage[],
-  snapshot: ZCodeSessionStateSnapshot,
-): ZCodePersistedMessage[] {
-  const timeline = snapshot.runtime.goalVerificationTimeline ?? [];
-  if (timeline.length === 0) {
-    return messages;
-  }
-  const existingIds = new Set(
-    messages
-      .map((message) =>
-        message.syntheticTimeline?.type === "goal_verification"
-          ? goalVerificationTimelineIdentityKey(message.syntheticTimeline)
-          : null,
-      )
-      .filter((id): id is string => Boolean(id)),
-  );
-  const timelineMessages = timeline
-    .filter((item) => !existingIds.has(goalVerificationTimelineIdentityKey(item)))
-    .map<ZCodePersistedMessage>((item) => ({
-      id: goalVerificationTimelineMessageId(item),
-      role: "assistant",
-      content: "",
-      timestamp: item.startedAt ?? item.updatedAt,
-      // goal verifier lifecycle 是 agent snapshot 的持久状态，不一定有
-      // 对应 message history；task facade 也要按 target+iteration 和 anchor 补 divider，避免恢复后重复或错位。
-      syntheticTimeline: item,
-    }));
-  if (timelineMessages.length === 0) {
-    return messages;
-  }
-  return insertGoalVerificationTimelineMessages(messages, timelineMessages);
-}
-
-function goalVerificationTimelineIdentityKey(
-  item: Extract<ZCodeGoalVerificationTimelineMeta, { type: "goal_verification" }>,
-): string {
-  if (typeof item.goalIteration === "number") {
-    return `${item.targetId}:${item.goalIteration}`;
-  }
-  return `verification:${item.verificationId}`;
-}
-
-function goalVerificationTimelineMessageId(
-  item: Extract<ZCodeGoalVerificationTimelineMeta, { type: "goal_verification" }>,
-): string {
-  if (typeof item.goalIteration === "number") {
-    return `zcode-goal-verification-${item.targetId}-${item.goalIteration}`;
-  }
-  return `zcode-goal-verification-${item.verificationId}`;
-}
-
-function insertGoalVerificationTimelineMessages(
-  messages: ZCodePersistedMessage[],
-  timelineMessages: ZCodePersistedMessage[],
-): ZCodePersistedMessage[] {
-  const result = [...messages];
-  for (const message of [...timelineMessages].sort(
-    (left, right) => left.timestamp - right.timestamp,
-  )) {
-    const timeline = message.syntheticTimeline;
-    const anchorIndex =
-      timeline?.type === "goal_verification" && timeline.anchorAssistantMessageId
-        ? findPersistedMessageIndexById(result, timeline.anchorAssistantMessageId)
-        : -1;
-    if (anchorIndex >= 0) {
-      result.splice(goalVerificationAnchorInsertIndex(result, anchorIndex), 0, message);
-      continue;
-    }
-    result.splice(timestampInsertIndex(result, message.timestamp), 0, message);
-  }
-  return result;
-}
-
-function normalizeGoalVerificationTimelineMessageOrder(
-  messages: ZCodePersistedMessage[],
-): ZCodePersistedMessage[] {
-  const timelineMessages = messages.filter(
-    (message) => message.syntheticTimeline?.type === "goal_verification",
-  );
-  if (timelineMessages.length === 0) {
-    return messages;
-  }
-  // agent history 已存在的 verifier divider 也可能因为异步到达排到下一条用户输入后面；
-  // task facade snapshot 必须按 anchor 重新投影，而不是只给缺失 divider 做 fallback。
-  return insertGoalVerificationTimelineMessages(
-    messages.filter((message) => message.syntheticTimeline?.type !== "goal_verification"),
-    timelineMessages,
-  );
-}
-
-function goalVerificationAnchorInsertIndex(
-  messages: readonly ZCodePersistedMessage[],
-  anchorIndex: number,
-): number {
-  let index = anchorIndex + 1;
-  while (
-    index < messages.length &&
-    messages[index]?.syntheticTimeline?.type === "goal_verification"
-  ) {
-    index += 1;
-  }
-  return index;
-}
-
-function timestampInsertIndex(
-  messages: readonly ZCodePersistedMessage[],
-  timestamp: number,
-): number {
-  const index = messages.findIndex((message) => message.timestamp > timestamp);
-  return index >= 0 ? index : messages.length;
-}
-
-function findPersistedMessageIndexById(
-  messages: readonly ZCodePersistedMessage[],
-  messageId: string,
-): number {
-  return messages.findIndex(
-    (message) => message.id === messageId || message.mergedMessageIds?.includes(messageId) === true,
-  );
-}
-
-function getSnapshotGoalActiveIterationCount(snapshot: ZCodeSessionStateSnapshot): number {
-  const targetId = snapshot.projection.target?.targetId;
-  const timeline =
-    snapshot.runtime.goalVerificationTimeline?.filter(
-      (item) => !targetId || item.targetId === targetId,
-    ) ?? [];
-  return getZCodeGoalActiveIterationCount({
-    targetStatus: snapshot.projection.target?.status ?? null,
-    timeline,
-  });
-}
-
 function toZCodeDeliveryKind(
   deliveryKind: "continuous" | "bot-channel-continuous" | "replayable" | "mixed" | undefined,
 ): ZCodeDeliveryKind {
@@ -3686,7 +3443,6 @@ function backgroundTaskNotificationToolUpdateFromInput(params: {
 
 function mapMessage(
   message: ZCodeMessageWithParts,
-  goalIteration?: number,
   backgroundTaskNotifications?: ReadonlyMap<string, ZCodeBackgroundTaskNotificationInfo>,
 ): ZCodePersistedMessage {
   const tools: ZCodePersistedToolCall[] = [];
@@ -3732,7 +3488,6 @@ function mapMessage(
     ...(attachments ? { attachments } : {}),
     ...(message.info.role === "assistant"
       ? {
-          ...(goalIteration ? { goalIteration } : {}),
           durationMs: message.info.time.completed
             ? message.info.time.completed - message.info.time.created
             : undefined,
@@ -3991,35 +3746,6 @@ function reasoningFromParts(parts: readonly ZCodeMessagePart[]): string | undefi
   return text || undefined;
 }
 
-function fromZCodeGoal(goal: unknown): ZCodeTaskGoal {
-  const record = asRecord(goal);
-  const time = asRecord(record.time);
-  const status = stringValue(record.status);
-  return {
-    sessionID: stringValue(record.sessionID) ?? stringValue(record.sessionId) ?? "",
-    targetID: stringValue(record.targetID) ?? stringValue(record.targetId) ?? "",
-    objective: stringValue(record.objective) ?? "",
-    summaryTitle: stringValue(record.summaryTitle) ?? null,
-    status: isZCodeTaskGoalStatus(status) ? status : "active",
-    tokenBudget: typeof record.tokenBudget === "number" ? record.tokenBudget : null,
-    tokensUsed: numberValue(record.tokensUsed) ?? 0,
-    timeUsedSeconds: numberValue(record.timeUsedSeconds) ?? 0,
-    time: {
-      created: numberValue(time.created) ?? numberValue(record.createdAt) ?? 0,
-      updated: numberValue(time.updated) ?? numberValue(record.updatedAt) ?? 0,
-    },
-  };
-}
-
-function isZCodeTaskGoalStatus(status: string | undefined): status is ZCodeTaskGoal["status"] {
-  return (
-    status === "active" ||
-    status === "paused" ||
-    status === "budget_limited" ||
-    status === "complete"
-  );
-}
-
 function sessionTodosToPlanSteps(
   todos: ZCodeSessionStateSnapshot["todos"],
 ): ZCodePlanStep[] | null {
@@ -4031,12 +3757,6 @@ function sessionTodosToPlanSteps(
     status: todo.status,
     title: todo.content,
   }));
-}
-
-function sessionGoalStatsToRuntime(
-  stats: ZCodeSessionStateSnapshot["goalStats"],
-): ZCodeTaskGoalStats | null {
-  return stats ? { ...stats } : null;
 }
 
 function sessionTodoGroupsToRuntime(
@@ -4155,22 +3875,6 @@ function mapSessionEvent(
     });
     if (taskNotificationToolUpdate) {
       return [runStartedEvent, taskNotificationToolUpdate];
-    }
-    if (
-      stringValue(payload.inputSource) === "goal-continuation" &&
-      stringValue(payload.inputVisibility) === "model-only"
-    ) {
-      return [
-        runStartedEvent,
-        {
-          type: "goal_iteration_started",
-          taskId: params.taskId,
-          traceId,
-          ...(eventInputId ? { inputId: eventInputId } : {}),
-          ...(stringValue(payload.targetId) ? { targetId: stringValue(payload.targetId) } : {}),
-          startedAt: event.timestamp,
-        },
-      ];
     }
     return [runStartedEvent];
   }
@@ -5482,22 +5186,6 @@ function mapSessionInfoLikePayload(
       apiRetry,
     });
   }
-  if ("target" in payload && ("action" in payload || "source" in payload)) {
-    events.push({
-      type: "session_info_update",
-      taskId,
-      traceId,
-      ...(inputId ? { inputId } : {}),
-      target: {
-        action: stringValue(payload.action) === "cleared" ? "cleared" : "set",
-        source: stringValue(payload.source) === "tool" ? "tool" : "runtime",
-        target: payload.target ? fromZCodeGoal(payload.target as never) : null,
-        previousTarget: payload.previousTarget
-          ? fromZCodeGoal(payload.previousTarget as never)
-          : undefined,
-      },
-    });
-  }
   const projection = asRecord(payload.projection);
   if (Array.isArray(projection.backgroundJobs)) {
     const jobs = parseZCodeBackgroundTaskControlItems(projection.backgroundJobs);
@@ -5862,7 +5550,5 @@ function turnSteerSourceValue(value: unknown): ZCodeTurnSteerSource | undefined 
 }
 
 function turnSteerCommandKindValue(value: unknown): ZCodeTurnSteerCommandKind | undefined {
-  return value === "sendGoalCommand" || value === "sendText" || value === "compact"
-    ? value
-    : undefined;
+  return value === "sendText" || value === "compact" ? value : undefined;
 }

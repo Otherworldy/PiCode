@@ -2,7 +2,6 @@ import type { TraceContext, TurnState } from "./deps.js";
 import type { BackgroundResultOriginMeta } from "@picode/contracts";
 import type {
   ActiveTurnStartReservation,
-  ContinueActiveTargetLoopOptions,
   ExecuteTurnOptions,
   TurnResult,
 } from "./types.js";
@@ -10,8 +9,6 @@ import type {
 export type RuntimeCommandPriority = "now" | "next" | "later";
 export type RuntimeCommandMode =
   | "prompt"
-  | "target-continuation"
-  | "target-continuation-loop"
   | "task-notification"
   | "subagent-message";
 export type RuntimeCommandId = string & {
@@ -35,30 +32,6 @@ export interface PromptRuntimeCommand extends RuntimeCommandBase {
   readonly startReservation?: ActiveTurnStartReservation;
   readonly reject: (error: unknown) => void;
   readonly resolve: (result: TurnResult) => void;
-}
-
-export interface TargetContinuationRuntimeCommandOptions {
-  readonly abortSignal?: AbortSignal;
-  readonly inputId?: string;
-  readonly intent?: ExecuteTurnOptions["intent"];
-  readonly traceContext: TraceContext;
-  readonly verifyBeforeContinue?: boolean;
-}
-
-export interface TargetContinuationRuntimeCommand extends RuntimeCommandBase {
-  readonly mode: "target-continuation";
-  readonly options: TargetContinuationRuntimeCommandOptions;
-  readonly reject: (error: unknown) => void;
-  readonly resolve: (result: TurnResult | null) => void;
-}
-
-export interface TargetContinuationLoopRuntimeCommand extends RuntimeCommandBase {
-  readonly mode: "target-continuation-loop";
-  readonly options: ContinueActiveTargetLoopOptions & {
-    readonly traceContext: TraceContext;
-  };
-  readonly reject: (error: unknown) => void;
-  readonly resolve: (result: TurnResult | null) => void;
 }
 
 export interface TaskNotificationRuntimeCommand extends RuntimeCommandBase {
@@ -88,8 +61,6 @@ export interface SubagentMessageRuntimeCommand extends RuntimeCommandBase {
 
 export type RuntimeCommand =
   | PromptRuntimeCommand
-  | TargetContinuationRuntimeCommand
-  | TargetContinuationLoopRuntimeCommand
   | TaskNotificationRuntimeCommand
   | SubagentMessageRuntimeCommand;
 

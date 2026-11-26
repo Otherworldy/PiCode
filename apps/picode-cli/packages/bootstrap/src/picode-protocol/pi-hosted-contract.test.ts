@@ -43,7 +43,7 @@ import { sessionFlowHandlers } from "../picode-protocol-v4/commands/handlers/ses
 import { sessionMgmtHandlers } from "../picode-protocol-v4/commands/handlers/session-mgmt.js";
 import { createConversationV4Gateway } from "./v4-bridge.js";
 import { inputIntentMetadata } from "../picode-protocol-v4/commands/input-intent.js";
-import { goalCompactHandlers } from "../picode-protocol-v4/commands/handlers/goal-compact.js";
+import { compactHandlers } from "../picode-protocol-v4/commands/handlers/compact.js";
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "picode-hosted-contract-"));
@@ -734,61 +734,29 @@ test("initial Pi configuration applies actual model, mode and design capabilitie
   }
 });
 
-test("Goal mode guards reject entry while allowing exclusive plugin mode exit", async () => {
+test("exclusive plugin session mode can be entered and exited", async () => {
   const f = await fixture();
   const host = { getRecord: () => f.record };
   const envelope = {
-    commandId: "goal-guard",
+    commandId: "plugin-mode-on",
     clientId: "test",
     sessionId: f.hosted.sessionId,
-    type: "sendGoalCommand" as const,
-    payload: { text: "finish the task" },
+    type: "setPluginSessionMode" as const,
+    payload: { mode: { pluginId: "test-mode", modeId: "design" } },
     issuedAt: 1,
   };
   try {
-    await modelConfigHandlers.setPluginSessionMode(host, {
-      ...envelope,
-      commandId: "plugin-mode-on",
-      type: "setPluginSessionMode",
-      payload: { mode: { pluginId: "test-mode", modeId: "design" } },
+    await modelConfigHandlers.setPluginSessionMode(host, envelope);
+    assert.deepEqual(f.hosted.getPluginSessionMode(), {
+      pluginId: "test-mode",
+      modeId: "design",
     });
-    await assert.rejects(goalCompactHandlers.sendGoalCommand(host, envelope), (error: unknown) =>
-      error instanceof Error && Reflect.get(error, "reasonCode") === "guard.goalModeActive",
-    );
     await modelConfigHandlers.setPluginSessionMode(host, {
       ...envelope,
       commandId: "plugin-mode-off",
-      type: "setPluginSessionMode",
       payload: { mode: null },
     });
     assert.equal(f.hosted.getPluginSessionMode(), null);
-  } finally {
-    await f.close();
-  }
-});
-
-test("queued Goal mode blocks Plan collaboration mode admission", async () => {
-  const f = await fixture();
-  const host = {
-    getRecord: () => f.record,
-    hasQueueItemKind: () => true,
-  };
-  const baseEnvelope = {
-    commandId: "queued-goal-mode-guard",
-    clientId: "test",
-    sessionId: f.hosted.sessionId,
-    issuedAt: 1,
-  };
-  try {
-    await assert.rejects(
-      modelConfigHandlers.switchCollaborationMode(host, {
-        ...baseEnvelope,
-        type: "switchCollaborationMode",
-        payload: { mode: "plan" },
-      }),
-      (error: unknown) =>
-        error instanceof Error && Reflect.get(error, "reasonCode") === "guard.goalModeActive",
-    );
   } finally {
     await f.close();
   }
@@ -1285,7 +1253,7 @@ test("Pi compact remains resident until Stop finishes its actual operation", asy
     },
   };
   try {
-    await goalCompactHandlers.compact(host, {
+    await compactHandlers.compact(host, {
       commandId: "compact-now",
       clientId: "test",
       sessionId: f.hosted.sessionId,

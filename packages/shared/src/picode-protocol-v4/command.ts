@@ -23,7 +23,6 @@ import {
   zcodeBrowserAmbientContextSchema,
   zcodeProtocolMcpServerSchema,
   zcodeSessionReloadResultSchema,
-  zcodeSessionGoalClearScopeSchema,
 } from "../picode-protocol/index.js";
 import { sharedContextRefSchema } from "./shared-context-ref.js";
 import { conversationInputSourceSchema } from "./input-intent.js";
@@ -143,20 +142,6 @@ export const commandPayloadSchemas = {
         });
       }
     }),
-  sendGoalCommand: z.object({
-    // Canonical objective remains separate from the one-time user input. The latter
-    // may include serialized composer prompt-context tails.
-    text: z.string(),
-    displayText: z.string().optional(),
-    initialInputText: z.string().min(1).optional(),
-    attachments: z.array(attachmentRefSchema).optional(),
-    context_refs: z.array(sharedContextRefSchema).max(1).optional(),
-    modelSelection: modelSelectionSchema.optional(),
-    mode: submissionModeSchema.optional(),
-    planEnabled: z.boolean().optional(),
-    heldQueueDisposition: z.enum(["clearQueueAndSend", "keepQueueAndSend"]).optional(),
-    expectedHeldQueueItemIds: z.array(z.string().min(1)).optional(),
-  }),
   // 模型失败后续跑。不带原文，不截断。
   continueAfterError: z.object({}),
   stop: z.object({
@@ -275,10 +260,6 @@ export const commandPayloadSchemas = {
     mode: activePluginModeSchema.nullable(),
   }),
   setFollowupMode: z.object({ mode: z.enum(["queue", "guide"]) }),
-  pauseGoal: z.object({}),
-  resumeGoal: z.object({}),
-  // 目标与队列身份才是关闭前置条件；流式输出推进 revision 不能阻止用户退出。
-  clearGoal: zcodeSessionGoalClearScopeSchema,
   cancelBackgroundWork: z.object({ workId: z.string() }),
   // 只改这一次正在跑的子会话，不写子智能体设置。
   setRunningSubagentModel: z.object({
@@ -331,8 +312,6 @@ export const COMMANDS_REQUIRING_BASE_REVISION: ReadonlySet<CommandType> = new Se
   "switchCollaborationMode",
   "setPluginSessionMode",
   "setFollowupMode",
-  "pauseGoal",
-  "resumeGoal",
 ]);
 
 export const ROW_TARGETING_COMMANDS: ReadonlySet<CommandType> = new Set([

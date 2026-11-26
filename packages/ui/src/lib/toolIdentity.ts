@@ -155,10 +155,6 @@ function hasAskUserQuestionPayload(toolCall: ToolIdentityLike): boolean {
   return normalizeAskUserQuestionInput(readAskUserQuestionInput(toolCall)).questions.length > 0;
 }
 
-function isLegacyGoalToolToken(value: string): boolean {
-  return value === "goalcreate" || value === "goalupdate";
-}
-
 function resolveLegacyKindFamily(kind: string): ToolCallPresentationFamily | null {
   if (/^(?:read|view|open|cat|head|tail|read_file)(?:_|$)/i.test(kind)) {
     return "file-read";
@@ -247,28 +243,6 @@ export function resolveToolCallIdentity(toolCall: ToolIdentityLike): ToolCallIde
       .some(isTodoPlanToolName)
   ) {
     return identityFromLegacyFamily("TodoWrite", "todo", "legacy-title");
-  }
-
-  if (
-    // GoalCreate/GoalUpdate 已不再是现役模型工具，但历史 session 仍可能有这些
-    // tool call；这里作为 legacy goal 渲染，避免重新把它们放回 shared known tool list。
-    [
-      toolCall.toolName,
-      toolCall.kind,
-      toolCall.title,
-      rawNames.direct,
-      rawNames.rawKind,
-      rawNames.rawTitle,
-    ]
-      .filter((value): value is string => typeof value === "string")
-      .map(normalizeLegacyToken)
-      .some(isLegacyGoalToolToken)
-  ) {
-    return identityFromLegacyFamily(
-      toolCall.toolName?.trim() ?? toolCall.kind?.trim() ?? "GoalUpdate",
-      "goal",
-      "legacy-title",
-    );
   }
 
   if (normalizedTitle === "enterplanmode") {

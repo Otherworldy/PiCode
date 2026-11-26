@@ -12,7 +12,6 @@ function titled(title: string, titleSource: "generated" | "custom" = "generated"
     rows: { window: [] },
     backgroundWorks: [],
     pendingInteractions: [],
-    goal: null,
   } as unknown as ConversationSnapshot;
 }
 
@@ -28,7 +27,6 @@ test("live summary keeps a worktree directory", () => {
       rows: { window: [] },
       backgroundWorks: [],
       pendingInteractions: [],
-      goal: null,
     } as unknown as ConversationSnapshot,
     {
       createdAt: 1,
@@ -95,7 +93,6 @@ test("a finished ask does not keep the waiting badge", () => {
           },
         },
       ],
-      goal: null,
     } as unknown as ConversationSnapshot,
     extra,
   );
@@ -146,7 +143,6 @@ test("a running ask still shows the waiting badge", () => {
           },
         },
       ],
-      goal: null,
     } as unknown as ConversationSnapshot,
     extra,
   );
@@ -197,7 +193,6 @@ test("a later select still shows after an earlier ask finished", () => {
           },
         },
       ],
-      goal: null,
     } as unknown as ConversationSnapshot,
     extra,
   );
@@ -233,7 +228,6 @@ function summaryOf(snapshot: Partial<ConversationSnapshot> & Record<string, unkn
       rows: { window: [] },
       backgroundWorks: [],
       pendingInteractions: [],
-      goal: null,
       ...snapshot,
     } as unknown as ConversationSnapshot,
     extra,

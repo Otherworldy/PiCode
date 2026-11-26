@@ -15,7 +15,21 @@ import type {
 } from "@picode/shared/picode-protocol-v4";
 import { requireRecord } from "../record-access.js";
 import type { V4CommandCoreHost, V4SessionRecordView } from "../types.js";
-import { V4GoalCompactRejectedError } from "./goal-compact-error.js";
+
+/** compact 组的裁决拒绝（gateway 捕获后进 ACK failed，message 透传给客户端）。 */
+export class V4CompactRejectedError extends Error {
+  constructor(
+    readonly reasonCode:
+      | "activeTurn"
+      | "compactOperationLock"
+      | "restoreWarning"
+      | "modelUnavailable",
+    message: string,
+  ) {
+    super(message);
+    this.name = "V4CompactRejectedError";
+  }
+}
 
 // 手动 compact 在后台 turn 真正登记前，下一条 command 已可能完成 admission。
 // 仅看 runtime activeTurn 会留下一个极短的重复 compact 窗口；controller WeakSet 只补齐
@@ -43,11 +57,11 @@ export async function compact(
       sessionId: sessionIdOf(record),
       workspacePath: record.workspace.workspacePath,
     });
-    throw new V4GoalCompactRejectedError("compactOperationLock", "Compact is already running");
+    throw new V4CompactRejectedError("compactOperationLock", "Compact is already running");
   }
   if (record.restoreWarning) {
     // 与 prompt-turn 相同的闸门：恢复失败的会话不能静默续写（含 compact turn）。
-    throw new V4GoalCompactRejectedError("restoreWarning", record.restoreWarning.message);
+    throw new V4CompactRejectedError("restoreWarning", record.restoreWarning.message);
   }
 
   const payload = envelope.payload as CommandPayloadMap["compact"];
@@ -64,7 +78,7 @@ export async function startManualCompact(
   modelSelection?: CommandPayloadMap["compact"]["modelSelection"],
 ): Promise<void> {
   if (record.restoreWarning) {
-    throw new V4GoalCompactRejectedError("restoreWarning", record.restoreWarning.message);
+    throw new V4CompactRejectedError("restoreWarning", record.restoreWarning.message);
   }
   await useCompactModel(record, modelSelection);
   // 冷恢复后用户可能直接触发 /compact（不先经 sendText），compact 的后台模型请求
@@ -98,7 +112,7 @@ async function useCompactModel(
     await setSessionModel(record, wanted);
   }
   if (sessionModel(record) !== wanted) {
-    throw new V4GoalCompactRejectedError("modelUnavailable", `Model not available: ${wanted}`);
+    throw new V4CompactRejectedError("modelUnavailable", `Model not available: ${wanted}`);
   }
   const thought = selection?.options?.reasoningLevel?.trim();
   if (
@@ -204,3 +218,5 @@ async function runCompactTurnInBackground(
   // 旧协议路径在此调 afterStateMutation → 用钩子等价替代（随旧广播删除）。
   await host.afterLegacyStateMutation?.(record, mutationReason);
 }
+
+export const compactHandlers = { compact };

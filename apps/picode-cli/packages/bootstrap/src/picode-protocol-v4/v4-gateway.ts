@@ -15,7 +15,6 @@ import {
 import type {
   MessageWithParts,
   SessionEvent,
-  TargetChangedPayload,
   TurnId,
   FileSystemErrorCode,
 } from "@picode/contracts";
@@ -308,8 +307,6 @@ export interface V4GatewayHost {
     input: Pick<ConversationInputIntent, "sourceCommandId" | "clientId" | "queueItemId">,
     ack: CommandAck,
   ): Promise<void>;
-  /** canonical goal complete 已进入 projection；宿主副作用必须 detached，禁止阻塞 ingest。 */
-  onTargetCompleted?(sessionId: string, event: SessionEvent): void;
   /** 完整 chunk transaction commit 后一次性写 session artifact。 */
   putSessionAttachment?(
     sessionId: string,
@@ -864,16 +861,6 @@ export class ConversationV4Gateway {
       return;
     }
     this.resolveProjectionEventCommit(sessionId, String(event.id));
-    if (
-      event.type === SessionEventType.TargetChanged &&
-      (event.payload as TargetChangedPayload).target?.status === "complete"
-    ) {
-      try {
-        this.host.onTargetCompleted?.(sessionId, event);
-      } catch (error) {
-        this.host.onError?.("v4.projection.targetCompleted", error);
-      }
-    }
     if (event.type === SessionEventType.TurnComplete || event.type === SessionEventType.TurnError) {
       this.projectionFaultedSessions.delete(sessionId);
     }

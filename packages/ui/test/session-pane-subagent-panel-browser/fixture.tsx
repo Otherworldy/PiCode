@@ -3,54 +3,33 @@ import { createRoot } from "react-dom/client";
 import { SessionPane } from "../../src/v4/SessionPane.js";
 
 // Only the pane orchestration is under test: transport, draft owner and expensive leaves
-// are replaced at bundle time. No copy of SessionPane's scope/pending logic lives here.
+// are replaced at bundle time. No copy of SessionPane's subagent panel state logic lives here.
 const noop = () => {};
 const ready = async () => true;
 export const scenario = {
-  commands: [] as any[],
-  toasts: [] as string[],
-  mutations: [] as string[],
-  drafts: new Map<string, any>(),
-  resolvers: new Map<string, (ack: any) => void>(),
-  switchScope: (_kind: string) => {},
   switchSession: (_id: string) => {},
   projectAgents: (_id: string, _running: number, _ended: number) => {},
-  projectGoal: () => {},
-  projectPluginMode: () => {},
-  settle: (index: number, status: string) => {
-    const command = scenario.commands[index];
-    scenario.resolvers.get(command.commandId)!({
-      commandId: command.commandId,
-      status,
-      revisionAtDecision: 18,
-    });
-  },
-  switchMode: (_mode: string) => {},
-  send: async () => "",
+  projectOrdinaryUpdate: () => {},
 };
-(window as any).paneGoalScenario = scenario;
+(window as any).paneSubagentScenario = scenario;
 let currentId = "A";
-let projectedGoal = false;
-let projectedPluginMode = false;
+let snapshotRevisionOffset = 0;
 const snapshots = new Map<string, any>();
 const agentsBySession = new Map<string, { running: number; ended: number }>();
 function snapshot(id: string) {
   const agents = agentsBySession.get(id);
-  const key = `${currentId}:${id}:${projectedGoal}:${projectedPluginMode}:${JSON.stringify(agents)}`;
+  const key = `${currentId}:${id}:${snapshotRevisionOffset}:${JSON.stringify(agents)}`;
   if (!snapshots.has(key))
     snapshots.set(key, {
       sessionId: id,
-      revision: 17,
+      revision: 17 + snapshotRevisionOffset,
       logEpoch: "epoch",
-      meta: { title: id },
+      meta: { title: `${id}-${snapshotRevisionOffset}` },
       config: {
         mode: "build",
         provider: "test",
         model: "test",
         followupMode: "queue",
-        ...(projectedPluginMode
-          ? { activePluginMode: { pluginId: "test-mode", modeId: "design" } }
-          : {}),
       },
       control: { phase: "completedSuccess", canStop: false },
       inputRouting: { mode: "startNow" },
@@ -68,17 +47,7 @@ function snapshot(id: string) {
           : [],
         endedTotal: agents?.ended ?? 0,
       },
-      availability: { pauseGoal: { allowed: true }, resumeGoal: { allowed: true } },
-      goal:
-        currentId === "A" || projectedGoal
-          ? {
-              targetId: `target-${id}`,
-              objective: "objective",
-              status: "paused",
-              iteration: 1,
-              verifications: [],
-            }
-          : null,
+      availability: {},
     });
   return snapshots.get(key);
 }
@@ -102,18 +71,12 @@ const layer = {
 };
 export const useV4Conversation = () => ({
   layer,
-  sendCommand: (command: any) => {
-    scenario.commands.push(command);
-    if (command.type === "clearGoal" || command.type === "setPluginSessionMode")
-      return new Promise((resolve) => {
-        scenario.resolvers.set(command.commandId, resolve);
-      });
-    return Promise.resolve({
+  sendCommand: (command: any) =>
+    Promise.resolve({
       commandId: command.commandId,
       status: "accepted",
-      revisionAtDecision: 18,
-    });
-  },
+      revisionAtDecision: 18 + snapshotRevisionOffset,
+    }),
 });
 export const useConversationProjection = (lease: any) => ({
   status: "live",
@@ -142,96 +105,33 @@ export const useDraftModelReadinessGate = () => ({
   agentStartupAllowed: true,
   ensureReadyForSend: ready,
 });
-export const useDraftConfigControl = ({ sessionId, workspaceIdentity, paneId }: any) => {
-  const key = `${workspaceIdentity}:${sessionId}:${paneId ?? ""}`;
-  const [, render] = useState(0);
-  if (!scenario.drafts.has(key))
-    scenario.drafts.set(key, {
-      config: { mode: "build", modelSelection: { providerId: "test", modelId: "test" } },
-      content: {
-        text: "keep draft",
-        attachments: [
-          { ref: "artifact://keep", fileName: "keep.txt", mime: "text/plain", bytes: 1 },
-        ],
-      },
-    });
-  const draft = scenario.drafts.get(key);
-  const ref = useRef(draft.config);
-  ref.current = draft.config;
+export const useDraftConfigControl = () => {
+  const config = { mode: "build", modelSelection: { providerId: "test", modelId: "test" } };
+  const ref = useRef(config);
+  ref.current = config;
   return {
-    composerDraft: draft.content,
-    draftConfig: draft.config,
+    composerDraft: { text: "", attachments: [] },
+    draftConfig: config,
     draftConfigRef: ref,
     modelSelectionRead: { state: { status: "loading" } },
-    resolveInitialDraftConfig: () => draft.config,
+    resolveInitialDraftConfig: () => config,
     handleDraftSelectModel: noop,
     handleDraftSelectThought: noop,
-    handleDraftSwitchMode: (mode: string) => {
-      scenario.mutations.push(`${key}:${mode}`);
-      draft.config.goalModeEnabled = mode === "goal";
-      render((n) => n + 1);
-    },
+    handleDraftSwitchMode: noop,
     promoteComposerDraft: noop,
     captureAcceptedModelSelection: () => noop,
     replaceComposerDraft: noop,
-    updateComposerContent: (content: any) => {
-      draft.content = content;
-      render((n) => n + 1);
-    },
+    updateComposerContent: noop,
   };
 };
 export const buildDraftCreateConfigPayload = () => ({});
-export const toast = (message: string) => scenario.toasts.push(message);
+export const toast = noop;
 export const logger = { debug: noop, info: noop, warn: noop, error: noop };
 export const logMemoryDiagnostics = noop;
 export const isPluginUiPinnedToolRow = () => false;
 export const useWorkspaceServicesResolution = () => ({ services });
-export function ConversationComposer(props: any) {
-  scenario.switchMode = props.onSwitchMode;
-  scenario.send = () =>
-    props.onSendText(props.composerDraft.text, {
-      submission: {
-        mode: "build",
-        modelSelection: { providerId: "test", modelId: "test" },
-      },
-    });
-  return (
-    <div>
-      <output data-testid="scope">{currentId}</output>
-      <output data-testid="pending">{String(props.disabled)}</output>
-      <textarea
-        aria-label="Draft"
-        value={props.composerDraft.text}
-        onChange={(event) =>
-          props.updateComposerContent({ ...props.composerDraft, text: event.target.value })
-        }
-      />
-      <output data-testid="draft">{JSON.stringify(props.composerDraft)}</output>
-      <button
-        data-testid="close-goal"
-        disabled={props.disabled}
-        onClick={() => props.onSwitchMode("goal-off")}
-      >
-        X
-      </button>
-      <button
-        data-testid="select-goal"
-        disabled={props.disabled}
-        onClick={() => props.onSwitchMode("goal")}
-      >
-        Goal
-      </button>
-      <button
-        data-testid="send"
-        disabled={props.disabled}
-        onClick={() => {
-          void scenario.send();
-        }}
-      >
-        Send
-      </button>
-    </div>
-  );
+export function ConversationComposer() {
+  return <output data-testid="scope">{currentId}</output>;
 }
 export function ConversationStatusPanel(props: any) {
   return (
@@ -263,10 +163,6 @@ function App() {
     remoteSessionId: "remote",
   });
   const [, render] = useState(0);
-  scenario.switchScope = (kind) => {
-    currentId = "B";
-    setScope((value) => ({ ...value, [kind]: `${value[kind as keyof typeof value]}-B` }));
-  };
   scenario.switchSession = (id) => {
     currentId = id;
     setScope((value) => ({ ...value, sessionId: id }));
@@ -275,12 +171,8 @@ function App() {
     agentsBySession.set(id, { running, ended });
     render((n) => n + 1);
   };
-  scenario.projectGoal = () => {
-    projectedGoal = true;
-    render((n) => n + 1);
-  };
-  scenario.projectPluginMode = () => {
-    projectedPluginMode = true;
+  scenario.projectOrdinaryUpdate = () => {
+    snapshotRevisionOffset += 1;
     render((n) => n + 1);
   };
   return <SessionPane {...scope} workspacePath="/workspace" focused={false} />;

@@ -13,7 +13,6 @@ type CanonicalConversationVisibility = "visible" | "modelOnly" | "stateOnly";
 type CanonicalConversationOrigin =
   | "realUser"
   | "backgroundResult"
-  | "goalContinuation"
   | "mailbox"
   | "synthetic"
   | "assistant"
@@ -46,18 +45,13 @@ interface CanonicalConversationFactBase {
 export interface CanonicalUserIntentFact extends CanonicalConversationFactBase {
   semanticKind: "userIntent";
   visibility: "visible" | "modelOnly";
-  origin:
-    | "realUser"
-    | "backgroundResult"
-    | "goalContinuation"
-    | "mailbox"
-    | "synthetic";
+  origin: "realUser" | "backgroundResult" | "mailbox" | "synthetic";
   input: string;
   intentText: string;
-  intentKind: "sendText" | "sendGoalCommand";
+  intentKind: "sendText";
   turnNumber: number;
   executionKind: "agent" | "controlOnly";
-  turnHeaderOrigin: "userInput" | "backgroundResult" | "goalContinuation" | "editRerun";
+  turnHeaderOrigin: "userInput" | "backgroundResult" | "editRerun";
   originMeta?: BackgroundResultOriginMeta;
   /** `input` 从此下标起是引擎附加文本。 */
   sourceCommandId?: string;
@@ -210,7 +204,7 @@ function normalizeTurnStarted(
   // 同一条持久 user message，过去仍生成不同 productTurnId，导致行分组与命令边界
   // 在恢复前后漂移。真实用户轮以持久 user messageId 作为稳定 product turn 身份；
   // legacy 缺 messageId 时才保留 runtime fallback，并通过 diagnostics 暴露降级。
-  // 可见 user、goal continuation、background wake 都是 product-turn trigger；
+  // 可见 user、background wake 都是 product-turn trigger；
   // 只要有持久 messageId 就必须共用它，不能只稳定 realUser。
   const productTurnId = transcriptMessageId ?? ids.productTurnId;
   const diagnostics: ConversationNormalizationDiagnostic[] = transcriptMessageId
@@ -236,7 +230,7 @@ function normalizeTurnStarted(
     diagnostics,
     input: payload.input,
     intentText: payload.intent?.text ?? payload.input,
-    intentKind: payload.intent?.kind === "sendGoalCommand" ? "sendGoalCommand" : "sendText",
+    intentKind: "sendText",
     turnNumber: payload.turnNumber,
     executionKind: payload.executionKind ?? "agent",
     turnHeaderOrigin: turnHeaderOrigin(payload.inputSource),
@@ -388,8 +382,6 @@ function turnHeaderOrigin(
   switch (source) {
     case "background_task":
       return "backgroundResult";
-    case "goal-continuation":
-      return "goalContinuation";
     case "rewind":
       return "editRerun";
     default:
@@ -403,14 +395,14 @@ function userInputOrigin(
   switch (source) {
     case "background_task":
       return "backgroundResult";
-    case "goal-continuation":
-      return "goalContinuation";
     case "subagent":
     case "subagent_message":
       // child 回复是 mailbox runtime carrier，不是真实用户输入；
       // live/cold 即使都隐藏它，也必须保留相同 canonical origin。
       return "mailbox";
     case "fork":
+    case "goal-continuation":
+    case "goal_state_change":
     case "plugin_reference":
     case "rewind":
     case "todo_reminder":

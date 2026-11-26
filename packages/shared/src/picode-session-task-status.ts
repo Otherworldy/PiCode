@@ -41,9 +41,7 @@ function isToolCallContinuationFinish(finish: string | undefined): boolean {
 }
 
 function hasCompletedVisibleAssistantTurn(snapshot: ZCodeSessionStateSnapshot): boolean {
-  const visibleMessages = getZCodeUserVisibleMessages(snapshot.messages, {
-    target: snapshot.projection.target,
-  });
+  const visibleMessages = getZCodeUserVisibleMessages(snapshot.messages);
   const latestVisibleMessage = visibleMessages.at(-1);
   if (latestVisibleMessage?.info.role !== "assistant") {
     return false;

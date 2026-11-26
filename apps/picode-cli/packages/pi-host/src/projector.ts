@@ -395,92 +395,6 @@ export class PiToV4Projector {
     return deltas;
   }
 
-  replaceGoal(goal: ConversationSnapshot["goal"], verifying: boolean): ConversationDelta[] {
-    const previous = this.snapshot.goal;
-    const control = this.snapshot.control;
-    const verifierWork = control.activeWorks.find((work) => work.kind === "goalVerifier");
-    const nextControl = verifying
-      ? {
-          ...control,
-          phase: "running" as const,
-          sessionEnded: false,
-          canStop: true,
-          stopState: "stoppable" as const,
-          stopTargetKind: "goalVerifier" as const,
-          activeWorks: [verifierWork ?? { kind: "goalVerifier" as const, startedAt: Date.now() }],
-        }
-      : verifierWork
-        ? {
-            ...control,
-            phase: "completedSuccess" as const,
-            sessionEnded: true,
-            canStop: false,
-            stopState: "idle" as const,
-            activeWorks: [],
-          }
-        : control;
-    const deltas = this.applyState({
-      goal,
-      control: nextControl,
-      availability: {
-        ...this.snapshot.availability,
-        pauseGoal:
-          goal && (goal.status === "active" || verifying)
-            ? { allowed: true }
-            : { allowed: false, reasonCode: "guard.noActiveGoal" },
-        resumeGoal:
-          goal?.status === "paused"
-            ? { allowed: true }
-            : { allowed: false, reasonCode: "guard.noPausedGoal" },
-      },
-      inputRouting: this.routing(this.snapshot.queue, nextControl.phase === "running"),
-    });
-    const markers: Array<{
-      targetId: string;
-      iteration: number;
-      outcome: "running" | "pass" | "notSatisfied" | "failed";
-      reason?: string;
-    }> =
-      goal?.verifications.map((verification) => ({ ...verification, targetId: goal.targetId })) ??
-      [];
-    if (goal && verifying)
-      markers.push({ targetId: goal.targetId, iteration: goal.iteration, outcome: "running" });
-    // 取消 verifier 后也要收口原分隔线，不能把 running marker 留到冷恢复之前。
-    if (
-      previous?.status === "verifying" &&
-      !verifying &&
-      !markers.some(
-        (marker) =>
-          marker.targetId === previous.targetId && marker.iteration === previous.iteration,
-      )
-    ) {
-      markers.push({
-        targetId: previous.targetId,
-        iteration: previous.iteration,
-        outcome: "failed",
-      });
-    }
-    for (const marker of markers) {
-      const entityId = `goal_verify_${marker.targetId}_${marker.iteration}`;
-      const existing = this.snapshot.rows.window.find((row) => row.entityId === entityId);
-      const row: ConversationRow = {
-        ...(existing ?? this.base(this.turnId || "goal")),
-        entityId,
-        kind: "timelineMarker",
-        lane: "turnTailBoundary",
-        marker: {
-          type: "goalVerify",
-          iteration: marker.iteration,
-          outcome: marker.outcome,
-          ...(marker.reason ? { detail: marker.reason } : {}),
-        },
-      };
-      deltas.push(...this.commit([{ op: existing ? "row.upserted" : "row.appended", row }]));
-    }
-    if (previous?.status === "verifying" && goal?.status === "paused") this.stopRequested = true;
-    return deltas;
-  }
-
   replaceInteractions(pendingInteractions: PendingInteraction[]): ConversationDelta[] {
     return this.applyState({ pendingInteractions });
   }
@@ -1090,12 +1004,7 @@ export class PiToV4Projector {
             lastError: null,
             apiRetry: null,
           },
-          // 普通轮次动作会重建，Goal 控制仍以 replaceGoal 的最新派生结果为准。
-          availability: {
-            ...emptyAvailability(true),
-            pauseGoal: this.snapshot.availability.pauseGoal,
-            resumeGoal: this.snapshot.availability.resumeGoal,
-          },
+          availability: emptyAvailability(true),
           // control 尚未提交；路由按这一批的新相位派生，避免实时和冷恢复落后一拍。
           inputRouting: this.routing(this.snapshot.queue, true),
         },
@@ -1445,14 +1354,7 @@ export class PiToV4Projector {
   private appendCustomMessageEvent(
     event: Extract<PiHostEvent, { type: "message_start" }>,
   ): ConversationDelta[] {
-    if (event.message.role === "custom" && event.message.customType === "goal-continuation") {
-      const header = this.snapshot.rows.window.find(
-        (row) => row.kind === "turnHeader" && row.turnId === this.turnId,
-      );
-      return header?.kind === "turnHeader"
-        ? [{ op: "row.upserted", row: { ...header, origin: "goalContinuation" } }]
-        : [];
-    }
+    // display:false 的历史隐藏消息（含已移除的 Goal 续轮）只进上下文，不占画面。
     if (event.message.role !== "custom" || event.message.display === false) return [];
     const text = messageText(event.message.content).trim();
     if (!text) return [];
@@ -2165,11 +2067,7 @@ export class PiToV4Projector {
               : this.snapshot.control.lastError,
           apiRetry: null,
         },
-        availability: {
-          ...emptyAvailability(false),
-          pauseGoal: this.snapshot.availability.pauseGoal,
-          resumeGoal: this.snapshot.availability.resumeGoal,
-        },
+        availability: emptyAvailability(false),
         // 结束增量与 control 同步；仍在等审查时保留入队语义，其余按已结束处理。
         inputRouting: this.routing(this.snapshot.queue, holdPlanReview),
       },
