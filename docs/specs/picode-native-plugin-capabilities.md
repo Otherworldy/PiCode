@@ -13,7 +13,7 @@
 - 不给任意 TUI/worker/API 注入、通用 KV、原始模型请求/headers、密钥容器、包管理控制。
 - 不把能力授权描述成 OS 沙箱。插件进程以运行宿主的用户身份运行，拥有该用户已有的文件/进程/网络权限。
 - 不再在宿主内为特定插件硬编码桥接或私有管道（如已废弃的 `pi-process-bridge` / `local-ipc-v1`）；同包 Pi Extension 通过 `.picode-plugin/plugin.json` 的 `piExtensions` 声明并由宿主注入隔离的本插件 GUI Bridge 句柄。
-- 现有 UI 设计模式（`pi-host/src/ui-design-mode.ts`）保留。
+- 会话内计划模式与 UI 设计模式已迁出至通用会话模式插件平台与独立原生插件（如 `picode-plan`、`picode-ui-design`）；主仓不再内建 `ui-design-mode.ts` 或第三方插件进程拦截，隔离页若需预览不可信 HTML 必须声明 `platform.untrusted-html-preview` 并走独立第三 HTTP Origin 离线沙箱。
 
 ## 所有者与事件顺序
 

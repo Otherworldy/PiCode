@@ -38,11 +38,11 @@ export const manifest = definePluginManifest({
 ```
 
 在同包 Pi Extension 中通过 `getPluginGui(pi)` 取得当前插件、工作区与会话隔离句柄（`publishState`、`pushStream`、`onCall`、`openSurface`、`requestInteraction`、`getActiveMode`、`onModeChange`、`requestModeChange`、`beginReviewHold`、`settleReviewHold`）。
-插件亦可声明 `kind: "mode"` 会话模式（支持多语言标题/描述、`icon`、`exclusiveGroup`、`slashCommand`）与按模式动态生效的 `kind: "toolPolicy"`（`whenMode`、`readOnly`、`denyShell`、`pathPatterns`）。
+插件亦可声明 `kind: "mode"` 会话模式（支持多语言标题/描述、`icon`、`exclusiveGroup`、`slashCommand`）、按模式动态生效的 `kind: "toolPolicy"`（`whenMode`、`readOnly`、`denyShell`、`pathPatterns`），以及在隔离 `page` 上通过 `capabilities: ["platform.untrusted-html-preview"]` 与 `page.previewBridge` 安全加载独立第三 HTTP Origin 离线 HTML 沙箱预览帧。
 
 ## 声明式节点（`PluginUiNode`）
 
-- 支持 11 种受批节点：`text`、`status`、`badge`、`icon`、`row`、`column`、`list`、`table`、`log`、`form`、`button`；所有节点支持 `when` 条件显隐。
+- 支持 13 种受批节点：`text`、`status`、`badge`、`icon`、`stepGlyph`、`collapsible`、`row`、`column`、`list`、`table`、`log`、`form`、`button`；所有节点支持 `when` 条件显隐。
 - 文本字段与 `$bind.fallback` 均支持 `{ $i18n, params? }` 多语言表达式及参数插值；`text` 支持 `clamp`、`size`、`weight`、`tone: "subtlest"`、`strikethrough` 与 `elapsedSince` 相对耗时；新增 `stepGlyph`（`pending | in_progress | inProgress | completed` 步骤状态圆点）与 `collapsible`（`variant: "section" | "composerDrawer"` 可折叠容器）；`row` 支持 `density`（`default | compact | header | item | toolbar`）、`justify`、`align`、`grow` 与点击动作（`action` / `openSurface` / `params`）；`list` 支持 `direction: "row"` + `wrap`；`button` 支持 `size: "xs" | "sm"`、`icon`、`active`（动态选中态绑定）；`log` 支持 `presentation: "card" | "panel"` 与 `running`。
 
 ## 挂载点与容器规则（4 类容器 × 30 个槽位）

@@ -300,7 +300,12 @@ export default function registerExtension(pi: unknown) {
 - **GUI Bridge 握手**：页面发送 `ready` 时带上 `guiBridge: true` 并随 `MessageChannel` 转移 `port2`；通过 `port1` 即可收发统一 `nativePlugin/gui` 帧：
   - 页面 → 宿主：`guiSubscribe`（可选 `surfaceId`、`sinceStateRevision`、`sinceStreamWatermark`）、`guiCall`（`requestId`、`method`、`params`）、`guiOpenSurface`（`surfaceId`、`params`）。
   - 宿主 → 页面：`guiState`（含快照与增量流 `streams`）、`guiStream`（增量日志分片）、`guiCallResult`（`requestId`、`result`）。
-- **平台意图与宿主读取**：可按需声明 `app.client.read`、`platform.copy-text`、`platform.select-file`、`platform.open-workspace-file` 等能力，经由独立受控端点执行。
+- **平台意图与宿主读取**：可按需声明 `app.client.read`、`platform.copy-text`、`platform.select-file`、`platform.open-workspace-file`、`platform.untrusted-html-preview` 等能力，经由独立受控端点执行。
+- **受控不可信 HTML 预览帧（`platform.untrusted-html-preview`）**：
+  - 需要在隔离页内嵌渲染不可信 HTML 原型的插件（如 `picode-ui-design`）须在 `kind: "ui"` 贡献中声明 `capabilities: ["platform.untrusted-html-preview"]`（工作区级授权），并可在 `page.previewBridge` 指定同表面目录下（`page.entry` 所在目录或其子目录）的白名单相对 `.js` 桥接资源（如 `"ui/bridge-script.asset.js"`）。
+  - 宿主与客户端三处协同校验：只有已授权的页面实例才会收到 `untrusted-html-preview` scoped intent、`previewBridgeToken` 与 `guiPreviewConfig { available, bridgeScriptUrl? }`，且仅该实例的插件页 CSP 将 `frame-src`/`child-src` 精确收窄至宿主指派的**独立第三 HTTP Origin**（Desktop `127.0.0.1:0` 临时回环端口，配对手机复用配对网卡 LAN 端口）；外层插件页其余严格策略（无 `'unsafe-inline'`、`connect-src 'none'`）保持一字不放宽。
+  - 页面通过 `guiBridge` 发送 `guiRegisterHtmlPreview { requestId, html }`（单份 ≤ 2 MiB，每实例 LRU 最多保留 4 份，生命周期随实例/代次/撤权清空）换取一次性 `previewToken` URL；`doc`（严格离线自包含预览：`sandbox allow-scripts allow-modals; default-src 'none'; script-src 'unsafe-inline' <previewOrigin> data: blob:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; worker-src 'none'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`）与 `bridge.js`（携带 `Cross-Origin-Resource-Policy: cross-origin`）各自使用独立令牌且互不越权；失效的 `doc` 令牌返回极简 `/preview/gone.js` 零内联脚本页以向父帧发送 `plannotator-frame-gone` 自愈重注册。
+  - **残余边界**：因外层插件页处于不透明 `"null"` origin，`frame-ancestors` 无法精准表达 `"null"` 祖先，预览响应不设 `frame-ancestors` / `X-Frame-Options`，由 256-bit 短生命周期令牌 + HTTP 头级 `sandbox`（无 `allow-same-origin`）+ 零网络出口兜底隔离。
 
 ```json
 {

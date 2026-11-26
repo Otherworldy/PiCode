@@ -144,10 +144,16 @@ Plugins can declare host-arbitrated session modes and mode-scoped tightening pol
 - **Action & badge items (`PluginActionItems`, `native` only)**: `app.sidebar.nav`, `app.commandPalette`, `workspace.header.actions`, `workspace.menu`, `session.menu`, `session.row.badge`, `workspace.files.menu`, `session.capsule.badge`, `session.tool.actions`, `session.message.actions`, `session.selection.actions`, `session.composer.toolbar`, `session.composer.actionMenu`, `session.composer.footer`.
 - **Mention source (`PluginMentionHost`, `native` only)**: `session.composer.contextProvider`.
 
-## Isolated Pages (`renderer: "page"`) & `guiBridge`
+## Isolated Pages (`renderer: "page"`), `guiBridge`, and Untrusted HTML Preview
 
 Any `panel` or `section` slot accepts `"renderer": "page"` with `"page": { "entry": "ui/index.html" }` (sandboxed `allow-scripts`, opaque `"null"` origin, strict CSP, per-instance token). Sending `{ type: "ready", guiBridge: true }` with a transferred `MessagePort` connects the isolated page to `nativePlugin/gui` (the host also pushes read-only `{ type: "hostAppearance", theme: "light" | "dark", locale }` frames on connect and whenever theme/locale changes):
-- Page → Host: `guiSubscribe`, `guiCall`, `guiOpenSurface`
-- Host → Page: `guiState`, `guiStream`, `guiCallResult`
+- Page → Host: `guiSubscribe`, `guiCall`, `guiOpenSurface`, `guiRegisterHtmlPreview`
+- Host → Page: `guiState`, `guiStream`, `guiCallResult`, `guiPreviewConfig`, `guiRegisterHtmlPreviewResult`
+
+For plugins that preview untrusted HTML inside a nested sandbox (e.g. `picode-ui-design`):
+- Declare `capabilities: ["platform.untrusted-html-preview"]` (workspace scope) and optional `page.previewBridge` (`.js` asset located within the `page.entry` directory, served with `Cross-Origin-Resource-Policy: cross-origin`).
+- When granted, only the authorized instance receives `previewBridgeToken`, `guiPreviewConfig`, and narrows the outer page CSP `frame-src`/`child-src` to a **dedicated third HTTP origin** (loopback `127.0.0.1:0` on Desktop, pairing LAN port on Mobile Web); all other outer page CSP directives remain strictly locked (`script-src 'self'`, `style-src 'self'`, `connect-src 'none'`).
+- HTML bytes (`<= 2 MiB`, bounded LRU `<= 4` entries per instance, cleared on close/generation/revocation) live strictly in the CLI Host and are read via single-use 256-bit `previewToken` URLs under an offline self-contained preview CSP (`sandbox allow-scripts allow-modals; default-src 'none'; script-src 'unsafe-inline' <previewOrigin> data: blob:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'`). Expired doc tokens serve a minimal zero-inline-script page (`/preview/gone.js`) posting `{ type: "plannotator-frame-gone" }` for automatic re-registration.
+- **Residual boundary**: Because the outer plugin page runs in an opaque `"null"` origin, preview responses omit `frame-ancestors`/`X-Frame-Options` and rely on 256-bit short-lived capability tokens, header-level `sandbox` (without `allow-same-origin`), and zero network egress.
 
 See [docs/specs/picode-native-plugin-capabilities.md](specs/picode-native-plugin-capabilities.md) and [docs/specs/picode-native-plugin-host-api.md](specs/picode-native-plugin-host-api.md).
