@@ -162,7 +162,7 @@ function visibleTextFromParts(parts: readonly MessagePart[]): string {
  * 活跃源：投影已经把「这一行是什么」裁定完了，这里只做发布过滤。
  *
  * - `userInput.origin === "realUser"` = 真实用户输入（含 guide steer）；其余 origin
- *   （backgroundResult / goalContinuation / mailbox / synthetic）对应冷路径的
+ *   （backgroundResult / mailbox / synthetic）对应冷路径的
  *   providerContextOnly，不发布。
  * - `assistantText` 是助手可见正文；子代理结算通知在 UI 里也是工具卡，不算正文。
  * - 其余行（turnHeader / toolCall / reasoning / artifact / subagent / hookInvocation /

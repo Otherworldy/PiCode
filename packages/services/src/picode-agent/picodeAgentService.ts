@@ -122,7 +122,6 @@ import {
   zcodeRuntimeCapabilitiesSchema,
   zcodeSessionCompactResultSchema,
   zcodeSessionEventsResultSchema,
-  zcodeSessionGoalResultSchema,
   zcodeSessionListResultSchema,
   zcodeSessionSubagentsResultSchema,
   zcodeSessionMessagesResultSchema,
@@ -187,7 +186,6 @@ import type {
   ZCodeAgentInstallLocalPluginParams,
   ZCodeAgentGenerateWorkspaceTextParams,
   ZCodeAgentTestModelConnectivityParams,
-  ZCodeAgentGoalParams,
   ZCodeAgentGrantWorkspaceHookTrustParams,
   ZCodeAgentInitializeResult,
   ZCodeAgentListSessionsParams,
@@ -4983,53 +4981,6 @@ export function createZCodeAgentService(
           durationMs: Date.now() - startedAt,
           error: error instanceof Error ? error.message : String(error),
           inputId: params.inputId,
-          sessionId: params.sessionId,
-          workspaceKey: resolveWorkspaceKey(params),
-          workspacePath: params.workspacePath,
-        });
-        throw error;
-      }
-    },
-
-    async goalSession(params: ZCodeAgentGoalParams) {
-      const startedAt = Date.now();
-      const client = await getClient(params);
-      logger.info(params.inputId, "开始请求 PiCode Protocol session/goal", {
-        action: params.action,
-        hasObjective: Boolean(params.objective?.trim()),
-        sessionId: params.sessionId,
-        workspaceKey: resolveWorkspaceKey(params),
-        workspacePath: params.workspacePath,
-      });
-      try {
-        const result = await client.request(
-          zcodeProtocolMethods.sessionGoal,
-          {
-            sessionId: params.sessionId,
-            inputId: params.inputId,
-            action: params.action,
-            objective: params.objective,
-            expectedRevision: params.expectedRevision,
-          },
-          zcodeSessionGoalResultSchema,
-        );
-        logger.info(params.inputId, "PiCode Protocol session/goal 完成", {
-          action: params.action,
-          durationMs: Date.now() - startedAt,
-          messageCount: result.snapshot.messages.length,
-          responseLength: result.response?.length ?? 0,
-          sessionId: params.sessionId,
-          startedTurn: result.startedTurn,
-          status: result.snapshot.session.status,
-          workspaceKey: resolveWorkspaceKey(params),
-          workspacePath: params.workspacePath,
-        });
-        return result;
-      } catch (error) {
-        logger.warn(params.inputId, "PiCode Protocol session/goal 失败", {
-          action: params.action,
-          durationMs: Date.now() - startedAt,
-          message: error instanceof Error ? error.message : String(error),
           sessionId: params.sessionId,
           workspaceKey: resolveWorkspaceKey(params),
           workspacePath: params.workspacePath,

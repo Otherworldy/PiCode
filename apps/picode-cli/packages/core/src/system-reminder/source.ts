@@ -25,11 +25,9 @@ export const SYSTEM_REMINDER_PERSISTED_SOURCES = [
   "tool_result_warning",
   "resume_referenced_session_context",
   "plan_file_reference",
-  "resume_goal_state",
-  "goal_state_change",
   "plugin_reference",
+  // 只读历史兼容：供 session-history-hydrator 识别旧 transcript 中的 goal-continuation 消息。
   "target_continuation",
-  "goal_completion_verification",
   "rewind_notice",
   "conversation_fork",
   "selection_side_chat",
@@ -80,9 +78,9 @@ const NON_MID_CONVERSATION_SYSTEM_SOURCES = new Set<SystemReminderSource>([
   "conversation_fork",
   "selection_side_chat",
   "plan_file_reference",
+  // 只读历史兼容：旧 transcript 中的 goal-continuation 保持原位置不走 MCS 重排。
   "target_continuation",
   "tool_result_warning",
-  "goal_completion_verification",
 ]);
 
 const SYSTEM_REMINDER_DESCRIPTORS: Record<SystemReminderSource, DescriptorShape> = {
@@ -119,20 +117,8 @@ const SYSTEM_REMINDER_DESCRIPTORS: Record<SystemReminderSource, DescriptorShape>
     true,
     "sr.plan_file_reference",
   ),
-  resume_goal_state: descriptor(
-    "history_continuity",
-    "resume_history",
-    true,
-    "sr.resume_goal_state",
-  ),
-  goal_state_change: descriptor("mid_turn_event", "mid_turn_event", true, "sr.goal_state_change"),
+  // 只读历史兼容：供 session-history-hydrator 还原旧 transcript 的 goal-continuation 元数据。
   target_continuation: descriptor("real_user", "real_user", false, "sr.target_continuation"),
-  goal_completion_verification: descriptor(
-    "tool_result",
-    "tool_result",
-    true,
-    "sr.goal_completion_verification",
-  ),
   model_anomaly: descriptor("mid_turn_event", "mid_turn_event", true, "sr.model_anomaly"),
   rewind_notice: descriptor("history_continuity", "resume_history", true, "sr.rewind_notice"),
   conversation_fork: descriptor(

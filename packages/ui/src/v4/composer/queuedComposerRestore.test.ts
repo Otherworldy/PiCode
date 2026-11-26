@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parseDeliveredConversationSelections } from "@picode/shared";
 import {
-  parseCommandEnvelope,
   queueItemSchema,
-  type CommandAck,
   type ConversationSnapshot,
 } from "@picode/shared/picode-protocol-v4";
-import { buildComposerGoalInput, parseComposerPromptContexts } from "./composerPromptContexts.js";
+import {
+  parseComposerPromptContexts,
+  serializeComposerPromptContexts,
+} from "./composerPromptContexts.js";
 import { persistV4ComposerDraft, readV4ComposerDraft } from "./composerDraftStore.js";
-import { dispatchGoalSubmission } from "./goalModeSubmission.js";
 import {
   applyComposerRestoreRequestToComposer,
   resolveQueuedComposerRestore,
@@ -18,7 +18,7 @@ import {
 } from "./queuedComposerRestore.js";
 import { buildSessionOwnedComposerAttachments } from "./sessionOwnedComposerAttachments.js";
 
-function contexts(prefix: string): Parameters<typeof buildComposerGoalInput>[1] {
+function contexts(prefix: string): Parameters<typeof serializeComposerPromptContexts>[1] {
   return {
     codeComments: [
       {
@@ -73,26 +73,16 @@ function contexts(prefix: string): Parameters<typeof buildComposerGoalInput>[1] 
   };
 }
 
-const emptyContexts = {
-  codeComments: [],
-  conversationSelections: [],
-  webElements: [],
-  pptxElements: [],
-  pluginUiContexts: [],
-};
 const workspace = { workspacePath: "/workspace" };
 
 function fixture() {
-  const input = buildComposerGoalInput("canonical objective", contexts("old"));
   const item = queueItemSchema.parse({
-    kind: "sendGoalCommand",
+    kind: "sendText",
     sourceCommandId: "old-command",
-    queueItemId: "queued-goal",
+    queueItemId: "queued-item",
     clientId: "desktop",
-    text: input.goalObjective,
-    initialInputText: input.initialInputText,
+    text: "queued follow-up text",
     attachments: [{ ref: "artifact://ready", fileName: "photo.png", mime: "image/png", bytes: 12 }],
-    sharedContextRefs: [{ kind: "shared_context_import", context_id: "shared-1" }],
     mode: "yolo",
     planEnabled: false,
     modelSelection: { providerId: "test", modelId: "model" },
@@ -196,37 +186,30 @@ function parsedFacts(text: string) {
 }
 
 test("places the delivered selection after every other composer context", () => {
-  const { initialInputText } = buildComposerGoalInput("目标", contexts("mixed"));
-  const delivered = parseDeliveredConversationSelections(initialInputText);
+  const serialized = serializeComposerPromptContexts("hello", contexts("mixed"));
+  const delivered = parseDeliveredConversationSelections(serialized);
   assert.equal(delivered.status, "delivered");
   assert.deepEqual(delivered.selections, [{ text: "mixed conversation" }]);
-  const displayed = parsedFacts(initialInputText);
-  assert.equal(displayed.visibleContent, "目标");
+  const displayed = parsedFacts(serialized);
+  assert.equal(displayed.visibleContent, "hello");
   assert.deepEqual(displayed.conversation, ["mixed conversation"]);
   assert.deepEqual(displayed.plugin, [["mixed-plugin", "mixed-tool", "mixed plugin context"]]);
 });
 
-test("queued Goal withdrawal freezes objective separately from intact first input and shared refs", () => {
+test("queued text withdrawal freezes text, attachments, and config independently of later projection mutations", () => {
   const { item, target, request } = fixture();
   assert.equal(target.baseRevision, 7);
   assert.equal(target.sourceCommandId, "old-command");
-  assert.equal(target.inputKind, "sendGoalCommand");
-  assert.equal(target.text, "canonical objective");
-  assert.deepEqual(target.restoredGoalInput, {
-    objective: item.text,
-    initialInputText: item.initialInputText,
-    sharedContextRefs: item.sharedContextRefs,
-  });
-  assert.notEqual(target.restoredGoalInput?.sharedContextRefs, item.sharedContextRefs);
-  assert.notEqual(target.restoredGoalInput?.sharedContextRefs[0], item.sharedContextRefs?.[0]);
+  assert.equal(target.inputKind, "sendText");
+  assert.equal(target.text, "queued follow-up text");
   assert.notEqual(target.attachments[0], item.attachments[0]);
   const h = restoreHarness(request);
   assert.equal(applyComposerRestoreRequestToComposer(h.options), request.requestId);
-  assert.deepEqual(h.content, { text: item.text, restoredGoalInput: target.restoredGoalInput });
+  assert.deepEqual(h.content, { text: item.text });
   assert.deepEqual(h.events, [
     "attachments",
-    "editor:canonical objective",
-    "text:canonical objective",
+    "editor:queued follow-up text",
+    "text:queued follow-up text",
     "draft",
     "persist",
     "focus",
@@ -240,77 +223,8 @@ test("queued Goal withdrawal freezes objective separately from intact first inpu
   assert.equal(h.items[0]?.objectUrl, "blob:restored-preview");
   item.text = "changed projection";
   item.attachments[0]!.fileName = "changed.png";
-  item.sharedContextRefs![0]!.context_id = "changed-ref";
-  assert.equal(target.text, "canonical objective");
+  assert.equal(target.text, "queued follow-up text");
   assert.equal(target.attachments[0]?.fileName, "photo.png");
-  assert.equal(target.restoredGoalInput?.sharedContextRefs[0]?.context_id, "shared-1");
-});
-
-test("repeated selections and new Plugin over old selection keep each payload in its own group", () => {
-  const oldContexts = { ...emptyContexts, conversationSelections: [{ text: "old selection" }] };
-  const old = buildComposerGoalInput("目标 🐎", oldContexts);
-  const restored = {
-    objective: old.goalObjective,
-    initialInputText: old.initialInputText,
-    sharedContextRefs: [],
-  };
-  const withSelection = buildComposerGoalInput(
-    "新目标",
-    {
-      ...emptyContexts,
-      conversationSelections: [{ text: "new selection" }],
-    },
-    restored,
-  );
-  const parsedSelections = parseComposerPromptContexts(withSelection.initialInputText, workspace);
-  assert.equal(parsedSelections.visibleContent, "新目标");
-  assert.deepEqual(
-    parsedSelections.conversationSelections.map((ref) => ref.text),
-    ["new selection", "old selection"],
-  );
-  const withPlugin = buildComposerGoalInput(
-    "新目标",
-    {
-      ...emptyContexts,
-      pluginUiContexts: contexts("new").pluginUiContexts,
-    },
-    restored,
-  );
-  const parsed = parseComposerPromptContexts(withPlugin.initialInputText, workspace);
-  assert.equal(parsed.visibleContent, "新目标");
-  assert.deepEqual(
-    parsed.conversationSelections.map((ref) => ref.text),
-    ["old selection"],
-  );
-  assert.equal(parsed.pluginUiContexts[0]?.text, "new plugin context");
-});
-
-test("nested withdrawal groups preserve order and distinct derived IDs for individual removal", () => {
-  const old = buildComposerGoalInput("objective", contexts("old"));
-  const next = buildComposerGoalInput("second", contexts("new"), {
-    objective: old.goalObjective,
-    initialInputText: old.initialInputText,
-    sharedContextRefs: [],
-  });
-  const third = buildComposerGoalInput("third", contexts("third"), {
-    objective: next.goalObjective,
-    initialInputText: next.initialInputText,
-    sharedContextRefs: [],
-  });
-  const parsed = parseComposerPromptContexts(third.initialInputText, workspace);
-  assert.equal(parsed.visibleContent, "third");
-  assert.deepEqual(
-    parsed.webElements.map((ref) => ref.pageTitle),
-    ["third page", "new page", "old page"],
-  );
-  for (const refs of [parsed.codeComments, parsed.webElements, parsed.pluginUiContexts]) {
-    assert.equal(new Set(refs.map((ref) => ref.id)).size, 3);
-  }
-  const removedId = parsed.webElements[1]!.id;
-  assert.deepEqual(
-    parsed.webElements.filter((ref) => ref.id !== removedId).map((ref) => ref.pageTitle),
-    ["third page", "old page"],
-  );
 });
 
 test("literal or invalid group markers cannot discard ordinary input", () => {
@@ -321,120 +235,6 @@ test("literal or invalid group markers cannot discard ordinary input", () => {
   ]) {
     assert.equal(parseComposerPromptContexts(text, workspace).visibleContent, text);
   }
-});
-
-test("independent first input survives objective edits and unchanged withdrawal preserves exact text", () => {
-  const first = buildComposerGoalInput("separate initial facts", contexts("old"));
-  const restored = {
-    objective: "canonical objective",
-    initialInputText: first.initialInputText,
-    sharedContextRefs: [],
-  };
-  assert.equal(
-    buildComposerGoalInput("canonical objective", emptyContexts, restored).initialInputText,
-    first.initialInputText,
-  );
-  const edited = buildComposerGoalInput("edited goal", emptyContexts, restored);
-  assert.equal(edited.goalObjective, "edited goal");
-  assert.equal(edited.initialInputText, first.initialInputText);
-  const added = buildComposerGoalInput("edited goal", contexts("new"), restored);
-  const parsed = parseComposerPromptContexts(added.initialInputText, workspace);
-  assert.equal(parsed.visibleContent, "separate initial facts");
-  assert.equal(parsed.codeComments.length, 2);
-  assert.equal(parsed.pluginUiContexts.length, 2);
-});
-
-test("withdrawal and explicit resend preserve all five old context kinds exactly once", async () => {
-  const { item, request } = fixture();
-  const before = structuredClone(item);
-  const h = restoreHarness(request);
-  let calls = 0;
-  applyComposerRestoreRequestToComposer(h.options);
-  assert.equal(calls, 0);
-  const input = buildComposerGoalInput(
-    "edited objective",
-    emptyContexts,
-    h.content?.restoredGoalInput,
-  );
-  assert.equal(input.goalObjective, "edited objective");
-  assert.equal(
-    input.initialInputText,
-    "edited objective" + before.initialInputText!.slice(before.text.length),
-  );
-  assert.equal(input.contextAttachmentCount, 5);
-  assert.deepEqual(parsedFacts(input.initialInputText), {
-    ...parsedFacts(before.initialInputText!),
-    visibleContent: "edited objective",
-  });
-  const ack: CommandAck = { commandId: "fresh-command", status: "accepted", revisionAtDecision: 8 };
-  await dispatchGoalSubmission(
-    async (type, payload, sessionId) => {
-      calls++;
-      const command = parseCommandEnvelope({
-        type,
-        payload,
-        sessionId,
-        commandId: ack.commandId,
-        clientId: "desktop",
-        issuedAt: 2,
-      });
-      assert.equal(command.ok, true);
-      assert.notEqual(ack.commandId, before.sourceCommandId);
-      assert.equal(payload.text, "edited objective");
-      assert.equal(payload.initialInputText, input.initialInputText);
-      assert.deepEqual(payload.context_refs, before.sharedContextRefs);
-      assert.deepEqual(payload.attachments, before.attachments);
-      return ack;
-    },
-    "session",
-    input.goalObjective,
-    input.initialInputText,
-    {
-      attachments: h.items.map((attachment) => attachment.attachmentRef!),
-      context_refs: h.content?.restoredGoalInput?.sharedContextRefs,
-      mode: request.config?.mode,
-      modelSelection: request.config?.modelSelection,
-    },
-  );
-  assert.equal(calls, 1);
-  assert.deepEqual(item, before);
-});
-
-test("newly attached context groups precede the intact old suffix and all facts parse exactly once", () => {
-  const { target, item } = fixture();
-  const next = buildComposerGoalInput(
-    "edited objective",
-    contexts("new"),
-    target.restoredGoalInput,
-  );
-  const suffix = item.initialInputText!.slice(item.text.length);
-  assert.equal(
-    next.initialInputText,
-    buildComposerGoalInput("edited objective", contexts("new")).initialInputText +
-      `\n\n<!-- picode:composer-context-length=${suffix.length} -->` +
-      suffix,
-  );
-  assert.equal(next.contextAttachmentCount, 10);
-  const actual = parsedFacts(next.initialInputText);
-  const old = parsedFacts(item.initialInputText!);
-  const added = parsedFacts(
-    buildComposerGoalInput("edited objective", contexts("new")).initialInputText,
-  );
-  assert.equal(actual.visibleContent, "edited objective");
-  for (const key of ["code", "conversation", "web", "pptx", "plugin"] as const) {
-    assert.equal(actual[key].length, 2, key);
-    assert.deepEqual([...actual[key]].sort(), [...old[key], ...added[key]].sort(), key);
-  }
-  const again = buildComposerGoalInput("third objective", emptyContexts, {
-    objective: next.goalObjective,
-    initialInputText: next.initialInputText,
-    sharedContextRefs: target.restoredGoalInput!.sharedContextRefs,
-  });
-  assert.equal(again.contextAttachmentCount, 10);
-  assert.deepEqual(parsedFacts(again.initialInputText), {
-    ...actual,
-    visibleContent: "third objective",
-  });
 });
 
 test("restoring the same request twice is idempotent", () => {
@@ -487,7 +287,7 @@ test("failed attachment restoration is retryable and never writes partial draft 
 test("explicit replacement restores over a conflicting draft", () => {
   const h = restoreHarness({ ...fixture().request, replaceDraft: true });
   assert.equal(applyComposerRestoreRequestToComposer({ ...h.options, hasDraftContent: true }), 11);
-  assert.equal(h.content?.text, "canonical objective");
+  assert.equal(h.content?.text, "queued follow-up text");
 });
 
 test("only accepted and duplicate withdrawal acknowledgements permit restore", () => {
@@ -505,68 +305,17 @@ test("a replayed missing or rejected withdrawal cannot restore already consumed 
   }
 });
 
-test("missing and compact queue items cannot restore; legacy Goal and ordinary text retain their kinds", () => {
+test("missing and compact queue items cannot restore; ordinary text retains its kind", () => {
   const { item, snapshot } = fixture();
   assert.equal(resolveQueuedComposerRestore(snapshot, "missing"), null);
   item.kind = "compact";
   assert.equal(resolveQueuedComposerRestore(snapshot, item.queueItemId), null);
-  item.kind = "sendGoalCommand";
-  delete item.initialInputText;
-  delete item.sharedContextRefs;
-  assert.deepEqual(resolveQueuedComposerRestore(snapshot, item.queueItemId)?.restoredGoalInput, {
-    objective: item.text,
-    initialInputText: item.text,
-    sharedContextRefs: [],
-  });
   item.kind = "sendText";
   const plain = resolveQueuedComposerRestore(snapshot, item.queueItemId);
   assert.equal(plain?.inputKind, "sendText");
-  assert.equal(plain?.restoredGoalInput, undefined);
 });
 
-for (const failure of ["transport", "failed", "rejected"] as const) {
-  test(`restored Goal ${failure} dispatch retains content, ready refs and Goal metadata for explicit retry`, async () => {
-    const { request, item } = fixture();
-    const before = structuredClone(item);
-    const h = restoreHarness(request);
-    applyComposerRestoreRequestToComposer(h.options);
-    const content = structuredClone(h.content);
-    const items = structuredClone(h.items);
-    const input = buildComposerGoalInput(
-      h.content!.text,
-      emptyContexts,
-      h.content!.restoredGoalInput,
-    );
-    let calls = 0;
-    await assert.rejects(
-      dispatchGoalSubmission(
-        async () => {
-          calls++;
-          if (failure === "transport") throw new Error("offline");
-          return {
-            commandId: "fresh-failed-command",
-            status: failure,
-            revisionAtDecision: 8,
-            reasonCode: "not-admitted",
-          };
-        },
-        "session",
-        input.goalObjective,
-        input.initialInputText,
-        {
-          attachments: h.items.map((attachment) => attachment.attachmentRef!),
-          context_refs: h.content!.restoredGoalInput!.sharedContextRefs,
-        },
-      ),
-    );
-    assert.equal(calls, 1);
-    assert.deepEqual(h.content, content);
-    assert.deepEqual(h.items, items);
-    assert.deepEqual(item, before);
-  });
-}
-
-test("existing per-scope draft storage retains restored Goal metadata and clears it when consumed content is persisted", () => {
+test("existing per-scope draft storage persists restored content and keeps config after text is consumed", () => {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   const values = new Map<string, string>();
   Object.defineProperty(globalThis, "window", {
@@ -597,8 +346,7 @@ test("existing per-scope draft storage retains restored Goal metadata and clears
     };
     applyComposerRestoreRequestToComposer(h.options);
     const saved = readV4ComposerDraft("/workspace", "remote-workspace", "session");
-    assert.equal(saved?.text, "canonical objective");
-    assert.deepEqual(saved?.restoredGoalInput, request.restoredGoalInput);
+    assert.equal(saved?.text, "queued follow-up text");
     assert.equal(readV4ComposerDraft("/workspace", "remote-workspace", "other-session"), null);
     assert.equal(readV4ComposerDraft("/workspace", "other-workspace", "session"), null);
     assert.equal(values.size, 1);
@@ -611,7 +359,6 @@ test("existing per-scope draft storage retains restored Goal metadata and clears
     );
     const consumed = readV4ComposerDraft("/workspace", "remote-workspace", "session");
     assert.equal(consumed?.text, "");
-    assert.equal(consumed?.restoredGoalInput, undefined);
     assert.equal(consumed?.mode, request.config?.mode);
     assert.deepEqual(consumed?.modelSelection, request.config?.modelSelection);
   } finally {
@@ -654,6 +401,52 @@ test("legacy uiDesignEnabled field in stored V4 composer draft is silently strip
     assert.equal(draft.text, "保留用户输入");
     assert.equal(draft.mode, "build");
     assert.equal("uiDesignEnabled" in draft, false);
+  } finally {
+    if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+test("legacy goalModeEnabled and restoredGoalInput fields in stored V4 composer draft are silently stripped on read", () => {
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const values = new Map<string, string>();
+  const storageKey = `zcode-v4-composer-drafts:v1:${encodeURIComponent("/workspace")}`;
+  values.set(
+    storageKey,
+    JSON.stringify({
+      version: 1,
+      scopes: {
+        __draft__: {
+          text: "保留用户输入",
+          mode: "build",
+          goalModeEnabled: true,
+          restoredGoalInput: {
+            objective: "legacy objective",
+            initialInputText: "legacy objective",
+            sharedContextRefs: [{ kind: "shared_context_import", context_id: "shared-1" }],
+          },
+          updatedAt: 456,
+        },
+      },
+    }),
+  );
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      localStorage: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+      },
+    },
+  });
+  try {
+    const draft = readV4ComposerDraft("/workspace", undefined, "__draft__");
+    assert.ok(draft);
+    assert.equal(draft.text, "保留用户输入");
+    assert.equal(draft.mode, "build");
+    assert.equal("goalModeEnabled" in draft, false);
+    assert.equal("restoredGoalInput" in draft, false);
   } finally {
     if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
     else Reflect.deleteProperty(globalThis, "window");

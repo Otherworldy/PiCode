@@ -23,7 +23,6 @@ import {
   FileClockIcon,
   FileIcon,
   GitBranchIcon,
-  GoalIcon,
   LoaderCircleIcon,
   PencilIcon,
   Undo2Icon,
@@ -2200,12 +2199,6 @@ const MARKER_FORK_ICON = (
     className="size-3.5 shrink-0 text-[var(--color-foreground-subtle)]"
   />
 );
-const MARKER_GOAL_ICON = (
-  <GoalIcon
-    aria-hidden="true"
-    className="size-3.5 shrink-0 text-[var(--color-foreground-subtle)]"
-  />
-);
 const MARKER_MODEL_ICON = (
   <ArrowRightLeftIcon
     aria-hidden="true"
@@ -2215,8 +2208,8 @@ const MARKER_MODEL_ICON = (
 
 /**
  * 系统标记分隔线壳：两侧细横线 + 居中「图标 + 文案」pill，视觉对齐旧版
- * ChatMessage synthetic-timeline dividers（fork / compaction / goal 同款）。
- * running（压缩/校验进行中）隐藏图标、文案走 animated-gradient-text 流光（同旧版）。
+ * ChatMessage synthetic-timeline dividers（fork / compaction 同款）。
+ * running（压缩进行中）隐藏图标、文案走 animated-gradient-text 流光（同旧版）。
  */
 function MarkerDividerRow({
   rowId,
@@ -2293,9 +2286,9 @@ function MarkerDividerRow({
 }
 
 /**
- * timelineMarker 行渲染：compact / forkNotice / goalVerify / modelChange 画成分隔线。
+ * timelineMarker 行渲染：compact / forkNotice / modelChange 画成分隔线。
  * modelChange 可见化 = 裁决（切换后实际发送出去的轮才落分隔，含
- * model-only 续跑轮）；goalSet/forkCreated 已在投影层停产（隐形行清零），
+ * model-only 续跑轮）；forkCreated 已在投影层停产（隐形行清零），
  * retryNotice·checkpointRestored 无 UI，default 分支兜底不渲染。
  */
 const TimelineMarkerRowView = memo(function TimelineMarkerRowView({
@@ -2401,33 +2394,6 @@ const TimelineMarkerRowView = memo(function TimelineMarkerRowView({
           running: false,
         };
       }
-      case "goalVerify": {
-        const running = marker.outcome === "running";
-        // pass→完成；notSatisfied/failed→未完成（沿用旧版 failed_closed 归「未完成」的处理）。
-        const statusId =
-          marker.outcome === "running"
-            ? "chat.goalVerification.checking"
-            : marker.outcome === "pass"
-              ? "chat.goalVerification.complete"
-              : "chat.goalVerification.incomplete";
-        return {
-          icon: MARKER_GOAL_ICON,
-          running,
-          // innerText 形如「第 1 次迭代 · 目标校验中」，对齐 goal-timeline 待命 e2e 断言。
-          label: (
-            <>
-              <span>
-                {intl.formatMessage(
-                  { id: "chat.summaryPanel.goalIterationValue" },
-                  { count: String(marker.iteration) },
-                )}
-              </span>
-              <span aria-hidden="true"> · </span>
-              {intl.formatMessage({ id: statusId })}
-            </>
-          ),
-        };
-      }
       default:
         return null;
     }
@@ -2474,11 +2440,9 @@ const TimelineMarkerRowView = memo(function TimelineMarkerRowView({
         markerStatus={
           marker.type === "compact"
             ? marker.status
-            : marker.type === "goalVerify"
-              ? marker.outcome
-              : marker.type === "forkNotice"
-                ? "created"
-                : "applied"
+            : marker.type === "forkNotice"
+              ? "created"
+              : "applied"
         }
         markerOrigin={marker.type === "compact" ? marker.origin : undefined}
         markerSourceCommandId={row.sourceCommandId}

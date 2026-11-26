@@ -9,7 +9,6 @@ import { sharedContextImportStateSchema } from "./shared-context-import.js";
 import {
   backgroundWorkSummarySchema,
   commandStateSummarySchema,
-  goalStateSchema,
   inputRoutingSchema,
   pendingInteractionSchema,
   planStateSchema,
@@ -40,7 +39,6 @@ export const statePatchSchema = z.object({
   pendingCommands: z.array(commandStateSummarySchema).optional(),
   backgroundWorks: z.array(backgroundWorkSummarySchema).optional(),
   subagents: subagentProjectionStateSchema.optional(),
-  goal: goalStateSchema.nullable().optional(),
   plan: planStateSchema.nullable().optional(),
   // 软门禁：null = pending 清零(提示条消失);对象 = 待审核状态更新。
   workspaceHookAdmission: workspaceHookAdmissionStateSchema.nullable().optional(),

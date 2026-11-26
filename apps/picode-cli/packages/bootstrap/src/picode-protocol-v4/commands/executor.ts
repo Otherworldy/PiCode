@@ -8,10 +8,6 @@ import { NATIVE_HANDLERS } from "./handlers/index.js";
 import type { V4CommandCoreHost } from "./types.js";
 
 const SELECTION_SIDE_CHAT_RESTRICTED_COMMANDS = new Set<CommandEnvelope["type"]>([
-  "sendGoalCommand",
-  "pauseGoal",
-  "resumeGoal",
-  "clearGoal",
   "editUserQuery",
   "retryTurn",
   "forkAssistant",

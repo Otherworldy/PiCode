@@ -175,7 +175,6 @@ function promotionInputFacts(intent: Record<string, unknown> | null): string | n
     clientId: intent.clientId,
     kind: intent.kind,
     text: intent.text,
-    initialInputText: intent.initialInputText,
     attachments: intent.attachments,
     modelSelection: intent.modelSelection,
     mode: intent.mode,
@@ -191,8 +190,7 @@ function promotionMessageMatchesIntent(
   parts: MessagePart[],
   intent: Record<string, unknown>,
 ): boolean {
-  const expectedText =
-    typeof intent.initialInputText === "string" ? intent.initialInputText : intent.text;
+  const expectedText = intent.text;
   const textPart = parts.find((part) => part.type === "text");
   const attachmentCount = Array.isArray(intent.attachments) ? intent.attachments.length : 0;
   return (

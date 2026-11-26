@@ -100,19 +100,6 @@ import { sumMetrics } from "./context-usage.js";
 import { toScheduleState } from "./resume.js";
 import { resumeFromStore } from "./resume.js";
 import { readSessionTodosForContext } from "./resume.js";
-import { readSessionTargetForContext } from "./resume.js";
-import { injectTargetStateIntoMessageHistory } from "./resume.js";
-import { recordTargetChanged } from "./target.js";
-import { recordGoalStateChangeReminder } from "./goal-state-reminder.js";
-import { continueActiveTargetIfIdle } from "./target.js";
-import { continueActiveTargetLoop } from "./target-continuation-loop.js";
-import { targetContinuationCandidate } from "./target.js";
-import { accountTargetTurnCompletion } from "./target.js";
-import { startTargetTurnAccounting } from "./target.js";
-import { heartbeatTargetTurnAccounting } from "./target.js";
-import { finishTargetTurnAccounting } from "./target.js";
-import { pauseActiveTargetForCancellation } from "./target.js";
-import { activatePausedTargetAfterResume } from "./target.js";
 import {
   injectHookAdditionalContextIntoMessageHistory,
   runSessionStartHooks,
@@ -181,7 +168,6 @@ import { recordPendingModelChange } from "./timeline-persistence.js";
 import { persistPendingModelChangeTimeline } from "./timeline-persistence.js";
 import { persistAssistantTimelinePartForSession } from "./timeline-persistence.js";
 import { generateWorkspaceText, testModelConnectivity } from "./workspace-generate-text.js";
-import { maybeStartGoalSummaryTitleGeneration } from "./goal-summary-title.js";
 import { maybeStartSessionTitleGenerationFromExternalInput } from "./session-title.js";
 import { setCustomSessionTitle } from "./session-title.js";
 type AgentRuntimeConstructor = { prototype: object };
@@ -203,7 +189,6 @@ export function installAgentRuntimeMethods(ctor: AgentRuntimeConstructor): void 
   proto.maybeStartSessionTitleGenerationFromExternalInput =
     maybeStartSessionTitleGenerationFromExternalInput;
   proto.setCustomSessionTitle = setCustomSessionTitle;
-  proto.maybeStartGoalSummaryTitleGeneration = maybeStartGoalSummaryTitleGeneration;
   proto.testModelConnectivity = testModelConnectivity;
   proto.recordExternalUserPrompt = recordExternalUserPrompt;
   proto.getActiveTurnInfo = getActiveTurnInfo;
@@ -292,19 +277,6 @@ export function installAgentRuntimeMethods(ctor: AgentRuntimeConstructor): void 
   proto.toScheduleState = toScheduleState;
   proto.resumeFromStore = resumeFromStore;
   proto.readSessionTodosForContext = readSessionTodosForContext;
-  proto.readSessionTargetForContext = readSessionTargetForContext;
-  proto.injectTargetStateIntoMessageHistory = injectTargetStateIntoMessageHistory;
-  proto.recordTargetChanged = recordTargetChanged;
-  proto.recordGoalStateChangeReminder = recordGoalStateChangeReminder;
-  proto.continueActiveTargetIfIdle = continueActiveTargetIfIdle;
-  proto.continueActiveTargetLoop = continueActiveTargetLoop;
-  proto.targetContinuationCandidate = targetContinuationCandidate;
-  proto.accountTargetTurnCompletion = accountTargetTurnCompletion;
-  proto.startTargetTurnAccounting = startTargetTurnAccounting;
-  proto.heartbeatTargetTurnAccounting = heartbeatTargetTurnAccounting;
-  proto.finishTargetTurnAccounting = finishTargetTurnAccounting;
-  proto.pauseActiveTargetForCancellation = pauseActiveTargetForCancellation;
-  proto.activatePausedTargetAfterResume = activatePausedTargetAfterResume;
   proto.runSessionStartHooks = runSessionStartHooks;
   proto.runUserPromptSubmitHooks = runUserPromptSubmitHooks;
   proto.runStopHooks = runStopHooks;

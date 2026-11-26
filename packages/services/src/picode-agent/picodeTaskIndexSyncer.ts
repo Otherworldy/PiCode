@@ -11,7 +11,6 @@ import {
   resolveZCodeVisibleSessionTitle,
   ZCODE_AGENT_PROVIDER_NOT_READY_CODE,
   ZCODE_AGENT_PROVIDER,
-  type ZCodeTaskGoal,
   type ZCodeTaskMode,
   type ZCodeTaskMeta,
   type ZCodeMessagePart,
@@ -196,15 +195,12 @@ function todoSessionRunning(phase: SessionPhase): boolean | null {
 }
 
 function resolveTerminalUnreadSignal(
-  summary: Pick<SessionSummary, "phase" | "goalStatus">,
+  summary: Pick<SessionSummary, "phase">,
 ): ZCodeWorkspaceTaskListChanged["unreadSignal"] {
   if (summary.phase === "error") {
     return "background_terminal";
   }
-  if (
-    (summary.phase === "completedSuccess" || summary.phase === "completedInterrupted") &&
-    (summary.goalStatus === undefined || summary.goalStatus === "verified")
-  ) {
+  if (summary.phase === "completedSuccess" || summary.phase === "completedInterrupted") {
     return "background_terminal";
   }
   return undefined;
@@ -595,7 +591,6 @@ export function createZCodeTaskIndexSyncer(
     const failed = summary.phase === "error";
     const unreadSignal = resolveTerminalUnreadSignal(summary);
     logger.debug(undefined, "task 终态未读裁决", {
-      goalStatus: summary.goalStatus ?? null,
       phase: summary.phase,
       taskId: target.sessionId,
       unreadSignal: unreadSignal ?? null,
@@ -1975,13 +1970,6 @@ function buildMetaFromSnapshot(
         }
       : undefined,
   };
-  if (Object.prototype.hasOwnProperty.call(snapshot.projection, "target")) {
-    // target 字段缺席表示本次 snapshot 未提供 goal 信息，不能覆盖旧索引；
-    // null 才表示 DB 明确没有 goal，需要清空 task-index 中的目标。
-    meta.target = snapshot.projection.target
-      ? fromZCodeGoal(snapshot.projection.target)
-      : snapshot.projection.target;
-  }
   return meta;
 }
 
@@ -1989,7 +1977,6 @@ function deriveTitleFromSnapshot(snapshot: ZCodeSessionStateSnapshot): string {
   return resolveZCodeVisibleSessionTitle({
     title: snapshot.session.title,
     messages: snapshot.messages,
-    target: snapshot.projection.target,
   });
 }
 
@@ -1998,10 +1985,8 @@ function deriveTitleFromSnapshot(snapshot: ZCodeSessionStateSnapshot): string {
 // 这里判断"是否已有用户可见内容"，没有就只写 sqlite 不广播，等真实 title 到了再广播。
 function hasUserVisibleContent(snapshot: ZCodeSessionStateSnapshot): boolean {
   const title = snapshot.session.title?.trim() ?? "";
+  // 只读兼容：历史旧会话可能把旧 /goal 续跑 system-reminder 写入标题，继续屏蔽避免误判。
   if (title && !isZCodeGoalContinuationReminderText(title)) {
-    return true;
-  }
-  if (snapshot.projection.target?.objective.trim()) {
     return true;
   }
   return snapshot.messages.some((message) => {
@@ -2019,11 +2004,8 @@ const TASK_SEARCH_TEXT_MAX_CHARS = 200_000;
 function buildSearchableTextFromSnapshot(snapshot: ZCodeSessionStateSnapshot): string {
   const parts: string[] = [];
   let total = 0;
-  // /goal 自动续跑会把内部 system-reminder 作为 runtime user turn 持久化；
-  // 这条内容是 model-only 输入，不是用户可见 query，不能写进侧边栏搜索正文。
-  for (const message of getZCodeUserVisibleMessages(snapshot.messages, {
-    target: snapshot.projection.target,
-  })) {
+  // 只读兼容：过滤历史 model-only 内部提醒（含已移除的旧 /goal 自动续跑消息），避免写进侧栏搜索正文。
+  for (const message of getZCodeUserVisibleMessages(snapshot.messages)) {
     const textParts = message.parts.filter(
       (part): part is Extract<ZCodeMessagePart, { type: "text" }> => part.type === "text",
     );
@@ -2052,23 +2034,4 @@ function buildSearchableTextFromSnapshot(snapshot: ZCodeSessionStateSnapshot): s
 
 function fromZCodeMode(mode: ZCodeSessionMode): ZCodeTaskMode {
   return mode === "build" ? "build" : mode;
-}
-
-function fromZCodeGoal(
-  goal: NonNullable<ZCodeSessionStateSnapshot["projection"]["target"]>,
-): ZCodeTaskGoal {
-  return {
-    sessionID: goal.sessionId,
-    targetID: goal.targetId,
-    objective: goal.objective,
-    summaryTitle: goal.summaryTitle,
-    status: goal.status,
-    tokenBudget: goal.tokenBudget,
-    tokensUsed: goal.tokensUsed,
-    timeUsedSeconds: goal.timeUsedSeconds,
-    time: {
-      created: goal.createdAt,
-      updated: goal.updatedAt,
-    },
-  };
 }

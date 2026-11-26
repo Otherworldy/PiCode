@@ -8,7 +8,6 @@ import type {
   ExtensionAPI,
   ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
-import { createGoalSessionAdapter } from "./goal-session-adapter.js";
 import { refreshPiModelAvailability } from "./pi-model-availability.js";
 import { createPiOAuthCredentialStore } from "./pi-oauth-credential-store.js";
 import { createPiProviderAuthAdapter } from "./pi-provider-auth.js";
@@ -793,6 +792,16 @@ export function createSdkSessionFactory(
       if (reloadFailure) throw reloadFailure;
     };
     const inputIdentity = bindPiInputIdentity(session);
+    // 只读兼容：Goal 已移除，但旧会话 JSONL 里可能留着 goal-state 隐藏上下文。
+    // 历史条目按原样留在会话文件里，并在前置阶段就从模型上下文过滤掉，避免扩展 context hook
+    // 或模型收到过期目标，同时完整保留其余普通 custom 消息。
+    const previousTransformContext = session.agent.transformContext;
+    session.agent.transformContext = async (messages, signal) => {
+      const filtered = messages.filter(
+        (message) => message.role !== "custom" || message.customType !== "goal-state",
+      );
+      return previousTransformContext ? await previousTransformContext(filtered, signal) : filtered;
+    };
     subagentResults = createSubagentResultDelivery(session);
     // 编辑历史消息会先 abort 再 prompt。abort 的 agent_settled 和插件仍可能在
     // isStreaming 落下之前再进一次 prompt。Pi 抛 already processing，调用方经常不 await，
@@ -872,21 +881,7 @@ export function createSdkSessionFactory(
         agentDir,
         loadedNames: new Set(session.promptTemplates.map((template) => template.name)),
       });
-    const goalAdapter = createGoalSessionAdapter(
-      session,
-      modelRuntime,
-      (completion) => {
-        lastTurn = completion;
-      },
-      (text, current) =>
-        inputIdentity.sendCustomMessage(
-          { customType: "goal-continuation", content: text, display: false },
-          { triggerTurn: true },
-          current,
-        ),
-    );
     return {
-      ...goalAdapter,
       mcpTaps: taps,
       sessionId: input.sessionId,
       sessionFile: session.sessionFile ?? input.sessionFile,
@@ -977,7 +972,6 @@ export function createSdkSessionFactory(
                 },
               },
               options?.picodeInput,
-              options?.isCurrent,
             )
             .catch((error: unknown) => {
               if (!settled) reject(error);

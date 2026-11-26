@@ -24,16 +24,12 @@ import {
   CheckCircle2Icon,
   ChevronDownIcon,
   ChevronRightIcon,
-  CircleCheckBigIcon,
   CpuIcon,
   EllipsisIcon,
   FileDiffIcon,
   GitBranchIcon,
-  GoalIcon,
   Maximize2Icon,
   Minimize2Icon,
-  PauseIcon,
-  PlayIcon,
   SquareIcon,
   SquareTerminalIcon,
 } from "lucide-react";
@@ -50,7 +46,6 @@ import type {
 } from "@picode/shared";
 import type {
   BackgroundWorkSummary,
-  GoalState,
   PlanState,
   RunningSubagentSummary,
   ToolCallRow,
@@ -95,10 +90,6 @@ import {
 } from "@/v4/conversationStatusPanelModel.js";
 import { getNativeProcessWorkCount, isNativeProcessWork } from "@/v4/nativeProcessWork.js";
 import { subagentDisplayName } from "@/lib/subagentDisplayName.js";
-import {
-  buildConversationGoalIterationSummaries,
-  getConversationGoalElapsedSeconds,
-} from "@/v4/conversationGoalSummaryModel.js";
 
 interface ConversationStatusPanelProps {
   workspacePath: string;
@@ -112,7 +103,6 @@ interface ConversationStatusPanelProps {
   gitWorktreeReviewSourceId?: GitChangeSourceId | null;
   gitWorktreeChangeSummary?: { added: number; removed: number } | null;
   activeTaskChangeSummary?: ZCodeTaskChangeSummary | null;
-  goal?: GoalState | null;
   sessionPlans?: readonly ToolCallRow[];
   plan?: PlanState | null;
   extensionWidgets?: ReadonlyArray<{ key: string; lines: readonly string[] }> | null;
@@ -136,8 +126,6 @@ interface ConversationStatusPanelProps {
   onAgentSectionOpenChange?: (open: boolean) => void;
   onRefreshGit?: () => void;
   onOpenGitReview?: (sourceId?: GitChangeSourceId) => void;
-  onPauseGoal?: () => void;
-  onResumeGoal?: () => void;
   onOpenBackgroundBash?: (work: BackgroundWorkSummary) => void;
   onCancelBackgroundWork?: (workId: string) => void;
   onManageProcessPermissions?: () => void;
@@ -155,18 +143,6 @@ interface ConversationStatusPanelProps {
 // memo 组件默认 props 不内联创建数组，避免每次渲染生成新引用触发稳定引用边界测试。
 const EMPTY_BACKGROUND_WORKS: readonly BackgroundWorkSummary[] = [];
 const EMPTY_RUNNING_SUBAGENTS: readonly RunningSubagentSummary[] = [];
-
-/** 秒级“现在”；只在 active 时走，免得面板在无倒计时时每秒重渲染。 */
-function useNowTicker(active: boolean, intervalMs = 1_000): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return undefined;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), intervalMs);
-    return () => window.clearInterval(timer);
-  }, [active, intervalMs]);
-  return now;
-}
 
 function formatDurationUnits(
   totalSeconds: number,
@@ -252,16 +228,10 @@ function formatRunningSubagentCount(
   );
 }
 
-type StatusSectionKind =
-  | "environment"
-  | "goal"
-  | "terminal"
-  | "process"
-  | "agent";
+type StatusSectionKind = "environment" | "terminal" | "process" | "agent";
 
 const STATUS_SECTION_SCROLL_POLICY = {
   environment: null,
-  goal: "max-h-48",
   terminal: "max-h-48",
   process: "max-h-48",
   agent: "max-h-48",
@@ -390,7 +360,7 @@ function StatusSection({
         </StatusSectionHeader>
         <CollapsibleContent>
           {scrollViewportMaxHeightClass ? (
-            // 长 Goal / 计划 / Todo / 终端 / 智能体列表过去保持自然高度，外层 shell
+            // 长计划 / Todo / 终端 / 智能体列表过去保持自然高度，外层 shell
             // 只能把超出 max-height 的内容裁掉。滚动边界必须放在折叠动画内容层内部，
             // 既固定区块标题和控制，也不破坏 CollapsibleContent 的高度动画。
             <div
@@ -528,133 +498,6 @@ function GitStatusSection({
           triggerLayout="status-row"
           className="w-full"
         />
-      </div>
-    </StatusSection>
-  );
-}
-
-function GoalStatusSection({
-  model,
-  onPauseGoal,
-  onResumeGoal,
-  separated,
-}: {
-  model: ConversationStatusPanelModel;
-  onPauseGoal?: () => void;
-  onResumeGoal?: () => void;
-  separated: boolean;
-}) {
-  const { intl } = useZCodeIntl();
-  const goal = model.goal;
-  const isPausable =
-    goal?.status === "active" || goal?.status === "verifying" || goal?.status === "notSatisfied";
-  const isPaused = goal?.status === "paused";
-  const isDone = goal?.status === "verified";
-  const iterationRows = useMemo(
-    () => (goal ? buildConversationGoalIterationSummaries(goal) : []),
-    [goal],
-  );
-  // 用时秒针只看「有没有在跑」这一个布尔。effect 不能以整个 goal 对象为依赖：
-  // 每个 goal 事件都同步 setNow 并重建 interval——落在投影帧的同步提交里，给 React 的嵌套更新计数
-  // 记一笔（与工作流卡 React #185 崩溃同形）。
-  const now = useNowTicker(isPausable && goal?.activeRunStartedAtMs != null);
-
-  if (!goal) return null;
-
-  const elapsed = formatDurationUnits(
-    getConversationGoalElapsedSeconds(goal, now),
-    intl.formatMessage,
-  );
-  const control = isPausable ? (
-    <ControlHintTooltip title={intl.formatMessage({ id: "chat.target.pause" })}>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        className="size-6 shrink-0"
-        data-goal-action="pause"
-        disabled={!onPauseGoal}
-        aria-label={intl.formatMessage({ id: "chat.target.pause" })}
-        onClick={onPauseGoal}
-      >
-        <PauseIcon className="size-3.5" />
-      </Button>
-    </ControlHintTooltip>
-  ) : isPaused ? (
-    <ControlHintTooltip title={intl.formatMessage({ id: "chat.target.resume" })}>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        className="size-6 shrink-0"
-        data-goal-action="resume"
-        disabled={!onResumeGoal}
-        aria-label={intl.formatMessage({ id: "chat.target.resume" })}
-        onClick={onResumeGoal}
-      >
-        <PlayIcon className="size-3.5" />
-      </Button>
-    </ControlHintTooltip>
-  ) : isDone ? (
-    <CircleCheckBigIcon
-      aria-label={intl.formatMessage({ id: "chat.goalVerification.complete" })}
-      className="size-4 shrink-0 text-[var(--color-success)]"
-    />
-  ) : null;
-
-  return (
-    <StatusSection
-      section="goal"
-      separated={separated}
-      title={intl.formatMessage({ id: "chat.statusPanel.goal" })}
-      trailing={() => (
-        <>
-          <span
-            className="shrink-0 tabular-nums"
-            data-goal-elapsed-seconds={getConversationGoalElapsedSeconds(goal, now)}
-          >
-            {elapsed}
-          </span>
-          {control ? <span className="shrink-0">·</span> : null}
-          {control}
-        </>
-      )}
-    >
-      <div className="space-y-0">
-        {iterationRows.map((row) => {
-          const title =
-            row.title ??
-            intl.formatMessage(
-              { id: "chat.summaryPanel.goalIterationValue" },
-              { count: String(row.iteration) },
-            );
-          return (
-            <div
-              key={row.iteration}
-              data-goal-iteration={row.iteration}
-              data-goal-iteration-completed={row.completed}
-              data-goal-verification-outcome={row.verificationOutcome ?? undefined}
-              className="flex min-w-0 cursor-default items-start gap-2 rounded-lg px-2 py-2 hover:bg-[var(--color-hover)]"
-              title={title}
-            >
-              {row.completed ? (
-                <span className="flex size-4 shrink-0 items-center justify-center rounded-full border border-[var(--color-success)] text-ui-xs tabular-nums text-[var(--color-success)]">
-                  {row.iteration}
-                </span>
-              ) : (
-                <GoalIcon className="size-4 shrink-0 text-[var(--color-foreground-subtle)]" />
-              )}
-              <p className="line-clamp-3 min-w-0 flex-1 text-ui-base leading-4 text-[var(--color-foreground)]">
-                {title}
-              </p>
-              {row.totalCount > 0 ? (
-                <span className="shrink-0 text-ui-sm tabular-nums text-[var(--color-foreground-subtle)]">
-                  {row.completedCount}/{row.totalCount}
-                </span>
-              ) : null}
-            </div>
-          );
-        })}
       </div>
     </StatusSection>
   );
@@ -1256,17 +1099,6 @@ function StatusSummaryRow({
 }) {
   const { intl } = useZCodeIntl();
   const expandLabel = intl.formatMessage({ id: "chat.summaryPanel.showPanel" });
-  const goal = model.goal;
-  const goalTitle = goal ? goal.summaryTitle?.trim() || goal.objective.trim() || null : null;
-  const goalStatus = goal?.status ?? null;
-  // V4 goal 在 verifier 判定未完成后会进入 notSatisfied；mini 过去漏掉
-  // 这个合法开放态并返回 null，导致只剩 2px 空 shell，也失去重新展开入口。
-  const isActiveGoal =
-    goalStatus === "active" ||
-    goalStatus === "notSatisfied" ||
-    goalStatus === "paused" ||
-    goalStatus === "verifying";
-  const isDoneGoal = goalStatus === "verified";
   const added = gitWorktreeChangeSummary?.added ?? 0;
   const removed = gitWorktreeChangeSummary?.removed ?? 0;
   const dirtyFileCount = model.git?.dirtyFileCount ?? 0;
@@ -1296,34 +1128,25 @@ function StatusSummaryRow({
         : hasRunningProcess
           ? CpuIcon
           : BotIcon;
-  const summaryMetric =
-    goalTitle && isActiveGoal ? (
-      <StatusSummaryMetric icon={<GoalIcon className="size-4 text-[var(--color-foreground)]" />}>
-        <span className="min-w-0 truncate">{goalTitle}</span>
-      </StatusSummaryMetric>
-    ) : hasGitMiniSummary ? (
-      <StatusSummaryMetric icon={<FileDiffIcon className="size-4 text-[var(--color-foreground)]" />}>
-        <span className="min-w-0 truncate">
-          {intl.formatMessage({ id: "chat.statusPanel.changes" })}
-        </span>
-        {added + removed > 0 ? (
-          <>
-            <span className="shrink-0 text-[var(--color-diff-added)]">+{added}</span>
-            <span className="shrink-0 text-[var(--color-diff-removed)]">-{removed}</span>
-          </>
-        ) : (
-          <span className="shrink-0 text-[var(--color-foreground-subtle)]">{dirtyFileCount}</span>
-        )}
-      </StatusSummaryMetric>
-    ) : goalTitle && isDoneGoal ? (
-      <StatusSummaryMetric icon={<GoalIcon className="size-4 text-[var(--color-foreground)]" />}>
-        <span className="min-w-0 truncate">{goalTitle}</span>
-      </StatusSummaryMetric>
-    ) : runningCount > 0 ? (
+  const summaryMetric = hasGitMiniSummary ? (
+    <StatusSummaryMetric icon={<FileDiffIcon className="size-4 text-[var(--color-foreground)]" />}>
+      <span className="min-w-0 truncate">
+        {intl.formatMessage({ id: "chat.statusPanel.changes" })}
+      </span>
+      {added + removed > 0 ? (
+        <>
+          <span className="shrink-0 text-[var(--color-diff-added)]">+{added}</span>
+          <span className="shrink-0 text-[var(--color-diff-removed)]">-{removed}</span>
+        </>
+      ) : (
+        <span className="shrink-0 text-[var(--color-foreground-subtle)]">{dirtyFileCount}</span>
+      )}
+    </StatusSummaryMetric>
+  ) : runningCount > 0 ? (
     <StatusSummaryMetric
       icon={<RunningSummaryIcon className="size-4 text-[var(--color-foreground)]" />}
     >
-      {/* 产品规则：实时活动只能在没有 Goal/Todo/Git 等主状态时兜底，
+      {/* 产品规则：实时活动只能在没有 Git 等主状态时兜底，
           避免胶囊把主状态和输入框已展示的实时计数重复拼接。 */}
       <span className="shrink-0">
         {hasRunningSubagent
@@ -1350,7 +1173,7 @@ function StatusSummaryRow({
       </span>
     </StatusSummaryMetric>
   ) : hasVisibleCapsulePlugin ? (
-    // 无 Git/Todo/Goal 时若仅插件胶囊区块可见，保留简洁展开触发，避免收起态胶囊为空壳。
+    // 无 Git 时若仅插件胶囊区块可见，保留简洁展开触发，避免收起态胶囊为空壳。
     <StatusSummaryMetric icon={<ActivityIcon className="size-4 text-[var(--color-foreground)]" />}>
       <span className="min-w-0 truncate">
         {intl.formatMessage({ id: "chat.summaryPanel.title" })}
@@ -1386,7 +1209,6 @@ function ConversationStatusPanelImpl({
   gitWorktreeReviewSourceId,
   gitWorktreeChangeSummary,
   activeTaskChangeSummary,
-  goal,
   sessionPlans,
   plan,
   extensionWidgets,
@@ -1407,8 +1229,6 @@ function ConversationStatusPanelImpl({
   onAgentSectionOpenChange,
   onRefreshGit,
   onOpenGitReview,
-  onPauseGoal,
-  onResumeGoal,
   onOpenBackgroundBash,
   onCancelBackgroundWork,
   onManageProcessPermissions,
@@ -1431,7 +1251,6 @@ function ConversationStatusPanelImpl({
         gitSummary,
         gitDirtyFileCount,
         gitWorktreeChangeSummary,
-        goal,
         sessionPlans,
         workspacePath,
         plan,
@@ -1445,7 +1264,6 @@ function ConversationStatusPanelImpl({
       gitDirtyFileCount,
       gitSummary,
       gitWorktreeChangeSummary,
-      goal,
       sessionPlans,
       plan,
       runningSubagents,
@@ -1470,7 +1288,6 @@ function ConversationStatusPanelImpl({
     [miniWidth],
   );
   const canRenderGit = Boolean(model.git && gitSummary && onRefreshGit);
-  const canRenderGoal = Boolean(model.goal);
   const canRenderTerminals = model.runningBashWorks.length > 0;
   const canRenderProcesses = model.runningNativeProcessWorks.length > 0;
   const runningProcessCount = getNativeProcessWorkCount(model.runningNativeProcessWorks);
@@ -1582,8 +1399,6 @@ function ConversationStatusPanelImpl({
         data-testid={TID_CHAT_SUMMARY_PANEL}
         data-state={variant === "mini" ? "collapsed" : "expanded"}
         data-display-mode={variant}
-        data-goal-status={model.goal?.status}
-        data-goal-objective={model.goal?.objective}
         data-running-background-count={
           model.runningBashWorks.length + runningProcessCount + model.runningSubagentWorks.length
         }
@@ -1678,14 +1493,6 @@ function ConversationStatusPanelImpl({
                 useVerticalFloatingPanels={useVerticalFloatingPanels}
               />
             ) : null}
-            {canRenderGoal ? (
-              <GoalStatusSection
-                model={model}
-                separated={canRenderGit}
-                onPauseGoal={onPauseGoal}
-                onResumeGoal={onResumeGoal}
-              />
-            ) : null}
             {canRenderTerminals ? (
               <BackgroundWorkStatusSection
                 onOpenBackgroundBash={onOpenBackgroundBash}
@@ -1694,7 +1501,7 @@ function ConversationStatusPanelImpl({
                 works={model.runningBashWorks}
                 open={terminalSectionOpen}
                 onOpenChange={onTerminalSectionOpenChange}
-                separated={canRenderGit || canRenderGoal}
+                separated={canRenderGit}
                 onCancelBackgroundWork={onCancelBackgroundWork}
               />
             ) : null}
@@ -1709,7 +1516,7 @@ function ConversationStatusPanelImpl({
                 onOpenBackgroundBash={onOpenBackgroundBash}
                 onCancelBackgroundWork={onCancelBackgroundWork}
                 onManageProcessPermissions={onManageProcessPermissions}
-                separated={canRenderGit || canRenderGoal || canRenderTerminals}
+                separated={canRenderGit || canRenderTerminals}
               />
             ) : null}
             {canRenderAgents ? (
@@ -1723,9 +1530,7 @@ function ConversationStatusPanelImpl({
                 onSetRunningSubagentModel={onSetRunningSubagentModel}
                 open={agentSectionOpen}
                 onOpenChange={onAgentSectionOpenChange}
-                separated={
-                  canRenderGit || canRenderGoal || canRenderTerminals || canRenderProcesses
-                }
+                separated={canRenderGit || canRenderTerminals || canRenderProcesses}
                 parentSessionId={parentSessionId}
                 rootSessionId={rootSessionId}
                 onOpenSubagentSession={onOpenSubagentSession}
@@ -1738,7 +1543,6 @@ function ConversationStatusPanelImpl({
                 appearance="inline"
                 separated={
                   canRenderGit ||
-                  canRenderGoal ||
                   canRenderTerminals ||
                   canRenderProcesses ||
                   canRenderAgents

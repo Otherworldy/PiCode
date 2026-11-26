@@ -310,7 +310,6 @@ export function beginActiveTurn(
   }
 
   const activeTurn: ActiveTurnSteeringState = {
-    goalStateChangeReminderDeferralOpen: false,
     kind,
     pendingInputs: [],
     steerable,
@@ -448,7 +447,6 @@ function firstInlineGuideIndex(activeTurn: ActiveTurnSteeringState): number {
   // 这里只在 guide 子序列内保持 admission FIFO，普通 queue 留在原位等待外层提升。
   return activeTurn.pendingInputs.findIndex(
     (pendingInput) =>
-      pendingInput.commandKind !== "sendGoalCommand" &&
       pendingInput.commandKind !== "compact" &&
       pendingInputDelivery(pendingInput) === "guide",
   );
@@ -465,7 +463,6 @@ export function hasInlineGuidePendingInput(
     !this.permissionFullAccessPending &&
     !this.queueExternalDrainActive &&
     !this.pendingInputReservations.has(pendingInput?.id ?? "") &&
-    pendingInput?.commandKind !== "sendGoalCommand" &&
     pendingInput?.commandKind !== "compact" &&
     pendingInputDelivery(pendingInput) === "guide"
   );
@@ -1167,7 +1164,7 @@ async function drainPendingInputUnlocked(
   // sendQueuedNow 已 reserve 的队首只能由 reservation owner 提升；普通 roundtrip drain
   // 必须暂停，避免 stop barrier 期间同一输入又被当前 turn 消费一次。
   if (this.pendingInputReservations.has(pendingInput.id)) return undefined;
-  // 普通 queue 只能由 bootstrap 在 session-ready + goal gate 后提升；runtime 行内 drain
+  // 普通 queue 只能由 bootstrap 在 session-ready 后提升；runtime 行内 drain
   // 从 guide 子序列取最早一项，不能让 future queue 偷跑，也不能让它阻塞当前轮引导。
   options.activeTurn.pendingInputs.splice(guideIndex, 1);
   const pendingInputs = [pendingInput];

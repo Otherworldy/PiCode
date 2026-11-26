@@ -9,8 +9,6 @@
 export const ModelApiOperation = {
   AgentStep: "agent_step",
   ContextCompaction: "context_compaction",
-  GoalTitle: "goal_title_generation",
-  GoalVerification: "goal_completion_verification",
   GitCommitMessage: "workspace_git_commit_message",
   ProjectMemoryExtract: "project_memory_extract",
   ReadSessionContextExtract: "read_session_context_extract",
@@ -161,13 +159,6 @@ function mapQuerySourceToModelApiOperation(querySource: string | undefined): {
     case "session_title":
       return {
         operation: ModelApiOperation.SessionTitle,
-        actorKind: ModelApiActorKind.System,
-      };
-    case "goal_summary_title":
-      return { operation: ModelApiOperation.GoalTitle, actorKind: ModelApiActorKind.System };
-    case "target_completion_verification":
-      return {
-        operation: ModelApiOperation.GoalVerification,
         actorKind: ModelApiActorKind.System,
       };
     case "git_commit_message":

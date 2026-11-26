@@ -29,19 +29,14 @@ const { values: args } = parseArgs({
   },
 });
 
-const [{ createSqliteSessionStore }, hydration, projectionModule, contracts] =
+const [{ createSqliteSessionStore }, hydration, projectionModule] =
   await Promise.all([
     pkg("adapters/dist/storage/index.js"),
     pkg("bootstrap/dist/picode-protocol-v4/transcript-hydration.js"),
     pkg("bootstrap/dist/picode-protocol-v4/product-projection.js"),
-    pkg("contracts/dist/index.js"),
   ]);
-const {
-  synthesizeEventsFromMessages,
-  goalVerificationEntriesFromSessionEntries,
-} = hydration;
+const { synthesizeEventsFromMessages } = hydration;
 const { ProductProjection } = projectionModule;
-const { SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION } = contracts;
 
 function ensureAppDataDir(parent) {
   const next = join(parent, ".PiCode");
@@ -80,7 +75,6 @@ const totals = {
   crashed: 0,
   assistantTextMissing: 0,
   userInputMismatch: 0,
-  goalVerifyMissing: 0,
   modelChangeMissing: 0,
   entityTargetMismatch: 0,
   actionAddressabilityMismatch: 0,
@@ -99,16 +93,8 @@ for (const session of sessions) {
   try {
     const messages = await store.messages({ sessionID: session.id });
     if (messages.length === 0) continue;
-    const entries = store.sessionEntries
-      ? await store.sessionEntries({
-          sessionID: session.id,
-          type: SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION,
-        })
-      : [];
-    const goalVerificationEntries = goalVerificationEntriesFromSessionEntries(entries);
     const events = synthesizeEventsFromMessages(messages, {
       sessionId,
-      goalVerificationEntries,
     });
     const projection = new ProductProjection(sessionId, "shadow-replay");
     for (const event of events) projection.applyEvent(event);
@@ -138,35 +124,6 @@ for (const session of sessions) {
     if (missingTexts > 0) {
       totals.assistantTextMissing += 1;
       report.problems.push(`assistant text 缺失 ${missingTexts}/${expectedTexts.length}`);
-    }
-
-    // goal verify 守恒：part ∪ entry 的 lifecycle key 数 vs goalVerify marker 行数。
-    const goalKeys = new Set();
-    for (const message of messages) {
-      for (const part of message.parts) {
-        if (part.type === "timeline" && part.timelineType === "goal_verification") {
-          goalKeys.add(
-            part.goalIteration !== undefined
-              ? `${part.targetId}_${part.goalIteration}`
-              : part.verificationId,
-          );
-        }
-      }
-    }
-    for (const entry of goalVerificationEntries) {
-      const payload = entry.payload;
-      goalKeys.add(
-        payload.goalIteration !== undefined
-          ? `${payload.targetId}_${payload.goalIteration}`
-          : payload.verificationId,
-      );
-    }
-    const goalMarkers = rows.filter(
-      (row) => row.kind === "timelineMarker" && row.marker.type === "goalVerify",
-    ).length;
-    if (goalMarkers < goalKeys.size) {
-      totals.goalVerifyMissing += 1;
-      report.problems.push(`goalVerify marker ${goalMarkers}/${goalKeys.size}`);
     }
 
     // 可见 user 输入守恒：userInput 行数不得少于真实 user 文本消息数的下限估计
@@ -272,7 +229,6 @@ console.log(`会话: ${totals.sessions}（干净 ${totals.clean}）`);
 console.log(`重放崩溃: ${totals.crashed}`);
 console.log(`assistant text 缺失: ${totals.assistantTextMissing}`);
 console.log(`userInput 行不足: ${totals.userInputMismatch}`);
-console.log(`goalVerify marker 缺失: ${totals.goalVerifyMissing}`);
 console.log(`entity/target 不可寻址: ${totals.entityTargetMismatch}`);
 console.log(`row.actions resolver 不等价: ${totals.actionAddressabilityMismatch}`);
 if (offenders.length > 0 && !args.verbose) {

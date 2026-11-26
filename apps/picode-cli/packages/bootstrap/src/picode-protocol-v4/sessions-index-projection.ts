@@ -132,7 +132,6 @@ function deriveSessionSummary(
           },
         }
       : {}),
-    ...(snapshot.goal ? { goalStatus: snapshot.goal.status } : {}),
     lastActivityAt: extra.lastActivityAt,
     ...(lastAssistantPreview ? { lastAssistantPreview } : {}),
     createdAt: extra.createdAt,
@@ -156,7 +155,6 @@ function summariesEqual(a: SessionSummary, b: SessionSummary): boolean {
     JSON.stringify(a.pendingInteraction ?? null) === JSON.stringify(b.pendingInteraction ?? null) &&
     a.pendingInteractionSummary?.permissionCount === b.pendingInteractionSummary?.permissionCount &&
     a.pendingInteractionSummary?.userInputCount === b.pendingInteractionSummary?.userInputCount &&
-    a.goalStatus === b.goalStatus &&
     a.lastActivityAt === b.lastActivityAt &&
     a.lastAssistantPreview === b.lastAssistantPreview &&
     a.workingDirectory === b.workingDirectory &&
@@ -231,13 +229,10 @@ export class SessionsIndexProjection {
       // 会话一旦有过真实内容就不可能退回 draft；若用它覆盖非 draft 基线，
       // 打开一个历史任务就会广播一帧「completedSuccess→draft」纯降级 delta，
       // UI 列表行状态被清空、对应 workspace 列表整体重查（表现为"点开任务列表重新加载"）。
-      // phase/sessionEnded/goalStatus 同窗口同源，一并保基线。
+      // phase/sessionEnded 同窗口同源，一并保基线。
       if (summary.phase === "draft" && prev.phase !== "draft") {
         summary.phase = prev.phase;
         summary.sessionEnded = prev.sessionEnded;
-        if (summary.goalStatus === undefined && prev.goalStatus !== undefined) {
-          summary.goalStatus = prev.goalStatus;
-        }
       }
     }
     if (prev && summariesEqual(prev, summary)) return [];

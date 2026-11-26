@@ -90,7 +90,6 @@ export async function restoreUserQueryToInput(input: {
   if (record.activeAbortController) {
     await preemptActiveTurnAndWait(host, record, {
       abortMessage: "v4 editUserQuery restore preempts active turn",
-      goalPausedMutationReason: "edit_user_query_goal_paused",
     });
   }
   let rewound = false;

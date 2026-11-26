@@ -52,10 +52,21 @@ export function mapMessageWithParts(message: MessageWithParts): ZCodeMessageWith
             tokens: message.info.tokens,
           },
     parts: message.parts
-      .filter(
-        (part) =>
-          part.type !== "tool" || !shouldHideInvalidToolCallFromProduct(part.tool, part.metadata),
-      )
+      .filter((part) => {
+        if (part.type === "tool") {
+          return !shouldHideInvalidToolCallFromProduct(part.tool, part.metadata);
+        }
+        // 只读兼容：旧 SQLite 中可能残留已移除的 goal_verification 等未知 timelineType，
+        // legacy snapshot 协议层只认现役 timeline 类型，未知条目静默跳过避免整帧校验失败。
+        if (part.type === "timeline") {
+          return (
+            part.timelineType === "context_compaction" ||
+            part.timelineType === "session_fork" ||
+            part.timelineType === "model_change"
+          );
+        }
+        return true;
+      })
       .map(mapMessagePart),
   };
 }
@@ -147,7 +158,6 @@ function mapMessagePart(part: MessagePart): ZCodeMessagePart {
         compactReason: part.timelineType === "context_compaction" ? part.compactReason : undefined,
         display: part.display,
         fromModel: part.timelineType === "model_change" ? part.fromModel : undefined,
-        goalIteration: part.timelineType === "goal_verification" ? part.goalIteration : undefined,
         maxAttempts: part.timelineType === "context_compaction" ? part.maxAttempts : undefined,
         operationId: part.timelineType === "context_compaction" ? part.operationId : undefined,
         parentSessionId:
@@ -167,7 +177,6 @@ function mapMessagePart(part: MessagePart): ZCodeMessagePart {
             : undefined,
         targetCheckpointId:
           part.timelineType === "session_fork" ? part.targetCheckpointId : undefined,
-        targetId: part.timelineType === "goal_verification" ? part.targetId : undefined,
         targetMessageId:
           part.timelineType === "session_fork" ? String(part.targetMessageId) : undefined,
         time: part.time,
@@ -177,8 +186,6 @@ function mapMessagePart(part: MessagePart): ZCodeMessagePart {
         truePostCompactTokenCount:
           part.timelineType === "context_compaction" ? part.truePostCompactTokenCount : undefined,
         type: "timeline",
-        verification: part.timelineType === "goal_verification" ? part.verification : undefined,
-        verificationId: part.timelineType === "goal_verification" ? part.verificationId : undefined,
       };
     case "subtask":
       return {

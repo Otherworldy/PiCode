@@ -1,7 +1,6 @@
 export type ForkCommitFaultStage =
   | "afterChild"
   | "afterMessages"
-  | "afterGoal"
   | "afterEntries"
   | "afterInput"
   | "afterCommandFact"
@@ -20,7 +19,6 @@ export interface SessionStoreDebugCounts {
   messages: number;
   parts: number;
   todos: number;
-  targets: number;
   sessionEntries: number;
   permissions: number;
   localSettings: number;

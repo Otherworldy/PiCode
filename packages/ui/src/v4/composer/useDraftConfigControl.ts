@@ -76,9 +76,7 @@ function shouldHydrateWorkspaceCatalog(params: {
   return params.slashCommands.length === 0 || !hasModePresentation;
 }
 
-type ComposerDraftConfig = Partial<SessionConfigState> & {
-  goalModeEnabled?: boolean;
-};
+type ComposerDraftConfig = Partial<SessionConfigState>;
 
 interface DraftConfigControl {
   modelSelectionRead: ModelSelectionRead;
@@ -90,7 +88,7 @@ interface DraftConfigControl {
   resolveInitialDraftConfig: () => Partial<SessionConfigState> | undefined;
   composerDraft: V4ComposerDraft;
   updateComposerContent: (
-    content: Pick<V4ComposerDraft, "text" | "editorStateJson" | "mention" | "restoredGoalInput">,
+    content: Pick<V4ComposerDraft, "text" | "editorStateJson" | "mention">,
   ) => void;
   replaceComposerDraft: (draft: Omit<V4ComposerDraft, "updatedAt">) => void;
   /** 新任务被接纳后，把当前完整 Root Draft 原子式转移到真实 Session scope。 */
@@ -220,18 +218,12 @@ export function useDraftConfigControl(params: {
     () => ({
       mode: draft.mode,
       activePluginMode: draft.activePluginMode ?? null,
-      goalModeEnabled: draft.goalModeEnabled ?? false,
       modelSelection: effectiveSelection,
       provider: effectiveSelection?.providerId ?? "",
       model: effectiveSelection?.modelId ?? "",
       thought: effectiveSelection?.options?.reasoningLevel ?? "",
     }),
-    [
-      draft.mode,
-      draft.activePluginMode,
-      draft.goalModeEnabled,
-      effectiveSelection,
-    ],
+    [draft.mode, draft.activePluginMode, effectiveSelection],
   );
   const draftConfigRef = useRef(draftConfig);
   draftConfigRef.current = draftConfig;
@@ -262,7 +254,6 @@ export function useDraftConfigControl(params: {
       draftConfigRef.current = {
         mode: next.mode,
         activePluginMode: next.activePluginMode ?? null,
-        goalModeEnabled: next.goalModeEnabled ?? false,
         modelSelection: selection,
         provider: selection?.providerId ?? "",
         model: selection?.modelId ?? "",
@@ -323,14 +314,11 @@ export function useDraftConfigControl(params: {
   }, [appFollowupMode]);
 
   const updateComposerContent = useCallback(
-    (
-      content: Pick<V4ComposerDraft, "text" | "editorStateJson" | "mention" | "restoredGoalInput">,
-    ) => {
+    (content: Pick<V4ComposerDraft, "text" | "editorStateJson" | "mention">) => {
       updateComposerDraft((current) => ({
         ...current,
         editorStateJson: undefined,
         mention: undefined,
-        restoredGoalInput: undefined,
         ...content,
       }));
     },
@@ -512,17 +500,6 @@ export function useDraftConfigControl(params: {
           ...current,
           mode: current.mode === "plan" ? "build" : (current.mode ?? "build"),
           activePluginMode: pluginSwitch.kind === "set" ? pluginSwitch.mode : null,
-          goalModeEnabled: pluginSwitch.kind === "set" ? false : current.goalModeEnabled,
-          initializeFromNewTask: undefined,
-        }));
-        return;
-      }
-      if (mode === "goal" || mode === "goal-off") {
-        updateComposerDraft((current) => ({
-          ...current,
-          mode: current.mode === "plan" ? "build" : (current.mode ?? "build"),
-          goalModeEnabled: mode === "goal",
-          activePluginMode: mode === "goal" ? null : current.activePluginMode,
           initializeFromNewTask: undefined,
         }));
         return;

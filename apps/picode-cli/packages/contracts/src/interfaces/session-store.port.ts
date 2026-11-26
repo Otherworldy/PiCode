@@ -26,7 +26,6 @@ import type {
   ModelToolSideEffectScope,
 } from "../model/index.js";
 import type { TodoItem } from "../tools/todo.js";
-import type { SessionGoal, GoalStatus } from "../tools/target.js";
 import type { PermissionRuleset } from "./permission.port.js";
 import type { CollaborationMode } from "./session.port.js";
 import type { EnvInfo } from "./context-source.port.js";
@@ -51,6 +50,7 @@ export type MessageVisibility = (typeof MESSAGE_VISIBILITIES)[number];
 export const SYNTHETIC_USER_MESSAGE_SOURCES = [
   "background_task",
   "fork",
+  // 仅用于旧会话历史消息只读解码与隐藏 system-reminder 检测，不再产出新记录。
   "goal_state_change",
   "goal-continuation",
   "plugin_reference",
@@ -104,23 +104,10 @@ export interface MessageSemantics {
 export const MESSAGE_ANCHOR_ORIGINS = [
   "realUser",
   "backgroundResult",
-  "goalContinuation",
   "mailbox",
   "synthetic",
 ] as const;
 export type MessageAnchorOrigin = (typeof MESSAGE_ANCHOR_ORIGINS)[number];
-
-/**
- * stable fork 的 fork 点 goal 事实。undefined 只表示旧数据；新数据必须显式写 none
- * 或完整快照，避免 fork 时读取 parent 当前 goal 冒充历史状态。
- */
-export type StableForkGoalBoundaryMetadata =
-  | { kind: "none" }
-  | {
-      kind: "snapshot";
-      target: SessionGoal;
-      verificationEntryIds: string[];
-    };
 
 /**
  * v4 transcript 锚点（清单）：全部 optional，
@@ -138,7 +125,6 @@ export interface MessageProjectionAnchor {
   productTurnId?: string;
   orderedMessageIds?: MessageId[];
   boundaryMessageId?: MessageId;
-  goalBoundary?: StableForkGoalBoundaryMetadata;
 }
 
 export interface SessionInfo {
@@ -215,7 +201,7 @@ export type ForkCommandResult =
 
 /**
  * conversation fork 的唯一原子提交载荷。core 在内存完成 remap；adapter 不参与业务裁决，
- * 只保证 child/copy/goal/entries/input/parent command fact 全有或全无。
+ * 只保证 child/copy/entries/input/parent command fact 全有或全无。
  */
 export interface ForkCommitBundle {
   child: CreateSessionInput;
@@ -223,7 +209,6 @@ export interface ForkCommitBundle {
   entries: SessionEntryInfo[];
   /** 存储复制来源（目标 ID -> 父记录 ID）；只保留旧磁盘快照，不参与模型选择。 */
   copySources?: { messages: Record<string, string>; parts: Record<string, string> };
-  goal?: { source: SessionGoal; status: GoalStatus };
   initialInput?: {
     id: string;
     sessionID: SessionId;
@@ -603,18 +588,6 @@ export interface ContextCompactionTimelinePart extends TimelinePartBase {
   reason?: string;
 }
 
-export interface GoalVerificationTimelinePart extends TimelinePartBase {
-  timelineType: "goal_verification";
-  targetId: string;
-  verificationId: string;
-  goalIteration?: number;
-  verification?: {
-    passed: boolean;
-    reason: string;
-    nextAction?: string | null;
-  };
-}
-
 export interface SessionForkTimelinePart extends TimelinePartBase {
   timelineType: "session_fork";
   parentSessionId: SessionId;
@@ -632,7 +605,6 @@ export interface ModelChangeTimelinePart extends TimelinePartBase {
 
 export type TimelinePart =
   | ContextCompactionTimelinePart
-  | GoalVerificationTimelinePart
   | SessionForkTimelinePart
   | ModelChangeTimelinePart;
 
@@ -799,8 +771,6 @@ export interface SharedContextImportTransition {
   sourceId?: string;
 }
 
-export const SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION =
-  "target_completion_verification" as const;
 export const SESSION_ENTRY_BASH_SHELL_SELECTION = "runtime/bash_shell_selection" as const;
 export const SESSION_ENTRY_MODEL_SELECTION = "runtime/model_selection" as const;
 export const SESSION_ENTRY_EXECUTION_STATE = "runtime/execution_state" as const;
@@ -810,7 +780,6 @@ export const SESSION_ENTRY_WORKSPACE_CHECKPOINT = "runtime/workspace_checkpoint"
 export const SESSION_ENTRY_WORKSPACE_FILE_REWIND = "runtime/workspace_file_rewind" as const;
 
 export const SESSION_ENTRY_TYPES = [
-  SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION,
   SESSION_ENTRY_BASH_SHELL_SELECTION,
   SESSION_ENTRY_MODEL_SELECTION,
   SESSION_ENTRY_EXECUTION_STATE,
@@ -870,7 +839,6 @@ export type UsageQuerySource =
   | "main_turn"
   | "compact"
   | "session_title"
-  | "goal_completion_verification"
   | "subagent"
   | "workflow_child"
   | "unknown";
@@ -1193,60 +1161,6 @@ export interface SessionStorePort {
   getSessionInputById?(id: string): Promise<SessionInputRecord | null>;
   readTodos(input: { sessionID: SessionId }): Promise<TodoItem[]>;
   updateTodos(input: { sessionID: SessionId; todos: TodoItem[] }): Promise<void>;
-  readTarget(input: { sessionID: SessionId }): Promise<SessionGoal | null>;
-  setTarget(input: {
-    objective: string;
-    sessionID: SessionId;
-    status?: GoalStatus;
-    tokenBudget?: number | null;
-  }): Promise<SessionGoal>;
-  cloneTargetForFork?(input: {
-    source: SessionGoal;
-    sessionID: SessionId;
-    status?: GoalStatus;
-  }): Promise<SessionGoal>;
-  createTarget(input: {
-    objective: string;
-    sessionID: SessionId;
-    tokenBudget?: number | null;
-  }): Promise<SessionGoal | null>;
-  updateTargetStatus(input: {
-    sessionID: SessionId;
-    status: GoalStatus;
-  }): Promise<SessionGoal | null>;
-  startTargetRun?(input: {
-    sessionID: SessionId;
-    targetID: string;
-    inputID: string;
-    startedAtMs: number;
-  }): Promise<SessionGoal | null>;
-  heartbeatTargetRun?(input: {
-    sessionID: SessionId;
-    targetID: string;
-    inputID: string;
-    seenAtMs: number;
-  }): Promise<SessionGoal | null>;
-  finishTargetRun?(input: {
-    sessionID: SessionId;
-    targetID: string;
-    inputID: string;
-    endedAtMs: number;
-    status?: GoalStatus;
-    tokensUsedDelta?: number;
-  }): Promise<SessionGoal | null>;
-  recoverInterruptedTargetRun?(input: { sessionID: SessionId }): Promise<SessionGoal | null>;
-  accountTargetUsage(input: {
-    sessionID: SessionId;
-    targetID: string;
-    tokensUsedDelta?: number;
-    timeUsedSecondsDelta?: number;
-  }): Promise<SessionGoal | null>;
-  updateTargetSummaryTitle(input: {
-    sessionID: SessionId;
-    targetID: string;
-    summaryTitle: string;
-  }): Promise<SessionGoal | null>;
-  clearTarget(input: { sessionID: SessionId }): Promise<boolean>;
   getProjectPermission(projectID: ProjectId): Promise<PermissionRuleset | null>;
   saveProjectPermission(input: {
     projectID: ProjectId;

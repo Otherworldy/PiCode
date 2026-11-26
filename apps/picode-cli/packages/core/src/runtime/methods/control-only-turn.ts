@@ -15,13 +15,12 @@ import type { ResolvedTurnAttachment } from "../types.js";
 import { buildUserContentFromTurn, resolveTurnAttachments } from "../helpers/index.js";
 import { realUserRuntimeMetadata } from "../../agent/message-history.js";
 import type { AgentRuntimeInternal } from "../internal.js";
-import { maybeStartGoalSummaryTitleGeneration } from "./goal-summary-title.js";
 import { maybeStartSessionTitleGeneration } from "./session-title.js";
 
 /**
- * controlOnly 用户轮的公共边界（`/goal` 外部 query 使用）。
+ * controlOnly 用户轮的公共边界（外部控制入口 query 使用）。
  *
- * 两条入口都不走普通 `executeTurn`，却都要落一条**用户可见、role=user** 的持久消息、把它喂进
+ * 这类入口不走普通 `executeTurn`，却都要落一条**用户可见、role=user** 的持久消息、把它喂进
  * runtime history（模型下一回合看得到）、再补一组无模型输出的完整 turn 边界
  * （`TurnStarted{executionKind:"controlOnly"}` + `TurnComplete{response:""}`）——否则 live
  * ProductProjection 收不到 TurnStarted，query 要等冷恢复才现身，且 0ms 控制轮会被 modelChange
@@ -32,7 +31,7 @@ export async function emitControlOnlyUserTurn(
   this: AgentRuntimeInternal,
   options: {
     messageId: MessageId;
-    /** `ensureSessionPersisted` 的首输入标题种子（/goal 用规范化 objective，启动用工作流名）。 */
+    /** `ensureSessionPersisted` 的首输入标题种子。 */
     titleInput: string;
     /** 进 runtime history 的可见文本（模型下一回合读它）。 */
     historyText: string;
@@ -50,7 +49,7 @@ export async function emitControlOnlyUserTurn(
   },
 ): Promise<MessageId> {
   const { messageId, traceContext } = options;
-  // /goal 入口可能早于首次 turn 写入 runtime history；如果先 addUser，
+  // 外部控制入口可能早于首次 turn 写入 runtime history；如果先 addUser，
   // 后续 lazy context init 会重建 messageHistory 并冲掉这条真实用户 query。
   await this.ensureContextInitialized(traceContext);
   await this.ensureSessionPersisted(options.titleInput, traceContext);
@@ -64,7 +63,7 @@ export async function emitControlOnlyUserTurn(
   );
   // 不进入 executeTurn 的入口过去只有 transcript 落库，live ProductProjection 收不到
   // TurnStarted，导致 query 必须等冷恢复才出现。这里为这条真实用户输入补一组无模型输出的完整
-  // turn 边界；后续（goal continuation / 通知驱动回合）仍会另开 turn，不会生成第二个用户气泡。
+  // turn 边界；后续（通知驱动回合等）仍会另开 turn，不会生成第二个用户气泡。
   const turnId = createTurnId();
   const turnTraceContext = createChildTraceContext(traceContext, {
     turnId,
@@ -114,7 +113,6 @@ export async function recordExternalUserPrompt(
   this: AgentRuntimeInternal,
   input: string,
   options?: {
-    goalSummaryTargetID?: string;
     traceContext?: TraceContext;
     intent?: TurnInputIntentMetadata;
     attachments?: TurnAttachment[];
@@ -122,7 +120,6 @@ export async function recordExternalUserPrompt(
 ): Promise<MessageId> {
   const traceContext = options?.traceContext ?? this.rootTraceContext;
   const canonicalInput = options?.intent?.text?.trim() || input;
-  const firstInputText = options?.intent?.initialInputText ?? input;
   const sessionInputId = options?.intent?.queueItemId;
   if (sessionInputId && this.sessionStore?.getSessionInputById) {
     const existing = await this.sessionStore.getSessionInputById(sessionInputId);
@@ -136,7 +133,6 @@ export async function recordExternalUserPrompt(
         clientId: options.intent?.clientId,
         kind: options.intent?.kind,
         text: canonicalInput,
-        initialInputText: options.intent?.initialInputText,
         attachments: options.intent?.attachmentRefs ?? [],
         sharedContextRefs: options.intent?.sharedContextRefs,
       };
@@ -148,16 +144,17 @@ export async function recordExternalUserPrompt(
               clientId: storedIntent.clientId,
               kind: storedIntent.kind,
               text: storedIntent.text,
-              initialInputText: storedIntent.initialInputText,
               attachments: storedIntent.attachments ?? [],
               sharedContextRefs: storedIntent.sharedContextRefs,
             }
           : null;
       if (JSON.stringify(currentFacts) !== JSON.stringify(storedFacts)) {
-        throw new Error("Goal input conflicts with its admitted session input");
+        throw new Error("External input conflicts with its admitted session input");
       }
       if (existing.status === "promoted") {
-        if (!existing.promotedMessageID) throw new Error("Promoted Goal input has no message id");
+        if (!existing.promotedMessageID) {
+          throw new Error("Promoted external input has no message id");
+        }
         return existing.promotedMessageID;
       }
     }
@@ -174,17 +171,16 @@ export async function recordExternalUserPrompt(
   const persistedMessageId = await emitControlOnlyUserTurn.call(this, {
     messageId,
     titleInput: canonicalInput,
-    historyText: firstInputText,
-    turnInput: firstInputText,
+    historyText: input,
+    turnInput: input,
     traceContext,
     inputId: options?.intent?.sourceCommandId,
     intent: options?.intent,
     attachments: resolvedAttachments,
-    // 首次 Goal query 是用户真实输入；自动续跑 reminder 仍由 runtime 标成 model-only。
     persistMessage: () =>
       this.persistUserPrompt(
         messageId,
-        firstInputText,
+        input,
         resolvedAttachments.length > 0 ? resolvedAttachments : undefined,
         traceContext,
         {
@@ -193,26 +189,11 @@ export async function recordExternalUserPrompt(
           executionKind: "controlOnly",
         },
       ),
-      afterTurnBoundary: (persistedMessageId) => {
-        if (persistedMessageId !== messageId) return;
-        // 首条 query 必须在 turnNumber 仍为 0 时启动标题 sidecar，否则首轮 gate 会把
-        // 它误判为后续 turn，只生成 goal summaryTitle 而保留 first_input session title。
-        const titleGenerationStarted = maybeStartSessionTitleGeneration.call(
-          this,
-          canonicalInput,
-          messageId,
-          traceContext,
-          { goalSummaryTargetID: options?.goalSummaryTargetID },
-        );
-        if (!titleGenerationStarted && options?.goalSummaryTargetID) {
-          maybeStartGoalSummaryTitleGeneration.call(
-            this,
-            canonicalInput,
-            options.goalSummaryTargetID,
-            { traceContext },
-          );
-        }
-      },
+    afterTurnBoundary: (persistedMessageId) => {
+      if (persistedMessageId !== messageId) return;
+      // 首条 query 必须在 turnNumber 仍为 0 时启动标题 sidecar，否则首轮 gate 会把它误判为后续 turn。
+      maybeStartSessionTitleGeneration.call(this, canonicalInput, messageId, traceContext);
+    },
   });
   return persistedMessageId;
 }

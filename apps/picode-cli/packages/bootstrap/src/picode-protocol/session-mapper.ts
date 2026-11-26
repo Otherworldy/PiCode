@@ -1,7 +1,6 @@
 import {
   ZCODE_PROTOCOL_NAME,
   ZCODE_PROTOCOL_VERSION,
-  getZCodeGoalActiveIterationCount,
   zcodeApiRetryFromModelNetworkStatusPayload,
   zcodeApiRetryFromStreamRecoveryPayload,
   zcodeContextUsageBreakdownSchema,
@@ -11,10 +10,6 @@ import {
   type ZCodePendingPermission,
   type ZCodeSessionContextUsage,
   type ZCodeSessionEvent,
-  type ZCodeSessionGoal,
-  type ZCodeSessionGoalVerification,
-  type ZCodeSessionGoalVerificationTimeline,
-  type ZCodeSessionGoalStats,
   type ZCodeSessionInfo,
   type ZCodeSessionKind,
   type ZCodeSessionProjection,
@@ -26,17 +21,14 @@ import {
   isMainAgentToolProjectionSource,
 } from "@picode/shared";
 import {
-  EventReducer,
   SessionEventType,
   getModelUsageContextTokens,
   type ActiveToolCall,
   type BackgroundTaskInfo,
-  type GoalCompletionVerificationOutput,
   type MessageWithParts,
   type ModelCompletePayload,
   type PendingPermission,
   type SessionEvent,
-  type SessionGoal,
   type SessionInfo,
   type SessionProjection,
   type TodoItem,
@@ -65,37 +57,22 @@ export async function buildSessionSnapshot(input: {
   lastError?: SessionProjection["lastError"];
   messages: MessageWithParts[];
   modelAvailability?: "all" | "current";
-  persistedGoalVerificationEvents?: SessionEvent[];
   persistedContextUsageBreakdownEvents?: SessionEvent[];
   session?: SessionInfo | null;
   stateRevision: number;
   slashCommandOptions?: ListProtocolSlashCommandsOptions;
-  target?: SessionGoal | null;
   todos?: TodoItem[];
   workspace: ZCodeWorkspaceRef;
 }): Promise<ZCodeSessionStateSnapshot> {
   const runtimeProjection = await input.app.runtime.getProjection();
   const activeTurn = input.app.runtime.getActiveTurnInfo();
-  const persistedGoalProjection = mergePersistedGoalVerificationEvents(
-    runtimeProjection,
-    input.persistedGoalVerificationEvents ?? [],
-    input.target === undefined ? runtimeProjection.target : input.target,
-  );
-  // runtime projection 是运行期 eventStore reducer，恢复历史 session 时可能没有
-  // target_changed 账本；session_target 表才是 goal 权威状态，snapshot 必须以 DB 读取值为准。
-  const projectionWithoutTitleFallback =
-    input.target === undefined && input.lastError === undefined
-      ? persistedGoalProjection
+  const projection =
+    input.lastError === undefined
+      ? runtimeProjection
       : {
-          ...persistedGoalProjection,
-          ...(input.target === undefined ? {} : { target: input.target }),
-          ...(input.lastError === undefined ? {} : { lastError: input.lastError }),
+          ...runtimeProjection,
+          lastError: input.lastError,
         };
-  const projection = withGoalSummaryTitleFallback(
-    projectionWithoutTitleFallback,
-    input.session,
-    input.messages,
-  );
   const messages = await mapSnapshotMessages(input.app, input.messages);
   return {
     messages,
@@ -129,9 +106,8 @@ export async function buildSessionSnapshot(input: {
       ...input.slashCommandOptions,
       workingDirectory: input.workspace.workspacePath,
     }),
-    goalStats: buildGoalStats(projection, input.messages),
     todos: input.todos?.map(mapTodoItem) ?? [],
-    todoGroups: buildTodoGroups(input.messages, input.todos ?? [], projection),
+    todoGroups: buildTodoGroups(input.messages, input.todos ?? []),
   };
 }
 
@@ -309,7 +285,6 @@ export function mapSessionInfo(input: {
     sessionId,
     sessionKind: (input.session?.taskType ?? input.taskType ?? "interactive") as ZCodeSessionKind,
     status: input.projection?.status ?? "idle",
-    target: mapSessionGoal(input.projection?.target),
     title: input.session?.title ?? "",
     titleSource: input.session?.titleSource,
     updatedAt,
@@ -535,7 +510,6 @@ function mapSessionProjection(projection: SessionProjection): ZCodeSessionProjec
     pendingPermissions: projection.pendingPermissions.map(mapPendingPermission),
     sessionId: String(projection.id),
     status: projection.status,
-    target: mapSessionGoal(projection.target),
     totalTokenCount: projection.totalTokenCount,
     turnCount: projection.turnCount,
   };
@@ -569,10 +543,6 @@ function mapRuntimeState(input: {
       (permission) => permission.requestId ?? permission.toolCallId,
     ),
     ...(contextUsage ? { contextUsage } : {}),
-    goalVerifications: mapGoalVerifications(input.projection.targetCompletionVerifications),
-    goalVerificationTimeline: mapGoalVerificationTimeline(
-      input.projection.targetCompletionVerificationTimeline,
-    ),
     stateRevision: input.stateRevision,
   };
 }
@@ -659,46 +629,6 @@ function latestContextUsageBreakdownFromEvents(
     };
   }
   return undefined;
-}
-
-function mapGoalVerifications(
-  verifications: SessionProjection["targetCompletionVerifications"] | undefined,
-): ZCodeSessionGoalVerification[] {
-  return (verifications ?? []).map((verification) => ({
-    nextAction: verification.nextAction ?? null,
-    passed: verification.passed,
-    reason: verification.reason,
-  }));
-}
-
-function mapGoalVerificationTimeline(
-  timeline: SessionProjection["targetCompletionVerificationTimeline"] | undefined,
-): ZCodeSessionGoalVerificationTimeline[] {
-  return (timeline ?? []).map((item) => ({
-    version: 1,
-    kind: "synthetic",
-    type: "goal_verification",
-    display: "separator",
-    targetId: item.targetId,
-    verificationId: item.verificationId,
-    status: item.status,
-    ...(item.goalIteration ? { goalIteration: item.goalIteration } : {}),
-    ...(item.anchorAssistantMessageId
-      ? { anchorAssistantMessageId: item.anchorAssistantMessageId }
-      : {}),
-    ...(item.anchorTurnId ? { anchorTurnId: item.anchorTurnId } : {}),
-    ...(item.verification
-      ? {
-          verification: {
-            nextAction: item.verification.nextAction ?? null,
-            passed: item.verification.passed,
-            reason: item.verification.reason,
-          },
-        }
-      : {}),
-    ...(item.startedAt ? { startedAt: item.startedAt.getTime() } : {}),
-    updatedAt: item.updatedAt.getTime(),
-  }));
 }
 
 function contextUsageFromProjection(
@@ -915,140 +845,8 @@ function positiveInteger(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
-function mergePersistedGoalVerificationEvents(
-  projection: SessionProjection,
-  events: readonly SessionEvent[],
-  target?: SessionGoal | null,
-): SessionProjection {
-  if (events.length === 0) {
-    return projection;
-  }
-
-  const baseProjection = {
-    ...projection,
-    targetCompletionVerifications: projection.targetCompletionVerifications ?? [],
-    targetCompletionVerificationTimeline: projection.targetCompletionVerificationTimeline ?? [],
-  };
-  const targetId = target?.targetID ?? projection.target?.targetID;
-  const reducer = new EventReducer();
-  const restored = [...events]
-    .filter((event) => event.type === SessionEventType.TargetCompletionVerification)
-    .filter((event) => {
-      const payload = asRecord(event.payload);
-      const eventTargetId = stringValue(payload.targetId);
-      return !targetId || !eventTargetId || eventTargetId === targetId;
-    })
-    .sort(compareEventsByTimelineTime)
-    .reduce((current, event) => reducer.apply(current, event), baseProjection);
-  const timeline = getTargetGoalVerificationTimeline(restored, target).sort(
-    compareGoalVerificationTimeline,
-  );
-  return {
-    ...restored,
-    targetCompletionVerificationTimeline: timeline,
-    targetCompletionVerifications: mergeGoalVerificationSummaries(
-      restored.targetCompletionVerifications,
-      timeline,
-    ),
-  };
-}
-
-function compareEventsByTimelineTime(left: SessionEvent, right: SessionEvent): number {
-  const byTime = left.timestamp.getTime() - right.timestamp.getTime();
-  if (byTime !== 0) return byTime;
-  return left.sequenceNumber - right.sequenceNumber;
-}
-
-function mergeGoalVerificationSummaries(
-  verifications: readonly GoalCompletionVerificationOutput[],
-  timeline: readonly SessionProjection["targetCompletionVerificationTimeline"][number][],
-): GoalCompletionVerificationOutput[] {
-  const result: GoalCompletionVerificationOutput[] = [];
-  const seen = new Set<string>();
-  for (const verification of [
-    ...verifications,
-    ...timeline
-      .map((item) => item.verification)
-      .filter((item): item is GoalCompletionVerificationOutput => item !== undefined),
-  ]) {
-    const key = goalVerificationSummaryKey(verification);
-    if (seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    result.push(verification);
-  }
-  return result;
-}
-
-function goalVerificationSummaryKey(verification: GoalCompletionVerificationOutput): string {
-  return [
-    verification.passed ? "1" : "0",
-    normalizeTodoContent(verification.reason),
-    normalizeTodoContent(verification.nextAction ?? ""),
-  ].join("\u0000");
-}
-
-function withGoalSummaryTitleFallback(
-  projection: SessionProjection,
-  session: SessionInfo | null | undefined,
-  messages: readonly MessageWithParts[],
-): SessionProjection {
-  const target = projection.target;
-  if (!target || target.summaryTitle || !session?.title) {
-    return projection;
-  }
-  const firstUserMessage = messages
-    .filter((message) => message.info.role === "user")
-    .sort(compareMessagesByCreatedTime)[0];
-  if (
-    !firstUserMessage ||
-    Math.abs(firstUserMessage.info.time.created - target.time.created) > 5_000
-  ) {
-    return projection;
-  }
-  if (normalizeText(readMessageText(firstUserMessage)) !== normalizeText(target.objective)) {
-    return projection;
-  }
-  return {
-    ...projection,
-    target: {
-      ...target,
-      // 首条用户请求就是 goal 时，session 标题才是第一轮标题的持久来源；
-      // 老数据可能没有写 target.summaryTitle，恢复后需要用 session.title 补齐首轮标题。
-      summaryTitle: session.title,
-    },
-  };
-}
-
-function readMessageText(message: MessageWithParts): string {
-  return message.parts
-    .map((part) => (part.type === "text" && typeof part.text === "string" ? part.text : ""))
-    .join("\n");
-}
-
 function normalizeText(value: string): string {
   return value.trim().replace(/\s+/g, " ").toLowerCase();
-}
-
-function mapSessionGoal(goal: SessionGoal | null | undefined): ZCodeSessionGoal | null | undefined {
-  if (goal === undefined) return undefined;
-  if (goal === null) return null;
-  return {
-    createdAt: goal.time.created,
-    objective: goal.objective,
-    sessionId: String(goal.sessionID),
-    status: goal.status,
-    summaryTitle: goal.summaryTitle,
-    targetId: goal.targetID,
-    timeUsedSeconds: goal.timeUsedSeconds ?? 0,
-    tokenBudget: goal.tokenBudget ?? null,
-    tokensUsed: goal.tokensUsed ?? 0,
-    activeInputId: goal.activeInputId ?? null,
-    activeRunStartedAtMs: goal.activeRunStartedAtMs ?? null,
-    activeRunLastSeenAtMs: goal.activeRunLastSeenAtMs ?? null,
-    updatedAt: goal.time.updated,
-  };
 }
 
 function mapTodoItem(todo: TodoItem): TodoItem {
@@ -1059,66 +857,10 @@ function mapTodoItem(todo: TodoItem): TodoItem {
   };
 }
 
-interface GoalIterationBucket {
-  goalIteration: number;
-  id: string;
-  messageIds: Set<string>;
-  startedAt?: number;
-  targetId?: string;
-  toolCallCount: number;
-  tokensUsed: number;
-  timeUsedSeconds: number;
-  updatedAt?: number;
-}
-
-function buildGoalStats(
-  projection: SessionProjection,
-  messages: readonly MessageWithParts[],
-): ZCodeSessionGoalStats | undefined {
-  const target = projection.target;
-  if (!target) {
-    return undefined;
-  }
-  const goalIterations = collectGoalIterationBuckets(messages, {
-    projection,
-    target,
-  });
-  const activeIterationCount = getGoalActiveIterationCount(projection, target);
-  const derivedTokensUsed = goalIterations.reduce(
-    (sum, iteration) => sum + iteration.tokensUsed,
-    0,
-  );
-  const derivedTimeUsedSeconds = goalIterations.reduce(
-    (sum, iteration) => sum + iteration.timeUsedSeconds,
-    0,
-  );
-  return {
-    contextUsed: projection.contextUsed,
-    contextWindow: projection.contextWindow,
-    // goal 轮次只能由 verifier 生命周期边界推进；用户消息、TodoWrite
-    // 或手动继续都只是落入当前打开轮次，不能单独开新轮。
-    iterationCount: activeIterationCount,
-    // active goal run 已由 session_target.active_run_started_at 表达。
-    // 运行中不能再用 assistant 消息推导出的时间当已结算 base，否则 UI 会再叠加 live run 导致切换恢复后双算。
-    timeUsedSeconds:
-      target.timeUsedSeconds > 0 || target.activeRunStartedAtMs != null
-        ? target.timeUsedSeconds
-        : derivedTimeUsedSeconds,
-    // 旧 session_target 行可能没有 tokenBudget；协议 schema 需要稳定 JSON 值，
-    // 与 mapSessionGoal 保持一致用 null 表示未设置预算。
-    tokenBudget: target.tokenBudget ?? null,
-    tokensUsed: target.tokensUsed > 0 ? target.tokensUsed : derivedTokensUsed,
-    toolCallCount: goalIterations.reduce((sum, iteration) => sum + iteration.toolCallCount, 0),
-  };
-}
-
 function buildTodoGroups(
   messages: readonly MessageWithParts[],
   currentTodos: readonly TodoItem[],
-  projection: SessionProjection,
 ): ZCodeSessionTodoGroup[] {
-  const target = projection.target;
-  const timeline = getTargetGoalVerificationTimeline(projection, target);
   const groups = new Map<string, ZCodeSessionTodoGroup>();
   const todoOwners = new Map<string, { fingerprint: string; groupId: string }>();
   const sortedMessages = [...messages].sort(compareMessagesByCreatedTime);
@@ -1127,11 +869,6 @@ function buildTodoGroups(
     if (message.info.role !== "assistant") {
       continue;
     }
-    const goalIteration = getGoalIterationForMessageTime(
-      message.info.time.created,
-      target,
-      timeline,
-    );
     for (const part of message.parts) {
       if (
         part.type !== "tool" ||
@@ -1148,19 +885,15 @@ function buildTodoGroups(
         readToolStateUpdatedAt(part.state) ??
         message.info.time.completed ??
         message.info.time.created;
-      const groupId = goalIteration ? `goal-iteration-${goalIteration}` : "session";
+      const groupId = "session";
       const group = ensureTodoGroup(groups, {
-        goalIteration,
         groupId,
-        startedAt: goalIteration
-          ? getGoalIterationStartedAt(goalIteration, target, timeline, message.info.time.created)
-          : message.info.time.created,
-        targetId: goalIteration ? target?.targetID : undefined,
+        startedAt: message.info.time.created,
         updatedAt,
       });
       for (const todo of todos) {
         const fingerprint = normalizeTodoContent(todo.content);
-        const ownerKey = `${target?.targetID ?? "session"}\u0000${fingerprint}`;
+        const ownerKey = `session\u0000${fingerprint}`;
         const owner = todoOwners.get(ownerKey);
         if (owner) {
           const ownerGroup = groups.get(owner.groupId);
@@ -1195,10 +928,8 @@ function buildTodoGroups(
 function ensureTodoGroup(
   groups: Map<string, ZCodeSessionTodoGroup>,
   input: {
-    goalIteration: number | undefined;
     groupId: string;
     startedAt: number;
-    targetId?: string;
     updatedAt: number;
   },
 ): ZCodeSessionTodoGroup {
@@ -1209,9 +940,7 @@ function ensureTodoGroup(
   }
   const group: ZCodeSessionTodoGroup = {
     id: input.groupId,
-    source: input.goalIteration ? "goal_iteration" : "session",
-    ...(input.goalIteration ? { goalIteration: input.goalIteration } : {}),
-    ...(input.targetId ? { targetId: input.targetId } : {}),
+    source: "session",
     startedAt: input.startedAt,
     updatedAt: input.updatedAt,
     todos: [],
@@ -1234,160 +963,6 @@ function addOrUpdateTodoInGroup(
     return;
   }
   group.todos.push(nextTodo);
-}
-
-function getGoalActiveIterationCount(
-  projection: SessionProjection,
-  target?: SessionGoal | null,
-): number {
-  const timeline = getTargetGoalVerificationTimeline(projection, target);
-  return getZCodeGoalActiveIterationCount({
-    targetStatus: target?.status ?? null,
-    timeline,
-  });
-}
-
-function collectGoalIterationBuckets(
-  messages: readonly MessageWithParts[],
-  options: { projection: SessionProjection; target?: SessionGoal | null },
-): GoalIterationBucket[] {
-  const target = options.target ?? null;
-  const timeline = getTargetGoalVerificationTimeline(options.projection, target);
-  const buckets: GoalIterationBucket[] = [];
-  const byIteration = new Map<number, GoalIterationBucket>();
-  const sortedMessages = [...messages].sort(compareMessagesByCreatedTime);
-
-  for (const message of sortedMessages) {
-    if (message.info.role !== "assistant") {
-      continue;
-    }
-    const goalIteration = getGoalIterationForMessageTime(
-      message.info.time.created,
-      target,
-      timeline,
-    );
-    if (!goalIteration) {
-      continue;
-    }
-    const bucket =
-      byIteration.get(goalIteration) ??
-      createGoalIterationBucket(goalIteration, target, timeline, message.info.time.created);
-    if (!byIteration.has(goalIteration)) {
-      byIteration.set(goalIteration, bucket);
-      buckets.push(bucket);
-    }
-    const messageId = String(message.info.id);
-    bucket.messageIds.add(messageId);
-    const completedAt = message.info.time.completed ?? message.info.time.created;
-    bucket.toolCallCount += message.parts.filter((part) => part.type === "tool").length;
-    bucket.tokensUsed += tokenTotal(message.info.tokens);
-    bucket.timeUsedSeconds += Math.max(
-      0,
-      Math.ceil((completedAt - message.info.time.created) / 1000),
-    );
-    bucket.updatedAt = Math.max(bucket.updatedAt ?? 0, completedAt);
-  }
-
-  return buckets;
-}
-
-function createGoalIterationBucket(
-  goalIteration: number,
-  target: SessionGoal | null,
-  timeline: readonly SessionProjection["targetCompletionVerificationTimeline"][number][],
-  fallbackStartedAt: number,
-): GoalIterationBucket {
-  return {
-    goalIteration,
-    id: `goal-iteration-${goalIteration}`,
-    messageIds: new Set(),
-    startedAt: getGoalIterationStartedAt(goalIteration, target, timeline, fallbackStartedAt),
-    targetId: target?.targetID,
-    toolCallCount: 0,
-    tokensUsed: 0,
-    timeUsedSeconds: 0,
-    updatedAt: fallbackStartedAt,
-  };
-}
-
-function getTargetGoalVerificationTimeline(
-  projection: SessionProjection,
-  target?: SessionGoal | null,
-): SessionProjection["targetCompletionVerificationTimeline"] {
-  const targetId = target?.targetID;
-  return (projection.targetCompletionVerificationTimeline ?? [])
-    .filter((item) => !targetId || item.targetId === targetId)
-    .sort(compareGoalVerificationTimeline);
-}
-
-function compareGoalVerificationTimeline(
-  left: SessionProjection["targetCompletionVerificationTimeline"][number],
-  right: SessionProjection["targetCompletionVerificationTimeline"][number],
-): number {
-  const leftIteration = left.goalIteration ?? 0;
-  const rightIteration = right.goalIteration ?? 0;
-  if (leftIteration !== rightIteration && leftIteration > 0 && rightIteration > 0) {
-    return leftIteration - rightIteration;
-  }
-  const byTime = goalVerificationTimelineTime(left) - goalVerificationTimelineTime(right);
-  if (byTime !== 0) return byTime;
-  return left.verificationId.localeCompare(right.verificationId);
-}
-
-function goalVerificationTimelineTime(
-  item: SessionProjection["targetCompletionVerificationTimeline"][number],
-): number {
-  return (item.startedAt ?? item.updatedAt).getTime();
-}
-
-function getGoalIterationForMessageTime(
-  messageCreatedAt: number,
-  target: SessionGoal | null | undefined,
-  timeline: readonly SessionProjection["targetCompletionVerificationTimeline"][number][],
-): number | undefined {
-  if (!target || messageCreatedAt < target.time.created) {
-    return undefined;
-  }
-  let activeIteration = 1;
-  for (const item of timeline) {
-    const itemIteration = item.goalIteration ?? activeIteration;
-    const boundaryTime = item.updatedAt.getTime();
-    if (messageCreatedAt <= boundaryTime) {
-      return itemIteration;
-    }
-    if (item.status === "started") {
-      activeIteration = itemIteration;
-      continue;
-    }
-    if (isPassingGoalVerification(item)) {
-      return undefined;
-    }
-    activeIteration = itemIteration + 1;
-  }
-  return activeIteration;
-}
-
-function getGoalIterationStartedAt(
-  goalIteration: number,
-  target: SessionGoal | null | undefined,
-  timeline: readonly SessionProjection["targetCompletionVerificationTimeline"][number][],
-  fallbackStartedAt: number,
-): number {
-  if (!target || goalIteration <= 1) {
-    return target?.time.created ?? fallbackStartedAt;
-  }
-  const previousBoundary = [...timeline]
-    .filter((item) => (item.goalIteration ?? 0) === goalIteration - 1)
-    .filter((item) => item.status !== "started")
-    .sort(compareGoalVerificationTimeline)
-    .at(-1);
-  return previousBoundary?.updatedAt.getTime() ?? fallbackStartedAt;
-}
-
-function isPassingGoalVerification(
-  item: SessionProjection["targetCompletionVerificationTimeline"][number],
-): boolean {
-  return item.status === "completed" && item.verification?.passed === true;
 }
 
 function normalizeTodoContent(content: string): string {
@@ -1445,19 +1020,6 @@ function readToolStateUpdatedAt(state: ToolState): number | undefined {
     return state.time.start;
   }
   return undefined;
-}
-
-function tokenTotal(tokens: {
-  cache: { read: number; write: number };
-  input: number;
-  output: number;
-  reasoning: number;
-  total?: number;
-}): number {
-  return (
-    tokens.total ??
-    tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write
-  );
 }
 
 function compareMessagesByCreatedTime(left: MessageWithParts, right: MessageWithParts): number {

@@ -13,14 +13,13 @@ export function coalesceConsecutiveZCodeAssistants(
   const merged: ZCodePersistedMessage[] = [];
   for (const message of messages) {
     const last = merged[merged.length - 1];
-    // compact/fork/goal verifier 这类 synthetic timeline 虽然 role 是 assistant，
+    // compact/fork 这类 synthetic timeline 虽然 role 是 assistant，
     // 但它们是消息边界，不是同一轮正文；参与合并会吞掉横线并把维护时间算进上一条回复。
     if (
       message.role === "assistant" &&
       last?.role === "assistant" &&
       !last.syntheticTimeline &&
-      !message.syntheticTimeline &&
-      last.goalIteration === message.goalIteration
+      !message.syntheticTimeline
     ) {
       merged[merged.length - 1] = mergeAssistantPair(last, message);
       continue;
@@ -87,7 +86,6 @@ function mergeAssistantPair(
     interrupted: next.interrupted ?? first.interrupted,
     feedback: next.feedback ?? first.feedback,
     mergedMessageIds: mergedMessageIds.length > 0 ? mergedMessageIds : undefined,
-    goalIteration: next.goalIteration ?? first.goalIteration,
     attachments: next.attachments ?? first.attachments,
     tools: mergedTools,
     thought: mergedThought,

@@ -66,9 +66,6 @@ import type {
   SessionUsageSeed,
 } from "../picode-protocol-v4/product-projection.js";
 import { PersistentCommandIndex } from "../picode-protocol-v4/persistent-command-index.js";
-import { readFile } from "node:fs/promises";
-import { reconcileHostedGoalInputs } from "./pi-goal-input-recovery.js";
-import { goalInitialInputText } from "./session-goal.js";
 import { queueItemIdForCommand } from "../picode-protocol-v4/command-inbox.js";
 import { shouldAutoDrainV4QueueHead } from "../picode-protocol-v4/queue-auto-drain.js";
 import { isTaskListSessionType } from "../picode-protocol-v4/task-list-session-membership.js";
@@ -80,21 +77,14 @@ import {
   ConversationV4Gateway,
   V4CommandNotImplementedError,
 } from "../picode-protocol-v4/v4-gateway.js";
-import {
-  SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION,
-  SessionEventType,
-  createEventId,
-  createSessionId,
-} from "@picode/contracts";
+import { SessionEventType, createEventId, createSessionId } from "@picode/contracts";
 import type {
   CollaborationMode,
   ForkCommitBundle,
-  GoalStatus,
   MessageId,
   ModelSelection,
   SessionEvent,
   SessionId,
-  StableForkGoalBoundaryMetadata,
   TurnId,
 } from "@picode/contracts";
 import { resolveWorkspaceRefFromId } from "./mapper.js";
@@ -243,7 +233,6 @@ async function previewConversationFileRewind(
 interface InputCommandForAdmission {
   kind: ConversationInputIntent["kind"];
   text: string;
-  initialInputText?: string;
   attachments: readonly AttachmentRef[];
   modelSelection?: ConversationInputIntent["modelSelection"];
   mode?: ConversationInputIntent["mode"];
@@ -330,11 +319,9 @@ function resolveInputCommandForAdmission(
         }
       : null;
   }
-  if (envelope.type === "sendText" || envelope.type === "sendGoalCommand") {
+  if (envelope.type === "sendText") {
     const payload = envelope.payload as {
       text: string;
-      initialInputText?: string;
-      displayText?: string;
       attachments?: AttachmentRef[];
       context_refs?: ConversationInputIntent["sharedContextRefs"];
       modelSelection?: ConversationInputIntent["modelSelection"];
@@ -342,12 +329,9 @@ function resolveInputCommandForAdmission(
       planEnabled?: boolean;
       source?: ConversationInputIntent["source"];
     };
-    const initialInputText =
-      envelope.type === "sendGoalCommand" ? goalInitialInputText(payload) : undefined;
     return {
       kind: envelope.type,
-      text: envelope.type === "sendGoalCommand" ? payload.text.trim() : payload.text,
-      ...(initialInputText ? { initialInputText } : {}),
+      text: payload.text,
       attachments: payload.attachments ?? [],
       ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
       ...(payload.mode ? { mode: payload.mode } : {}),
@@ -412,7 +396,6 @@ function resolveInputCommandForAdmission(
 function isConversationInputAdmissionCommand(type: CommandEnvelope["type"]): boolean {
   return (
     type === "sendText" ||
-    type === "sendGoalCommand" ||
     type === "compact" ||
     type === "editUserQuery" ||
     type === "retryTurn"
@@ -441,7 +424,6 @@ function buildForkInitialInput(
     clientId: envelope.clientId || "cli",
     kind: input.kind,
     text: input.text,
-    ...(input.initialInputText !== undefined ? { initialInputText: input.initialInputText } : {}),
     ...(input.sharedContextRefs ? { sharedContextRefs: input.sharedContextRefs } : {}),
     ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
     ...(input.mode ? { mode: input.mode } : {}),
@@ -644,16 +626,6 @@ export function createConversationV4Gateway(
       const workspacePath = live?.workspace.workspacePath ?? stored?.directory;
       if (!workspacePath) return null;
       const workspaceIdentity = live?.workspace.workspaceIdentity ?? stored?.workspaceID;
-      if (!live && context.piHost && context.deps.sessionStore) {
-        await reconcileHostedGoalInputs({
-          store: context.deps.sessionStore,
-          sessionId: sessionId as SessionId,
-          readJsonl: async () => {
-            const persisted = await context.piHost!.find(sessionId);
-            return persisted ? readFile(persisted.sessionFile, "utf8") : null;
-          },
-        });
-      }
       const facts = context.deps.sessionStore
         ? await loadPersistentCommandFacts(context.deps.sessionStore, sessionId as SessionId, {
             discardAdmittedOnLoad: !live,
@@ -735,38 +707,17 @@ export function createConversationV4Gateway(
       scheduleAutoDrainRetry(record);
       return;
     }
-    let targetStatus: GoalStatus | null = null;
-    if (
-      !record.hosted &&
-      head.autoDrain &&
-      head.dispatchState === "queued" &&
-      !record.activeAbortController
-    ) {
-      try {
-        targetStatus = (await legacyApp(record).readTarget())?.status ?? null;
-      } catch (error) {
-        // target 读取失败时按“未知且未完成”处理；直接提升会让
-        // goal verification 的持久终态尚未可证时普通 queue 偷跑。
-        context.logger?.warn("v4 auto-drain held because target state could not be read", {
-          error: error instanceof Error ? error.message : String(error),
-          queueItemId: head.queueItemId,
-          sessionId: sessionIdOf(record),
-        });
-        return;
-      }
-    }
     if (
       !shouldAutoDrainV4QueueHead({
         autoDrain: head.autoDrain,
         dispatchState: head.dispatchState,
         sessionBusy: Boolean(record.activeAbortController) || coreForegroundBusy,
-        targetStatus,
       })
     ) {
       return;
     }
     // 暂停队列恢复后，旧项只存在于投影而不在新 activeTurn 内存中；普通文本也必须
-    // 和 typed /goal、/compact 一样走完整投影的队首，避免新输入越过旧暂停项。
+    // 和 typed /compact 一样走完整投影的队首，避免新输入越过旧暂停项。
     try {
       await nativeExecutor.execute(
         {
@@ -904,9 +855,6 @@ export function createConversationV4Gateway(
         clientId: envelope.clientId || "cli",
         kind,
         text: input.text ?? "",
-        ...(input.initialInputText !== undefined
-          ? { initialInputText: input.initialInputText }
-          : {}),
         ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
         ...(input.mode ? { mode: input.mode } : {}),
         ...(input.planEnabled !== undefined ? { planEnabled: input.planEnabled } : {}),
@@ -940,9 +888,6 @@ export function createConversationV4Gateway(
             queueItemId: conversationInputIntent.queueItemId,
             clientId: conversationInputIntent.clientId,
             kind: conversationInputIntent.kind,
-            ...(conversationInputIntent.initialInputText
-              ? { initialInputText: conversationInputIntent.initialInputText }
-              : {}),
             ...(conversationInputIntent.modelSelection
               ? { modelSelection: conversationInputIntent.modelSelection }
               : {}),
@@ -1148,7 +1093,6 @@ export function createConversationV4Gateway(
           orderedMessageIds: [candidate.candidate.boundaryMessageId],
           boundaryMessageId: candidate.candidate.boundaryMessageId,
         },
-        goalBoundary: { kind: "none" as const },
       };
     },
     isLatestRetryAssistantRow: (sessionId, rowId) =>
@@ -1356,22 +1300,6 @@ export function createConversationV4Gateway(
         cloneModelSelection(targetMessage.info.modelSelection),
         cloneModelSelection(sessionSelection(record)),
       );
-      const events = await record.eventStore.getEvents(sessionId as SessionId);
-      const targetStarted = events.find(
-        (event) =>
-          event.type === SessionEventType.TurnStarted &&
-          String((event.payload as { messageId?: unknown }).messageId ?? "") ===
-            editTarget.transcriptMessageId,
-      );
-      const priorTargetChange = targetStarted
-        ? events
-            .filter(
-              (event) =>
-                event.sequenceNumber < targetStarted.sequenceNumber &&
-                event.type === SessionEventType.TargetChanged,
-            )
-            .at(-1)
-        : undefined;
       const forkedSessionId = String(createSessionId());
       const input = resolveInputCommandForAdmission(
         envelope,
@@ -1381,50 +1309,6 @@ export function createConversationV4Gateway(
       );
       if (!input) throw new Error("fault.command.forkInputAdmissionMissing");
       const initialInput = buildForkInitialInput(envelope, forkedSessionId, admission, input);
-      let goalBoundary: StableForkGoalBoundaryMetadata | null = priorTargetChange
-        ? (() => {
-            const target = (priorTargetChange.payload as { target?: unknown }).target;
-            return target
-              ? {
-                  kind: "snapshot" as const,
-                  target: target as Extract<
-                    StableForkGoalBoundaryMetadata,
-                    { kind: "snapshot" }
-                  >["target"],
-                  verificationEntryIds: [],
-                }
-              : { kind: "none" as const };
-          })()
-        : null;
-      if (goalBoundary?.kind === "snapshot" && store.sessionEntries && targetStarted) {
-        const targetId = goalBoundary.target.targetID;
-        const boundaryTime = targetStarted.timestamp.getTime();
-        const entries = await store.sessionEntries({
-          sessionID: sessionId as SessionId,
-          type: SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION,
-        });
-        goalBoundary = {
-          ...goalBoundary,
-          verificationEntryIds: entries.flatMap((entry) => {
-            const data = entry.data as { payload?: { targetId?: unknown } };
-            return entry.time.updated <= boundaryTime && data.payload?.targetId === targetId
-              ? [entry.id]
-              : [];
-          }),
-        };
-      }
-      if (!goalBoundary) {
-        const targetIndex = messages.indexOf(targetMessage);
-        const previousAssistant = messages
-          .slice(0, targetIndex)
-          .reverse()
-          .find((message) => message.info.role === "assistant");
-        goalBoundary = previousAssistant?.info.anchor?.goalBoundary ?? null;
-        if (!previousAssistant) goalBoundary = { kind: "none" };
-      }
-      if (!goalBoundary) {
-        throw new Error("guard.forkTargetAmbiguous");
-      }
       const fork = await legacyApp(record).runtime.forkConversationBeforeMessage({
         modelSelection,
         forkedSessionId: forkedSessionId as SessionId,
@@ -1454,9 +1338,6 @@ export function createConversationV4Gateway(
             editTarget,
           },
         },
-        // 严格取 TurnStarted 之前的 TargetChanged 或上一稳定 assistant anchor；禁止
-        // 把 parent 当前（可能正由被编辑 goal 写入）的 target 冒充 input 前状态。
-        goalBoundary,
         traceContext: record.traceContext,
       });
       await registerCommittedForkBestEffort(context, record, fork, {
@@ -1468,7 +1349,6 @@ export function createConversationV4Gateway(
             ? { thoughtLevel: modelSelection.options.reasoningLevel }
             : {}),
         },
-        inheritLatestTarget: false,
       });
       return { forkedSessionId: String(fork.forkedSessionId) };
     },
@@ -1490,21 +1370,6 @@ export function createConversationV4Gateway(
     cliVersion: context.deps.version,
     sessionExists: (sessionId) => context.sessions.has(sessionId),
     onDebug: (message) => log?.debug(message),
-    onTargetCompleted: (sessionId) => {
-      const record = context.sessions.get(sessionId);
-      if (!record) return;
-      // background task-notification 的 goal verifier 不经过 v4 prompt 的
-      // finally/afterLegacyStateMutation；TargetChanged(complete) 虽已提交，future queue
-      // 因而没有下一次 mutation 来重评。这里只 detached 触发既有 gate，不能阻塞投影。
-      void Promise.resolve()
-        .then(() => autoDrainV4QueueIfReady(record))
-        .catch((error: unknown) => {
-          context.logger?.warn("v4 auto-drain reevaluation after target completion failed", {
-            error: error instanceof Error ? error.message : String(error),
-            sessionId,
-          });
-        });
-    },
     // Gateway 的单一 READY promise 负责并发与水位；binder 只恢复 runtime。
     resumePersistedSession: async (
       sessionId,
@@ -1653,7 +1518,6 @@ export function createConversationV4Gateway(
       if (
         envelope.sessionId &&
         (isConversationInputAdmissionCommand(envelope.type) ||
-          envelope.type === "resumeGoal" ||
           envelope.type === "sendQueuedNow" ||
           envelope.type === "forkAssistant" ||
           envelope.type === "createSelectionSideSession")
@@ -1830,7 +1694,7 @@ export function createConversationV4Gateway(
       return previewConversationFileRewind(record, input);
     },
     // 冷订阅不再在 eventStore / transcript 之间 XOR。message/part
-    // 是已完成正文权威，session_entry 只补 legacy goal，内存事件只补
+    // 是已完成正文权威，内存事件只补
     // 未持久 in-flight 和 queue/permission/control 等 ephemeral 状态。
     restoreEmptyPiProjection: async (sessionId) => {
       const hosted = context.piHost?.get(sessionId);
@@ -1889,7 +1753,6 @@ export function createConversationV4Gateway(
               store: {
                 getSession: (id) => store.getSession(id),
                 messages: (input) => store.messages(input),
-                readTarget: (input) => store.readTarget(input),
                 ...(store.sessionEntries
                   ? {
                       sessionEntries: (input) =>
@@ -1938,10 +1801,6 @@ export function createConversationV4Gateway(
         memoryEvents: source.memoryEvents,
         messages: source.messages,
         sessionId,
-        goalVerificationEntries: source.goalVerificationEntries,
-        ...(Object.prototype.hasOwnProperty.call(source, "target")
-          ? { target: source.target }
-          : {}),
       });
       for (const diagnostic of merged.diagnostics) {
         const fields = {

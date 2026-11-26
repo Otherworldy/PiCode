@@ -227,7 +227,7 @@ export async function finishModelStepWithoutToolCalls(
   }
   if (state.activeTurn) state.activeTurn.steerable = false;
   // assistant completed 只代表 model step 收口；Stop hook 仍可能继续同一 product turn。
-  // 只有最终 break 才把它交给 turn.ts 在 goal accounting 后持久化最终 boundary。
+  // 只有最终 break 才把它交给 turn.ts 持久化最终 boundary。
   state.stableProductStartMessageId = state.currentUserMessageId;
   state.stableBoundaryAssistantMessageId = options.assistantMessageId;
   state.turnMachine = new TurnMachineImpl(

@@ -1150,51 +1150,6 @@ export const zcodePersistedMessageSchema = z.object({
     .optional(),
 });
 
-export const zcodeTaskGoalStatusSchema = z.enum(["active", "paused", "budget_limited", "complete"]);
-
-export const zcodeTaskTargetChangedActionSchema = z.enum([
-  "set",
-  "status_updated",
-  "cleared",
-  "usage_accounted",
-  "run_started",
-  "run_finished",
-  "summary_updated",
-]);
-
-export const zcodeTaskTargetChangedSourceSchema = z.enum(["command", "tool", "runtime"]);
-
-export const zcodeTaskGoalSchema = z.object({
-  sessionID: nonEmptyStringSchema,
-  targetID: nonEmptyStringSchema,
-  objective: nonEmptyStringSchema,
-  // 2.15.0 之前的 /goal 历史任务没有写 summaryTitle。
-  // 读取 task index 老数据时要补成 null，否则整个任务列表会被运行时 schema 拒绝。
-  summaryTitle: z.string().min(1).nullable().default(null),
-  status: zcodeTaskGoalStatusSchema,
-  tokenBudget: z.number().int().positive().nullable(),
-  tokensUsed: z.number().int().nonnegative(),
-  timeUsedSeconds: z.number().int().nonnegative(),
-  activeInputId: nonEmptyStringSchema.nullable().optional(),
-  activeRunStartedAtMs: z.number().int().nonnegative().nullable().optional(),
-  activeRunLastSeenAtMs: z.number().int().nonnegative().nullable().optional(),
-  time: z.object({
-    created: z.number().int().nonnegative(),
-    updated: z.number().int().nonnegative(),
-  }),
-});
-
-export const zcodeTaskGoalChangedPatchSchema = z.object({
-  action: zcodeTaskTargetChangedActionSchema,
-  source: zcodeTaskTargetChangedSourceSchema,
-  target: zcodeTaskGoalSchema.nullable(),
-  previousTarget: zcodeTaskGoalSchema.nullable().optional(),
-});
-
-export const zcodeTaskTargetStatusSchema = zcodeTaskGoalStatusSchema;
-export const zcodeTaskTargetSchema = zcodeTaskGoalSchema;
-export const zcodeTaskTargetChangedPatchSchema = zcodeTaskGoalChangedPatchSchema;
-
 export const zcodeTaskMetaSchema = z.object({
   taskId: nonEmptyStringSchema,
   traceId: nonEmptyStringSchema,
@@ -1248,7 +1203,6 @@ export const zcodeTaskMetaSchema = z.object({
       ),
     })
     .optional(),
-  target: zcodeTaskGoalSchema.nullable().optional(),
 });
 
 export const zcodeTaskIndexEntrySchema = z.object({

@@ -1,4 +1,3 @@
-import type { V4ComposerDraft } from "./composerDraftStore.js";
 import {
   buildPromptWithCodeComments,
   parsePromptCodeComments,
@@ -139,34 +138,5 @@ export function parseComposerPromptContexts(
     pluginUiContexts: groups.flatMap((group, index) =>
       group.pluginUiContexts.map((context) => ({ ...context, id: `${context.id}:group-${index}` })),
     ),
-  };
-}
-
-/** 可见目标与隐藏上下文在 Composer 提交边界分开冻结。 */
-export function buildComposerGoalInput(
-  text: string,
-  contexts: ComposerPromptContexts,
-  restored?: V4ComposerDraft["restoredGoalInput"],
-) {
-  const goalObjective = text.trim();
-  // 撤回时上下文只剩序列化展示引用，重建会丢失来源身份；尾块原样保留且只附加一次。
-  const parsed = restored
-    ? parseComposerPromptContexts(restored.initialInputText, { workspacePath: "" })
-    : undefined;
-  const restoredVisible = parsed?.visibleContent ?? "";
-  const suffix = restored ? restored.initialInputText.slice(restoredVisible.length) : "";
-  // 独立的首发正文不是 objective 的副本，编辑目标不能顺带改写这部分原始输入。
-  const inputBody =
-    restored && restoredVisible.trim() !== restored.objective ? restoredVisible : goalObjective;
-  const addedCount = countComposerPromptContexts(contexts);
-  const boundary =
-    addedCount > 0 && suffix ? `\n\n<!-- picode:composer-context-length=${suffix.length} -->` : "";
-  return {
-    goalObjective,
-    initialInputText:
-      restored && addedCount === 0 && goalObjective === restored.objective
-        ? restored.initialInputText
-        : serializeComposerPromptContexts(inputBody, contexts) + boundary + suffix,
-    contextAttachmentCount: addedCount + (parsed ? countComposerPromptContexts(parsed) : 0),
   };
 }

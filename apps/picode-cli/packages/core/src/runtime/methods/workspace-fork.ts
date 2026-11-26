@@ -20,7 +20,6 @@ import {
 } from "../helpers/index.js";
 import {
   buildForkHistoryMessages,
-  copyGoalStateForFork,
   createForkedSession,
   forkConversationFromMessage,
   forkSourceMessagesForSession,
@@ -209,11 +208,6 @@ export async function forkWorkspaceAtMessage(
   const { copiedMessageCount, messageIdMap } = await this.copySessionMessagesForFork({
     forkedSessionId,
     messages: forkHistoryMessages,
-    traceContext: options.traceContext,
-  });
-  await copyGoalStateForFork.call(this, {
-    forkedSessionId,
-    messageIdMap,
     traceContext: options.traceContext,
   });
   const restoredFiles = await restoreWorkspaceCheckpointFiles(

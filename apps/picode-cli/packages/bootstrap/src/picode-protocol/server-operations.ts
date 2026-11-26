@@ -34,7 +34,6 @@ import type { SendInputOptions } from "../app/types.js";
 import { repairPersistedRemoteSessionPaths, type TurnAttachment } from "@picode/core";
 import {
   CoreErrorType,
-  SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION,
   createMessageId,
   createPartId,
   createSessionId,
@@ -42,7 +41,6 @@ import {
   parseRewindTriggeredPayload,
   RewindScope,
   RewindStrategy,
-  type EventId,
   type ExecutionShellSelection,
   type MessageWithParts,
   type ModelSelection,
@@ -56,7 +54,6 @@ import {
   type SessionInfo,
   type SessionTaskType,
   type CollaborationMode,
-  type TargetCompletionVerificationPayload,
   type TraceId,
   type TurnBackgroundAttribution,
   type TurnId,
@@ -75,7 +72,6 @@ import {
   zcodeSessionCreateParamsSchema,
   zcodeSessionEventsParamsSchema,
   zcodeSessionForkParamsSchema,
-  zcodeSessionGoalParamsSchema,
   zcodeSessionListParamsSchema,
   zcodeSessionMessagesParamsSchema,
   zcodeSessionReadParamsSchema,
@@ -144,12 +140,7 @@ import { runSessionModelConfigMutation } from "../picode-protocol-v4/model-confi
 import { runWithSessionResidencyFinalization } from "./session-residency.js";
 import { abortMcpUiToolCallsForSession, clearMcpUiAppToolsForSession } from "./mcp-ui/index.js";
 
-const PLAN_MODE_GOAL_CONTINUATION_SKIPPED_MESSAGE = "Plan mode 下已记录 goal，但不会自动继续。";
 const SLOW_SNAPSHOT_LOG_THRESHOLD_MS = 1000;
-
-type ProtocolGoalTarget = NonNullable<
-  Awaited<ReturnType<NonNullable<NonNullable<ZCodeProtocolSessionRecord["app"]>["readTarget"]>>>
->;
 
 type ZCodeSessionRecordParams = (
   | ZCodeSessionCreateParams
@@ -2257,121 +2248,6 @@ async function runCompactTurnInBackground(
   await afterStateMutation(context, record, mutationReason);
 }
 
-export async function goalSession(context: ZCodeProtocolAgentServerContext, rawParams: unknown) {
-  const params = parseParams(zcodeSessionGoalParamsSchema, rawParams);
-  const record = requireSession(context, params.sessionId);
-  if (record.hosted) {
-    if (params.action !== "clear")
-      throw new ProtocolRequestError(-32031, "Goal management is not supported by Pi sessions");
-    if (!params.clearScope)
-      throw new ProtocolRequestError(-32602, "Hosted Goal clear requires clearScope");
-    await record.hosted.goal.clear(params.clearScope);
-    return { response: "", snapshot: await snapshot(context, record), startedTurn: false };
-  }
-  assertExpectedRevision(record, params.expectedRevision);
-  // /goal 是目标状态写入，不是普通 prompt；除 pause 外运行中允许执行会绕过前端队列并污染当前 turn。
-  // pause 是用户显式停止 active goal 的控制面命令，必须能打断当前 assistant turn 或 verifier。
-  const goalPauseMayInterruptActiveTurn = params.action === "pause";
-  if (!goalPauseMayInterruptActiveTurn) {
-    ensureNoActiveTurn(record, "Cannot manage goals while a prompt is running");
-  }
-
-  if (
-    !legacyApp(record).readTarget ||
-    !legacyApp(record).setTarget ||
-    !legacyApp(record).updateTargetStatus ||
-    !legacyApp(record).clearTarget
-  ) {
-    return {
-      response: "Goal management is not available in this client.",
-      snapshot: await snapshot(context, record),
-      startedTurn: false,
-    };
-  }
-
-  if (params.action === "show") {
-    return {
-      response: formatGoalSummary(await legacyApp(record).readTarget()),
-      snapshot: await snapshot(context, record),
-      startedTurn: false,
-    };
-  }
-
-  if (params.action === "pause") {
-    const activeAbortController = record.activeAbortController;
-    const target = await legacyApp(record).updateTargetStatus("paused");
-    if (target && activeAbortController) {
-      context.logger?.info("PiCode Protocol goal pause aborting active turn", {
-        inputId: params.inputId,
-        sessionId: params.sessionId,
-        targetId: target.targetID,
-        workspacePath: record.workspace.workspacePath,
-      });
-      activeAbortController.abort(new Error("PiCode Protocol goal paused"));
-    }
-    const snapshotAfterGoal = await afterStateMutation(context, record, "goal_paused");
-    return {
-      // pause 是状态控制动作，UI 已通过目标面板和 runtime 收口体现结果；
-      // 返回 "Goal paused Objective..." 会被渲染成一条无意义 assistant 气泡并重复暴露目标正文。
-      response: target ? "" : "No goal to pause.",
-      snapshot: snapshotAfterGoal,
-      startedTurn: false,
-    };
-  }
-
-  if (params.action === "resume") {
-    const target = await legacyApp(record).updateTargetStatus("active");
-    if (!target) {
-      return {
-        response: "No goal to resume.",
-        snapshot: await snapshot(context, record),
-        startedTurn: false,
-      };
-    }
-    return await continueGoalAfterChange(context, record, {
-      inputId: params.inputId,
-      reason: "goal_resumed",
-      target,
-      title: "Goal resumed",
-    });
-  }
-
-  if (params.action === "clear") {
-    const cleared = await legacyApp(record).clearTarget();
-    const snapshotAfterGoal = await afterStateMutation(context, record, "goal_cleared");
-    return {
-      response: cleared ? "Goal cleared." : "No goal to clear.",
-      snapshot: snapshotAfterGoal,
-      startedTurn: false,
-    };
-  }
-
-  const objective = params.objective?.trim() ?? "";
-  if (objective.length === 0) {
-    return {
-      response:
-        params.action === "replace"
-          ? "Usage: /goal replace <objective>"
-          : "Usage: /goal <objective>",
-      snapshot: await snapshot(context, record),
-      startedTurn: false,
-    };
-  }
-
-  // App 输入框里的 `/goal 新目标` 是用户显式提交的新目标；已有目标时继续要求
-  // replace 会让用户以为目标已变更但数据库仍保留旧目标。这里把重复 set 收敛成 replace 语义。
-  const replacesExistingGoal =
-    params.action === "replace" || Boolean(await legacyApp(record).readTarget());
-
-  const target = await legacyApp(record).setTarget({ objective, status: "active" });
-  return await continueGoalAfterChange(context, record, {
-    inputId: params.inputId,
-    reason: replacesExistingGoal ? "goal_replaced" : "goal_set",
-    target,
-    title: "Goal active",
-  });
-}
-
 export async function forkSession(context: ZCodeProtocolAgentServerContext, rawParams: unknown) {
   const params = parseParams(zcodeSessionForkParamsSchema, rawParams);
   const record = requireSession(context, params.sessionId);
@@ -2396,7 +2272,6 @@ export async function forkSession(context: ZCodeProtocolAgentServerContext, rawP
       model: parentModel,
       thoughtLevel: parentThoughtLevel,
     },
-    inheritLatestTarget: true,
   });
 }
 
@@ -2415,7 +2290,6 @@ export async function registerForkedSession(
       thoughtLevel?: string;
       followupMode?: "queue" | "guide";
     };
-    inheritLatestTarget: boolean;
   },
 ) {
   if (record.hosted)
@@ -2468,9 +2342,6 @@ export async function registerForkedSession(
       forkRecord.stateRevision++;
     }
   });
-  if (options.inheritLatestTarget) {
-    await inheritForkedSessionTarget(context, record, forkRecord, fork.forkedSessionId);
-  }
   await legacyApp(forkRecord).resume();
   return {
     forkedSessionId: fork.forkedSessionId,
@@ -2480,38 +2351,6 @@ export async function registerForkedSession(
     response: fork.response,
     snapshot: await snapshot(context, forkRecord, forkedSession),
   };
-}
-
-async function inheritForkedSessionTarget(
-  context: ZCodeProtocolAgentServerContext,
-  parentRecord: ZCodeProtocolSessionRecord,
-  forkRecord: ZCodeProtocolSessionRecord,
-  forkedSessionId: string,
-) {
-  if (parentRecord.hosted || forkRecord.hosted) return;
-  const parentTarget = await parentRecord.app.readTarget();
-  if (!parentTarget || !context.deps.sessionStore) {
-    return;
-  }
-  const existingChildTarget = await context.deps.sessionStore.readTarget({
-    sessionID: forkedSessionId as SessionId,
-  });
-  if (existingChildTarget) {
-    return;
-  }
-  if (!context.deps.sessionStore.cloneTargetForFork) {
-    return;
-  }
-
-  // core fork 现在会复制 goal state；bootstrap 只保留旧 app/fake app 的兜底。
-  // 不能再 setTarget 新建 targetId，否则 verifier timeline 会和 copied transcript 断开。
-  await context.deps.sessionStore.cloneTargetForFork({
-    sessionID: forkedSessionId as SessionId,
-    source: parentTarget,
-    status: parentTarget.status,
-  });
-  forkRecord.stateRevision++;
-  forkRecord.updatedAt = Date.now();
 }
 
 async function runPromptTurnInBackground(
@@ -2686,128 +2525,18 @@ function resolvePromptTurnOffPeakTaskId(params: {
   return offPeakTaskId.length > "offpeak-".length ? offPeakTaskId : undefined;
 }
 
-async function continueGoalAfterChange(
-  context: ZCodeProtocolAgentServerContext,
-  record: ZCodeProtocolSessionRecord,
-  params: {
-    inputId?: string;
-    reason: string;
-    target: ProtocolGoalTarget;
-    title: string;
-  },
-) {
-  const response = formatGoalChanged(params.title, params.target);
-  const isPlanMode =
-    legacyApp(record).runtime.getPlanEnabled?.() ?? legacyApp(record).getMode?.() === "plan";
-  // continueActiveTarget 是 App 的必选能力；能否继续只取决于当前模式和是否已有活跃 turn。
-  const canContinue = !isPlanMode && !record.activeAbortController;
-
-  if (canContinue) {
-    await ensureSessionModelAvailableForNextTurn(context, record);
-    const abortController = new AbortController();
-    record.activeAbortController = abortController;
-    void runWithSessionResidencyFinalization(record, () =>
-      runGoalContinuationInBackground(context, record, {
-        abortController,
-        inputId: params.inputId,
-      }),
-    ).catch(() => {
-      // 后台 goal continuation 的失败会通过状态/事件流降级上报；这里兜底防 unhandled rejection。
-    });
-  }
-
-  const snapshotAfterGoal = await afterStateMutation(context, record, params.reason);
-  return {
-    response: isPlanMode ? appendPlanModeGoalContinuationNote(response) : response,
-    snapshot: snapshotAfterGoal,
-    startedTurn: canContinue,
-  };
-}
-
-async function runGoalContinuationInBackground(
-  context: ZCodeProtocolAgentServerContext,
-  record: ZCodeProtocolSessionRecord,
-  params: {
-    abortController: AbortController;
-    inputId?: string;
-  },
-): Promise<void> {
-  let mutationReason = "goal_continuation_completed";
-  try {
-    await legacyApp(record).continueActiveTarget?.({
-      abortSignal: params.abortController.signal,
-      inputId: params.inputId,
-    });
-  } catch {
-    mutationReason = "goal_continuation_failed";
-  } finally {
-    if (record.activeAbortController === params.abortController) {
-      // 续跑本身结束后应立刻释放活跃锁；snapshot/command discovery 只是后续广播，
-      // 如果继续占锁，连续 `/goal` 会被误判为已有活跃 turn。
-      record.activeAbortController = undefined;
-    }
-  }
-  await afterStateMutation(context, record, mutationReason);
-}
-
 export async function stopSession(context: ZCodeProtocolAgentServerContext, rawParams: unknown) {
   const params = parseParams(zcodeSessionStopParamsSchema, rawParams);
   const record = requireSession(context, params.sessionId);
   const hadActivePrompt = Boolean(record.activeAbortController);
-  let pausedTarget: ProtocolGoalTarget | null = null;
   context.logger?.info("PiCode Protocol session/stop received", {
     hadActivePrompt,
     sessionId: params.sessionId,
     workspacePath: record.workspace.workspacePath,
   });
-  if (hadActivePrompt) {
-    pausedTarget = await pauseActiveGoalForSessionStop(context, record, {
-      sessionId: params.sessionId,
-    });
-  }
   record.activeAbortController?.abort(new Error("PiCode Protocol session stopped"));
   if (record.hosted) await record.hosted.abort();
-  if (pausedTarget) {
-    await afterStateMutation(context, record, "session_stop_goal_paused");
-  }
   return {};
-}
-
-async function pauseActiveGoalForSessionStop(
-  context: ZCodeProtocolAgentServerContext,
-  record: ZCodeProtocolSessionRecord,
-  params: { sessionId: string },
-): Promise<ProtocolGoalTarget | null> {
-  if (record.hosted) return null;
-  if (!record.app.readTarget || !record.app.updateTargetStatus) {
-    return null;
-  }
-  const target = await legacyApp(record).readTarget();
-  if (!target || target.status !== "active") {
-    return null;
-  }
-
-  try {
-    // Stop 只 abort controller 时，goal verifier 若没及时收到 abort，
-    // 会在队列仍持有 stopRequested 的情况下保留 active goal，导致后续队列无法 drain。
-    const pausedTarget = await legacyApp(record).updateTargetStatus("paused");
-    if (pausedTarget) {
-      context.logger?.info("PiCode Protocol session/stop paused active goal", {
-        sessionId: params.sessionId,
-        targetId: pausedTarget.targetID,
-        workspacePath: record.workspace.workspacePath,
-      });
-    }
-    return pausedTarget;
-  } catch (error) {
-    context.logger?.warn("PiCode Protocol session/stop failed to pause active goal", {
-      error: error instanceof Error ? error.message : String(error),
-      sessionId: params.sessionId,
-      targetId: target.targetID,
-      workspacePath: record.workspace.workspacePath,
-    });
-    return null;
-  }
 }
 
 export async function cancelBackgroundTask(
@@ -3057,33 +2786,6 @@ function ensureNoActiveTurn(record: ZCodeProtocolSessionRecord, message: string)
     return;
   }
   throw new ProtocolRequestError(-32010, message);
-}
-
-function appendPlanModeGoalContinuationNote(response: string): string {
-  return `${response}\n\n${PLAN_MODE_GOAL_CONTINUATION_SKIPPED_MESSAGE}`;
-}
-
-function formatGoalSummary(target: ProtocolGoalTarget | null): string {
-  if (!target) {
-    return "No goal is set. Use /goal <objective> to set one.";
-  }
-
-  return formatGoalChanged(`Goal ${target.status}`, target);
-}
-
-function formatGoalChanged(title: string, target: ProtocolGoalTarget): string {
-  const lines = [title, `Objective: ${target.objective}`];
-  if (target.tokensUsed !== undefined || target.tokenBudget !== undefined) {
-    const budget =
-      target.tokenBudget === null || target.tokenBudget === undefined
-        ? "none"
-        : target.tokenBudget.toString();
-    lines.push(`Usage: ${target.tokensUsed ?? 0} tokens / ${budget}`);
-  }
-  if (target.timeUsedSeconds !== undefined) {
-    lines.push(`Time: ${target.timeUsedSeconds} seconds`);
-  }
-  return lines.join("\n");
 }
 
 function assertExpectedProviderRevision(
@@ -3725,11 +3427,9 @@ function toRuntimeModelSelection(
 interface SnapshotPhaseDurationsMs {
   contextUsageBreakdownEvents: number;
   eventSeq: number;
-  goalVerificationEvents: number;
   persistedMessages: number;
   persistedSession: number;
   rewindEvents: number;
-  target: number;
   todos: number;
   buildSnapshot: number;
 }
@@ -3770,11 +3470,9 @@ async function snapshotWithDiagnostics(
       phaseDurationsMs: {
         contextUsageBreakdownEvents: 0,
         eventSeq: 0,
-        goalVerificationEvents: 0,
         persistedMessages: 0,
         persistedSession: 0,
         rewindEvents: 0,
-        target: 0,
         todos: 0,
         buildSnapshot: 0,
       },
@@ -3784,11 +3482,9 @@ async function snapshotWithDiagnostics(
   const phaseDurationsMs: SnapshotPhaseDurationsMs = {
     contextUsageBreakdownEvents: 0,
     eventSeq: 0,
-    goalVerificationEvents: 0,
     persistedMessages: 0,
     persistedSession: 0,
     rewindEvents: 0,
-    target: 0,
     todos: 0,
     buildSnapshot: 0,
   };
@@ -3808,9 +3504,7 @@ async function snapshotWithDiagnostics(
     persistedMessages,
     session,
     rewindEvents,
-    persistedTarget,
     persistedTodos,
-    persistedGoalVerificationEvents,
     persistedContextUsageBreakdownEvents,
   ] = await Promise.all([
     measureSnapshotPhase("eventSeq", () =>
@@ -3823,11 +3517,7 @@ async function snapshotWithDiagnostics(
         )
       : knownSession,
     measureSnapshotPhase("rewindEvents", () => readSessionRewindEvents(record)),
-    measureSnapshotPhase("target", () => readSnapshotTarget(context, record)),
     measureSnapshotPhase("todos", () => readSnapshotTodos(context, record)),
-    measureSnapshotPhase("goalVerificationEvents", () =>
-      readSessionTargetCompletionVerificationEvents(context, record),
-    ),
     measureSnapshotPhase("contextUsageBreakdownEvents", () =>
       readSessionContextUsageBreakdownEvents(record),
     ),
@@ -3844,14 +3534,12 @@ async function snapshotWithDiagnostics(
     messages: limitMessages(messages, options.messageLimit),
     modelAvailability: options.modelAvailability,
     persistedContextUsageBreakdownEvents,
-    persistedGoalVerificationEvents,
     session,
     slashCommandOptions: {
       env: context.deps.env,
       logger: context.logger,
     },
     stateRevision: record.stateRevision,
-    target: persistedTarget,
     todos: persistedTodos,
     workspace: record.workspace,
   });
@@ -3875,25 +3563,6 @@ async function snapshotWithDiagnostics(
   return { snapshot: builtSnapshot, phaseDurationsMs };
 }
 
-async function readSnapshotTarget(
-  context: ZCodeProtocolAgentServerContext,
-  record: ZCodeProtocolSessionRecord,
-) {
-  if (record.hosted) return null;
-  try {
-    return await record.app.readTarget();
-  } catch (error) {
-    // goal 是 session_target 的持久业务状态；snapshot 恢复失败时不能静默吞掉，
-    // 否则 UI 会误以为历史 session 没有目标。这里保留运行期 projection 并记录协议层日志。
-    context.logger?.warn("Failed to read persisted session goal for protocol snapshot", {
-      errorMessage: error instanceof Error ? error.message : String(error),
-      event: "zcode_protocol.snapshot.target_read_failed",
-      sessionId: sessionIdOf(record),
-    });
-    return undefined;
-  }
-}
-
 async function readSnapshotTodos(
   context: ZCodeProtocolAgentServerContext,
   record: ZCodeProtocolSessionRecord,
@@ -3911,122 +3580,6 @@ async function readSnapshotTodos(
     });
     return [];
   }
-}
-
-async function readSessionTargetCompletionVerificationEvents(
-  context: ZCodeProtocolAgentServerContext,
-  record: ZCodeProtocolSessionRecord,
-): Promise<SessionEvent[]> {
-  const sessionStore = context.deps.sessionStore;
-  if (!sessionStore?.sessionEntries) {
-    return [];
-  }
-  try {
-    const entries = await sessionStore.sessionEntries({
-      sessionID: sessionIdOf(record) as SessionId,
-      type: SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION,
-    });
-    return entries
-      .map((entry, index) =>
-        sessionEntryToTargetCompletionVerificationEvent(entry, sessionIdOf(record), index),
-      )
-      .filter((event): event is SessionEvent => event !== null);
-  } catch (error) {
-    // goal verifier timeline 是 UI 轮次的持久事实；读取失败时不能影响
-    // session 主体恢复，但必须留下日志，否则冷启动后分组丢失很难排查。
-    context.logger?.warn("Failed to read persisted goal verification entries", {
-      errorMessage: error instanceof Error ? error.message : String(error),
-      event: "zcode_protocol.snapshot.goal_verification_entries_read_failed",
-      sessionId: sessionIdOf(record),
-    });
-    return [];
-  }
-}
-
-function sessionEntryToTargetCompletionVerificationEvent(
-  entry: {
-    id: string;
-    sessionID: SessionId;
-    time: { created: number; updated: number };
-    data: unknown;
-  },
-  fallbackSessionId: string,
-  index: number,
-): SessionEvent | null {
-  const data = asRecord(entry.data);
-  const payload = readTargetCompletionVerificationPayload(data.payload);
-  if (!payload) {
-    return null;
-  }
-  const eventId = stringValue(data.eventId) ?? entry.id;
-  const traceId = stringValue(data.traceId) ?? "trace_restored_goal_verification";
-  const turnId = stringValue(data.turnId);
-  return {
-    id: eventId as EventId,
-    payload,
-    sequenceNumber: numberValue(data.sequenceNumber) ?? index + 1,
-    sessionId: (entry.sessionID ?? fallbackSessionId) as SessionId,
-    timestamp: new Date(entry.time.updated || entry.time.created),
-    traceId: traceId as TraceId,
-    ...(turnId ? { turnId: turnId as TurnId } : {}),
-    type: SessionEventType.TargetCompletionVerification,
-  };
-}
-
-function readTargetCompletionVerificationPayload(
-  value: unknown,
-): TargetCompletionVerificationPayload | null {
-  const record = asRecord(value);
-  const targetId = stringValue(record.targetId);
-  const verificationId = stringValue(record.verificationId);
-  const status = stringValue(record.status);
-  if (!targetId || !verificationId || !isTargetCompletionVerificationStatus(status)) {
-    return null;
-  }
-  const verification = asGoalCompletionVerification(record.verification);
-  const goalIteration = numberValue(record.goalIteration);
-  const anchorAssistantMessageId = stringValue(record.anchorAssistantMessageId);
-  const anchorTurnId = stringValue(record.anchorTurnId);
-  return {
-    targetId,
-    verificationId,
-    status,
-    ...(verification ? { verification } : {}),
-    ...(goalIteration ? { goalIteration } : {}),
-    ...(anchorAssistantMessageId
-      ? { anchorAssistantMessageId: anchorAssistantMessageId as MessageId }
-      : {}),
-    ...(anchorTurnId ? { anchorTurnId: anchorTurnId as TurnId } : {}),
-  };
-}
-
-function isTargetCompletionVerificationStatus(
-  status: string | undefined,
-): status is TargetCompletionVerificationPayload["status"] {
-  return (
-    status === "started" ||
-    status === "completed" ||
-    status === "failed_closed" ||
-    status === "cancelled"
-  );
-}
-
-function asGoalCompletionVerification(
-  value: unknown,
-): TargetCompletionVerificationPayload["verification"] | undefined {
-  const record = asRecord(value);
-  if (typeof record.passed !== "boolean") {
-    return undefined;
-  }
-  const reason = stringValue(record.reason);
-  if (!reason) {
-    return undefined;
-  }
-  return {
-    nextAction: stringValue(record.nextAction),
-    passed: record.passed,
-    reason,
-  };
 }
 
 function limitMessages<T>(messages: T[], limit?: number): T[] {
@@ -4272,8 +3825,8 @@ export async function afterStateMutation(
   reason: string,
 ) {
   if (!record.activeAbortController) {
-    // provider registry 可能在 turn 运行中删除当前模型。更新时不能改写在途请求；turn/compact/
-    // goal continuation 释放 active lock 后统一经过此安全边界，立即完成同一 Agent fallback，
+    // provider registry 可能在 turn 运行中删除当前模型。更新时不能改写在途请求；turn/compact
+    // 释放 active lock 后统一经过此安全边界，立即完成同一 Agent fallback，
     // 无需等待用户下一次发送，也不把兜底职责重新交给 renderer。
     await ensureSessionModelAvailable(context, record);
   }

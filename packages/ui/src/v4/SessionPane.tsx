@@ -2,13 +2,6 @@ import {
   resolveQueuedComposerRestore,
   shouldRestoreQueuedComposerFromAck,
 } from "@/v4/composer/queuedComposerRestore.js";
-import {
-  dispatchGoalSubmission as sendComposerGoal,
-  hasUnfinishedGoalMode,
-  exitGoalMode,
-  goalModeSwitchBlocked,
-  selectGoalAfterModeExit,
-} from "@/v4/composer/goalModeSubmission.js";
 import { resolveSelectionSideInheritedModel } from "@/lib/selectionSideInheritedModel.js";
 import { useStartPlanRecommendation } from "@/hooks/useStartPlanRecommendation.js";
 /* oxlint-disable eslint(max-lines) -- SessionPane 是单 pane 竖切的命令编排收口（订阅/发送/停止/fork/edit/retry/queue/slash 全集），与旧 ChatView 同粒度；HEAD 已超限（693 行计数），拆散命令组会打散 dispatchCommand/snapshotRef 的闭包纪律。 */
@@ -280,7 +273,7 @@ export interface SessionPaneProps {
   readOnly?: boolean;
   /** 观察视图的显式例外：允许文件摘要恢复 workspace，但不开放会话编辑能力。 */
   allowWorkspaceFileRewind?: boolean;
-  /** 框选副屏：保留普通 composer/tools，但隐藏并禁止 edit/retry/fork/goal。 */
+  /** 框选副屏：保留普通 composer/tools，但隐藏并禁止 edit/retry/fork。 */
   selectionSideChat?: boolean;
   /** 主会话划词动作只投递到 Side Pane 当前激活的辅助 child。 */
   activeSelectionSideChatSessionId?: string | null;
@@ -394,7 +387,7 @@ function submissionConfigFromCommand(
   const candidate =
     type === "createSession"
       ? (payload.firstInput as Record<string, unknown> | undefined)
-      : type === "sendText" || type === "sendGoalCommand"
+      : type === "sendText"
         ? payload
         : undefined;
   if (!candidate?.modelSelection || !candidate.mode) return null;
@@ -424,7 +417,7 @@ const LEADING_TURN_AUTOLOAD_PAGES = 3;
  * 单 pane 竖切：订阅 → 渲染 rows → composer 发送 / stop。
  *
  * React 性能（vercel-react-best-practices）：
- * - 叶子组件（Header/Timeline/QueuePanel/InputControls/Composer/GoalBanner）均 memo；
+ * - 叶子组件（Header/Timeline/QueuePanel/InputControls/Composer）均 memo；
  * - 所有回调用 useCallback 且**不依赖高频变化的 snapshot**——snapshot/composer 文本经 ref 读取，
  *   使回调在流式增量期间保持稳定引用，避免把新函数灌进 memo 子组件触发无谓重渲染；
  * - 模型表单的本地输入 state 下沉到对应子组件，输入时不牵动整个 pane。
@@ -951,8 +944,6 @@ export function SessionPane({
 
   // 稳定回调读取的最新值经 ref 透传，避免回调依赖高频变化的 snapshot/文本。
   const snapshotRef = useRef<ConversationSnapshot | null>(snapshot);
-  const goalModeTransitionPendingRef = useRef(false);
-  const [goalModeTransitionPending, setGoalModeTransitionPending] = useState(false);
   const autoOpenedAssistantPptxKeysRef = useRef<Set<string>>(new Set());
   const assistantPreviewPptxGateRef = useRef(createAssistantPreviewPptxAutoOpenGateState());
   const [assistantPreviewPptxAutoOpenTarget, setAssistantPreviewPptxAutoOpenTarget] =
@@ -1102,9 +1093,6 @@ export function SessionPane({
   composerBindingRef.current = composerBinding;
   useLayoutEffect(() => {
     composerBinding.active = true;
-    // Bug 原因：pending 曾跨绑定共用；新代次立即解除门禁，旧 finally 只能操作原代次。
-    goalModeTransitionPendingRef.current = false;
-    setGoalModeTransitionPending(false);
     return () => {
       composerBinding.active = false;
     };
@@ -2243,15 +2231,14 @@ export function SessionPane({
     async (
       command: V4VisibleSlashCommand,
       targetSessionId: string,
-      baseRevision: number | undefined,
+      _baseRevision: number | undefined,
       heldQueueDisposition: "clearQueueAndSend" | "keepQueueAndSend" | undefined,
-      expectedHeldQueueItemIds?: readonly string[],
+      _expectedHeldQueueItemIds?: readonly string[],
       submission?: ComposerSubmissionConfig,
     ): Promise<boolean | "confirmationRequired"> => {
       let type: CommandType | null = null;
       let payload: Record<string, unknown> = {};
-      // compact 直接执行，不走 CAS，也不进输入队列；resumeGoal 仍是 CAS。
-      let withBaseRevision = false;
+      // compact 直接执行，不走 CAS，也不进输入队列。
       switch (command.kind) {
         case "compact":
           type = "compact";
@@ -2264,42 +2251,10 @@ export function SessionPane({
             payload = { modelSelection: submission.modelSelection };
           }
           break;
-        case "sendGoalCommand":
-          type = "sendGoalCommand";
-          // 人工合并曾让 /goal 在准备完成后重新读取 Composer，覆盖点击时已冻结的档位。
-          // 与 sendText 一样沿用本次 Submission；后续菜单修改只影响下一次发送。
-          if (!submission) return false;
-          payload = {
-            text: command.objective,
-            displayText: command.displayText,
-            ...submission,
-            ...(heldQueueDisposition ? { heldQueueDisposition } : {}),
-            ...(expectedHeldQueueItemIds ? { expectedHeldQueueItemIds } : {}),
-          };
-          break;
-        case "resumeGoal":
-          type = "resumeGoal";
-          withBaseRevision = true;
-          break;
-        case "emptyGoal":
-          logger.warn("[v4-pane] /goal 需要目标文本");
-          return true;
-        case "unsupportedGoal":
-          logger.warn(`[v4-pane] 暂不支持 /goal ${command.action}`);
-          return true;
         default:
           return false;
       }
-      if (withBaseRevision && baseRevision === undefined) {
-        logger.warn(`[v4-pane] slash ${command.kind} 缺少 baseRevision`);
-        return true;
-      }
-      const ack = await dispatchCommand(
-        type,
-        payload,
-        targetSessionId,
-        withBaseRevision ? baseRevision : undefined,
-      );
+      const ack = await dispatchCommand(type, payload, targetSessionId);
       if (ack.reasonCode === "guard.heldQueueConfirmationStale") {
         return "confirmationRequired";
       }
@@ -2365,33 +2320,11 @@ export function SessionPane({
       const readyAttachments = options?.attachments ?? [];
       const sharedContextRefs = options?.sharedContextRefs;
       const contextAttachmentCount = options?.contextAttachmentCount ?? 0;
-      let slashCommand = parseV4VisibleSlashCommand(text, readyAttachments, {
+      const slashCommand = parseV4VisibleSlashCommand(text, readyAttachments, {
         contextAttachmentCount,
       });
       const pluginModeSlash =
         slashCommand === null ? findPluginModeBySlashCommand(pluginModes, text) : null;
-      if (hasUnfinishedGoalMode(snapshotRef.current) && pluginModeSlash?.mode.exclusive) {
-        toast(intl.formatMessage({ id: "chat.goal.modeSwitchBlocked" }));
-        return "blocked" as const;
-      }
-
-      const startGoalMode =
-        (options?.goalCommand ??
-          (draftConfigRef.current.goalModeEnabled === true &&
-            !hasUnfinishedGoalMode(snapshotRef.current))) &&
-        slashCommand === null &&
-        pluginModeSlash === null;
-      // 切换失败后 Host 仍可能保留插件模式，不能凭本地 Goal 选择绕过互斥边界。
-      if (startGoalMode && Boolean(snapshotRef.current?.config.activePluginMode)) {
-        toast(intl.formatMessage({ id: "chat.goal.modeSwitchBlocked" }));
-        return "blocked" as const;
-      }
-      // Goal 目标只能来自可见正文；text 已包含序列化上下文，不能作为空目标的回退值。
-      const goalObjective = options?.goalObjective?.trim() ?? "";
-      if (startGoalMode && goalObjective.length === 0) {
-        toast(intl.formatMessage({ id: "chat.goal.objectiveRequired" }));
-        return "blocked" as const;
-      }
 
       // 通用插件模式斜杠触发词（如 `/plan` 或 `/plan 任务`）：无正文时仅切换模式。
       let pendingPluginMode =
@@ -2421,7 +2354,7 @@ export function SessionPane({
         return "blocked" as const;
       }
 
-      let effectiveText = pluginModeSlash ? pluginModeSlash.rest : text;
+      const effectiveText = pluginModeSlash ? pluginModeSlash.rest : text;
       if (!slashCommand && !pluginModeSlash && isTerminalOnlySlashCommand(text, slashCommands ?? [])) {
         toast(intl.formatMessage({ id: "chat.slash.terminalOnly" }));
         return "blocked" as const;
@@ -2446,34 +2379,10 @@ export function SessionPane({
         );
         return created ? ("sent" as const) : ("blocked" as const);
       }
-      if (
-        Boolean(snapshotRef.current?.config.activePluginMode) &&
-        slashCommand !== null &&
-        (slashCommand.kind === "sendGoalCommand" ||
-          slashCommand.kind === "resumeGoal" ||
-          slashCommand.kind === "emptyGoal" ||
-          slashCommand.kind === "unsupportedGoal")
-      ) {
-        // 互斥插件模式激活时不能创建、更新或恢复 goal。必须在 draft promotion / command dispatch
-        // 之前拒绝，否则即使 CLI 后续拒绝，composer 也会误以为发送成功并清空用户输入。
-        toast(intl.formatMessage({ id: "chat.goal.planModeBlocked" }));
-        return "blocked" as const;
-      }
       if (!submission) {
         logger.warn("[v4-pane] Submission 缺少完整模型或模式配置");
         return "blocked" as const;
       }
-      let submitted = submission;
-      const dispatchGoalSubmission = (targetSessionId: string) =>
-        sendComposerGoal(dispatchSubmissionCommand, targetSessionId, goalObjective, effectiveText, {
-          ...submitted,
-          ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
-          ...(sharedContextRefs?.length ? { context_refs: sharedContextRefs } : {}),
-          ...(heldQueueDisposition ? { heldQueueDisposition } : {}),
-          ...(expectedHeldQueueItemIds
-            ? { expectedHeldQueueItemIds: [...expectedHeldQueueItemIds] }
-            : {}),
-        });
       const ensurePluginSessionMode = async (targetSessionId: string) => {
         if (!pendingPluginMode) return;
         // 仅当当前快照明确归属于 targetSessionId 且已激活同一模式时才跳过，防止跨会话旧快照误判。
@@ -2494,24 +2403,17 @@ export function SessionPane({
         }
       };
       const currentRoutingMode = snapshotRef.current?.inputRouting.mode;
-      if (
-        currentRoutingMode === "choice" &&
-        !heldQueueDisposition &&
-        (slashCommand === null || slashCommand.kind === "sendGoalCommand")
-      ) {
-        // UI choice 只对普通输入和 /goal <新目标> 生效；/compact 直接压缩，
-        // resumeGoal 等控制命令也不应被发送消息确认框截获。
+      if (currentRoutingMode === "choice" && !heldQueueDisposition && slashCommand === null) {
+        // UI choice 只对普通输入生效；/compact 直接压缩，不被发送消息确认框截获。
         return "confirmationRequired" as const;
       }
-      if (slashCommand === null || slashCommand.kind === "sendGoalCommand") {
+      if (slashCommand === null) {
         const original = submission.modelSelection;
         const chosen = await recommendStartPlan(original);
         if (!chosen) return "blocked" as const;
         if (chosen !== original) {
           onAcceptedSelection = captureAcceptedModelSelection(chosen, original);
           submission = { ...submission, modelSelection: chosen };
-          // 推荐选择经用户确认后才成为本次 Submission；Goal 的延迟派发也必须带同一选择。
-          submitted = submission;
         }
       }
       const prewarmTargetBeforeSend =
@@ -2522,8 +2424,8 @@ export function SessionPane({
         // 草稿权威配置，禁止 UI 新值与 runtime 旧值分叉。
         await ensureDraftPrewarmConfigBeforeSendRef.current(prewarmTargetBeforeSend);
       }
-      // slash 命令优先：已有 session 直接消费；draft 首发 /goal 先建空会话再发命令。
-      // 携带附件或网页元素上下文时不消费为 v4 原生命令（compact/goal 等无附件语义），随 sendText 直发。
+      // slash 命令优先：已有 session 直接消费。
+      // 携带附件或网页元素上下文时不消费为 v4 原生命令（compact 等无附件语义），随 sendText 直发。
       if (sessionId && slashCommand) {
         const consumed = await dispatchSlashCommand(
           slashCommand,
@@ -2538,91 +2440,6 @@ export function SessionPane({
           onAcceptedSelection?.();
           return;
         }
-      }
-      const draftSlashCommand =
-        slashCommand?.kind === "sendGoalCommand" ||
-        slashCommand?.kind === "resumeGoal" ||
-        slashCommand?.kind === "emptyGoal" ||
-        slashCommand?.kind === "unsupportedGoal"
-          ? slashCommand
-          : null;
-      if (!sessionId && draftSlashCommand) {
-        if (
-          draftSlashCommand.kind === "emptyGoal" ||
-          draftSlashCommand.kind === "unsupportedGoal"
-        ) {
-          await dispatchSlashCommand(
-            draftSlashCommand,
-            prewarmBindingRef.current?.sessionId ?? "__draft__",
-            undefined,
-            heldQueueDisposition,
-            expectedHeldQueueItemIds,
-            submission,
-          );
-          return;
-        }
-        const prewarm = prewarmBindingRef.current;
-        if (prewarm?.beginPromotion()) {
-          try {
-            const consumed = await dispatchSlashCommand(
-              draftSlashCommand,
-              prewarm.sessionId,
-              0,
-              heldQueueDisposition,
-              expectedHeldQueueItemIds,
-              submission,
-            );
-            if (consumed === "confirmationRequired") return consumed;
-            if (consumed) {
-              onAcceptedSelection?.();
-              if (draftSlashCommand.kind === "sendGoalCommand") handleDraftSwitchMode("goal-off");
-              prewarm.promote();
-              handleDraftSessionCreated(prewarm.sessionId, groupedDraftTaskAtSend);
-              return;
-            }
-          } catch (error) {
-            if (isProviderNotReadyError(error)) throw error;
-            // 与普通首发相同：slash command 写出后的 transport error 也是 admission
-            // 结果未知，不能 discard 后换 session/command 再执行一次。
-            logger.warn(
-              `[v4-draft-prewarm] 预热会话 slash 结果未知，保留原 command 禁止自动重发: ${String(error)}`,
-            );
-            throw error;
-          }
-        }
-        const draftConfigPayload = buildDraftCreateConfigPayload(
-          { ...draftConfigRef.current, modelSelection: submission.modelSelection },
-          appFollowupMode,
-        );
-        const createAck = await dispatchSubmissionCommand(
-          "createSession",
-          {
-            workspaceId: workspaceKey,
-            ...draftConfigPayload,
-            ...(draftWorktree(workspaceKey)
-              ? { workingDirectory: draftWorktree(workspaceKey) }
-              : {}),
-          },
-          null,
-        );
-        if (createAck.status !== "accepted") {
-          throw new Error(createAck.reasonCode ?? "createSession 被拒绝");
-        }
-        const createResult = createAck.result;
-        if (!createResult || createResult.type !== "createSession") {
-          throw new Error("createSession 缺少 sessionId");
-        }
-        const newSessionId = createResult.sessionId;
-        handleDraftSessionCreated(newSessionId, groupedDraftTaskAtSend);
-        await dispatchSlashCommand(
-          draftSlashCommand,
-          newSessionId,
-          0,
-          heldQueueDisposition,
-          expectedHeldQueueItemIds,
-          submission,
-        );
-        return;
       }
       if (!sessionId && isExtensionSlashCommand(effectiveText, slashCommands ?? [])) {
         // 扩展命令留在新建任务页上跑，不把预热草稿提升成侧栏里的新会话。
@@ -2649,13 +2466,6 @@ export function SessionPane({
         if (prewarm?.beginPromotion()) {
           try {
             await ensurePluginSessionMode(prewarm.sessionId);
-            if (startGoalMode) {
-              await dispatchGoalSubmission(prewarm.sessionId);
-              handleDraftSwitchMode("goal-off");
-              prewarm.promote();
-              handleDraftSessionCreated(prewarm.sessionId, groupedDraftTaskAtSend);
-              return;
-            }
             const ack = await dispatchSubmissionCommand(
               "sendText",
               {
@@ -2703,11 +2513,7 @@ export function SessionPane({
           },
           appFollowupMode,
         );
-        if (
-          !startGoalMode &&
-          readyAttachments.length === 0 &&
-          !sharedContextRefs?.length
-        ) {
+        if (readyAttachments.length === 0 && !sharedContextRefs?.length) {
           const ack = await dispatchSubmissionCommand(
             "createSession",
             {
@@ -2753,33 +2559,24 @@ export function SessionPane({
         }
         const newSessionId = createResult.sessionId;
         await ensurePluginSessionMode(newSessionId);
-        const sendAck = startGoalMode
-          ? await dispatchGoalSubmission(newSessionId)
-          : await dispatchSubmissionCommand(
-              "sendText",
-              {
-                text: effectiveText,
-                ...submission,
-                attachments: readyAttachments,
-                ...(sharedContextRefs?.length ? { context_refs: sharedContextRefs } : {}),
-                ...(options?.source ? { source: options.source } : {}),
-              },
-              newSessionId,
-            );
+        const sendAck = await dispatchSubmissionCommand(
+          "sendText",
+          {
+            text: effectiveText,
+            ...submission,
+            attachments: readyAttachments,
+            ...(sharedContextRefs?.length ? { context_refs: sharedContextRefs } : {}),
+            ...(options?.source ? { source: options.source } : {}),
+          },
+          newSessionId,
+        );
         if (sendAck && sendAck.status !== "accepted") {
-          const rejectedCommand = startGoalMode ? "sendGoalCommand" : "sendText";
-          throw new Error(sendAck.reasonCode ?? `${rejectedCommand} 被拒绝`);
+          throw new Error(sendAck.reasonCode ?? "sendText 被拒绝");
         }
-        if (startGoalMode) handleDraftSwitchMode("goal-off");
         handleDraftSessionCreated(newSessionId, groupedDraftTaskAtSend);
         return;
       }
       // 附件 ref 已在 composer 预传状态机中收口。
-      if (startGoalMode) {
-        await dispatchGoalSubmission(sessionId);
-        handleDraftSwitchMode("goal-off");
-        return;
-      }
       await ensurePluginSessionMode(sessionId);
       const ack = await dispatchSubmissionCommand(
         "sendText",
@@ -2841,8 +2638,6 @@ export function SessionPane({
 
   const dispatchSendText = useCallback(
     (text: string, options?: ConversationComposerSendOptions) => {
-      // React disabled 尚未重绘的同一事件周期也必须拒绝提交。
-      if (goalModeTransitionPendingRef.current) return Promise.resolve("blocked" as const);
       const submissionOptions = {
         ...options,
         submission:
@@ -3180,7 +2975,6 @@ export function SessionPane({
           workspaceKey,
           inputKind: restoreTarget.inputKind,
           text: restoreTarget.text,
-          restoredGoalInput: restoreTarget.restoredGoalInput,
           attachments: restoreTarget.attachments,
           config: restoreTarget.config,
         });
@@ -3566,97 +3360,6 @@ export function SessionPane({
   // 新建任务只改草稿。已有会话才发插件命令，避免每点一次就多出一个任务。
   const handleSwitchMode = useCallback(
     (mode: string) => {
-      if (goalModeTransitionPendingRef.current) return;
-      const binding = composerBindingRef.current;
-      const targetSessionId = sessionId ?? prewarmBindingRef.current?.sessionId ?? null;
-      const isCurrentScope = () =>
-        binding.active &&
-        composerBindingRef.current === binding &&
-        (binding.sessionId ?? prewarmBindingRef.current?.sessionId ?? null) === targetSessionId;
-      const goalActive = hasUnfinishedGoalMode(snapshotRef.current);
-      if (goalModeSwitchBlocked(snapshotRef.current, mode)) {
-        toast(intl.formatMessage({ id: "chat.goal.modeSwitchBlocked" }));
-        return;
-      }
-      if (mode === "goal-off") {
-        if (!goalActive) {
-          handleDraftSwitchMode(mode);
-          return;
-        }
-        const current = snapshotRef.current;
-        goalModeTransitionPendingRef.current = true;
-        setGoalModeTransitionPending(true);
-        void exitGoalMode({
-          snapshot: current,
-          clearHostGoal: (payload, baseRevision) =>
-            configCommandBarrier.enqueue(() => {
-              if (!isCurrentScope() || !targetSessionId || current?.sessionId !== targetSessionId) {
-                throw new Error("Goal exit scope changed");
-              }
-              return dispatchCommand("clearGoal", payload, targetSessionId, baseRevision);
-            }),
-          isCurrentScope,
-          clearDraftSelection: () => handleDraftSwitchMode("goal-off"),
-        })
-          .catch((error: unknown) => {
-            logger.warn("[v4-pane] 退出 Goal 模式未完成", {
-              error: error instanceof Error ? error.message : String(error),
-            });
-            if (isCurrentScope()) toast(intl.formatMessage({ id: "chat.goal.exitFailed" }));
-          })
-          .finally(() => {
-            // 关闭只清原 scope 的选择；Host 投影和附件继续由各自 owner 管理。
-            if (!isCurrentScope()) return;
-            goalModeTransitionPendingRef.current = false;
-            setGoalModeTransitionPending(false);
-          });
-        return;
-      }
-      if (mode === "goal") {
-        if (goalActive) return;
-        const pluginModeWasActive = Boolean(snapshotRef.current?.config.activePluginMode);
-        goalModeTransitionPendingRef.current = true;
-        setGoalModeTransitionPending(true);
-        void (async () => {
-          try {
-            await selectGoalAfterModeExit({
-              exitPluginMode:
-                pluginModeWasActive && sessionId != null
-                  ? async () => {
-                      const ack = await configCommandBarrier.enqueue(() => {
-                        if (!isCurrentScope()) throw new Error("Goal entry scope changed");
-                        return dispatchConfigCas(
-                          "setPluginSessionMode",
-                          { mode: null },
-                          { targetSessionId: sessionId },
-                        );
-                      });
-                      if (!isCurrentScope()) throw new Error("Goal entry scope changed");
-                      if (!ack || (ack.status !== "accepted" && ack.status !== "noop")) {
-                        throw new Error(ack?.reasonCode ?? "setPluginSessionMode 被拒绝");
-                      }
-                      handleDraftSwitchMode(encodePluginModeSwitch(null));
-                    }
-                  : undefined,
-              selectGoal: () => {
-                if (!isCurrentScope()) throw new Error("Goal entry scope changed");
-                handleDraftSwitchMode("goal");
-              },
-            });
-          } catch (error) {
-            logger.warn("[v4-pane] 切换到 Goal 模式未完成", {
-              error: error instanceof Error ? error.message : String(error),
-            });
-            if (isCurrentScope()) toast(intl.formatMessage({ id: "chat.goal.modeSwitchFailed" }));
-          } finally {
-            if (isCurrentScope()) {
-              goalModeTransitionPendingRef.current = false;
-              setGoalModeTransitionPending(false);
-            }
-          }
-        })();
-        return;
-      }
       const pluginSwitch = decodePluginModeSwitch(mode);
       if (pluginSwitch) {
         const nextMode = pluginSwitch.kind === "set" ? pluginSwitch.mode : null;
@@ -3681,18 +3384,7 @@ export function SessionPane({
         );
       }
     },
-    [
-      configCommandBarrier,
-      dispatchCommand,
-      dispatchConfigCas,
-      dispatchSendTextAfterConfig,
-      createSubmissionFromComposer,
-      handleDraftSwitchMode,
-      handleSendText,
-      intl,
-      sessionId,
-      slashCommands,
-    ],
+    [configCommandBarrier, dispatchConfigCas, handleDraftSwitchMode, sessionId],
   );
 
   // context usage 面板的压缩入口（命令文本 = "/compact"，复用 slash 解析路径）。
@@ -3823,26 +3515,6 @@ export function SessionPane({
     },
     [dispatchCommand, intl, onSessionCreated, sessionId, workspaceKey],
   );
-
-  const handlePauseGoal = useCallback(() => {
-    const current = snapshotRef.current;
-    if (!sessionId || !current?.availability.pauseGoal.allowed) return;
-    void dispatchCommand("pauseGoal", {}, sessionId, current.revision).then((ack) => {
-      if (ack.status !== "accepted" && ack.status !== "noop") {
-        logger.warn(`[v4-pane] pauseGoal 被拒绝: ${ack.status} ${ack.reasonCode ?? ""}`);
-      }
-    });
-  }, [dispatchCommand, sessionId]);
-
-  const handleResumeGoal = useCallback(() => {
-    const current = snapshotRef.current;
-    if (!sessionId || !current?.availability.resumeGoal.allowed) return;
-    void dispatchCommand("resumeGoal", {}, sessionId, current.revision).then((ack) => {
-      if (ack.status !== "accepted" && ack.status !== "noop") {
-        logger.warn(`[v4-pane] resumeGoal 被拒绝: ${ack.status} ${ack.reasonCode ?? ""}`);
-      }
-    });
-  }, [dispatchCommand, sessionId]);
 
   // composer parity：Esc → stop（旧 useChatViewEffects「Escape 停止生成」语义保真：
   // 事件路径含 dialog / defaultPrevented 时跳过；mention/slash 面板打开时 Lexical 已
@@ -4099,7 +3771,6 @@ export function SessionPane({
         gitSummary,
         gitDirtyFileCount,
         gitWorktreeChangeSummary,
-        goal: selectionSideChat ? null : (snapshot?.goal ?? null),
         sessionPlans: state.sessionPlans,
         plan: snapshot?.plan ?? null,
         extensionWidgets: snapshot?.extensionWidgets,
@@ -4111,11 +3782,9 @@ export function SessionPane({
       gitSummary,
       gitWorktreeChangeSummary,
       snapshot?.backgroundWorks,
-      snapshot?.goal,
       snapshot?.extensionWidgets,
       snapshot?.plan,
       state.sessionPlans,
-      selectionSideChat,
       subagents.running,
       workspacePath,
     ],
@@ -4642,7 +4311,6 @@ export function SessionPane({
       autoFocusEnabled={focused}
       disabled={
         connecting ||
-        goalModeTransitionPending ||
         (sessionId === null && draftRuntimeRebuilding) ||
         queueEditActiveForCurrentComposer ||
         quotaBanner.state.blocksSubmit
@@ -4686,7 +4354,6 @@ export function SessionPane({
       onOpenModelSettings={handleOpenModelSettings}
       onOpenModelUpgrade={handleOpenModelUpgrade}
       onOpenCodeViewer={onOpenCodeViewer}
-      suppressGoalCommands={selectionSideChat}
       appSlashCommands={appSlashCommands}
       onDropTargetControllerChange={handleDropTargetControllerChange}
     />
@@ -4922,7 +4589,6 @@ export function SessionPane({
               gitWorktreeReviewSourceId={gitWorktreeReviewSourceId}
               gitWorktreeChangeSummary={gitWorktreeChangeSummary}
               activeTaskChangeSummary={activeTaskChangeSummary}
-              goal={selectionSideChat ? null : (snapshot?.goal ?? null)}
               sessionPlans={state.sessionPlans}
               plan={snapshot?.plan ?? null}
               extensionWidgets={snapshot?.extensionWidgets}
@@ -4942,16 +4608,6 @@ export function SessionPane({
               onAgentSectionOpenChange={setAgentSectionOpen}
               onRefreshGit={onRefreshGit}
               onOpenGitReview={onOpenGitReview}
-              onPauseGoal={
-                !readOnly && !selectionSideChat && snapshot?.availability.pauseGoal.allowed
-                  ? handlePauseGoal
-                  : undefined
-              }
-              onResumeGoal={
-                !readOnly && !selectionSideChat && snapshot?.availability.resumeGoal.allowed
-                  ? handleResumeGoal
-                  : undefined
-              }
               onOpenBackgroundBash={
                 onOpenBackgroundBash && sessionId
                   ? (work) =>

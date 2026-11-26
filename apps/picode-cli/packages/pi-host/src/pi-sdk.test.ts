@@ -36,7 +36,7 @@ test("readGlobalPiPackage reads a global-shaped install", async () => {
 
 for (const hasFlush of [false, true]) {
   test(
-    `global Pi SDK ${hasFlush ? "with" : "without"} Goal persistence capability reports its actual source`,
+    `global Pi SDK ${hasFlush ? "with" : "without"} SessionManager.flush reports its actual source`,
     { timeout: 20_000 },
     async (t) => {
       const base = process.platform === "win32" ? "D:/tmp" : tmpdir();
@@ -61,21 +61,12 @@ for (const hasFlush of [false, true]) {
       );
       // SDK 来源按进程冻结；独立子进程走真实发现/导入/回退，不能只测试同一个布尔判断。
       const source = `
-        import { readFile } from "node:fs/promises";
         import { ensurePiSdk, getPiSdkStatus, piCoding } from ${JSON.stringify(new URL("./pi-sdk.js", import.meta.url).href)};
-        import { bindGoalContext } from ${JSON.stringify(new URL("./goal-context.js", import.meta.url).href)};
         await ensurePiSdk();
         const status = getPiSdkStatus();
-        let durableGoal = false;
-        let users = 0;
-        if (status.active === "builtin") {
-          const manager = piCoding().SessionManager.create(process.argv[1], process.argv[1]);
-          await bindGoalContext({ sessionManager: manager, agent: {} }).persist("No active session goal");
-          const entries = (await readFile(manager.getSessionFile(), "utf8")).trim().split("\\n").map(JSON.parse);
-          durableGoal = entries.some(e => e.type === "custom" && e.customType === "goal-state" && e.data.content === "No active session goal");
-          users = entries.filter(e => e.type === "message").length;
-        }
-        console.log(JSON.stringify({ status, durableGoal, users }));
+        // 子代理结算依赖仓库补丁提供的 flush，回退到内置 SDK 后必须仍然可用。
+        const flush = typeof piCoding().SessionManager?.prototype?.flush === "function";
+        console.log(JSON.stringify({ status, flush }));
       `;
       const { stdout } = await promisify(execFile)(
         process.execPath,
@@ -96,11 +87,10 @@ for (const hasFlush of [false, true]) {
       });
       if (!hasFlush) {
         assert.equal(
-          result.durableGoal,
+          result.flush,
           true,
-          "fallback must durably write Goal state before conversation exists",
+          "fallback must keep the patched SessionManager.flush for subagent settlement",
         );
-        assert.equal(result.users, 0);
       }
     },
   );

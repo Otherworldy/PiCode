@@ -141,7 +141,8 @@ async function selectPiSdk(): Promise<void> {
   }
   try {
     const loaded = (await import(pathToFileURL(found.entry).href)) as typeof bundledCoding;
-    // 同版本全局包也可能没有仓库补丁；先核对 Goal 持久化能力，避免准入后才调用缺失的 flush。
+    // 同版本全局包也可能没有仓库补丁；先核对 SessionManager.flush（子代理结算依赖），
+    // 避免会话跑到写结算时才暴露缺失方法。
     if (
       typeof loaded.createAgentSession !== "function" ||
       typeof loaded.ModelRuntime?.create !== "function" ||

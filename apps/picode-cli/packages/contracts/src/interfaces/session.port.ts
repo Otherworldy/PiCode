@@ -19,8 +19,6 @@ import type {
   StreamRecoveryAnchorProjectionInfo,
   StreamingToolLedgerProjectionInfo,
 } from "../events/stream-recovery.events.js";
-import type { SessionGoal } from "../tools/target.js";
-import type { GoalCompletionVerificationOutput } from "../tools/target.js";
 import type { PermissionOptionsPolicy, PermissionUpdate } from "./permission.port.js";
 import type { ToolResultDisplayPayload } from "../tools/tool-result-metadata.js";
 import type { ModelSelection } from "../model/model.js";
@@ -103,21 +101,6 @@ export interface SessionProjection {
   lastCheckpoint?: CheckpointProjectionInfo;
   lastStreamRecoveryAnchor?: StreamRecoveryAnchorProjectionInfo;
   lastRewind?: RewindProjectionInfo;
-  target?: SessionGoal | null;
-  targetCompletionVerifications: GoalCompletionVerificationOutput[];
-  targetCompletionVerificationTimeline: TargetCompletionVerificationProjectionInfo[];
-}
-
-export interface TargetCompletionVerificationProjectionInfo {
-  targetId: string;
-  status: "started" | "completed" | "failed_closed" | "cancelled";
-  verificationId: string;
-  verification?: GoalCompletionVerificationOutput;
-  goalIteration?: number;
-  anchorAssistantMessageId?: MessageId;
-  anchorTurnId?: TurnId;
-  startedAt?: Date;
-  updatedAt: Date;
 }
 
 export interface PendingPermission {
@@ -266,7 +249,7 @@ export interface TurnSteerInput {
   toolDisallowlist?: readonly string[];
 }
 
-export type TurnSteerCommandKind = "sendText" | "sendGoalCommand" | "compact";
+export type TurnSteerCommandKind = "sendText" | "compact";
 export type TurnSteerSource = "plan_approval_feedback";
 
 /**
@@ -292,8 +275,6 @@ export interface TurnInputIntentMetadata {
   kind: TurnSteerCommandKind;
   /** transcript hydration 贯穿完整 ConversationInputIntent 的 canonical command text。 */
   text?: string;
-  /** Goal 首发实际送入历史的完整输入，可带隐藏 Composer context 尾块。 */
-  initialInputText?: string;
   /** Admission 时固定；Queue/Guide 后续不得重新读取 Composer 或 Session 最新选择。 */
   modelSelection?: ModelSelection;
   /** 与本次用户 Submission 一起固定的协作模式。 */

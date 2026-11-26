@@ -12,7 +12,6 @@ import type {
   ModelSelection,
   PluginReferenceCatalog,
   ResolvedUserInstructions,
-  StableForkGoalBoundaryMetadata,
   StableForkTargetMetadata,
   WorkspaceHookBundleSnapshot,
   WorkspaceId,
@@ -128,7 +127,6 @@ export interface AgentRuntimeConfig {
   maxTurns?: number;
   permissionTimeoutMs?: number;
   compact?: AutoCompactPolicyConfig;
-  targetCompletionVerification?: { enabled?: boolean };
   midConversationSystem?: {
     mode?: "auto" | "force";
   };
@@ -394,7 +392,6 @@ export interface ExecuteTurnOptionsBase {
     tabCount: number;
     currentUrl?: string;
   };
-  continueActiveTargetAfterTurn?: boolean;
   displayInput?: string;
   inputId?: string;
   intent?: TurnInputIntentMetadata;
@@ -411,7 +408,6 @@ export interface ExecuteTurnOptionsBase {
   recordedInputMessageId?: MessageId;
   skipInputRecord?: boolean;
   skipUserPromptSubmitHooks?: boolean;
-  targetId?: string;
   /** 仅当前 turn 对 provider 隐藏的工具；不修改 session runtime 的持久工具面。 */
   toolDisallowlist?: readonly string[];
   traceContext?: TraceContext;
@@ -427,7 +423,7 @@ export type ExecuteTurnOptions = ExecuteTurnOptionsBase &
  * start/queue 的选择由持有该 session 状态的 AgentRuntime 原子完成。
  */
 export type PromptAdmissionOptions = ExecuteTurnOptions & {
-  commandKind?: "sendText" | "sendGoalCommand" | "compact";
+  commandKind?: "sendText" | "compact";
   delivery?: "auto" | "start_turn" | "steer_active_turn";
   expectedTurnId?: TurnId;
   /** busy 时的产品队列语义；附件或不可 steer 时由 Core 回退 queue。 */
@@ -443,17 +439,6 @@ export type PromptAdmissionReceipt =
       turnId: TurnId;
     }
   | TurnSteerResult;
-
-export type ActiveTargetLoopTrigger = "manual" | "user-prompt" | "task-notification";
-
-export interface ContinueActiveTargetLoopOptions {
-  abortSignal?: AbortSignal;
-  inputId?: string;
-  intent?: TurnInputIntentMetadata;
-  traceContext?: TraceContext;
-  trigger: ActiveTargetLoopTrigger;
-  verifyBeforeFirstContinue?: boolean;
-}
 
 export interface ActiveForegroundExecutionState {
   controller: AbortController;
@@ -579,22 +564,18 @@ export interface WorkspaceForkResult {
 /** V4 resolver 已固定的目标 product turn raw transcript segment。 */
 export type StableConversationForkTarget = StableForkTargetMetadata;
 
-/** 显式 none 或完整 fork 点 goal/verifier 快照；undefined 不属于新数据。 */
-export type StableConversationForkGoalBoundary = StableForkGoalBoundaryMetadata;
-
 export type StableConversationForkChildMetadata = ForkChildSessionMetadata;
 
 export interface StableConversationForkOptions {
   forkedSessionId?: SessionId;
   modelSelection?: ModelSelection;
-  goalBoundary: StableConversationForkGoalBoundary;
   sourceCommandId: string;
   revisionAtDecision?: number;
   target: StableConversationForkTarget;
   traceContext?: TraceContext;
 }
 
-/** 从父会话稳定落盘边界创建隐藏副屏 child；不复制 goal/queue/阻塞运行态。 */
+/** 从父会话稳定落盘边界创建隐藏副屏 child；不复制 queue/阻塞运行态。 */
 export interface SelectionSideChatCreateOptions {
   modelSelection?: ModelSelection;
   sourceCommandId: string;
@@ -605,7 +586,6 @@ export interface SelectionSideChatCreateOptions {
 export interface ConversationBeforeInputForkOptions {
   modelSelection?: ModelSelection;
   forkedSessionId?: SessionId;
-  goalBoundary: StableConversationForkGoalBoundary;
   sourceCommandId: string;
   targetMessageId: MessageId;
   targetProductTurnId: string;
@@ -714,12 +694,6 @@ export interface PreparedImageData {
 
 export interface ActiveTurnSteeringState {
   kind: ActiveTurnKind;
-  // active turn 被 Stop 时，goal reminder 不能插进尚未闭合的 tool results。
-  // deferral 只在 regular model/tool loop 内打开，退出 loop 时先关闭再物化 pending。
-  goalStateChangeReminderDeferralOpen: boolean;
-  pendingGoalStateChangeReminder?: {
-    text: string;
-  };
   pendingInputs: PendingTurnInput[];
   steerable: boolean;
   traceContext: TraceContext;

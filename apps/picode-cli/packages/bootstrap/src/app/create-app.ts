@@ -465,7 +465,6 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
           persistedMessages: resumeOptions?.persistedMessages,
           traceContext: resumeTraceContext,
         });
-        await runtime.activatePausedTargetAfterResume(resumeTraceContext);
         resumePrepared = true;
         return { ...result, modelSelection };
       } finally {

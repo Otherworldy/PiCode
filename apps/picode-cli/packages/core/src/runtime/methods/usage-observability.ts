@@ -18,12 +18,7 @@ import type { RuntimeModelTextResult } from "../types.js";
 import type { AgentRuntimeInternal } from "../internal.js";
 import { isModelContextExceededError } from "../helpers/index.js";
 
-type ModelUsageQuerySource =
-  | "main_turn"
-  | "compact"
-  | "session_title"
-  | "goal_completion_verification"
-  | string;
+type ModelUsageQuerySource = "main_turn" | "compact" | "session_title" | string;
 
 interface RecordModelUsageInput {
   assistantMessageId?: MessageId;

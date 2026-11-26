@@ -156,7 +156,6 @@ interface TaskIndexStatePatch {
   model?: string;
   status?: ZCodeTaskMeta["status"];
   lastError?: ZCodeTaskMeta["lastError"];
-  target?: ZCodeTaskMeta["target"];
   updatedAt?: number;
 }
 
@@ -1462,9 +1461,6 @@ export class TaskIndexRepo {
           lastError: preserveExistingTerminalStatus
             ? existingMeta?.lastError
             : params.meta.lastError,
-          target: Object.prototype.hasOwnProperty.call(params.meta, "target")
-            ? params.meta.target
-            : existingMeta?.target,
           // Claude Code 导入升级成真实 PiCode session 后，protocol snapshot
           // 本身不知道迁移来源。同步运行态快照时保留已有 migrationSource，避免
           // 列表过滤和后续切模型把导入任务重新当成普通 PiCode 任务。
@@ -1779,7 +1775,6 @@ export class TaskIndexRepo {
           unreadAt,
           status: params.patch.status ?? current.status,
           lastError: "lastError" in params.patch ? params.patch.lastError : current.lastError,
-          target: "target" in params.patch ? params.patch.target : current.target,
         };
         const persistedMeta = this.writeRecord({
           meta: nextMeta,
@@ -1807,7 +1802,7 @@ export class TaskIndexRepo {
     workspacePath: string;
     workspaceIdentity?: string;
     taskId: string;
-    patch: Pick<TaskIndexStatePatch, "title" | "status" | "lastError" | "target" | "updatedAt">;
+    patch: Pick<TaskIndexStatePatch, "title" | "status" | "lastError" | "updatedAt">;
   }): Promise<ZCodeTaskMeta | null> {
     await this.ensureReady();
     return this.enqueueWrite(params, () => {
@@ -1833,7 +1828,6 @@ export class TaskIndexRepo {
           updatedAt: params.patch.updatedAt ?? current.updatedAt,
           status: params.patch.status ?? current.status,
           lastError: "lastError" in params.patch ? params.patch.lastError : current.lastError,
-          target: "target" in params.patch ? params.patch.target : current.target,
         };
         const result = this.writeRecord({
           meta: nextMeta,

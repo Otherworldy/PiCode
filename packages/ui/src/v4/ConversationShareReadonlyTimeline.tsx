@@ -139,7 +139,7 @@ interface ReadonlyLabels {
  * 只读时间线里 marker 的文案。
  *
  * 这里刻意不复刻实时时间线的全部状态细分（compact 的 started/failed/interrupted、
- * modelChange 的 from→to、goalVerify 的迭代序号）：发布会拦掉运行中的 marker，
+ * modelChange 的 from→to）：发布会拦掉运行中的 marker，
  * 而 from→to 需要 model-provider store 才能解析显示名，只读历史里价值很低。
  * 识别不了的类型返回 null，由调用方整行不渲染 —— 绝不回退成打印枚举名。
  */
@@ -629,7 +629,7 @@ function renderReadonlyRow(
         );
       }
       // 这里原本直接把 row.marker.type 当文案渲染，于是分享页会出现一条写着
-      // 字面量 compact / modelChange / goalVerify 的分割线（发布只剥掉 fork/checkpoint 类）。
+      // 字面量 compact / modelChange 的分割线（发布只剥掉 fork/checkpoint 类）。
       // 改为取本地化文案；识别不了的类型不渲染，不再泄漏枚举名。
       const markerLabel = resolveReadonlyMarkerLabel(row.marker, labels);
       if (!markerLabel) return null;

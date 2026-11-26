@@ -8,10 +8,6 @@ import {
   setSessionMode,
 } from "../../../picode-protocol/session-config.js";
 import { legacyApp, sessionIdOf } from "../../../picode-protocol/session-owner.js";
-import {
-  hasUnfinishedOrQueuedGoal,
-  submitHostedGoal,
-} from "../../../picode-protocol/session-goal.js";
 // 会话流命令组：sendText / stop（模式样板）。
 // 每个命令组一个文件：handler 纯函数 (host, envelope) → CommandResult|undefined，
 // 决策逻辑直驱 core，环境能力走 host 钩子（见 ../types.ts 的过渡标注）。
@@ -52,7 +48,7 @@ export function hasPromptInput(text: string, attachments: readonly unknown[] | u
   return text.trim().length > 0 || Boolean(attachments && attachments.length > 0);
 }
 
-/** held（inputRouting.mode=choice）下 sendText/sendGoalCommand 缺 disposition → 拒绝。 */
+/** held（inputRouting.mode=choice）下 sendText 缺 disposition → 拒绝。 */
 class V4HeldQueueDispositionRequiredError extends Error {
   readonly reasonCode = "heldQueueDispositionRequired";
   constructor() {
@@ -83,15 +79,6 @@ export async function enqueueDeferredInputForBusyWork(
   },
 ): Promise<boolean> {
   if (record.hosted) {
-    if (options.commandKind === "sendGoalCommand") {
-      await submitHostedGoal(record, {
-        objective: options.intent?.text ?? text,
-        inputId: options.inputId,
-        displayText: text,
-        intent: options.intent,
-      });
-      return true;
-    }
     const result = await sendHostedInput(record.hosted, {
       text,
       inputId: options.inputId,
@@ -265,14 +252,6 @@ async function sendTextWithAdmission(
   }
   const attachments = await mapAttachmentRefsToTurnAttachments(record.app, payload.attachments);
   const submittedExecutionState = resolveSubmittedExecutionState(record, payload);
-  if (submittedExecutionState.planEnabled) {
-    if (await hasUnfinishedOrQueuedGoal(host, record)) {
-      throw new V4InputAdmissionRejectedError(
-        "guard.goalModeActive",
-        "Plan mode cannot be enabled while Goal is unfinished or queued.",
-      );
-    }
-  }
   await applySubmittedMode(record, submittedExecutionState.mode);
   const submissionIntent = (options: Parameters<typeof inputIntentMetadata>[1]) =>
     inputIntentMetadata(envelope, { ...options, ...submittedExecutionState });
@@ -315,7 +294,6 @@ async function sendTextWithAdmission(
       );
       preempted = await preemptActiveTurnAndWait(host, record, {
         abortMessage: "v4 sendText startNow preempts active turn",
-        goalPausedMutationReason: "send_now_goal_paused",
         preserveQueueAutoDrainOnCancel: true,
       });
     } catch (error) {
@@ -392,7 +370,7 @@ async function sendTextWithAdmission(
   };
 }
 
-/** stop：精确取消投影中看到的 runtime 前台执行，并把 active goal 收口为 paused。 */
+/** stop：精确取消投影中看到的 runtime 前台执行。 */
 async function stop(
   host: V4CommandCoreHost,
   envelope: CommandEnvelope,
@@ -433,18 +411,14 @@ async function stop(
     payload.expectedForegroundExecutionId !== undefined &&
     (runtimeStop?.kind === "idle" || runtimeStop?.kind === "mismatch")
   ) {
-    // Stop 从 renderer 到 host 有异步窗口；若 verifier 已结束且下一轮已启动，
-    // 继续 abort 外层 controller 会误杀用户没看到的新执行。execution id 不匹配只能 noop。
+    // Stop 从 renderer 到 host 有异步窗口；execution id 不匹配只能 noop，
+    // 不能继续 abort 外层 controller 误杀用户没看到的新执行。
     throw new V4CommandNoopError("guard.stopTargetChanged");
   }
   if (runtimeStop?.kind === "stopped") {
-    // 先打断 runtime-owned verifier/continuation，再等待 goal pause；否则 verifier 可能在
-    // pause RPC 完成前通过并接入下一次 continuation。
     record.activeAbortController?.abort(new Error("v4 session stopped"));
     if ((host.getQueueLength?.(sessionIdOf(record)) ?? 0) > 0) {
       try {
-        // verifier 已越过普通 turn catch，不能依赖 TurnComplete(cancelled)
-        // 翻转 runtime queue gate；显式写入 false，确保 future queue 原位 held。
         await setSessionAutoDrain(record, false);
       } catch (error) {
         host.logger?.warn?.("v4 stop failed to hold following queue", {
@@ -453,48 +427,13 @@ async function stop(
         });
       }
     }
-    const pausedGoal = await pauseActiveGoal(host, record);
-    if (pausedGoal) {
-      await host.afterLegacyStateMutation?.(record, "session_stop_goal_paused");
-    }
     return undefined;
   }
 
   // 兼容 compact 与旧客户端：它们没有 runtime foreground execution token，仍由
   // bootstrap 外层 controller 提供取消窗口。
-  const hadActivePrompt = Boolean(record.activeAbortController);
-  let pausedGoal = false;
-  if (hadActivePrompt) {
-    pausedGoal = await pauseActiveGoal(host, record);
-  }
   record.activeAbortController?.abort(new Error("v4 session stopped"));
-  if (pausedGoal) {
-    await host.afterLegacyStateMutation?.(record, "session_stop_goal_paused");
-  }
   return undefined;
-}
-
-/** goal-pause barrier 共用件：stop 与 sendQueuedNow（抢占重发）复用，不复制。 */
-async function pauseActiveGoal(
-  host: V4CommandCoreHost,
-  record: V4SessionRecordView,
-): Promise<boolean> {
-  // 注意：方法必须经 app 调用（不可解构，实现可能依赖 this 绑定）。
-  if (record.hosted) return false;
-  const target = await legacyApp(record).readTarget();
-  if (!target || target.status !== "active") {
-    return false;
-  }
-  try {
-    const paused = await legacyApp(record).updateTargetStatus("paused");
-    return Boolean(paused);
-  } catch (error) {
-    host.logger?.warn?.("v4 stop failed to pause active goal", {
-      error: error instanceof Error ? error.message : String(error),
-      sessionId: sessionIdOf(record),
-    });
-    return false;
-  }
 }
 
 /** 轮询等 Bootstrap turn 与 Core foreground command 的 finally 都释放 authority。 */
@@ -513,11 +452,10 @@ async function waitForSessionIdle(record: V4SessionRecordView): Promise<void> {
 
 /** 等待旧执行释放，返回 Core 是否实际取消了前台执行。 */
 export async function preemptActiveTurnAndWait(
-  host: V4CommandCoreHost,
+  _host: V4CommandCoreHost,
   record: V4SessionRecordView,
   options: {
     abortMessage: string;
-    goalPausedMutationReason: string;
     preserveQueueAutoDrainOnCancel?: boolean;
   },
 ): Promise<boolean> {
@@ -537,14 +475,8 @@ export async function preemptActiveTurnAndWait(
     preserveQueueAutoDrainOnCancel: options.preserveQueueAutoDrainOnCancel === true,
     reason: options.abortMessage,
   });
-  if (bootstrapAbortController || runtimeStop?.kind === "stopped") {
-    const pausedGoal = await pauseActiveGoal(host, record);
-    if (runtimeStop?.kind !== "stopped") {
-      bootstrapAbortController?.abort(new Error(options.abortMessage));
-    }
-    if (pausedGoal) {
-      await host.afterLegacyStateMutation?.(record, options.goalPausedMutationReason);
-    }
+  if (bootstrapAbortController && runtimeStop?.kind !== "stopped") {
+    bootstrapAbortController.abort(new Error(options.abortMessage));
   }
   await waitForSessionIdle(record);
   return runtimeStop?.kind === "stopped";

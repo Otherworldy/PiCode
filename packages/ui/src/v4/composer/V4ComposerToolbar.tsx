@@ -354,10 +354,6 @@ export interface V4ComposerToolbarProps {
   onSwitchMode: (mode: string) => void;
   /** 宿主裁决或草稿预选的活跃插件会话模式。 */
   activePluginMode?: import("@/v4/composer/pluginSessionMode.js").ActivePluginModeRef | null;
-  /** Host 存在未完成 Goal 或 Goal queue input。 */
-  goalActive?: boolean;
-  /** 当前 scope 选中 Goal，包括未提交 draft 选择。 */
-  goalSelected?: boolean;
   /** prepare/configOptions 失败时，custom provider 选择走 workspace recovery 链。 */
   onRecoverCustomModelSelection?: (
     value: string,

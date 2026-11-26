@@ -4,25 +4,17 @@ import {
   type MessageWithParts,
   type SessionEntryInfo,
   type SessionEvent,
-  type SessionGoal,
   type TurnFileChangeSummary,
   type TurnId,
 } from "@picode/contracts";
 import type { ConversationSnapshot } from "@picode/shared/picode-protocol-v4";
-import {
-  goalVerificationEntriesFromSessionEntries,
-  synthesizeEventsFromMessages,
-  type HydratedGoalVerificationEntry,
-} from "./transcript-hydration.js";
+import { synthesizeEventsFromMessages } from "./transcript-hydration.js";
 
 interface ConversationMaterializationSource {
-  goalVerificationEntries: HydratedGoalVerificationEntry[];
   memoryEvents: SessionEvent[];
   messages: MessageWithParts[];
   /** shared_context 正文仍是 provider-only；这里只下发脱敏的 handover metadata。 */
   sharedContextImport?: ConversationSnapshot["sharedContextImport"];
-  /** 只有成功读取 session_target 后才存在；显式 null 也是持久 authority。 */
-  target?: SessionGoal | null;
 }
 
 interface PersistedConversationMaterializationStore {
@@ -37,9 +29,6 @@ interface PersistedConversationMaterializationStore {
     };
   } | null>;
   messages(input: { sessionID: import("@picode/contracts").SessionId }): Promise<MessageWithParts[]>;
-  readTarget(input: {
-    sessionID: import("@picode/contracts").SessionId;
-  }): Promise<SessionGoal | null>;
   sessionEntries?(input: {
     sessionID: import("@picode/contracts").SessionId;
     type?: string;
@@ -49,9 +38,8 @@ interface PersistedConversationMaterializationStore {
 /**
  * cold materialization 的单一持久事实入口。
  *
- * 旧 bridge 只读取全量 message/part，既没有读取 session.revert 来裁掉
- * 已回滚分支，也没有读取 session_target；结果 runtime resume / stable fork 已经使用
- * active branch，而刷新 projection 却会复活旧分支并把 goal 恢复成 null。
+ * 读取 session.revert 裁掉已回滚分支，使冷恢复 projection 与 runtime resume / stable fork
+ * 保持同一条 active branch。
  */
 export async function loadPersistedConversationMaterialization(input: {
   memoryEvents: readonly SessionEvent[];
@@ -60,19 +48,15 @@ export async function loadPersistedConversationMaterialization(input: {
   store?: PersistedConversationMaterializationStore;
 }): Promise<ConversationMaterializationSource> {
   if (!input.store) {
-    // 无 sessionStore 时旧 bridge 人工填 target:null，把“没有读取”误当成
-    // “持久层明确清空”，进而压掉唯一的内存 TargetChanged 并强制 synthesized。
     return {
-      goalVerificationEntries: [],
       memoryEvents: [...input.memoryEvents],
       messages: [],
     };
   }
   const sessionID = input.sessionId as import("@picode/contracts").SessionId;
-  const [session, allMessages, target, entries] = await Promise.all([
+  const [session, allMessages, entries] = await Promise.all([
     input.store.getSession(sessionID),
     input.persistedMessages ?? input.store.messages({ sessionID }),
-    input.store.readTarget({ sessionID }),
     input.store.sessionEntries ? input.store.sessionEntries({ sessionID }) : Promise.resolve([]),
   ]);
   const messages = selectActiveConversationBranch(allMessages, {
@@ -112,11 +96,9 @@ export async function loadPersistedConversationMaterialization(input: {
         : { title: session.title.trim() }
       : undefined;
   return {
-    goalVerificationEntries: goalVerificationEntriesFromSessionEntries(entries),
     memoryEvents: [...input.memoryEvents],
     messages,
     ...(sharedContextImport ? { sharedContextImport } : {}),
-    target,
   };
 }
 
@@ -141,11 +123,9 @@ export interface ColdEventMergeResult {
 interface MergeInput {
   contextWindow?: number;
   fileChangeSummariesByMessageId?: ReadonlyMap<string, TurnFileChangeSummary>;
-  goalVerificationEntries?: readonly HydratedGoalVerificationEntry[];
   memoryEvents: readonly SessionEvent[];
   messages: readonly MessageWithParts[];
   sessionId: string;
-  target?: SessionGoal | null;
 }
 
 const LIVE_ONLY_EVENT_TYPES = new Set<string>([
@@ -166,7 +146,6 @@ const MEMORY_ONLY_EVENT_TYPES = new Set<string>([
   SessionEventType.BackgroundTaskStarted,
   SessionEventType.BackgroundTaskUpdated,
   SessionEventType.BackgroundTaskCompleted,
-  SessionEventType.TargetChanged,
   SessionEventType.RewindTriggered,
 ]);
 
@@ -185,7 +164,6 @@ const TRANSCRIPT_DERIVED_EVENT_TYPES = new Set<string>([
   SessionEventType.CompactStarted,
   SessionEventType.CompactCompleted,
   SessionEventType.CompactFailed,
-  SessionEventType.TargetCompletionVerification,
   SessionEventType.SessionForked,
   SessionEventType.SubagentSpawned,
   SessionEventType.SubagentMessage,
@@ -225,7 +203,7 @@ function hookInvocationTurnIds(events: readonly SessionEvent[]): Map<string, str
     if (event.type !== SessionEventType.TurnStarted || !event.turnId || pending.size === 0) {
       continue;
     }
-    // model-only 维护 turn（manual /compact、goal continuation）没有资格承载
+    // model-only 维护 turn（如 manual /compact）没有资格承载
     // SessionStart 摘要；resume SessionStart 必须等下一条 user-visible 真实 turn 归位。
     if (stringField(event.payload, "inputVisibility") === "model-only") continue;
     // resume SessionStart 在 Runtime 中先于下一条真实 TurnStarted；cold merge 必须沿
@@ -435,36 +413,15 @@ function setupModelEventIndexes(
 interface DurableBoundaryKeys {
   compact: Set<string>;
   fork: Set<string>;
-  goal: Set<string>;
 }
 
-function goalKey(payload: unknown): string | null {
-  const targetId = stringField(payload, "targetId");
-  const verificationId = stringField(payload, "verificationId");
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
-  const goalIteration = (payload as Record<string, unknown>).goalIteration;
-  if (targetId && typeof goalIteration === "number") return `${targetId}_${goalIteration}`;
-  return verificationId;
-}
-
-function durableBoundaryKeys(
-  messages: readonly MessageWithParts[],
-  goalEntries: readonly HydratedGoalVerificationEntry[],
-): DurableBoundaryKeys {
+function durableBoundaryKeys(messages: readonly MessageWithParts[]): DurableBoundaryKeys {
   const compact = new Set<string>();
   const fork = new Set<string>();
-  const goal = new Set<string>();
-  for (const entry of goalEntries) {
-    const key = goalKey(entry.payload);
-    if (key) goal.add(key);
-  }
   for (const message of messages) {
     for (const part of message.parts) {
       if (part.type === "timeline") {
-        if (part.timelineType === "goal_verification") {
-          const key = goalKey(part);
-          if (key) goal.add(key);
-        } else if (part.timelineType === "context_compaction") {
+        if (part.timelineType === "context_compaction") {
           compact.add(String(part.operationId));
         } else if (part.timelineType === "session_fork") {
           fork.add(`${String(part.parentSessionId)}\u0000${String(part.targetMessageId)}`);
@@ -476,15 +433,12 @@ function durableBoundaryKeys(
       }
     }
   }
-  return { compact, fork, goal };
+  return { compact, fork };
 }
 
 function durableBoundaryKeyForEvent(
   event: SessionEvent,
 ): { key: string | null; kind: keyof DurableBoundaryKeys } | null {
-  if (event.type === SessionEventType.TargetCompletionVerification) {
-    return { kind: "goal", key: goalKey(event.payload) };
-  }
   if (
     event.type === SessionEventType.CompactStarted ||
     event.type === SessionEventType.CompactCompleted ||
@@ -654,12 +608,6 @@ function durableHookTurnByInvocationId(
 }
 
 function boundaryAnchorMessageId(event: SessionEvent): string | null {
-  if (event.type === SessionEventType.TargetCompletionVerification) {
-    return (
-      stringField(event.payload, "anchorAssistantMessageId") ??
-      stringField(event.payload, "anchorMessageId")
-    );
-  }
   if (
     event.type === SessionEventType.CompactStarted ||
     event.type === SessionEventType.CompactCompleted ||
@@ -717,12 +665,11 @@ function resequence(events: readonly SessionEvent[]): SessionEvent[] {
 }
 
 /**
- * 冷恢复三源合并：message/part 是已完成正文权威；session_entry 只补 legacy goal；
+ * 冷恢复合并：message/part 是已完成正文权威；
  * 内存事件只补未完成 turn 与没有 transcript 形态的当前状态。
  */
 export function mergeColdConversationEvents(input: MergeInput): ColdEventMergeResult {
   const diagnostics = new Map<ColdEventMergeDiagnostic["code"], ColdEventMergeDiagnostic>();
-  const hasPersistedTargetAuthority = Object.prototype.hasOwnProperty.call(input, "target");
   const authorityTurns = memoryAuthorityTurnIds(input.memoryEvents, input.messages);
   const authorityTurnIds = authorityTurns.turnIds;
   for (const event of authorityTurns.ambiguousLegacyStarts) {
@@ -735,30 +682,11 @@ export function mergeColdConversationEvents(input: MergeInput): ColdEventMergeRe
     (message) =>
       !message.info.anchor?.turnId || !authorityTurnIds.has(String(message.info.anchor.turnId)),
   );
-  const durableGoalEntries = (input.goalVerificationEntries ?? []).filter(
-    (entry) => !entry.payload.anchorTurnId || !authorityTurnIds.has(entry.payload.anchorTurnId),
-  );
-  const transcriptEvents = synthesizeEventsFromMessages(durableMessages, {
+  const durableEvents = synthesizeEventsFromMessages(durableMessages, {
     sessionId: input.sessionId,
     contextWindow: input.contextWindow,
     fileChangeSummariesByMessageId: input.fileChangeSummariesByMessageId,
-    goalVerificationEntries: durableGoalEntries,
   });
-  const durableEvents = input.target
-    ? [
-        ...transcriptEvents.slice(0, 1),
-        {
-          id: "hydrate-goal-state" as SessionEvent["id"],
-          sessionId: input.sessionId as SessionEvent["sessionId"],
-          type: SessionEventType.TargetChanged,
-          timestamp: new Date(input.target.time.updated),
-          traceId: "trace-hydration" as SessionEvent["traceId"],
-          sequenceNumber: 0,
-          payload: { action: "set", source: "runtime", target: input.target },
-        },
-        ...transcriptEvents.slice(1),
-      ]
-    : transcriptEvents;
   const durableTurnIds = new Set(
     durableEvents.flatMap((event) => (event.turnId ? [String(event.turnId)] : [])),
   );
@@ -772,7 +700,7 @@ export function mergeColdConversationEvents(input: MergeInput): ColdEventMergeRe
   const supplements: SessionEvent[] = [];
   const prefixEventsByTurnId = new Map<string, SessionEvent[]>();
   const boundaryEventsByTurnId = new Map<string, SessionEvent[]>();
-  const boundaryKeys = durableBoundaryKeys(durableMessages, durableGoalEntries);
+  const boundaryKeys = durableBoundaryKeys(durableMessages);
   const turnByMessageId = durableTurnByMessageId(durableMessages, durableEvents);
   const turnByRuntimeAnchor = durableTurnByRuntimeAnchor(durableMessages, turnByMessageId);
   const hookTurnIdByInvocationId = hookInvocationTurnIds(input.memoryEvents);
@@ -866,12 +794,6 @@ export function mergeColdConversationEvents(input: MergeInput): ColdEventMergeRe
       recordDiagnostic(diagnostics, "cold_merge.settled_queue_event_suppressed", event);
       return;
     }
-    if (event.type === SessionEventType.TargetChanged && hasPersistedTargetAuthority) {
-      // session_target 已是持久权威，旧 merge 却把内存 TargetChanged 当
-      // ephemeral 尾事件追加，冷恢复终态会被旧 goal 覆盖；显式 null 也必须压掉旧事件。
-      recordDiagnostic(diagnostics, "cold_merge.durable_event_suppressed", event);
-      return;
-    }
     if (LIVE_ONLY_EVENT_TYPES.has(event.type)) {
       // 插件 UI 资源通知只对当时活着的沙箱实例有意义，冷恢复一律丢弃。
       recordDiagnostic(diagnostics, "cold_merge.non_product_event_suppressed", event);
@@ -907,7 +829,6 @@ export function mergeColdConversationEvents(input: MergeInput): ColdEventMergeRe
         turnTailEvents: boundaryEventsByTurnId,
       }),
     ),
-    usedDurableTranscript:
-      durableMessages.length > 0 || durableGoalEntries.length > 0 || hasPersistedTargetAuthority,
+    usedDurableTranscript: durableMessages.length > 0,
   };
 }

@@ -105,8 +105,8 @@ function assertTerminalAndSafe(rows: ConversationRow[]): void {
     }
     if (
       row.kind === "timelineMarker" &&
-      ((row.marker.type === "compact" && row.marker.status === "running") ||
-        (row.marker.type === "goalVerify" && row.marker.outcome === "running"))
+      row.marker.type === "compact" &&
+      row.marker.status === "running"
     ) {
       throwProjectionError("invalid_conversation", "Active timeline operations cannot be shared");
     }
@@ -235,10 +235,6 @@ function projectTimelineMarker(
         ...(row.marker.tokensAfter === undefined ? {} : { tokensAfter: row.marker.tokensAfter }),
       };
     case "modelChange":
-      return { ...row.marker };
-    case "goalSet":
-      return { ...row.marker };
-    case "goalVerify":
       return { ...row.marker };
     case "retryNotice":
       return { ...row.marker };

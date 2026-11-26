@@ -1,7 +1,6 @@
 import type { GitRepositorySummary } from "@picode/shared";
 import type {
   BackgroundWorkSummary,
-  GoalState,
   PlanState,
   RunningSubagentSummary,
   ToolCallRow,
@@ -27,7 +26,6 @@ export interface ConversationStatusPanelRunningSubagent extends RunningSubagentS
 export interface ConversationStatusPanelModel {
   hasContent: boolean;
   git: ConversationStatusPanelGitModel | null;
-  goal: GoalState | null;
   runningBashWorks: BackgroundWorkSummary[];
   /** 原生插件进程没有终端输出，必须与终端分区分开渲染。 */
   runningNativeProcessWorks: BackgroundWorkSummary[];
@@ -38,7 +36,6 @@ interface BuildConversationStatusPanelModelInput {
   gitSummary?: GitRepositorySummary | null;
   gitDirtyFileCount?: number;
   gitWorktreeChangeSummary?: { added: number; removed: number } | null;
-  goal?: GoalState | null;
   /** 历史兼容字段（不再由主仓渲染；会话内计划进度已迁出至原生插件）。 */
   sessionPlans?: readonly ToolCallRow[];
   workspacePath?: string;
@@ -86,7 +83,6 @@ export function buildConversationStatusPanelModel(
   input: BuildConversationStatusPanelModelInput,
 ): ConversationStatusPanelModel {
   const git = buildGitModel(input);
-  const goal = input.goal ?? null;
   const runningBashWorks: BackgroundWorkSummary[] = [];
   const runningNativeProcessWorks: BackgroundWorkSummary[] = [];
   const subagentControlByChildSessionId = new Map<string, BackgroundWorkSummary | null>();
@@ -141,13 +137,11 @@ export function buildConversationStatusPanelModel(
 
   return {
     git,
-    goal,
     runningBashWorks,
     runningNativeProcessWorks,
     runningSubagentWorks,
     hasContent: Boolean(
       git ||
-      goal ||
       runningBashWorks.length > 0 ||
       runningNativeProcessWorks.length > 0 ||
       runningSubagentWorks.length > 0,

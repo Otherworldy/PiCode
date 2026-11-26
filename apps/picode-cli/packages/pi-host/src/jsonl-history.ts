@@ -299,17 +299,7 @@ export function readPiJsonl(
       });
       continue;
     }
-    if (type === "custom_message" && entry.customType === "goal-continuation") {
-      endTurn();
-      beginTurn(timestamp);
-      noteAt(timestamp);
-      events.push({
-        type: "message_start",
-        at: timestamp,
-        message: { role: "custom", customType: "goal-continuation", display: false },
-      });
-      continue;
-    }
+    // display:false 的历史隐藏消息（含已移除的 Goal 状态/续轮）只进上下文，不重放上屏。
     if (type === "custom_message" && entry.display !== false) {
       const text = messageText(entry.content);
       if (!text.trim()) continue;

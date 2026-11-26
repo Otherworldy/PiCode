@@ -7,7 +7,6 @@ import {
   SessionEventType,
   createCoreError,
   traceContextToLogContext,
-  formatGoalStateForModel,
   activeSessionMessages,
   hydrateReadFileStateFromSession,
   hydrateMessageHistoryFromSession,
@@ -17,7 +16,6 @@ import type {
   EnvInfo,
   MessageWithParts,
   SessionEvent,
-  SessionGoal,
   SessionInfo,
   SessionTitleSource,
   TodoItem,
@@ -233,8 +231,6 @@ export async function resumeFromStore(
   await this.discardPersistedPendingSteerInputs(traceContext);
   const recoveredSteerInputCount = 0;
   const resumedTodos = await this.readSessionTodosForContext(traceContext);
-  const resumedTarget = await this.readSessionTargetForContext(traceContext);
-  this.injectTargetStateIntoMessageHistory(resumedTarget);
 
   const resumedEvent = this.createEvent(
     SessionEventType.SessionResumed,
@@ -246,7 +242,6 @@ export async function resumeFromStore(
       recoveredCompactTimelineCount,
       recoveredSteerInputCount,
       resumedTodoCount: resumedTodos.length,
-      resumedTarget: resumedTarget?.status,
     },
     traceContext,
   );
@@ -309,7 +304,6 @@ export async function resumeFromStore(
     readFileStateSkippedUnreadableEditCount: readFileStateHydration.skippedUnreadableEditCount,
     recoveredCompactTimelineCount,
     resumedTodoCount: resumedTodos.length,
-    resumedTargetStatus: resumedTarget?.status,
     sessionId: this.sessionId,
     status: "completed",
   });
@@ -405,49 +399,4 @@ export async function readSessionTodosForContext(
     });
     return [];
   }
-}
-
-export async function readSessionTargetForContext(
-  this: AgentRuntimeInternal,
-  traceContext: TraceContext,
-): Promise<SessionGoal | null> {
-  if (!this.sessionStore) {
-    return null;
-  }
-
-  try {
-    return await this.sessionStore.readTarget({ sessionID: this.sessionId });
-  } catch (error) {
-    // Goal state is continuity context. Resume should still work from transcript history
-    // if goal storage is temporarily unavailable.
-    this.logger?.warn("Failed to read session goal for context", {
-      ...traceContextToLogContext(traceContext),
-      errorMessage: error instanceof Error ? error.message : String(error),
-      event: "target.context.read.failed",
-      module: "core.runtime",
-      status: "failed",
-    });
-    return null;
-  }
-}
-
-export function injectTargetStateIntoMessageHistory(
-  this: AgentRuntimeInternal,
-  target: SessionGoal | null,
-): void {
-  const targetState = formatGoalStateForModel(target);
-  if (!targetState) {
-    return;
-  }
-
-  this.messageHistory.addAttachment(
-    "resume_goal_state",
-    [
-      "The current session goal state was restored from session storage.",
-      targetState,
-      "Use it as the authoritative long-running objective unless a later GoalRead result or runtime goal event updates it.",
-      "Do not mark the goal complete unless real evidence shows the objective has been achieved.",
-      "A completed plan, todo list, checklist, or planning phase is not completion evidence unless the objective was only to produce that artifact.",
-    ].join("\n"),
-  );
 }

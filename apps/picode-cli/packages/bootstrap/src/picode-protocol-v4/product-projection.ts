@@ -18,7 +18,7 @@ import {
 //
 // 覆盖：session/turn 生命周期、流式文本/思考、tool call 状态机、
 // 权限交互、turn-steer 队列、usage、错误态、迟到终态拒收、
-// compact marker、goal 状态机、fork marker。传输外壳（TopicFrame/subscribe）在后续片。
+// compact marker、fork marker。传输外壳（TopicFrame/subscribe）在后续片。
 import type {
   AssistantFeedbackUpdatedPayload,
   CompactLifecyclePayload,
@@ -39,8 +39,6 @@ import type {
   SessionInputPromotedPayload,
   StreamRecoveryRetryStartedPayload,
   StreamRecoveryStartedPayload,
-  TargetChangedPayload,
-  TargetCompletionVerificationPayload,
   ToolCallErrorPayload,
   ToolCallProgressPayload,
   ToolCallResultPayload,
@@ -94,7 +92,6 @@ import type {
   ConversationRowTarget,
   ConversationSnapshot,
   CuaAppIdentity,
-  GoalState,
   HookExecutionProjection,
   HookInvocationRow,
   MutableConversationSnapshotAccumulator,
@@ -152,7 +149,6 @@ import {
   buildTurnHeaderRow,
   mapCompactMarkerOrigin,
   mapCompactMarkerStatus,
-  mapGoalStatus,
   mapTurnResultToHeaderState,
 } from "./projection-rows.js";
 import {
@@ -317,7 +313,7 @@ export interface ConversationEditTarget {
   transcriptMessageId: string;
   coveredByStableCompact: boolean;
   intent: {
-    kind: "sendText" | "sendGoalCommand";
+    kind: "sendText";
     text: string;
     sourceCommandId?: string;
     clientId?: string;
@@ -467,10 +463,6 @@ export class ProductProjection {
   private stableCompactCoverageBoundaryRowId: number | null = null;
   private turnHeaderRowIdByTurnId = new Map<string, number>();
   private compactMarkerRowIdByOperationId = new Map<string, number>();
-  // goal verify boundary 身份 = targetId_goalIteration
-  // （verificationId 仅 attempt alias——同 iteration 重试携带新 verificationId，
-  // 旧实现按 verificationId keying 会长出第二个 marker）。
-  private goalVerifyMarkerRowIdByLifecycleKey = new Map<string, number>();
   // queue drain 在同一 runtimeTurn 内切出新的
   // product turn。runtimeTurnId → 当前 productTurnId 映射；后续事件行经 turnIdOf
   // 归入最新 productTurn。steer（guide）不切轮，内联当前轮。
@@ -484,8 +476,8 @@ export class ProductProjection {
   // drain 时决定切轮 vs 内联；账本落地后以账本为准。
   private deliveryByPendingInputId = new Map<string, "guide" | "queue">();
   private currentTurnId: string | null = null;
-  // 当前 runtime turn 是否由 model-only TurnStarted 建立（manual /compact、
-  // goal continuation 等维护 turn）。SessionStart 摘要的 pending 归位不得以维护
+  // 当前 runtime turn 是否由 model-only TurnStarted 建立（如 manual /compact
+  // 等维护 turn）。SessionStart 摘要的 pending 归位不得以维护
   // turn 为收口目标，必须等下一条 user-visible 真实 turn。
   private currentTurnStartedModelOnly = false;
   // contextWindow=null 时协议不暴露分母与已用量，但 reducer 仍需保留最新 context 用量，
@@ -1199,7 +1191,6 @@ export class ProductProjection {
     clone.stableCompactCoverageBoundaryRowId = this.stableCompactCoverageBoundaryRowId;
     clone.turnHeaderRowIdByTurnId = new Map(this.turnHeaderRowIdByTurnId);
     clone.compactMarkerRowIdByOperationId = new Map(this.compactMarkerRowIdByOperationId);
-    clone.goalVerifyMarkerRowIdByLifecycleKey = new Map(this.goalVerifyMarkerRowIdByLifecycleKey);
     clone.productTurnIdByRuntimeTurnId = new Map(this.productTurnIdByRuntimeTurnId);
     clone.runtimeTurnIdByProductTurnId = new Map(this.runtimeTurnIdByProductTurnId);
     clone.productTurnSplitOrdinalByRuntimeTurnId = new Map(
@@ -1245,7 +1236,6 @@ export class ProductProjection {
     this.stableCompactCoverageBoundaryRowId = candidate.stableCompactCoverageBoundaryRowId;
     this.turnHeaderRowIdByTurnId = candidate.turnHeaderRowIdByTurnId;
     this.compactMarkerRowIdByOperationId = candidate.compactMarkerRowIdByOperationId;
-    this.goalVerifyMarkerRowIdByLifecycleKey = candidate.goalVerifyMarkerRowIdByLifecycleKey;
     this.productTurnIdByRuntimeTurnId = candidate.productTurnIdByRuntimeTurnId;
     this.runtimeTurnIdByProductTurnId = candidate.runtimeTurnIdByProductTurnId;
     this.productTurnSplitOrdinalByRuntimeTurnId = candidate.productTurnSplitOrdinalByRuntimeTurnId;
@@ -1423,7 +1413,7 @@ export class ProductProjection {
         if (fact.semanticKind !== "userIntent") return [];
         return [
           ...this.onTurnStarted(fact),
-          // model-only 维护 turn（manual /compact、goal continuation）没有资格
+          // model-only 维护 turn（如 manual /compact）没有资格
           // 承载 SessionStart 摘要；pending 保持到下一条 user-visible 真实 turn。
           ...(this.currentTurnStartedModelOnly
             ? []
@@ -1558,10 +1548,6 @@ export class ProductProjection {
       case SessionEventType.CompactCompleted:
       case SessionEventType.CompactFailed:
         return this.onCompactLifecycle(event);
-      case SessionEventType.TargetChanged:
-        return this.onTargetChanged(event);
-      case SessionEventType.TargetCompletionVerification:
-        return this.onTargetVerification(event);
       case SessionEventType.SessionForked:
         return this.onSessionForked(event);
       case SessionEventType.RewindTriggered:
@@ -1755,8 +1741,8 @@ export class ProductProjection {
       !event.turnId ||
       // 维护 turn 排除只属于 SessionStart——首条输入即 /compact 时
       // SessionStart Hook 携带 compact turnId 到达，不能直挂，先入 pending 等
-      // 真实 turn。model-only ≠ 维护 turn：background_task / subagent_message /
-      // goal continuation 轮同样是 model-only，但它们是会真实跑工具的 agent 轮，
+      // 真实 turn。model-only ≠ 维护 turn：background_task / subagent_message
+      // 轮同样是 model-only，但它们是会真实跑工具的 agent 轮，
       // 其 PreToolUse/PostToolUse/Stop 必须按 event.turnId 直挂原轮（与 cold
       // merge 归属对齐），否则会被 pending 吞掉、错误堆到下一个用户轮。
       (payload.hookEventName === "SessionStart" &&
@@ -2180,7 +2166,7 @@ export class ProductProjection {
     this.turnHeaderRowIdByTurnId.set(turnId, header.rowId);
     deltas.push({ op: "row.appended", row: header });
 
-    // model-only 输入（goal continuation 等）不产生可见 userInput row。
+    // model-only 输入不产生可见 userInput row。
     if (fact.visibility === "visible") {
       const rowBase = this.rowBase(event, turnId, fact.entityId);
       const rootSourceCommandId = fact.provenance?.sourceCommandId ?? fact.sourceCommandId;
@@ -2248,7 +2234,7 @@ export class ProductProjection {
           stopTargetKind: "assistant",
           activeWorks: [
             {
-              kind: fact.origin === "goalContinuation" ? "goalContinuation" : "primaryTurn",
+              kind: "primaryTurn",
               ...(fact.foregroundExecutionId
                 ? { foregroundExecutionId: fact.foregroundExecutionId }
                 : {}),
@@ -2261,9 +2247,6 @@ export class ProductProjection {
         }),
       });
     }
-    // /goal 的可见 query 用 controlOnly turn 建立 live 时间线身份，
-    // 但真实执行属于紧随其后的 goalContinuation。若控制轮也推进 running，连续链路
-    // 会短暂生成第二份 activeWorks，恢复投影也会出现伪造的工作生命周期。
     return deltas;
   }
 
@@ -2333,15 +2316,6 @@ export class ProductProjection {
           : "error";
     const streamClose = payload.resultType === "success" ? "complete" : "interrupted";
 
-    // stopPausesActiveGoalTarget：stop 作用于任何 foreground work 时，
-    // active/verifying 的 goal 强制进入 paused，等待显式 resumeGoal。
-    const goal = this.snapshot.goal;
-    const pausedGoal: GoalState | undefined =
-      payload.resultType === "cancelled" &&
-      (goal?.status === "active" || goal?.status === "verifying")
-        ? { ...goal, status: "paused" }
-        : undefined;
-
     // stopKeepsQueueAndDisablesAutoDrain（stop 效果）：中断后 queue 原样保留
     // 且不自动消费 → 形成暂停队列；pauseReason 只用于 UI 解释原因，不参与路由裁决。
     const heldQueue =
@@ -2382,7 +2356,6 @@ export class ProductProjection {
             // 直接进入终态仍不清理，会让“重新连接中”残留到下一轮。
             apiRetry: null,
           },
-          pausedGoal,
           heldQueue,
         ),
       },
@@ -2400,7 +2373,7 @@ export class ProductProjection {
    * 的会话只有一条 controlOnly 启动轮，活投影 phase 恒为 draft，sessions-index 摘要因此被 task-index
    * syncer 当 draft 丢弃，侧栏要等重启才出现。所以 controlOnly 收口只在**会话仍是 draft**时推进 phase
    * （成功 → completedSuccess，取消 → completedInterrupted，失败 → error）；非 draft 会话上的控制轮
-   * 照旧不碰 session control（goal 的可见 query 轮不得伪造 running / 工时，见 onTurnStarted）。
+   * 照旧不碰 session control。
    */
   private leaveDraftAfterControlOnlyTurn(
     phase: Exclude<SessionControl["phase"], "draft" | "prewarming" | "running">,
@@ -2481,7 +2454,6 @@ export class ProductProjection {
             // 同 onTurnComplete：终态是重试生命周期的兜底清理边界。
             apiRetry: null,
           },
-          undefined,
           heldQueue,
         ),
       },
@@ -3190,9 +3162,7 @@ export class ProductProjection {
   }
 
   /**
-   * TodoWrite 同时投影 live plan 与当前 goal iteration。
-   * V4 之前只保留 tool row，右上角摘要无法在 live/cold 恢复后重建每轮 action/status。
-   * 轮次只由 verifier boundary 推进；TodoWrite 只更新当前打开轮次，不能自行加一轮。
+   * TodoWrite 投影 live plan。
    */
   private todoPlanDeltas(
     event: SessionEvent,
@@ -3210,28 +3180,7 @@ export class ProductProjection {
             : ("pending" as const),
     }));
     const updatedAt = this.ms(event);
-    const goal = this.snapshot.goal;
-    if (!goal) {
-      return [{ op: "state.updated", patch: { plan: { items, updatedAt } } }];
-    }
-
-    const iteration =
-      goal.status === "verifying" || goal.status === "verified" || goal.status === "failed"
-        ? Math.max(1, goal.iteration)
-        : Math.max(1, goal.iteration + 1);
-    const iterations = [
-      ...goal.iterations.filter((entry) => entry.iteration !== iteration),
-      { iteration, items, updatedAt },
-    ].sort((left, right) => left.iteration - right.iteration);
-    return [
-      {
-        op: "state.updated",
-        patch: {
-          goal: { ...goal, iterations },
-          plan: { items, updatedAt },
-        },
-      },
-    ];
+    return [{ op: "state.updated", patch: { plan: { items, updatedAt } } }];
   }
 
   private onToolCallError(event: SessionEvent): ConversationDelta[] {
@@ -3630,15 +3579,8 @@ export class ProductProjection {
       kind:
         payload.intent?.kind === "compact" || payload.commandKind === "compact"
           ? ("compact" as const)
-          : payload.intent?.kind === "sendGoalCommand" || payload.commandKind === "sendGoalCommand"
-            ? ("sendGoalCommand" as const)
-            : (existing?.kind ?? ("sendText" as const)),
+          : (existing?.kind ?? ("sendText" as const)),
       text: payload.input,
-      ...(payload.intent?.initialInputText !== undefined
-        ? { initialInputText: payload.intent.initialInputText }
-        : existing?.initialInputText !== undefined
-          ? { initialInputText: existing.initialInputText }
-          : {}),
       sourceCommandId:
         payload.intent?.sourceCommandId ??
         existing?.sourceCommandId ??
@@ -3852,7 +3794,7 @@ export class ProductProjection {
               transcriptMessageId: messageId,
               coveredByStableCompact: false,
               intent: {
-                kind: item.intent?.kind === "sendGoalCommand" ? "sendGoalCommand" : "sendText",
+                kind: "sendText",
                 text: item.intent?.text ?? item.text,
                 ...(item.intent?.sourceCommandId
                   ? { sourceCommandId: item.intent.sourceCommandId }
@@ -4992,319 +4934,6 @@ export class ProductProjection {
     return deltas;
   }
 
-  // ── goal 状态机──
-
-  private onTargetChanged(event: SessionEvent): ConversationDelta[] {
-    const payload = event.payload as TargetChangedPayload;
-    switch (payload.action) {
-      case "set": {
-        if (!payload.target) return [];
-        // 新目标：iteration/verifications 归零。
-        // goalSet 是 stateOnly——不产 timeline row（旧实现
-        // 的 goalSet marker 是「进 window 渲染 null」的隐形行，污染 turn 分组判定），
-        // 目标展示归 goal 面板/状态区。
-        const goal: GoalState = {
-          targetId: payload.target.targetID,
-          objective: payload.target.objective,
-          summaryTitle: payload.target.summaryTitle,
-          timeUsedSeconds: payload.target.timeUsedSeconds,
-          activeRunStartedAtMs: payload.target.activeRunStartedAtMs ?? null,
-          status: mapGoalStatus(payload.target.status),
-          iteration: 0,
-          verifications: [],
-          iterations: [],
-        };
-        return [{ op: "state.updated", patch: this.goalPatch(goal) }];
-      }
-      case "cleared": {
-        if (!this.snapshot.goal) return [];
-        return [{ op: "state.updated", patch: this.goalPatch(null) }];
-      }
-      default: {
-        // status_updated / run_started / run_finished / usage_accounted / summary_updated：
-        // 同步刷新计时与摘要标题。旧实现只比较 status，会吞掉 1 秒以上 run accounting
-        // 和 summaryTitle 更新，导致刷新前后的 UI 不一致。
-        const goal = this.snapshot.goal;
-        if (!goal || !payload.target) return [];
-        const nextGoal: GoalState = {
-          ...goal,
-          targetId: payload.target.targetID,
-          objective: payload.target.objective,
-          summaryTitle: payload.target.summaryTitle,
-          timeUsedSeconds: payload.target.timeUsedSeconds,
-          activeRunStartedAtMs: payload.target.activeRunStartedAtMs ?? null,
-          status: mapGoalStatus(payload.target.status),
-        };
-        if (
-          nextGoal.targetId === goal.targetId &&
-          nextGoal.objective === goal.objective &&
-          nextGoal.summaryTitle === goal.summaryTitle &&
-          nextGoal.timeUsedSeconds === goal.timeUsedSeconds &&
-          nextGoal.activeRunStartedAtMs === goal.activeRunStartedAtMs &&
-          nextGoal.status === goal.status
-        ) {
-          return [];
-        }
-        return [{ op: "state.updated", patch: this.goalPatch(nextGoal) }];
-      }
-    }
-  }
-
-  private onTargetVerification(event: SessionEvent): ConversationDelta[] {
-    const payload = event.payload as TargetCompletionVerificationPayload;
-    const goal = this.snapshot.goal;
-    // goal verify boundary 不依赖 goal 状态在场。
-    // 冷恢复合成事件流没有 TargetChanged → goal 为 null，旧实现在此整条丢弃
-    // verification 事实，刷新后 goalVerify marker 消失。现在 marker
-    // 恒生成/恒更新；goal 状态 patch 仍只在 goal 在场时生效。
-
-    if (payload.status === "started") {
-      const iteration = payload.goalIteration ?? (goal ? goal.iteration + 1 : 1);
-      const lifecycleKey = this.goalVerifyLifecycleKey(payload, iteration);
-      const verifyingGoal = goal ? { ...goal, status: "verifying" as const, iteration } : undefined;
-      const otherWorks = this.snapshot.control.activeWorks.filter(
-        (work) => work.kind !== "goalVerifier",
-      );
-      const controlDelta: ConversationDelta = {
-        op: "state.updated",
-        patch: this.controlPatch(
-          {
-            phase: "running",
-            sessionEnded: false,
-            activeWorks: [
-              ...otherWorks,
-              {
-                kind: "goalVerifier",
-                ...(payload.foregroundExecutionId
-                  ? { foregroundExecutionId: payload.foregroundExecutionId }
-                  : {}),
-                startedAt: this.ms(event),
-              },
-            ],
-            canStop: true,
-            stopState: "stoppable",
-            stopTargetKind: otherWorks.length > 0 ? ("mixed" as const) : ("goalVerifier" as const),
-            lastError: null,
-            apiRetry: null,
-          },
-          verifyingGoal,
-        ),
-      };
-      // GV-identity：同 targetId+iteration 的重试（新 verificationId）复用同一 marker
-      // 行回到 running，不长出第二个 marker。
-      const existingRowId = this.goalVerifyMarkerRowIdByLifecycleKey.get(lifecycleKey);
-      const existingRow = existingRowId !== undefined ? this.findRow(existingRowId) : undefined;
-      if (existingRow?.kind === "timelineMarker") {
-        return [
-          {
-            op: "row.upserted",
-            row: {
-              ...existingRow,
-              marker: { type: "goalVerify", iteration, outcome: "running" },
-            },
-          },
-          controlDelta,
-        ];
-      }
-      const row: TimelineMarkerRow = {
-        ...this.rowBase(event, this.goalVerifyTurnId(payload, event), lifecycleKey),
-        kind: "timelineMarker",
-        lane: "turnTailBoundary",
-        marker: { type: "goalVerify", iteration, outcome: "running" },
-      };
-      this.goalVerifyMarkerRowIdByLifecycleKey.set(lifecycleKey, row.rowId);
-      return [{ op: "row.appended", row }, controlDelta];
-    }
-
-    // 终态：completed（pass/notSatisfied 是有效结论）/ failed_closed（验证过程失败）
-    // / cancelled（被 stop：过程未产出结论 → marker=failed(detail=cancelled)，goal 回 paused）。
-    const iteration = payload.goalIteration ?? goal?.iteration ?? 1;
-    const outcome: "pass" | "notSatisfied" | "failed" =
-      payload.status === "completed"
-        ? payload.verification?.passed
-          ? "pass"
-          : "notSatisfied"
-        : "failed";
-    const goalStatus: GoalState["status"] =
-      payload.status === "cancelled"
-        ? "paused"
-        : payload.status === "failed_closed"
-          ? "failed"
-          : outcome === "pass"
-            ? "verified"
-            : "notSatisfied";
-
-    const deltas: ConversationDelta[] = [];
-    const lifecycleKey = this.goalVerifyLifecycleKey(payload, iteration);
-    const markerRowId = this.goalVerifyMarkerRowIdByLifecycleKey.get(lifecycleKey);
-    let anchorRowId: number | null = null;
-    const markerRow = markerRowId !== undefined ? this.findRow(markerRowId) : undefined;
-    const terminalMarker: TimelineMarkerPayload = {
-      type: "goalVerify",
-      iteration,
-      outcome,
-      ...(payload.status === "cancelled"
-        ? { detail: "cancelled" }
-        : payload.verification?.reason
-          ? { detail: payload.verification.reason }
-          : {}),
-    };
-    if (markerRow?.kind === "timelineMarker") {
-      anchorRowId = markerRow.rowId;
-      deltas.push({
-        op: "row.upserted",
-        row: { ...markerRow, marker: terminalMarker },
-      });
-    } else {
-      // GV-terminal-only：boundary 按 lifecycleKey upsert——任一生命周期
-      // 事件先到都能创建实体。旧实现终态找不到 started marker 就整条丢弃（冷恢复
-      // 后到达的终态、started 事件丢帧都触发）。
-      const row: TimelineMarkerRow = {
-        ...this.rowBase(event, this.goalVerifyTurnId(payload, event), lifecycleKey),
-        kind: "timelineMarker",
-        lane: "turnTailBoundary",
-        marker: terminalMarker,
-      };
-      this.goalVerifyMarkerRowIdByLifecycleKey.set(lifecycleKey, row.rowId);
-      anchorRowId = row.rowId;
-      deltas.push({ op: "row.appended", row });
-    }
-
-    const hadGoalVerifierWork = this.snapshot.control.activeWorks.some(
-      (work) => work.kind === "goalVerifier",
-    );
-    const shouldPatchControl = hadGoalVerifierWork || this.snapshot.goal?.status === "verifying";
-    const otherWorks = this.snapshot.control.activeWorks.filter(
-      (work) => work.kind !== "goalVerifier",
-    );
-    const terminalPhase: SessionControl["phase"] =
-      payload.status === "cancelled"
-        ? "completedInterrupted"
-        : payload.status === "failed_closed"
-          ? "error"
-          : "completedSuccess";
-    const heldQueue =
-      payload.status === "cancelled" &&
-      payload.preserveQueueAutoDrainOnCancel !== true &&
-      this.snapshot.queue.items.length > 0
-        ? {
-            ...this.snapshot.queue,
-            autoDrain: false,
-            pauseReason: "stopped" as const,
-          }
-        : undefined;
-
-    // goal 不在场（冷恢复合成流）：marker 行仍要保留；只有当前 live control
-    // 确实处于 verifier work 时才收口 control，避免 terminal-only 历史事实把 draft
-    // 冷恢复快照误推进成 completed。
-    if (!goal) {
-      if (!shouldPatchControl) return deltas;
-      deltas.push({
-        op: "state.updated",
-        patch: this.controlPatch(
-          {
-            phase: terminalPhase,
-            sessionEnded: terminalPhase !== "error",
-            activeWorks: otherWorks,
-            ...(otherWorks.length === 0
-              ? {
-                  canStop: false,
-                  stopState: "idle" as const,
-                  stopTargetKind: "unknown" as const,
-                }
-              : {
-                  stopTargetKind: "mixed" as const,
-                }),
-          },
-          undefined,
-          heldQueue,
-        ),
-      });
-      return deltas;
-    }
-
-    // verifications 只记结论（cancelled 不是结论，不入摘要）；最近 N 条。
-    const verifications =
-      payload.status === "cancelled"
-        ? goal.verifications
-        : [
-            ...goal.verifications,
-            {
-              iteration,
-              outcome,
-              at: this.ms(event),
-              anchorRowId,
-              ...(payload.verification?.reason ? { reason: payload.verification.reason } : {}),
-              ...(payload.verification?.nextAction
-                ? { nextAction: payload.verification.nextAction }
-                : {}),
-            },
-          ].slice(-PROTOCOL_V4_LIMITS.goalVerificationsRetained);
-
-    const nextGoal = {
-      ...goal,
-      status: goalStatus,
-      iteration,
-      verifications,
-    };
-    deltas.push({
-      op: "state.updated",
-      patch: shouldPatchControl
-        ? this.controlPatch(
-            {
-              phase: terminalPhase,
-              sessionEnded: terminalPhase !== "error",
-              activeWorks: otherWorks,
-              ...(otherWorks.length === 0
-                ? {
-                    canStop: false,
-                    stopState: "idle" as const,
-                    stopTargetKind: "unknown" as const,
-                  }
-                : {
-                    stopTargetKind: "mixed" as const,
-                  }),
-            },
-            nextGoal,
-            heldQueue,
-          )
-        : this.goalPatch(nextGoal),
-    });
-    return deltas;
-  }
-
-  /** goal verify boundary 身份：targetId_goalIteration。 */
-  private goalVerifyLifecycleKey(
-    payload: TargetCompletionVerificationPayload,
-    iteration: number,
-  ): string {
-    return payload.targetId ? `${payload.targetId}_${iteration}` : payload.verificationId;
-  }
-
-  // 落位：优先 anchorAssistantMessageId（解析到已渲染
-  // 行的所属轮——fork copy 后是 remap 过的 child local id）；次选 anchorTurnId
-  // （必须是已知轮，未知 id 不得当 turnId 用——否则会长出幽灵 turn 分组，
-  // fork 前的父 runtime turnId 就是典型）；最后按事件归属。
-  private goalVerifyTurnId(
-    payload: TargetCompletionVerificationPayload,
-    event: SessionEvent,
-  ): string {
-    const anchorMessageId = payload.anchorAssistantMessageId
-      ? String(payload.anchorAssistantMessageId)
-      : null;
-    if (anchorMessageId) {
-      const rowId = this.rowIdForMessageId(anchorMessageId);
-      const row = rowId !== null ? this.findRow(rowId) : undefined;
-      if (row) return row.turnId;
-    }
-    const anchorTurnId = payload.anchorTurnId ? String(payload.anchorTurnId) : null;
-    if (anchorTurnId) {
-      const mapped = this.productTurnIdByRuntimeTurnId.get(anchorTurnId) ?? anchorTurnId;
-      if (this.turnHeaderRowIdByTurnId.has(mapped)) return mapped;
-    }
-    return this.turnIdOf(event);
-  }
-
   // ── fork marker（forkAssistant 命令效果）──
 
   private onSessionForked(event: SessionEvent): ConversationDelta[] {
@@ -5337,40 +4966,26 @@ export class ProductProjection {
 
   // ── 内部工具 ──
 
-  // goal 传 undefined = 不动 goal；传 null/对象 = 随本 patch 一并替换（availability 同源派生）。
   // queue 传 undefined = 不动 queue；held 派生（heldQueueInputRequiresChoice）依赖
-  // queue.items.length + autoDrain，所以任何 control/goal/queue 变化都从同一处重算 A 区。
+  // queue.items.length + autoDrain，所以任何 control/queue 变化都从同一处重算 A 区。
   private controlPatch(
     control: Partial<SessionControl>,
-    goal?: GoalState | null,
     queue?: ConversationSnapshot["queue"],
   ): StatePatch {
     const next: SessionControl = { ...this.snapshot.control, ...control };
-    const nextGoal = goal === undefined ? this.snapshot.goal : goal;
     const nextQueue = queue ?? this.snapshot.queue;
     const context = {
       phase: next.phase,
-      goalStatus: nextGoal?.status ?? null,
       // compacting 不是独立 phase（封闭枚举），从 activeWorks 派生。
       compacting: next.activeWorks.some((work) => work.kind === "compact"),
-      goalVerifying: next.activeWorks.some((work) => work.kind === "goalVerifier"),
       queueLength: nextQueue.items.length,
       autoDrain: nextQueue.autoDrain,
     };
     return {
       control: next,
-      ...(goal === undefined ? {} : { goal }),
       ...(queue === undefined ? {} : { queue }),
       availability: computeAvailability(context),
       inputRouting: computeInputRouting(context, this.snapshot.config.followupMode),
-    };
-  }
-
-  // goal 单独变化时的 patch（availability 与 goal 同源，phase/activeWorks 不变）。
-  private goalPatch(goal: GoalState | null): StatePatch {
-    return {
-      goal,
-      availability: computeAvailability(this.deriveContext({ goal })),
     };
   }
 
@@ -5384,17 +4999,11 @@ export class ProductProjection {
     };
   }
 
-  private deriveContext(overrides: {
-    goal?: GoalState | null;
-    queue?: ConversationSnapshot["queue"];
-  }) {
-    const goal = overrides.goal === undefined ? this.snapshot.goal : overrides.goal;
+  private deriveContext(overrides: { queue?: ConversationSnapshot["queue"] }) {
     const queue = overrides.queue ?? this.snapshot.queue;
     return {
       phase: this.snapshot.control.phase,
-      goalStatus: goal?.status ?? null,
       compacting: this.snapshot.control.activeWorks.some((work) => work.kind === "compact"),
-      goalVerifying: this.snapshot.control.activeWorks.some((work) => work.kind === "goalVerifier"),
       queueLength: queue.items.length,
       autoDrain: queue.autoDrain,
     };

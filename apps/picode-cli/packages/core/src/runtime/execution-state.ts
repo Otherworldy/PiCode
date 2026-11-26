@@ -51,13 +51,6 @@ export async function applyRuntimeExecutionState(
   const previous = readRuntimeExecutionState(runtime);
   const next = resolveExecutionState(input, previous);
   if (next.mode === previous.mode && next.planEnabled === previous.planEnabled) return next;
-  if (next.planEnabled && !previous.planEnabled) {
-    const goal = await runtime.readSessionTargetForContext?.(
-      cause.traceContext ?? runtime.rootTraceContext,
-    );
-    if (goal?.status === "active")
-      throw new Error("Plan and Goal cannot be active at the same time.");
-  }
   await persistExecutionState(runtime, next);
   runtime.config.mode = next.mode;
   runtime.config.planEnabled = next.planEnabled;

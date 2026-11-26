@@ -32,8 +32,6 @@ export function emptyAvailability(running: boolean): SessionActionAvailability {
     setFollowupMode: ALLOWED,
     queueEdit: ALLOWED,
     sendQueuedNow: ALLOWED,
-    pauseGoal: denied("guard.capabilityUnsupported"),
-    resumeGoal: denied("guard.capabilityUnsupported"),
   };
 }
 
@@ -78,7 +76,6 @@ export function createEmptySnapshot(
     pendingCommands: [],
     backgroundWorks: [],
     subagents: { revision: 0, childSessionIds: [], running: [], endedTotal: 0 },
-    goal: null,
     plan: null,
     workspaceHookAdmission: null,
     rows: { window: [], totalCount: 0, firstRowId: null },

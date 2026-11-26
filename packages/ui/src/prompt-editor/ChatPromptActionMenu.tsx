@@ -9,26 +9,16 @@ import { getSessionMentionWorkspaceScope } from "@/mentions/mentionPanelRouting.
 import { useChatViewActiveTaskProvider } from "@/v4/activeTaskProvider.js";
 import { useMemo, useRef, useState, type MutableRefObject } from "react";
 import type { EditorState } from "lexical";
-import { GoalIcon, Info, PaperclipIcon, PlusIcon } from "lucide-react";
+import { Info, PaperclipIcon, PlusIcon } from "lucide-react";
 import { ControlHintTooltip } from "@/ControlHintTooltip.js";
 import { Button } from "@/components/ui/button.js";
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover.js";
-import { buildSlashApplyMentionPayload } from "@/lib/slashApplyMentionPayload.js";
 import type { LexicalChatInputHandle } from "@/LexicalChatInput.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { MentionPanel, type MentionPanelSection } from "@/mentions/components/MentionPanel.js";
 import { PluginMentionOptionContent } from "@/mentions/components/PluginMentionOptionContent.js";
 import { usePluginsMentionProvider } from "@/mentions/providers/pluginsMentionProvider.js";
 import { PluginActionItems } from "@/native-plugin-gui/index.js";
-
-/**
- * 「添加」分区里紧随附件之后的命令快捷项，选中即插入与 `/` 面板相同的命令标签。
- * 只在消息开头解析/展开，所以只对严格空草稿提供。
- */
-const QUICK_COMMANDS = {
-  goal: { id: "add-goal", labelId: "chat.goalBanner.label", Icon: GoalIcon },
-} as const;
-type QuickCommand = keyof typeof QUICK_COMMANDS;
 
 export function ChatPromptActionMenu({
   actionMenuTitle,
@@ -41,7 +31,6 @@ export function ChatPromptActionMenu({
   sessionId,
   container,
   showPlugins,
-  excludedSlashCommandNames,
 }: {
   actionMenuTitle: string;
   attachmentAction?: {
@@ -62,7 +51,6 @@ export function ChatPromptActionMenu({
 }) {
   const { intl } = useZCodeIntl();
   const [open, setOpen] = useState(false);
-  const [quickCommands, setQuickCommands] = useState<QuickCommand[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const selectionStateRef = useRef<EditorState | undefined>(undefined);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -115,53 +103,32 @@ export function ChatPromptActionMenu({
   );
   const mentionItems = [...plugins.items, ...contextGroups.flatMap((group) => group.items)];
   const attachmentCount = attachmentAction ? 1 : 0;
-  const options = [
-    ...(attachmentAction ? [{ disabled: false }] : []),
-    ...quickCommands.map(() => ({ disabled: false })),
-    ...mentionItems,
-  ];
+  const options = [...(attachmentAction ? [{ disabled: false }] : []), ...mentionItems];
   const sections: MentionPanelSection[] = [
     {
       id: "add",
       title: intl.formatMessage({ id: "chat.composer.addSection" }),
       emptyText: "",
-      options: [
-        ...(attachmentAction
-          ? [
-              {
-                id: "attach-files",
-                label: attachmentAction.label,
-                description: "",
-                content: (
-                  <>
-                    <PaperclipIcon className="size-4 shrink-0" />
-                    <span
-                      className="truncate text-ui-base font-medium"
-                      data-testid={attachmentAction.menuItemTestId}
-                    >
-                      {attachmentAction.label}
-                    </span>
-                  </>
-                ),
-              },
-            ]
-          : []),
-        ...quickCommands.map((command) => {
-          const { id, labelId, Icon } = QUICK_COMMANDS[command];
-          const label = intl.formatMessage({ id: labelId });
-          return {
-            id,
-            label,
-            description: "",
-            content: (
-              <>
-                <Icon className="size-4 shrink-0" />
-                <span className="truncate text-ui-base font-medium">{label}</span>
-              </>
-            ),
-          };
-        }),
-      ],
+      options: attachmentAction
+        ? [
+            {
+              id: "attach-files",
+              label: attachmentAction.label,
+              description: "",
+              content: (
+                <>
+                  <PaperclipIcon className="size-4 shrink-0" />
+                  <span
+                    className="truncate text-ui-base font-medium"
+                    data-testid={attachmentAction.menuItemTestId}
+                  >
+                    {attachmentAction.label}
+                  </span>
+                </>
+              ),
+            },
+          ]
+        : [],
     },
     {
       id: "plugins",
@@ -197,16 +164,7 @@ export function ChatPromptActionMenu({
       attachmentAction.onSelect();
       return;
     }
-    const command = quickCommands[index - attachmentCount];
-    const item = command
-      ? buildSlashApplyMentionPayload({
-          id: `slash:${command}`,
-          trigger: "/",
-          value: command,
-          label: `/${command}`,
-          description: "",
-        })
-      : mentionItems[index - attachmentCount - quickCommands.length];
+    const item = mentionItems[index - attachmentCount];
     if (!item) return;
     restoreEditorFocusRef.current = true;
     inputApiRef.current?.insertMention(item, selectionStateRef.current);
@@ -218,11 +176,6 @@ export function ChatPromptActionMenu({
       onOpenChange={(nextOpen) => {
         if (nextOpen) {
           // 打开瞬间快照，菜单打开期间候选不平移，键盘选择不会错位。
-          // /goal 是消息开头命令且是会话级目标：仅新会话空草稿提供，避免在消息中间插入后被忽略。
-          const emptyDraft = inputApiRef.current?.getText() === "";
-          const offered = (command: QuickCommand, available: boolean) =>
-            emptyDraft && available && !excludedSlashCommandNames?.includes(command);
-          setQuickCommands(offered("goal", sessionId === null) ? ["goal"] : []);
           selectionStateRef.current = inputApiRef.current?.getEditorState();
           setSelectedIndex(0);
         }

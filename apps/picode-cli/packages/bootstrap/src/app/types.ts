@@ -8,7 +8,6 @@ import type {
   ExecutionPort,
   ExecutionShellSelection,
   FileSystemPort,
-  GoalStatus,
   HttpClientPort,
   ImageProcessorPort,
   InputDelivery,
@@ -36,7 +35,6 @@ import type {
   SessionEvent,
   SessionEventSink,
   SessionEventStorePort,
-  SessionGoal,
   SessionId,
   SessionMailboxPort,
   SessionStorePort,
@@ -211,7 +209,7 @@ export interface SteerTurnOptions {
   inputId?: string;
   queryId?: QueryId;
   expectedTurnId?: TurnId;
-  commandKind?: "sendText" | "sendGoalCommand" | "compact";
+  commandKind?: "sendText" | "compact";
   /** 投递语义：queue=消费时切新轮；guide=内联当前轮。缺省 queue。 */
   delivery?: "guide" | "queue";
   intent?: TurnInputIntentMetadata;
@@ -231,7 +229,7 @@ export type SendInputOptions = SubmitPromptOptions & {
   queueDelivery?: "guide" | "queue";
   requireIdle?: boolean;
   expectedTurnId?: TurnId;
-  commandKind?: "sendText" | "sendGoalCommand" | "compact";
+  commandKind?: "sendText" | "compact";
 };
 
 export interface UserPromptInput {
@@ -331,7 +329,6 @@ export interface ZCodeApp {
     childSessionId: string,
   ): Promise<import("./subagent-observation.js").SubagentTranscriptSnapshot>;
   readTodos(): Promise<TodoItem[]>;
-  readTarget(): Promise<SessionGoal | null>;
   setCustomSessionTitle(input: { title: string; traceContext?: TraceContext }): Promise<void>;
   readToolResultArtifact(uri: string): Promise<ToolArtifactReadResult>;
   /** chunk transaction commit 后把完整二进制原子寄存到 session artifact store。 */
@@ -362,18 +359,6 @@ export interface ZCodeApp {
     messageId?: string;
     attachmentIndex?: number;
   }): Promise<{ kind: "local_path"; path: string; mediaType: string } | { kind: "chunked" }>;
-  setTarget(input: {
-    objective: string;
-    /** 用户提交的原始 goal 命令；target 仍只存 objective，聊天行按该文本展示。 */
-    displayText?: string;
-    status?: GoalStatus;
-    tokenBudget?: number | null;
-    intent?: TurnInputIntentMetadata;
-    attachments?: TurnAttachment[];
-  }): Promise<SessionGoal>;
-  updateTargetStatus(status: GoalStatus): Promise<SessionGoal | null>;
-  clearTarget(): Promise<boolean>;
-  continueActiveTarget(options?: SubmitPromptOptions): Promise<TurnResult | null>;
   recordInputHistory(
     input: PromptInput,
     kind?: InputHistoryKind,
@@ -525,8 +510,8 @@ export interface ZCodeApp {
   }>;
   setLocale(locale: UiLocale): Promise<SetLocaleResult>;
   /**
-   * v4 deferred queue：busy 但没有 steerable active turn（compact / goal verifier /
-   * goal continuation 边界）时，普通输入必须先落 TurnSteerQueued，不能因
+   * v4 deferred queue：busy 但没有 steerable active turn（如 compact 边界）时，
+   * 普通输入必须先落 TurnSteerQueued，不能因
    * runtime.steerTurn(no_active_turn/turn_not_steerable) 从 composer 消失。
    */
   enqueueDeferredInput?(input: string, options?: SteerTurnOptions): Promise<TurnSteerResult>;

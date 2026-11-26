@@ -36,8 +36,7 @@ const version = typeof __CLI_VERSION__ === "string" ? __CLI_VERSION__ : "0.0.0";
 const EMPTY_TARGET_ERROR = "--target requires non-empty text.";
 const FORCE_MCS_SCOPE_ERROR = "--force-mcs can only be used with --prompt or --target.";
 const TARGET_REPLACE_REQUIRES_TARGET_ERROR = "--target-replace requires --target.";
-const TARGET_CONFLICTS_WITH_PROMPT_ERROR =
-  '--target cannot be used with --prompt. Use either --target <objective> or --prompt "/goal <objective>".';
+const TARGET_CONFLICTS_WITH_PROMPT_ERROR = "--target cannot be used with --prompt.";
 const BROWSER_EXECUTABLE_REQUIRES_HEADLESS_ERROR =
   "--browser-executable requires --browser-use=headless.";
 const BROWSER_USE_SCOPE_ERROR =

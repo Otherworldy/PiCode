@@ -94,8 +94,9 @@ export function runtimeMetadataForSyntheticUserMessageSource(
   if (source === "todo_reminder") {
     return todoReminderRuntimeMetadata();
   }
+  // 只读历史兼容：Goal 模式已移除，旧 transcript 的 goal_state_change / goal-continuation 保持非真实用户语义。
   if (source === "goal_state_change") {
-    return systemReminderRuntimeMetadata("goal_state_change");
+    return legacySyntheticRuntimeMetadata();
   }
   if (source === "plugin_reference") {
     return systemReminderRuntimeMetadata("plugin_reference");

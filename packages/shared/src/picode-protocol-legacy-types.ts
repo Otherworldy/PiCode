@@ -16,6 +16,7 @@ export const zcodeMessageVisibilitySchema = z.enum(["user-visible", "model-only"
 export const zcodeSyntheticUserMessageSourceSchema = z.enum([
   "background_task",
   "fork",
+  // 仅用于旧会话历史消息只读解码与隐藏 system-reminder 检测，不再产出新记录。
   "goal_state_change",
   "goal-continuation",
   "plugin_reference",
@@ -83,49 +84,6 @@ export const zcodeSessionKindSchema = z.enum([
   "subagent_child",
   "nested_workflow_child",
 ]);
-export const zcodeSessionGoalSchema = z
-  .object({
-    sessionId: nonEmptyString,
-    targetId: nonEmptyString,
-    objective: nonEmptyString,
-    // 旧版持久化 session target 不包含 summaryTitle。
-    // 协议读取历史 snapshot 时补 null，避免老会话恢复失败。
-    summaryTitle: z.string().min(1).nullable().default(null),
-    status: z.enum(["active", "paused", "budget_limited", "complete"]),
-    tokenBudget: z.number().int().positive().nullable(),
-    tokensUsed: z.number().int().nonnegative(),
-    timeUsedSeconds: z.number().int().nonnegative(),
-    activeInputId: nonEmptyString.nullable().optional(),
-    activeRunStartedAtMs: timestampMsSchema.nullable().optional(),
-    activeRunLastSeenAtMs: timestampMsSchema.nullable().optional(),
-    createdAt: timestampMsSchema,
-    updatedAt: timestampMsSchema,
-  })
-  .strict();
-export const zcodeSessionGoalVerificationSchema = z
-  .object({
-    nextAction: z.string().nullable().optional(),
-    passed: z.boolean(),
-    reason: z.string(),
-  })
-  .strict();
-export const zcodeSessionGoalVerificationTimelineSchema = z
-  .object({
-    version: z.literal(1),
-    kind: z.literal("synthetic"),
-    type: z.literal("goal_verification"),
-    display: z.literal("separator"),
-    targetId: nonEmptyString,
-    verificationId: nonEmptyString,
-    status: z.enum(["started", "completed", "failed_closed", "cancelled"]),
-    verification: zcodeSessionGoalVerificationSchema.optional(),
-    goalIteration: z.number().int().positive().optional(),
-    anchorAssistantMessageId: nonEmptyString.optional(),
-    anchorTurnId: nonEmptyString.optional(),
-    startedAt: timestampMsSchema.optional(),
-    updatedAt: timestampMsSchema,
-  })
-  .strict();
 export const zcodeSessionInfoSchema = z
   .object({
     sessionId: nonEmptyString,
@@ -138,7 +96,6 @@ export const zcodeSessionInfoSchema = z
     mode: zcodeSessionModeSchema,
     status: zcodeSessionStatusSchema,
     model: modelSelectionSchema.optional(),
-    target: zcodeSessionGoalSchema.nullable().optional(),
     createdAt: timestampMsSchema,
     updatedAt: timestampMsSchema,
     archivedAt: timestampMsSchema.optional(),
@@ -305,12 +262,7 @@ const zcodeTimelinePartTimeSchema = z
 export const zcodeTimelinePartSchema = partBaseSchema
   .extend({
     type: z.literal("timeline"),
-    timelineType: z.enum([
-      "context_compaction",
-      "goal_verification",
-      "session_fork",
-      "model_change",
-    ]),
+    timelineType: z.enum(["context_compaction", "session_fork", "model_change"]),
     display: z.enum(["separator", "worklog"]),
     status: z.string().optional(),
     anchorMessageId: nonEmptyString.optional(),
@@ -328,17 +280,6 @@ export const zcodeTimelinePartSchema = partBaseSchema
     attempt: z.number().int().nonnegative().optional(),
     maxAttempts: z.number().int().nonnegative().optional(),
     reason: z.string().optional(),
-    targetId: z.string().optional(),
-    verificationId: z.string().optional(),
-    goalIteration: z.number().int().nonnegative().optional(),
-    verification: z
-      .object({
-        passed: z.boolean(),
-        reason: z.string(),
-        nextAction: z.string().nullable().optional(),
-      })
-      .strict()
-      .optional(),
     parentSessionId: nonEmptyString.optional(),
     targetMessageId: nonEmptyString.optional(),
     targetCheckpointId: z.string().optional(),
@@ -515,8 +456,6 @@ export const zcodeSessionRuntimeStateSchema = z
     pendingRequestIds: z.array(nonEmptyString),
     apiRetry: zcodeSessionApiRetryStatusSchema.nullable().optional(),
     contextUsage: zcodeSessionContextUsageSchema.optional(),
-    goalVerifications: z.array(zcodeSessionGoalVerificationSchema).optional(),
-    goalVerificationTimeline: z.array(zcodeSessionGoalVerificationTimelineSchema).optional(),
   })
   .strict();
 export type ZCodeSessionRuntimeState = z.infer<typeof zcodeSessionRuntimeStateSchema>;

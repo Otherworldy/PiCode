@@ -39,6 +39,8 @@ export interface ConversationProjectionPart {
 
 const MODEL_ONLY_VISIBILITY = "model-only";
 const FORK_SOURCE = "fork";
+// 以下 goal 相关标记与 source 仅用于历史旧会话只读兼容，识别并隐藏遗留的内部 system-reminder，
+// 防止老会话恢复时将其误展示为可见用户文本或会话标题；不再产生新的 goal 消息。
 const GOAL_CONTINUATION_REMINDER_PREFIX = '<system-reminder source="goal-continuation">';
 const GOAL_CONTINUATION_TEXT_MARKER = "Continue working toward the active session goal.";
 const GOAL_STATE_TEXT_MARKER = "Current session goal state";
@@ -49,6 +51,7 @@ const REWIND_NOTICE_MARKERS = ["Conversation rewind applied.", "Workspace rewind
 const PROVIDER_CONTEXT_SYNTHETIC_SOURCES = new Set([
   "agent_control_message",
   "background_task",
+  // 只读历史兼容：旧会话遗留的 goal system-reminder 来源。
   "goal-continuation",
   "goal_completion_verification",
   "goal_state_change",
@@ -71,9 +74,26 @@ const MODEL_ONLY_TURN_TRIGGER_SOURCES = new Set([
   "task_notification",
   "subagent",
   "subagent_message",
+  // 只读历史兼容：旧会话遗留的 model-only turn 触发来源。
   "goal-continuation",
   "target_continuation",
 ]);
+
+/**
+ * 仅用于历史旧会话只读兼容：识别遗留的 goal-continuation / goal state 内部 system-reminder 文本，
+ * 防止旧会话在列表标题或消息投影中暴露原始内部提示。
+ */
+export function isZCodeGoalContinuationReminderText(text: string): boolean {
+  const normalized = text.trimStart();
+  if (normalized.startsWith(GOAL_CONTINUATION_REMINDER_PREFIX)) {
+    return true;
+  }
+  return (
+    normalized.startsWith("<system-reminder>") &&
+    (normalized.includes(GOAL_CONTINUATION_TEXT_MARKER) ||
+      normalized.includes(GOAL_STATE_TEXT_MARKER))
+  );
+}
 
 export function getConversationMessageProjectionPolicy(
   message: ConversationProjectionMessage,
@@ -224,6 +244,7 @@ function hasModelOnlyPart(parts: readonly ConversationProjectionPart[]): boolean
     const metadata = metadataRecord(part.metadata);
     return (
       metadata?.visibility === MODEL_ONLY_VISIBILITY ||
+      // 只读历史兼容：旧会话遗留的 goal-continuation part 视为 model-only。
       stringValue(metadata?.source) === "goal-continuation"
     );
   });
@@ -247,9 +268,7 @@ function messageSource(
 function hasLegacySystemReminderContextText(parts: readonly ConversationProjectionPart[]): boolean {
   const text = textFromParts(parts).trimStart();
   return (
-    text.startsWith(GOAL_CONTINUATION_REMINDER_PREFIX) ||
-    (text.startsWith("<system-reminder>") &&
-      (text.includes(GOAL_CONTINUATION_TEXT_MARKER) || text.includes(GOAL_STATE_TEXT_MARKER))) ||
+    isZCodeGoalContinuationReminderText(text) ||
     REWIND_NOTICE_MARKERS.some((marker) => text.includes(marker))
   );
 }

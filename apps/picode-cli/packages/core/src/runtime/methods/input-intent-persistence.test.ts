@@ -2,23 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildPersistedConversationInputIntent } from "./input-intent-persistence.js";
 
-const objective = "implement the requested feature";
-const initialInputText = `${objective}\n\n<composer-context>selected code</composer-context>`;
+const promptText = "implement the requested feature";
 const attachmentRefs = [
   { ref: "artifact://design", fileName: "design.md", mime: "text/markdown", bytes: 23 },
 ];
 const sharedContextRefs = [{ kind: "shared_context_import" as const, context_id: "shared-1" }];
 
-test("Goal transcript intent preserves objective separately from the first input", () => {
+test("Transcript intent preserves canonical text, attachments, and sharedContextRefs", () => {
   const persisted = buildPersistedConversationInputIntent(
-    initialInputText,
+    promptText,
     {
-      sourceCommandId: "goal-command",
-      queueItemId: "queue_goal-command",
+      sourceCommandId: "text-command",
+      queueItemId: "queue_text-command",
       clientId: "desktop",
-      kind: "sendGoalCommand",
-      text: objective,
-      initialInputText,
+      kind: "sendText",
+      text: promptText,
       attachmentRefs,
       sharedContextRefs,
       requestedDelivery: "startNow",
@@ -28,10 +26,9 @@ test("Goal transcript intent preserves objective separately from the first input
     "drained",
   );
 
-  assert.equal(persisted?.sourceCommandId, "goal-command");
-  assert.equal(persisted?.queueItemId, "queue_goal-command");
-  assert.equal(persisted?.text, objective);
-  assert.equal(persisted?.initialInputText, initialInputText);
+  assert.equal(persisted?.sourceCommandId, "text-command");
+  assert.equal(persisted?.queueItemId, "queue_text-command");
+  assert.equal(persisted?.text, promptText);
   assert.deepEqual(persisted?.attachments, attachmentRefs);
   assert.deepEqual(persisted?.sharedContextRefs, sharedContextRefs);
   assert.deepEqual(persisted?.dispatch, { state: "drained" });

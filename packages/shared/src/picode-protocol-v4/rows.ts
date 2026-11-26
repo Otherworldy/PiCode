@@ -80,7 +80,7 @@ export type TurnUsage = z.infer<typeof turnUsageSchema>;
 export const turnHeaderRowSchema = z.object({
   ...rowBaseFields,
   kind: z.literal("turnHeader"),
-  origin: z.enum(["userInput", "backgroundResult", "goalContinuation", "editRerun"]),
+  origin: z.enum(["userInput", "backgroundResult", "editRerun"]),
   // 执行语义由 CLI 投影裁决；UI 不得根据输入文本或 duration 反推。
   // optional 仅用于兼容旧 snapshot，新的 turnHeader 一律显式写入。
   executionKind: z.enum(["agent", "controlOnly"]).optional(),
@@ -90,7 +90,7 @@ export const turnHeaderRowSchema = z.object({
   state: z.enum(["running", "completedSuccess", "completedInterrupted", "failed"]),
   startedAt: timestampSchema,
   endedAt: timestampSchema.optional(),
-  // 权威工时：排除权限等待/用户输入等待/verifier 等待。
+  // 权威工时：排除权限等待/用户输入等待。
   activeMs: z.number().optional(),
   // 本轮已结束的等待累计毫秒数。运行中客户端用 waitedMs + (now - waitingSince) 扣秒数，
   // 免得「工作中 N 秒」把审批和提问的等待算成干活时间。
@@ -119,7 +119,7 @@ export const userInputRowSchema = z.object({
   ...rowBaseFields,
   kind: z.literal("userInput"),
   text: z.string(),
-  origin: z.enum(["realUser", "backgroundResult", "goalContinuation", "mailbox", "synthetic"]),
+  origin: z.enum(["realUser", "backgroundResult", "mailbox", "synthetic"]),
   originMeta: z
     .object({
       backgroundSource: z.enum(["bash", "subagent"]).optional(),
@@ -412,17 +412,6 @@ export const timelineMarkerPayloadSchema = z.union([
     toThought: z.string(),
   }),
   z.object({
-    type: z.literal("goalSet"),
-    objective: z.string(),
-    previousObjective: z.string().optional(),
-  }),
-  z.object({
-    type: z.literal("goalVerify"),
-    iteration: z.number(),
-    outcome: z.enum(["running", "pass", "notSatisfied", "failed"]),
-    detail: z.string().optional(),
-  }),
-  z.object({
     type: z.literal("retryNotice"),
     attempt: z.number(),
     reasonCode: z.string(),
@@ -447,7 +436,7 @@ export type TimelineMarkerPayload = z.infer<typeof timelineMarkerPayloadSchema>;
  * marker 泳道：
  * 落位语义由 CLI 投影裁决，UI 只按 lane 装配、不得按 marker type 自行推断。
  * - assistantWork：assistant 工作活动（compact），进「已工作」折叠组；
- * - turnTailBoundary：轮尾边界（goalVerify/forkNotice），留轮结尾不折叠；
+ * - turnTailBoundary：轮尾边界（forkNotice），留轮结尾不折叠；
  * - lightBoundary：轮顶轻边界（modelChange），渲染在 user 输入之前。
  * optional = 老 snapshot 兼容（缺省时 UI 按 marker type 回落映射）。
  */

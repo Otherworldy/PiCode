@@ -59,90 +59,15 @@ export interface ZCodeGlmAgentModelStateUpdatePayload {
 }
 /** 外部历史迁移来源。当前只落 Claude Code，后续其它来源继续在这里扩展。 */
 export type ZCodeTaskMigrationSource = "claudeCode";
-export type ZCodeTaskGoalStatus = "active" | "paused" | "budget_limited" | "complete";
-export type ZCodeTaskTargetChangedAction =
-  | "set"
-  | "status_updated"
-  | "cleared"
-  | "usage_accounted"
-  | "run_started"
-  | "run_finished"
-  | "summary_updated";
-export type ZCodeTaskTargetChangedSource = "command" | "tool" | "runtime";
-export interface ZCodeTaskGoal {
-  sessionID: string;
-  targetID: string;
-  objective: string;
-  summaryTitle: string | null;
-  status: ZCodeTaskGoalStatus;
-  tokenBudget: number | null;
-  tokensUsed: number;
-  timeUsedSeconds: number;
-  activeInputId?: string | null;
-  activeRunStartedAtMs?: number | null;
-  activeRunLastSeenAtMs?: number | null;
-  time: {
-    created: number;
-    updated: number;
-  };
-}
-export interface ZCodeTaskGoalStats {
-  /** goal 运行累计秒数；来自 agent 的 session_target 或历史 turn 投影。 */
-  timeUsedSeconds: number;
-  /** goal 累计 token；优先使用 goal 记账，必要时由 agent 按历史 turn 兜底。 */
-  tokensUsed: number;
-  /** 用户显式设置的 goal token budget；为空时 UI 可展示 context window。 */
-  tokenBudget: number | null;
-  /** 当前 session 上下文窗口已使用 token。 */
-  contextUsed: number;
-  /** 当前 session 上下文窗口容量。 */
-  contextWindow: number;
-  /** goal 相关历史 tool calls 数。 */
-  toolCallCount: number;
-  /** 已触发的 goal verifier 生命周期轮次，不等同于普通 runtime turn 或用户继续次数。 */
-  iterationCount: number;
-}
-export interface ZCodeGoalVerification {
-  nextAction?: string | null;
-  passed: boolean;
-  reason: string;
-}
-export type ZCodeGoalVerificationTimelineStatus =
-  | "started"
-  | "completed"
-  | "failed_closed"
-  | "cancelled";
-export interface ZCodeGoalVerificationTimelineMeta {
-  version: 1;
-  kind: "synthetic";
-  type: "goal_verification";
-  display: "separator";
-  targetId: string;
-  verificationId: string;
-  status: ZCodeGoalVerificationTimelineStatus;
-  verification?: ZCodeGoalVerification;
-  goalIteration?: number;
-  /** verifier divider 应锚定到完成本轮输出的 assistant message，而不是按时间漂移。 */
-  anchorAssistantMessageId?: string;
-  /** 辅助恢复同一 turn 的边界语义；旧历史可能缺失。 */
-  anchorTurnId?: string;
-  startedAt?: number;
-  updatedAt: number;
-}
 export interface ZCodeTodoGroup {
   id: string;
+  /** "goal_iteration" 只为旧会话只读恢复保留，新投影只会产出 "session"。 */
   source: "goal_iteration" | "session";
   goalIteration?: number;
   targetId?: string;
   startedAt?: number;
   updatedAt?: number;
   todos: ZCodePlanStep[];
-}
-export interface ZCodeTaskGoalChangedPatch {
-  action: ZCodeTaskTargetChangedAction;
-  source: ZCodeTaskTargetChangedSource;
-  target: ZCodeTaskGoal | null;
-  previousTarget?: ZCodeTaskGoal | null;
 }
 // ---- PiCode task 模式 ----
 
@@ -342,8 +267,6 @@ export interface ZCodeTaskMeta {
   lastError?: ZCodeTaskLastError;
   /** 任务级文件改动摘要，仅用于列表/标题展示，真实回滚仍以 fileChanges 为准 */
   changeSummary?: ZCodeTaskChangeSummary;
-  /** zcode-cli /goal 会话目标；null 表示已显式清空。 */
-  target?: ZCodeTaskGoal | null;
 }
 export interface ZCodeTaskChangeSummary {
   /** 整个任务里涉及过的唯一文件数 */
@@ -425,7 +348,6 @@ export type TaskStreamMirrorableEvent = (
   | ZCodeAvailableCommandsUpdate
   | ZCodeModeUpdate
   | ZCodeSessionInfoUpdate
-  | ZCodeGoalVerificationUpdate
   | ZCodeTaskTokenUsageDelta
   | ZCodeTaskNetworkDebugStatus
   | ZCodeUsageUpdate
@@ -434,14 +356,13 @@ export type TaskStreamMirrorableEvent = (
 export type ZCodeStreamEvent = (
   | TaskStreamMirrorableEvent
   | ZCodeGlmAgentModelStateUpdate
-  | ZCodeGoalIterationStarted
   | ZCodeTurnSteerQueued
   | ZCodeTurnSteerStatus
   | TaskStreamMirrorBatch
   | ZCodeTaskSnapshotUpdated
 ) & { inputId?: InputId };
 export type ZCodeTurnSteerSource = "plan_approval_feedback";
-export type ZCodeTurnSteerCommandKind = "sendText" | "sendGoalCommand" | "compact";
+export type ZCodeTurnSteerCommandKind = "sendText" | "compact";
 export interface ZCodeTurnSteerQueued {
   type: "turn_steer_queued";
   taskId: string;
@@ -503,10 +424,7 @@ export type ZCodeContextCompactionTimelinePhase =
   | "pre_request"
   | "mid_turn"
   | "reactive";
-export type ZCodeTimelineMeta =
-  | ZCodeContextCompactionTimelineMeta
-  | ZCodeGoalVerificationTimelineMeta
-  | ZCodeSessionForkTimelineMeta;
+export type ZCodeTimelineMeta = ZCodeContextCompactionTimelineMeta | ZCodeSessionForkTimelineMeta;
 export interface ZCodeContextCompactionTimelineMeta {
   version: 1;
   kind: "synthetic";
@@ -711,15 +629,6 @@ export interface ZCodeTaskRunStarted {
   turnId?: string;
   startedAt: number;
 }
-export interface ZCodeGoalIterationStarted {
-  type: "goal_iteration_started";
-  taskId: string;
-  traceId: TraceId;
-  inputId?: InputId;
-  turnId?: string;
-  targetId?: string;
-  startedAt: number;
-}
 export interface ZCodeTaskError {
   type: "task_error";
   taskId: string;
@@ -883,18 +792,6 @@ export interface ZCodeSessionInfoUpdate {
    * 对象表示进入/更新重试中。
    */
   apiRetry?: ZCodeApiRetryStatus | null;
-  /**
-   * zcode-cli 通过兼容 session_info_update._meta.zcode.target 投影的 /goal 状态补丁。
-   * `undefined` 表示本次没有 target 变化；`target: null` 表示清空。
-   */
-  target?: ZCodeTaskGoalChangedPatch;
-}
-export interface ZCodeGoalVerificationUpdate {
-  type: "goal_verification_update";
-  taskId: string;
-  traceId: TraceId;
-  inputId?: InputId;
-  verification: ZCodeGoalVerification;
 }
 /** Agent 推送实时上下文窗口使用情况 */
 export interface ZCodeUsageUpdate {
@@ -1008,12 +905,6 @@ export interface ZCodeSessionRuntimeSnapshot {
    */
   plan?: ZCodePlanStep[] | null;
   /**
-   * 目标摘要的运行态投影；从 agent DB / message tool parts 临时计算，不写入 task-index。
-   */
-  goalStats?: ZCodeTaskGoalStats | null;
-  goalVerifications?: ZCodeGoalVerification[] | null;
-  goalVerificationTimeline?: ZCodeGoalVerificationTimelineMeta[] | null;
-  /**
    * session 历史 TodoWrite 投影出的分组 todo；用于恢复展示，不作为 todo 权威存储。
    */
   todoGroups?: ZCodeTodoGroup[] | null;
@@ -1078,8 +969,6 @@ export interface ZCodePersistedMessage {
   role: "user" | "assistant";
   content: string;
   timestamp: number;
-  /** assistant 归属的 legacy goal 展示迭代；仅用于 UI 历史区状态行，不参与 verifier 轮次判定。 */
-  goalIteration?: number;
   /** 发送该消息时所归属的模型；历史旧数据缺失时由读取侧回退到 task.meta.model。 */
   model?: string;
   /** 纯文本字符数快照；估算 token 时统一按常量除数换算，后续改口径时可重算。 */

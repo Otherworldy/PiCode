@@ -9,8 +9,8 @@ const require = createRequire(join(root, "packages/desktop/package.json"));
 const { build } = require("esbuild");
 const tempRoot = process.platform === "win32" ? "D:/tmp" : "/tmp";
 await mkdir(tempRoot, { recursive: true });
-const output = await mkdtemp(join(tempRoot, "picode-session-pane-goal-"));
-const fixture = join(root, "packages/ui/test/session-pane-goal-browser/fixture.tsx");
+const output = await mkdtemp(join(tempRoot, "picode-session-pane-subagent-panel-"));
+const fixture = join(root, "packages/ui/test/session-pane-subagent-panel-browser/fixture.tsx");
 const paneSource = await readFile(join(root, "packages/ui/src/v4/SessionPane.tsx"), "utf8");
 const hooks = new Set([
   "useServices",
@@ -34,7 +34,7 @@ const hooks = new Set([
   "toast",
   "logger",
 ]);
-// Stub only infrastructure and visual leaves; SessionPane and its command helpers are bundled unchanged.
+// Stub only infrastructure and visual leaves; SessionPane and its panel orchestration are bundled unchanged.
 const replacements = new Map();
 for (const match of paneSource.matchAll(/import\s*\{([^}]+)\}\s*from\s*["'](@\/[^"']+)["']/g)) {
   const [, names, path] = match;
@@ -114,7 +114,7 @@ await writeFile(
   join(output, "main.cjs"),
   `const {app,BrowserWindow}=require('electron');app.whenReady().then(()=>{const win=new BrowserWindow({show:false,webPreferences:{backgroundThrottling:false}});win.loadFile(${JSON.stringify(join(output, "index.html"))});});`,
 );
-console.log(`SessionPane fixture built: ${output}`);
+console.log(`SessionPane subagent panel fixture built: ${output}`);
 if (!process.argv.includes("--build-only")) {
   const { _electron: electron } = await import("playwright-core");
   const env = { ...process.env };
@@ -129,65 +129,6 @@ if (!process.argv.includes("--build-only")) {
     page.setDefaultTimeout(10_000);
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    for (const kind of process.argv.includes("--activities-only")
-      ? []
-      : ["sessionId", "workspaceIdentity", "paneId", "remoteSessionId"]) {
-      for (const status of ["accepted", "rejected"]) {
-        for (const operation of ["close", "enter"]) {
-          await page.goto(`file:///${join(output, "index.html").replaceAll("\\", "/")}`);
-          await page.getByTestId("close-goal").click();
-          await page.waitForFunction(() => window.paneGoalScenario.commands.length === 1);
-          await page.evaluate((kind) => window.paneGoalScenario.switchScope(kind), kind);
-          await page.waitForFunction(
-            () => document.querySelector('[data-testid="pending"]').textContent === "false",
-          );
-          await page.getByRole("textbox", { name: "Draft" }).fill("B unsent text with attachment");
-          const draft = await page.getByTestId("draft").textContent();
-          await page.getByTestId("send").click();
-          await page.waitForFunction(() =>
-            window.paneGoalScenario.commands.some((c) => c.type === "sendText"),
-          );
-          await page.getByTestId("select-goal").click();
-          await page.waitForFunction(() =>
-            window.paneGoalScenario.mutations.some((m) => m.endsWith(":goal")),
-          );
-          await page.waitForFunction(
-            () => document.querySelector('[data-testid="pending"]').textContent === "false",
-          );
-          if (operation === "close") {
-            await page.evaluate(() => window.paneGoalScenario.projectGoal());
-            await page.getByTestId("close-goal").click();
-            await page.waitForFunction(
-              () =>
-                window.paneGoalScenario.commands.filter((c) => c.type === "clearGoal").length === 2,
-            );
-          } else {
-            await page.evaluate(() => window.paneGoalScenario.projectPluginMode());
-            await page.getByTestId("select-goal").click();
-            await page.waitForFunction(() =>
-              window.paneGoalScenario.commands.some((c) => c.type === "setPluginSessionMode"),
-            );
-          }
-          const mutations = await page.evaluate(() => window.paneGoalScenario.mutations.slice());
-          await page.evaluate((status) => window.paneGoalScenario.settle(0, status), status);
-          await page.evaluate(() => new Promise(requestAnimationFrame));
-          assert.equal(
-            await page.getByTestId("pending").textContent(),
-            "true",
-            `${kind}: old finally must not unlock B`,
-          );
-          assert.equal(await page.getByTestId("draft").textContent(), draft);
-          assert.deepEqual(await page.evaluate(() => window.paneGoalScenario.toasts), []);
-          assert.deepEqual(await page.evaluate(() => window.paneGoalScenario.mutations), mutations);
-          assert.equal(await page.evaluate(() => window.paneGoalScenario.send()), "blocked");
-          await page.evaluate(() => window.paneGoalScenario.settle(2, "accepted"));
-          await page.waitForFunction(
-            () => document.querySelector('[data-testid="pending"]').textContent === "false",
-          );
-          console.log(`PASS actual SessionPane: ${kind}, late ${status}, B ${operation}`);
-        }
-      }
-    }
     for (const [running, ended, expected] of [
       [1, 0, "child-A"],
       [0, 1, "ended:1"],
@@ -196,8 +137,8 @@ if (!process.argv.includes("--build-only")) {
       await page.getByTestId("scope").waitFor();
       await page.evaluate(
         ([running, ended]) => {
-          window.paneGoalScenario.projectAgents("B", running, ended);
-          window.paneGoalScenario.switchSession("B");
+          window.paneSubagentScenario.projectAgents("B", running, ended);
+          window.paneSubagentScenario.switchSession("B");
         },
         [running, ended],
       );
@@ -206,10 +147,10 @@ if (!process.argv.includes("--build-only")) {
       );
       // A receives its activity while B is displayed; both counts stay the same when switching back.
       await page.evaluate(
-        ([running, ended]) => window.paneGoalScenario.projectAgents("A", running, ended),
+        ([running, ended]) => window.paneSubagentScenario.projectAgents("A", running, ended),
         [running, ended],
       );
-      await page.evaluate(() => window.paneGoalScenario.switchSession("A"));
+      await page.evaluate(() => window.paneSubagentScenario.switchSession("A"));
       await page.waitForFunction(
         () => document.querySelector('[data-testid="scope"]').textContent === "A",
       );
@@ -219,7 +160,7 @@ if (!process.argv.includes("--build-only")) {
       );
       await page.getByTestId("toggle-agents").click();
       assert.equal(await page.getByTestId("agent-section-open").textContent(), "false");
-      await page.evaluate(() => window.paneGoalScenario.projectGoal());
+      await page.evaluate(() => window.paneSubagentScenario.projectOrdinaryUpdate());
       assert.equal(
         await page.getByTestId("agent-section-open").textContent(),
         "false",

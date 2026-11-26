@@ -64,16 +64,7 @@ const COMMAND_TOOL_NAMES = new Set([
 
 const SEARCH_TOOL_NAMES = new Set(["grep", "glob", "search", "find", "list", "ls", "search_files"]);
 
-const PLAN_TOOL_NAMES = new Set([
-  "todo_write",
-  "todowrite",
-  "todo_read",
-  "todoread",
-  "create_goal",
-  "update_goal",
-  "get_goal",
-  "goalread",
-]);
+const PLAN_TOOL_NAMES = new Set(["todo_write", "todowrite", "todo_read", "todoread"]);
 
 const QUESTION_TOOL_NAMES = new Set([
   "ask_user_question",

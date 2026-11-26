@@ -12,7 +12,6 @@ import {
   setSessionThought,
 } from "../../../picode-protocol/session-config.js";
 import { legacyApp, sessionIdOf } from "../../../picode-protocol/session-owner.js";
-import { hasUnfinishedOrQueuedGoal } from "../../../picode-protocol/session-goal.js";
 // 模型配置命令组：switchModelConfig（自旧 server-operations.switchModelConfig 语义搬运）
 // + switchCollaborationMode（additive，UI 模式选择器）
 // + applyRequestedSessionConfig（createSession.config 消费共用件）。
@@ -30,15 +29,6 @@ import { requireRecord } from "../record-access.js";
 import type { V4CommandCoreHost, V4SessionRecordView } from "../types.js";
 
 const CONFIG_UNCHANGED = "config.unchanged";
-const GOAL_MODE_GUARD = "guard.goalModeActive";
-
-class V4GoalModeGuardError extends Error {
-  readonly reasonCode = GOAL_MODE_GUARD;
-  constructor() {
-    super("Goal mode is active or queued");
-    this.name = "V4GoalModeGuardError";
-  }
-}
 
 /**
  * 目标 Provider 不在当前 Environment Registry。Gateway 将其映射为 failed ACK；
@@ -200,9 +190,6 @@ async function switchCollaborationMode(
   const payload = envelope.payload as CommandPayloadMap["switchCollaborationMode"];
   const record = requireRecord(host, envelope.sessionId);
   const mode = payload.mode as CollaborationMode;
-  if (mode === "plan" && (await hasUnfinishedOrQueuedGoal(host, record))) {
-    throw new V4GoalModeGuardError();
-  }
   const previousMode = sessionMode(record);
   if (previousMode === mode && !sessionPlanEnabled(record)) {
     throw new V4CommandNoopError(CONFIG_UNCHANGED);
@@ -233,8 +220,7 @@ async function setPluginSessionMode(
   if (same) {
     throw new V4CommandNoopError(CONFIG_UNCHANGED);
   }
-  // 互斥判定由 hosted.setPluginSessionMode 按模式声明的 exclusive 与 goal.blocksModes 统一裁决，
-  // 避免在此把 exclusive: false 的模式误判为与 Goal 冲突。
+  // 互斥判定由 hosted.setPluginSessionMode 按模式声明的 exclusive 统一裁决。
   await hosted.setPluginSessionMode(payload.mode);
   return undefined;
 }

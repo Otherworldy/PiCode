@@ -42,10 +42,6 @@ export const initialSessionProjection = {
   lastCheckpoint: undefined as SessionProjection["lastCheckpoint"],
   lastStreamRecoveryAnchor: undefined as SessionProjection["lastStreamRecoveryAnchor"],
   lastRewind: undefined as SessionProjection["lastRewind"],
-  target: undefined as SessionProjection["target"],
-  targetCompletionVerifications: [] as SessionProjection["targetCompletionVerifications"],
-  targetCompletionVerificationTimeline:
-    [] as SessionProjection["targetCompletionVerificationTimeline"],
 };
 
 export function applyStreamingToolLedgerUpdate(

@@ -50,32 +50,6 @@ test("switchModelConfig 仍校验 payload", () => {
   assert.equal(parsed.ok, false);
 });
 
-test("clearGoal 校验稳定关闭范围，不因流式 revision 推进要求 CAS", () => {
-  const scope = { expectedTargetId: "goal-1", expectedQueuedGoalItemIds: ["queue-1"] };
-  assert.equal(parseCommandEnvelope(envelope("clearGoal", scope)).ok, true);
-  assert.equal(parseCommandEnvelope(envelope("clearGoal", scope, { baseRevision: 2 })).ok, true);
-  for (const invalid of [
-    {},
-    { expectedTargetId: "goal-1" },
-    { expectedTargetId: "", expectedQueuedGoalItemIds: [] },
-    { expectedTargetId: null, expectedQueuedGoalItemIds: [""] },
-  ])
-    assert.equal(
-      parseCommandEnvelope(envelope("clearGoal", invalid, { baseRevision: 2 })).ok,
-      false,
-    );
-  assert.equal(
-    parseCommandEnvelope(
-      envelope(
-        "clearGoal",
-        { expectedTargetId: null, expectedQueuedGoalItemIds: [] },
-        { baseRevision: 2 },
-      ),
-    ).ok,
-    true,
-  );
-});
-
 test("真正的 CAS 命令仍要求 baseRevision", () => {
   const parsed = parseCommandEnvelope(envelope("switchCollaborationMode", { mode: "build" }));
   assert.equal(parsed.ok, false);
