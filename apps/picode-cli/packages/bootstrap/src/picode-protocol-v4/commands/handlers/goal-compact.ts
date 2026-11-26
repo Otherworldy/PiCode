@@ -64,7 +64,6 @@ async function sendGoalCommand(
     );
   }
   if (
-    (record.hosted?.isUiDesignMode?.() ?? false) ||
     (record.hosted?.isPluginSessionModeExclusive?.() ??
       Boolean(record.hosted?.getPluginSessionMode?.())) ||
     sessionPlanEnabled(record) ||
@@ -73,7 +72,7 @@ async function sendGoalCommand(
   ) {
     throw new V4GoalCompactRejectedError(
       "guard.goalModeActive",
-      "Goal cannot be set while UI design or Plan mode is active.",
+      "Goal cannot be set while an exclusive session mode is active.",
     );
   }
   const submissionIntent = (options: Parameters<typeof inputIntentMetadata>[1]) =>
@@ -177,13 +176,12 @@ export async function applyGoalCommand(
     if (
       sessionPlanEnabled(record) ||
       sessionMode(record) === "plan" ||
-      record.hosted.isUiDesignMode() ||
       (record.hosted.isPluginSessionModeExclusive?.() ??
         Boolean(record.hosted.getPluginSessionMode?.()))
     ) {
       throw new V4GoalCompactRejectedError(
         "guard.goalModeActive",
-        "Goal cannot be set while UI design or Plan mode is active.",
+        "Goal cannot be set while an exclusive session mode is active.",
       );
     }
     await host.ensureModelReady?.(record);
@@ -277,13 +275,12 @@ async function resumeGoal(
     if (
       sessionPlanEnabled(record) ||
       sessionMode(record) === "plan" ||
-      record.hosted.isUiDesignMode() ||
       (record.hosted.isPluginSessionModeExclusive?.() ??
         Boolean(record.hosted.getPluginSessionMode?.()))
     ) {
       throw new V4GoalCompactRejectedError(
         "guard.planGoalMutuallyExclusive",
-        "Plan, UI design and Goal cannot be active at the same time.",
+        "Exclusive session mode and Goal cannot be active at the same time.",
       );
     }
     await host.ensureModelReady?.(record);

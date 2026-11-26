@@ -78,7 +78,6 @@ function shouldHydrateWorkspaceCatalog(params: {
 
 type ComposerDraftConfig = Partial<SessionConfigState> & {
   goalModeEnabled?: boolean;
-  uiDesignEnabled?: boolean;
 };
 
 interface DraftConfigControl {
@@ -221,7 +220,6 @@ export function useDraftConfigControl(params: {
     () => ({
       mode: draft.mode,
       activePluginMode: draft.activePluginMode ?? null,
-      uiDesignEnabled: draft.uiDesignEnabled ?? false,
       goalModeEnabled: draft.goalModeEnabled ?? false,
       modelSelection: effectiveSelection,
       provider: effectiveSelection?.providerId ?? "",
@@ -231,7 +229,6 @@ export function useDraftConfigControl(params: {
     [
       draft.mode,
       draft.activePluginMode,
-      draft.uiDesignEnabled,
       draft.goalModeEnabled,
       effectiveSelection,
     ],
@@ -265,7 +262,6 @@ export function useDraftConfigControl(params: {
       draftConfigRef.current = {
         mode: next.mode,
         activePluginMode: next.activePluginMode ?? null,
-        uiDesignEnabled: next.uiDesignEnabled ?? false,
         goalModeEnabled: next.goalModeEnabled ?? false,
         modelSelection: selection,
         provider: selection?.providerId ?? "",
@@ -516,19 +512,7 @@ export function useDraftConfigControl(params: {
           ...current,
           mode: current.mode === "plan" ? "build" : (current.mode ?? "build"),
           activePluginMode: pluginSwitch.kind === "set" ? pluginSwitch.mode : null,
-          uiDesignEnabled: pluginSwitch.kind === "set" ? false : current.uiDesignEnabled,
           goalModeEnabled: pluginSwitch.kind === "set" ? false : current.goalModeEnabled,
-          initializeFromNewTask: undefined,
-        }));
-        return;
-      }
-      if (mode === "ui-design" || mode === "ui-design-off") {
-        updateComposerDraft((current) => ({
-          ...current,
-          mode: current.mode === "plan" ? "build" : (current.mode ?? "build"),
-          uiDesignEnabled: mode === "ui-design",
-          activePluginMode: mode === "ui-design" ? null : current.activePluginMode,
-          goalModeEnabled: false,
           initializeFromNewTask: undefined,
         }));
         return;
@@ -539,7 +523,6 @@ export function useDraftConfigControl(params: {
           mode: current.mode === "plan" ? "build" : (current.mode ?? "build"),
           goalModeEnabled: mode === "goal",
           activePluginMode: mode === "goal" ? null : current.activePluginMode,
-          uiDesignEnabled: mode === "goal" ? false : current.uiDesignEnabled,
           initializeFromNewTask: undefined,
         }));
         return;

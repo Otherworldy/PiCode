@@ -114,7 +114,7 @@ describe("native plugin page delivery routes", () => {
   });
 
   it("routes the copy-text recheck only to the window and workspace that opened the page", async () => {
-    const { routes, facade, desktop } = fixture();
+    const { desktop } = fixture();
     const recheck = { kind: "recheckCopyText", instanceId: instance.instanceId, workspace } as const;
     await expect(desktop.control(recheck)).rejects.toThrow();
     await desktop.control(open);
@@ -146,5 +146,74 @@ describe("native plugin page delivery routes", () => {
     await expect(mobile.control(save)).resolves.toEqual({ status: "saved" });
     await mobile.control({ ...close, instanceId: settingsInstance.instanceId });
     await expect(mobile.control(save)).rejects.toThrow();
+  });
+
+  it("refreshes previewBridgeToken on reopen and enforces preview asset routing and boundaries", async () => {
+    const routes = createNativePluginPageRoutes();
+    const bridgeToken = "B".repeat(43);
+    const docToken = "D".repeat(43);
+    const reopenedInstance = {
+      ...instance,
+      previewBridgeToken: bridgeToken,
+      scopedPlatformIntents: ["untrusted-html-preview" as const],
+    };
+    const bridgeResource = {
+      status: "resource" as const,
+      contentType: "text/javascript; charset=utf-8",
+      contentLength: 2,
+      base64: Buffer.from("{}", "utf8").toString("base64"),
+    };
+    const readPageResource = vi.fn(async () => bridgeResource);
+    const requestPage = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "opened" as const, instance })
+      .mockResolvedValueOnce({ status: "opened" as const, instance: reopenedInstance })
+      .mockResolvedValueOnce({
+        status: "previewRegistered" as const,
+        previewToken: docToken,
+        generation: 3,
+        bridgeAssetAvailable: true,
+      });
+    const desktop = routes.attach("desktop", {
+      attachmentId: "desktop-current",
+      requestPage,
+      readPageResource,
+    });
+
+    // 首次打开尚未授权（无 previewBridgeToken）
+    await desktop.control(open);
+    const readBridgeReq = {
+      kind: "readPreview" as const,
+      instanceId: instance.instanceId,
+      token: bridgeToken,
+      asset: "bridge" as const,
+    };
+    await expect(routes.read("desktop", 3, readBridgeReq)).resolves.toBeUndefined();
+
+    // 授权后重开同一实例：route.page 刷新并放行 bridge.js 读取与预览注册
+    await desktop.control(open);
+    await expect(routes.read("desktop", 3, readBridgeReq)).resolves.toEqual(bridgeResource);
+    await expect(
+      desktop.control({
+        kind: "registerUntrustedHtmlPreview",
+        workspace,
+        instanceId: instance.instanceId,
+        html: "<h1>ok</h1>",
+      }),
+    ).resolves.toMatchObject({ status: "previewRegistered", previewToken: docToken });
+
+    // 跨 delivery / 错误 generation / 错误 bridge token 均拒绝
+    await expect(routes.read("mobile", 3, readBridgeReq, "paired")).resolves.toBeUndefined();
+    await expect(
+      routes.read("desktop", 3, { ...readBridgeReq, token: "Z".repeat(43) }),
+    ).resolves.toBeUndefined();
+    await expect(
+      routes.read("mobile", 3, {
+        kind: "readPreview",
+        instanceId: instance.instanceId,
+        token: docToken,
+        asset: "doc",
+      }, "paired"),
+    ).resolves.toEqual({ status: "previewGone" });
   });
 });

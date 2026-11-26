@@ -520,6 +520,9 @@ export interface IPlatformService {
   /** Trusted origin serving isolated native plugin page resources for this connection. */
   resolveNativePluginPageOrigin?(): Promise<string | undefined>;
 
+  /** Trusted third HTTP origin serving untrusted HTML preview documents for authorized plugin pages. */
+  resolveNativePluginPreviewOrigin?(): Promise<string | undefined>;
+
   /** 打开系统目录选择框，返回选中路径或 null */
   selectDirectory(): Promise<string | null>;
 

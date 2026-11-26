@@ -90,7 +90,7 @@ describe("NativePluginPageFrame", () => {
     expect(markup).not.toContain("<iframe");
   });
 
-  it("CSP 放宽时拒绝挂载并指出问题指令", () => {
+  it("Csp 放宽时拒绝挂载并指出问题指令", () => {
     const markup = render((token) => ({
       csp: "default-src *; script-src 'self' 'unsafe-eval'",
       origin: frameOrigin,
@@ -98,5 +98,43 @@ describe("NativePluginPageFrame", () => {
     }));
     expect(markup).toContain('data-issue="csp-relaxed"');
     expect(markup).not.toContain("<iframe");
+  });
+
+  it("仅在允许 previewOrigin 且不越权放宽时挂载带受限 frame-src 的隔离页面", () => {
+    const previewOrigin = "http://127.0.0.1:7312";
+    const valid = renderToStaticMarkup(
+      <ZCodeIntlProvider initialLocale="en-US">
+        <NativePluginPageFrame
+          allowedPreviewOrigin={previewOrigin}
+          appOrigin={appOrigin}
+          binding={binding}
+          createFrameSource={(token) => ({
+            csp: buildNativePluginPageCsp({ appOrigins: [appOrigin], frameOrigin, previewOrigin }),
+            origin: frameOrigin,
+            url: `${frameOrigin}/page/2/pg-1/${token}/index.html`,
+          })}
+          title="Design Preview"
+        />
+      </ZCodeIntlProvider>,
+    );
+    expect(valid).toContain('data-testid="native-plugin-page-frame"');
+    expect(valid).toContain("<iframe");
+
+    const mismatch = renderToStaticMarkup(
+      <ZCodeIntlProvider initialLocale="en-US">
+        <NativePluginPageFrame
+          appOrigin={appOrigin}
+          binding={binding}
+          createFrameSource={(token) => ({
+            csp: buildNativePluginPageCsp({ appOrigins: [appOrigin], frameOrigin, previewOrigin }),
+            origin: frameOrigin,
+            url: `${frameOrigin}/page/2/pg-1/${token}/index.html`,
+          })}
+          title="Design Preview"
+        />
+      </ZCodeIntlProvider>,
+    );
+    expect(mismatch).toContain('data-issue="csp-relaxed"');
+    expect(mismatch).not.toContain("<iframe");
   });
 });

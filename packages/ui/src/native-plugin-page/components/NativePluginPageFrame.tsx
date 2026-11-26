@@ -41,6 +41,7 @@ interface ResolvedFrame {
  * 组件是纯客户端渲染，不参与服务端渲染。
  */
 export function NativePluginPageFrame({
+  allowedPreviewOrigin,
   allowedSchemes,
   appOrigin,
   binding,
@@ -91,6 +92,7 @@ export function NativePluginPageFrame({
       return { channel: null, resolution: { ok: false, issue: "unavailable" } };
     }
     const resolution = resolveNativePluginPageFrameSource({
+      allowedPreviewOrigin,
       allowedSchemes,
       appOrigin: resolvedAppOrigin,
       source: createFrameSource(token),
@@ -99,7 +101,7 @@ export function NativePluginPageFrame({
       channel: resolution.ok ? createNativePluginPageChannel({ binding, token }) : null,
       resolution,
     };
-  }, [allowedSchemes, binding, channelToken, createFrameSource, resolvedAppOrigin]);
+  }, [allowedPreviewOrigin, allowedSchemes, binding, channelToken, createFrameSource, resolvedAppOrigin]);
 
   const { channel, resolution } = resolved;
   const loadedChannel = useRef<NativePluginPageChannel | null>(null);

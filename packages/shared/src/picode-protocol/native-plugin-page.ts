@@ -4,6 +4,7 @@ import { zcodeNativePluginGuiSlotSchema } from "./native-plugin-gui.js";
 export * from "./native-plugin-page-settings.js";
 
 export const NATIVE_PLUGIN_PAGE_MAX_BYTES = 4 * 1024 * 1024;
+export const NATIVE_PLUGIN_PAGE_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
 export const NATIVE_PLUGIN_PAGE_MAX_PATH_CHARS = 512;
 export const NATIVE_PLUGIN_PAGE_MAX_LISTED = 32;
 
@@ -56,6 +57,12 @@ const pageControlOperations = [
   }),
   z.strictObject({ kind: z.literal("close"), workspace, instanceId }),
   z.strictObject({ kind: z.literal("recheckCopyText"), workspace, instanceId }),
+  z.strictObject({
+    kind: z.literal("registerUntrustedHtmlPreview"),
+    workspace,
+    instanceId,
+    html: z.string().min(1).max(NATIVE_PLUGIN_PAGE_PREVIEW_MAX_BYTES),
+  }),
   listSettingsPages,
   openSettingsPage,
   configureSettingsPage,
@@ -72,6 +79,16 @@ export const zcodeNativePluginPageReadSchema = z.strictObject({
 });
 export type ZCodeNativePluginPageRead = z.infer<typeof zcodeNativePluginPageReadSchema>;
 
+export const zcodeNativePluginPageReadPreviewSchema = z.strictObject({
+  kind: z.literal("readPreview"),
+  instanceId,
+  token,
+  asset: z.enum(["doc", "bridge"]),
+});
+export type ZCodeNativePluginPageReadPreview = z.infer<
+  typeof zcodeNativePluginPageReadPreviewSchema
+>;
+
 const connection = z.strictObject({
   connectionAttachmentId: z.string().min(1).max(512),
   connectionGeneration: generation,
@@ -83,19 +100,21 @@ export const zcodeNativePluginPageParamsSchema = z.discriminatedUnion("kind", [
   pageControlOperations[1].extend(connection.shape),
   pageControlOperations[2].extend(connection.shape),
   pageControlOperations[3].extend(connection.shape),
+  pageControlOperations[4].extend(connection.shape),
   listSettingsPages.extend(connection.shape),
   openSettingsPage.extend(connection.shape),
   configureSettingsPage.extend(connection.shape),
   zcodeNativePluginPageReadSchema,
+  zcodeNativePluginPageReadPreviewSchema,
 ]);
 export type ZCodeNativePluginPageParams = z.infer<typeof zcodeNativePluginPageParamsSchema>;
 
 const title = z.string().min(1).max(200);
 const listing = z.strictObject({ pluginId, contributionId, title });
 const pageScopedPlatformIntents = z
-  .array(z.enum(["copy-text", "select-file", "open-workspace-file"]))
+  .array(z.enum(["copy-text", "select-file", "open-workspace-file", "untrusted-html-preview"]))
   .min(1)
-  .max(3)
+  .max(4)
   .refine((values) => new Set(values).size === values.length)
   .optional();
 const pageInstance = z.strictObject({
@@ -105,6 +124,7 @@ const pageInstance = z.strictObject({
   generation,
   token,
   entry: relativePath,
+  previewBridgeToken: token.optional(),
 });
 const pageControlResults = [
   z.strictObject({
@@ -126,6 +146,12 @@ const pageControlResults = [
   z.strictObject({ status: z.literal("saved") }),
   z.strictObject({ status: z.literal("closed") }),
   z.strictObject({ status: z.literal("copyTextRecheck"), authorized: z.boolean() }),
+  z.strictObject({
+    status: z.literal("previewRegistered"),
+    previewToken: token,
+    generation,
+    bridgeAssetAvailable: z.boolean(),
+  }),
 ] as const;
 
 export const ZCODE_NATIVE_PLUGIN_PAGE_CONTROL_STATUS = {
@@ -136,6 +162,7 @@ export const ZCODE_NATIVE_PLUGIN_PAGE_CONTROL_STATUS = {
   open: "opened",
   close: "closed",
   recheckCopyText: "copyTextRecheck",
+  registerUntrustedHtmlPreview: "previewRegistered",
 } as const satisfies Record<ZCodeNativePluginPageTarget["kind"], string>;
 
 export const zcodeNativePluginPageControlResultSchema = z.discriminatedUnion(
@@ -148,6 +175,7 @@ export type ZCodeNativePluginPageControlResult = z.infer<
 
 export const zcodeNativePluginPageResultSchema = z.discriminatedUnion("status", [
   ...pageControlResults,
+  z.strictObject({ status: z.literal("previewGone") }),
   z
     .strictObject({
       status: z.literal("resource"),
@@ -157,6 +185,7 @@ export const zcodeNativePluginPageResultSchema = z.discriminatedUnion("status", 
         .max(80),
       contentLength: z.number().int().min(0).max(NATIVE_PLUGIN_PAGE_MAX_BYTES),
       base64: z.base64().max(Math.ceil(NATIVE_PLUGIN_PAGE_MAX_BYTES / 3) * 4),
+      allowUntrustedHtmlPreview: z.boolean().optional(),
     })
     .refine(({ base64, contentLength }) => {
       const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;

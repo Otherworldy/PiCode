@@ -62,6 +62,16 @@ export interface NativePluginPageGuiBridgeService {
   }>;
 }
 
+export interface NativePluginPageUntrustedHtmlPreviewHost {
+  bridgeScriptUrl?: string;
+  register(
+    html: string,
+  ): Promise<
+    | { ok: true; previewUrl: string; bridgeScriptUrl?: string }
+    | { ok: false; code?: string }
+  >;
+}
+
 export interface NativePluginPageGuiBridgeConfig {
   service: NativePluginPageGuiBridgeService;
   workspace: { workspacePath: string; workspaceIdentity?: string };
@@ -69,6 +79,7 @@ export interface NativePluginPageGuiBridgeConfig {
   sessionId?: string;
   frozenContext?: ZCodeNativePluginGuiFrozenContext;
   onOpenSurface?: (surfaceId: string, params?: Record<string, unknown>) => void;
+  untrustedHtmlPreview?: NativePluginPageUntrustedHtmlPreviewHost | null;
 }
 
 export interface NativePluginPageReadyMessage extends NativePluginPageFrameEnvelope {

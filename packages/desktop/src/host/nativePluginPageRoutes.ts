@@ -1,8 +1,10 @@
 import {
+  zcodeNativePluginPageReadPreviewSchema,
   zcodeNativePluginPageReadSchema,
   zcodeNativePluginPageSettingsTargetSchema,
   zcodeNativePluginPageTargetSchema,
   type ZCodeNativePluginPageRead,
+  type ZCodeNativePluginPageReadPreview,
   type ZCodeNativePluginPageResult,
   type ZCodeNativePluginPageTarget,
 } from "@picode/shared";
@@ -90,7 +92,8 @@ export function createNativePluginPageRoutes() {
           if (
             operation.kind === "close" ||
             operation.kind === "configureSettingsPage" ||
-            operation.kind === "recheckCopyText"
+            operation.kind === "recheckCopyText" ||
+            operation.kind === "registerUntrustedHtmlPreview"
           ) {
             const route = routes.get(operation.instanceId);
             if (!route || !owned.has(route) || !sameWorkspace(route.workspace, operation.workspace)) {
@@ -99,7 +102,11 @@ export function createNativePluginPageRoutes() {
             if (operation.kind === "configureSettingsPage" && route.kind !== "openSettingsPage") {
               throw new Error(UNAVAILABLE);
             }
-            if (operation.kind === "recheckCopyText" && route.kind !== "open") {
+            if (
+              (operation.kind === "recheckCopyText" ||
+                operation.kind === "registerUntrustedHtmlPreview") &&
+              route.kind !== "open"
+            ) {
               throw new Error(UNAVAILABLE);
             }
             if (operation.kind === "close") remove(route);
@@ -147,7 +154,15 @@ export function createNativePluginPageRoutes() {
             }
             const existing = routes.get(page.instanceId);
             if (existing) {
-              if (!owned.has(existing)) throw new Error(UNAVAILABLE);
+              if (
+                !owned.has(existing) ||
+                existing.kind !== operation.kind ||
+                !sameWorkspace(existing.workspace, operation.workspace)
+              ) {
+                throw new Error(UNAVAILABLE);
+              }
+              // 同实例重开时可能因能力授权变更携带新的 previewBridgeToken，需同步刷新 route.page。
+              existing.page = page;
               return result;
             }
             if (previous) remove(previous);
@@ -184,9 +199,34 @@ export function createNativePluginPageRoutes() {
     async read(
       delivery: Delivery,
       generation: number,
-      raw: ZCodeNativePluginPageRead,
+      raw: ZCodeNativePluginPageRead | ZCodeNativePluginPageReadPreview,
       attachmentId?: string,
     ) {
+      if (raw && typeof raw === "object" && raw.kind === "readPreview") {
+        const preview = zcodeNativePluginPageReadPreviewSchema.safeParse(raw);
+        if (!preview.success) return undefined;
+        const route = routes.get(preview.data.instanceId);
+        if (
+          !route ||
+          route.kind !== "open" ||
+          route.delivery !== delivery ||
+          (delivery === "mobile" && route.facade.attachmentId !== attachmentId) ||
+          route.page.generation !== generation
+        ) {
+          return preview.data.asset === "doc" ? ({ status: "previewGone" } as const) : undefined;
+        }
+        if (
+          preview.data.asset === "bridge" &&
+          (!route.page.previewBridgeToken || route.page.previewBridgeToken !== preview.data.token)
+        ) {
+          return undefined;
+        }
+        const result = await route.facade.readPageResource(route.workspace, preview.data);
+        if (routes.get(preview.data.instanceId) !== route) {
+          return preview.data.asset === "doc" ? ({ status: "previewGone" } as const) : undefined;
+        }
+        return result;
+      }
       const request = zcodeNativePluginPageReadSchema.safeParse(raw);
       if (!request.success) return undefined;
       const route = routes.get(request.data.instanceId);
@@ -200,7 +240,9 @@ export function createNativePluginPageRoutes() {
         return undefined;
       }
       const result = await route.facade.readPageResource(route.workspace, request.data);
-      return routes.get(request.data.instanceId) === route ? result : undefined;
+      return routes.get(request.data.instanceId) === route && result?.status === "resource"
+        ? result
+        : undefined;
     },
   };
 }

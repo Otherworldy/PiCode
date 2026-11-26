@@ -128,7 +128,6 @@ const enUS: Record<string, string> = {
   "common.close": "Close",
   "chat.plan.removeMarker": "Turn off Plan mode",
   "chat.pluginMode.removeMarker": "Turn off {mode} mode",
-  "chat.uiDesign.removeMarker": "Turn off UI design mode",
   "common.confirm": "Confirm",
   "common.more": "More",
   "common.refresh": "Refresh",
@@ -2718,13 +2717,10 @@ const enUS: Record<string, string> = {
   "settings.plugins.pi.recommended.installed": "Installed",
   "settings.plugins.pi.recommended.installAll": "Install all",
   "settings.plugins.pi.recommended.installedToast": "Installed. Applies to the next new session.",
-  "settings.plugins.pi.recommended.tag.plan": "Plan",
   "settings.plugins.pi.recommended.tag.process": "Processes",
   "settings.plugins.pi.recommended.tag.ask": "Questions",
   "settings.plugins.pi.recommended.origin.npm": "npm",
   "settings.plugins.pi.recommended.origin.git": "GitHub",
-  "settings.plugins.pi.recommended.plannotator":
-    "Enables the plan switch. /plan enters its plan mode, and progress shows in the status to-do list.",
   "settings.plugins.pi.recommended.processes":
     "Running processes show in the status terminal list. View logs or stop one without typing /ps.",
   "settings.plugins.pi.recommended.ask":
@@ -4463,6 +4459,10 @@ const enUS: Record<string, string> = {
   "settings.plugins.uiCapability.workspace.files.read": "Read workspace files",
   "settings.plugins.uiCapability.workspace.files.read.description":
     "Read bounded workspace file content through the host's path checks.",
+  "settings.plugins.uiCapability.platform.untrusted-html-preview":
+    "Sandboxed offline HTML preview",
+  "settings.plugins.uiCapability.platform.untrusted-html-preview.description":
+    "Render isolated offline HTML previews inside a dedicated sandboxed origin with no network access.",
   "settings.plugins.uiCapability.workspace.git.read": "Read workspace Git status and patches",
   "settings.plugins.uiCapability.workspace.git.read.description":
     "Read bounded Git status and single-file patches for this workspace.",
@@ -5248,14 +5248,13 @@ const enUS: Record<string, string> = {
   "chat.goal.runningBlocked": "Set a goal after the current task finishes.",
   "chat.goal.planModeBlocked": "Goal is unavailable in Plan mode. Switch modes to continue.",
   "chat.goal.modeSwitchBlocked":
-    "Close Goal or verify its completion before switching to Plan or UI design.",
+    "Close Goal or verify its completion before switching modes.",
   "chat.goal.modeSwitchFailed": "The current mode could not be closed. Goal mode was not enabled.",
   "chat.goal.objectiveRequired": "Enter a goal before sending.",
   "chat.goal.exitFailed": "Could not confirm Goal exit. Your draft and attachments were kept.",
   "chat.goal.removeModeMarker": "Exit Goal mode",
   "chat.plan.attachmentsBlocked":
     "The /plan shortcut supports text only for now. Remove attachments or context and try again.",
-  "chat.plan.pluginRequired": "Plan mode needs the Plannotator plugin enabled.",
   "chat.compact.runningBlocked": "Compact context after the current task finishes.",
   "chat.compact.queued": "Compaction queued and will run in order.",
   "chat.compact.duplicateBlocked": "A compaction is already running or queued.",
@@ -5744,8 +5743,6 @@ const enUS: Record<string, string> = {
   "mode.plan": "Plan",
   "mode.goal": "Goal",
   "mode.description.goal": "Keep working toward this goal until completion is verified.",
-  "mode.uiDesign": "UI design",
-  "mode.description.uiDesign": "Review an HTML mock before changing the product.",
   "mode.label.glm.build": "Ask before changes",
   "mode.label.glm.edit": "Edit automatically",
   "mode.label.glm.plan": "Plan mode",

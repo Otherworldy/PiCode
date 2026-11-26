@@ -216,3 +216,46 @@ export function bridgeMobileRemoteRpc(port: MessagePortLike, ws: WebSocket): { d
     },
   };
 }
+
+export async function serveMobileRemotePairingHttp(input: {
+  request: IncomingMessage;
+  response: ServerResponse;
+  url: URL;
+  token: string;
+  getNativePageOrigins(): { origin: string; previewOrigin?: string } | null;
+  getWorkspaces(): MobileRemoteWorkspaceListItem[];
+  serveStatic(pathname: string): Promise<boolean>;
+}): Promise<void> {
+  const { request, response, url } = input;
+  if (request.method !== "GET") {
+    sendMobileRemoteJson(response, 405, { error: "method not allowed" });
+    return;
+  }
+  if (url.pathname === "/" && url.searchParams.get("pair")) {
+    sendMobileRemotePairCookieRedirect(response, input.token);
+    return;
+  }
+  if (url.pathname === "/api/mobile-remote/native-plugin-page-origin") {
+    const origins = input.getNativePageOrigins();
+    if (!origins) sendMobileRemoteJson(response, 404, { error: "unavailable" });
+    else sendMobileRemoteJson(response, 200, origins);
+    return;
+  }
+  if (url.pathname === "/api/mobile-remote/workspaces") {
+    sendMobileRemoteJson(response, 200, { workspaces: input.getWorkspaces() });
+    return;
+  }
+  if (await input.serveStatic(url.pathname)) return;
+  if (url.pathname === "/mobile" || url.pathname === "/") {
+    response.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    response.end(
+      "<!doctype html><meta charset=utf-8><title>PiCode</title><p>手机页面还没有构建。先在仓库里构建 Web 后再扫码。</p>",
+    );
+    return;
+  }
+  response.writeHead(404, { "Cache-Control": "no-store" });
+  response.end();
+}

@@ -1,7 +1,6 @@
 import { memo, useCallback, useMemo } from "react";
 import {
   ChevronDownIcon,
-  LayoutTemplateIcon,
   TargetIcon,
   XIcon,
 } from "lucide-react";
@@ -62,7 +61,6 @@ function V4ComposerModeSwitchImpl({
   onSwitchMode,
   activePluginMode = null,
   goalSelected = false,
-  uiDesignActive = false,
 }: Pick<
   V4ComposerToolbarProps,
   | "workspacePath"
@@ -76,7 +74,7 @@ function V4ComposerModeSwitchImpl({
   | "activePluginMode"
   | "goalActive"
   | "goalSelected"
-> & { uiDesignActive?: boolean }) {
+>) {
   const { intl, locale } = useZCodeIntl();
   const displayProvider = provider ?? ZCODE_AGENT_PROVIDER;
   const modeShortcutLabel = useShortcutCommandLabel("cycleSessionMode");
@@ -215,21 +213,6 @@ function V4ComposerModeSwitchImpl({
               </DropdownMenuCheckboxItem>
             );
           })}
-          <DropdownMenuCheckboxItem
-            checked={uiDesignActive}
-            disabled={disabled}
-            onCheckedChange={(checked) => onSwitchMode(checked ? "ui-design" : "ui-design-off")}
-            data-testid={testId(TID_CHAT_MODE_SELECT_ITEM, "ui-design")}
-            className="min-h-13 items-start gap-3 py-2"
-          >
-            <LayoutTemplateIcon className="mt-0.5 size-4.5 shrink-0" />
-            <span className="flex min-w-0 flex-col gap-0.5">
-              <span>{intl.formatMessage({ id: "mode.uiDesign" })}</span>
-              <span className="text-ui-sm text-foreground-subtle">
-                {intl.formatMessage({ id: "mode.description.uiDesign" })}
-              </span>
-            </span>
-          </DropdownMenuCheckboxItem>
           <DropdownMenuSeparator />
           <DropdownMenuRadioGroup value={selected.id} onValueChange={onSwitchMode}>
             {permissions.map((mode) => {
@@ -281,33 +264,6 @@ function V4ComposerModeSwitchImpl({
               <XIcon className="hidden size-4 group-hover/goal:block group-focus-visible/goal:block" />
               <span className="inline group-data-[composer-compact=true]/goal:hidden">
                 {intl.formatMessage({ id: "mode.goal" })}
-              </span>
-            </Button>
-          </ControlHintTooltip>
-        </span>
-      )}
-      {uiDesignActive && (
-        <span data-testid="v4-composer-ui-design-marker" className="flex items-center gap-1">
-          <span
-            role="separator"
-            aria-orientation="vertical"
-            className="h-3 w-px shrink-0 bg-border"
-          />
-          <ControlHintTooltip title={intl.formatMessage({ id: "chat.uiDesign.removeMarker" })}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={disabled}
-              data-composer-collapse-priority="2"
-              onClick={() => onSwitchMode("ui-design-off")}
-              aria-label={intl.formatMessage({ id: "chat.uiDesign.removeMarker" })}
-              className="group/ui-design h-7 gap-1 rounded-lg px-2 text-ui-base text-foreground-subtle hover:text-foreground-subtle data-[composer-compact=true]:w-7 data-[composer-compact=true]:px-0"
-            >
-              <LayoutTemplateIcon className="size-4 group-hover/ui-design:hidden group-focus-visible/ui-design:hidden" />
-              <XIcon className="hidden size-4 group-hover/ui-design:block group-focus-visible/ui-design:block" />
-              <span className="inline group-data-[composer-compact=true]/ui-design:hidden">
-                {intl.formatMessage({ id: "mode.uiDesign" })}
               </span>
             </Button>
           </ControlHintTooltip>

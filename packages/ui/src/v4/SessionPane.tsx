@@ -225,7 +225,6 @@ import {
   isTerminalOnlySlashCommand,
   parseV4VisibleSlashCommand,
   parseSelectionSideSlashCommand,
-  uiDesignModeActive,
   type V4VisibleSlashCommand,
 } from "@/v4/slashCommands.js";
 import { useSlashCommands } from "@/hooks/useSlashCommands.js";
@@ -2382,12 +2381,8 @@ export function SessionPane({
             !hasUnfinishedGoalMode(snapshotRef.current))) &&
         slashCommand === null &&
         pluginModeSlash === null;
-      // 切换失败后 Host 仍可能保留插件模式或 UI 设计模式，不能凭本地 Goal 选择绕过互斥边界。
-      if (
-        startGoalMode &&
-        (Boolean(snapshotRef.current?.config.activePluginMode) ||
-          uiDesignModeActive(snapshotRef.current?.extensionStatuses))
-      ) {
+      // 切换失败后 Host 仍可能保留插件模式，不能凭本地 Goal 选择绕过互斥边界。
+      if (startGoalMode && Boolean(snapshotRef.current?.config.activePluginMode)) {
         toast(intl.formatMessage({ id: "chat.goal.modeSwitchBlocked" }));
         return "blocked" as const;
       }
@@ -2496,17 +2491,6 @@ export function SessionPane({
         // fail-closed：传输异常导致 ack === null 时也必须阻断后续发送，防止无保护执行写操作。
         if (!ack || (ack.status !== "accepted" && ack.status !== "noop")) {
           throw new Error(ack?.reasonCode ?? "setPluginSessionMode 被拒绝");
-        }
-      };
-      const ensureUiDesignMode = async (targetSessionId: string) => {
-        if (draftConfigRef.current.uiDesignEnabled !== true) return;
-        const ack = await dispatchConfigCas(
-          "setUiDesignMode",
-          { enabled: true },
-          { targetSessionId },
-        );
-        if (ack && ack.status !== "accepted" && ack.status !== "noop") {
-          throw new Error(ack.reasonCode ?? "setUiDesignMode 被拒绝");
         }
       };
       const currentRoutingMode = snapshotRef.current?.inputRouting.mode;
@@ -2630,7 +2614,6 @@ export function SessionPane({
         }
         const newSessionId = createResult.sessionId;
         handleDraftSessionCreated(newSessionId, groupedDraftTaskAtSend);
-        await ensureUiDesignMode(newSessionId);
         await dispatchSlashCommand(
           draftSlashCommand,
           newSessionId,
@@ -2665,7 +2648,6 @@ export function SessionPane({
         const prewarm = prewarmBindingRef.current;
         if (prewarm?.beginPromotion()) {
           try {
-            await ensureUiDesignMode(prewarm.sessionId);
             await ensurePluginSessionMode(prewarm.sessionId);
             if (startGoalMode) {
               await dispatchGoalSubmission(prewarm.sessionId);
@@ -2770,7 +2752,6 @@ export function SessionPane({
           throw new Error("createSession 缺少 sessionId");
         }
         const newSessionId = createResult.sessionId;
-        await ensureUiDesignMode(newSessionId);
         await ensurePluginSessionMode(newSessionId);
         const sendAck = startGoalMode
           ? await dispatchGoalSubmission(newSessionId)
@@ -3634,31 +3615,12 @@ export function SessionPane({
       if (mode === "goal") {
         if (goalActive) return;
         const pluginModeWasActive = Boolean(snapshotRef.current?.config.activePluginMode);
-        const uiDesignWasActive = uiDesignModeActive(snapshotRef.current?.extensionStatuses);
         goalModeTransitionPendingRef.current = true;
         setGoalModeTransitionPending(true);
         void (async () => {
           try {
             await selectGoalAfterModeExit({
-              exitUiDesign:
-                uiDesignWasActive && sessionId != null
-                  ? async () => {
-                      const ack = await configCommandBarrier.enqueue(() => {
-                        if (!isCurrentScope()) throw new Error("Goal entry scope changed");
-                        return dispatchConfigCas(
-                          "setUiDesignMode",
-                          { enabled: false },
-                          { targetSessionId: sessionId },
-                        );
-                      });
-                      if (!isCurrentScope()) throw new Error("Goal entry scope changed");
-                      if (!ack || (ack.status !== "accepted" && ack.status !== "noop")) {
-                        throw new Error(ack?.reasonCode ?? "setUiDesignMode 被拒绝");
-                      }
-                      handleDraftSwitchMode("ui-design-off");
-                    }
-                  : undefined,
-              exitPlan:
+              exitPluginMode:
                 pluginModeWasActive && sessionId != null
                   ? async () => {
                       const ack = await configCommandBarrier.enqueue(() => {
@@ -3693,15 +3655,6 @@ export function SessionPane({
             }
           }
         })();
-        return;
-      }
-      if (mode === "ui-design" || mode === "ui-design-off") {
-        const enabled = mode === "ui-design";
-        handleDraftSwitchMode(mode);
-        if (sessionId == null) return;
-        void configCommandBarrier.enqueue(() =>
-          dispatchConfigCas("setUiDesignMode", { enabled }, { targetSessionId: sessionId }),
-        );
         return;
       }
       const pluginSwitch = decodePluginModeSwitch(mode);

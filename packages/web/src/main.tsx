@@ -411,34 +411,54 @@ async function isMobileRemotePairingAlive(): Promise<boolean> {
   }
 }
 
-async function resolveMobileNativePluginPageOrigin(): Promise<string | undefined> {
+async function fetchMobileNativePluginOrigins(): Promise<{
+  origin?: string;
+  previewOrigin?: string;
+}> {
   try {
     const response = await fetch("/api/mobile-remote/native-plugin-page-origin", {
       cache: "no-store",
       redirect: "error",
     });
-    if (!response.ok) return undefined;
-    const { origin } = (await response.json()) as { origin?: unknown };
-    if (typeof origin !== "string") return undefined;
-    const resource = new URL(origin);
-    // 仅接受同一配对地址的独立端口；不跨站或回退到应用 origin。
-    if (
-      resource.origin !== origin ||
-      resource.origin === location.origin ||
-      resource.protocol !== location.protocol ||
-      resource.hostname !== location.hostname
-    )
-      return undefined;
-    return resource.origin;
+    if (!response.ok) return {};
+    const body = (await response.json()) as { origin?: unknown; previewOrigin?: unknown };
+    const validateSameHostPort = (candidate: unknown): string | undefined => {
+      if (typeof candidate !== "string") return undefined;
+      const resource = new URL(candidate);
+      if (
+        resource.origin !== candidate ||
+        resource.origin === location.origin ||
+        resource.protocol !== location.protocol ||
+        resource.hostname !== location.hostname
+      ) {
+        return undefined;
+      }
+      return resource.origin;
+    };
+    const origin = validateSameHostPort(body.origin);
+    const previewOrigin = validateSameHostPort(body.previewOrigin);
+    return {
+      ...(origin ? { origin } : {}),
+      ...(previewOrigin && previewOrigin !== origin ? { previewOrigin } : {}),
+    };
   } catch {
-    return undefined;
+    return {};
   }
+}
+
+async function resolveMobileNativePluginPageOrigin(): Promise<string | undefined> {
+  return (await fetchMobileNativePluginOrigins()).origin;
+}
+
+async function resolveMobileNativePluginPreviewOrigin(): Promise<string | undefined> {
+  return (await fetchMobileNativePluginOrigins()).previewOrigin;
 }
 
 async function renderMobileRemoteApp(): Promise<void> {
   const platform = {
     ...createWebPlatform(),
     resolveNativePluginPageOrigin: resolveMobileNativePluginPageOrigin,
+    resolveNativePluginPreviewOrigin: resolveMobileNativePluginPreviewOrigin,
   };
   // 不带 workspaceKey，挂当前窗口的本地 Host。之后在侧栏切换工作区，不再锁死扫码时选中的那一个。
   const wsUrl = `${resolveDefaultWsOrigin()}/ws`;

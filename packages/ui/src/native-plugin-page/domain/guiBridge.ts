@@ -1,3 +1,4 @@
+import { NATIVE_PLUGIN_PAGE_PREVIEW_MAX_BYTES } from "@picode/shared";
 import type { IDisposable } from "@picode/rpc";
 import {
   NATIVE_PLUGIN_PAGE_PROTOCOL,
@@ -158,6 +159,52 @@ export function createNativePluginPageGuiBridge(input: {
           ...(config.frozenContext ? { frozenContext: config.frozenContext } : {}),
         })
         .catch(() => undefined);
+      return;
+    }
+    if (data.type === "guiRegisterHtmlPreview") {
+      const requestId = typeof data.requestId === "string" ? data.requestId.trim() : "";
+      const html = typeof data.html === "string" ? data.html : "";
+      if (!requestId) return;
+      const previewHost = config.untrustedHtmlPreview;
+      if (!previewHost || html.length === 0 || html.length > NATIVE_PLUGIN_PAGE_PREVIEW_MAX_BYTES) {
+        post({
+          type: "guiRegisterHtmlPreviewResult",
+          requestId,
+          ok: false,
+          code: previewHost ? "invalid_html" : "preview_unavailable",
+        });
+        return;
+      }
+      void previewHost
+        .register(html)
+        .then(
+          (result) => {
+            if (result.ok) {
+              post({
+                type: "guiRegisterHtmlPreviewResult",
+                requestId,
+                ok: true,
+                previewUrl: result.previewUrl,
+                ...(result.bridgeScriptUrl ? { bridgeScriptUrl: result.bridgeScriptUrl } : {}),
+              });
+            } else {
+              post({
+                type: "guiRegisterHtmlPreviewResult",
+                requestId,
+                ok: false,
+                ...(result.code ? { code: result.code } : {}),
+              });
+            }
+          },
+          () => {
+            post({
+              type: "guiRegisterHtmlPreviewResult",
+              requestId,
+              ok: false,
+              code: "preview_failed",
+            });
+          },
+        );
     }
   };
 
@@ -208,6 +255,15 @@ export function createNativePluginPageGuiBridge(input: {
           type: "hostAppearance",
           theme: latestAppearance.theme,
           locale: latestAppearance.locale,
+        });
+      }
+      if (config.untrustedHtmlPreview) {
+        post({
+          type: "guiPreviewConfig",
+          available: true,
+          ...(config.untrustedHtmlPreview.bridgeScriptUrl
+            ? { bridgeScriptUrl: config.untrustedHtmlPreview.bridgeScriptUrl }
+            : {}),
         });
       }
       if (config.service.onGuiEvent) {

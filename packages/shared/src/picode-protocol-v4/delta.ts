@@ -130,7 +130,7 @@ export const conversationDeltaSchema = z.discriminatedUnion("op", [
     toolName: z.string(),
     arguments: z.record(z.string(), z.unknown()),
   }),
-  // Plannotator 审查页。live-only：不进快照、不冷恢复；壳决定开内置浏览器还是系统浏览器。
+  // 通用内置浏览器打开通道（当前无内置生产者）。live-only：不进快照、不冷恢复；壳决定开内置浏览器还是系统浏览器。
   z.object({
     op: z.literal("embeddedBrowser.open"),
     url: z.string().min(1).max(4096),

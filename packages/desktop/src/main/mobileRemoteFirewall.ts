@@ -112,11 +112,19 @@ async function replaceWithPortRuleElevated(ports: string): Promise<void> {
 export async function ensureWindowsMobileRemoteFirewall(
   port: number,
   pagePort?: number,
+  previewPort?: number,
 ): Promise<MobileRemoteFirewallState> {
   if (process.platform !== "win32") return "allowed";
-  if (!isListenPort(port) || (pagePort !== undefined && !isListenPort(pagePort))) return "blocked";
-  // 两个端口共用一个规则；依次替换会让应用端口覆盖刚放行的资源端口。
-  const ports = [...new Set(pagePort === undefined ? [port] : [port, pagePort])]
+  if (
+    !isListenPort(port) ||
+    (pagePort !== undefined && !isListenPort(pagePort)) ||
+    (previewPort !== undefined && !isListenPort(previewPort))
+  ) {
+    return "blocked";
+  }
+  // 多个端口共用一个规则；依次替换会让应用端口覆盖刚放行的资源/预览端口。
+  const rawPorts = [port, ...(pagePort === undefined ? [] : [pagePort]), ...(previewPort === undefined ? [] : [previewPort])];
+  const ports = [...new Set(rawPorts)]
     .map(String)
     .sort()
     .join(",");

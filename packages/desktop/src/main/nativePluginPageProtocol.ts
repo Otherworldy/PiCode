@@ -39,8 +39,12 @@ export const NATIVE_PLUGIN_PAGE_PRIVILEGED_SCHEME: {
   privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
 };
 
-/** Host 只可能回这一种页面资源载荷；其余状态由 Host 的路由层拦在资源入口之外。 */
+/** Host 只可能回这一种页面资源载荷；预览读请求还可回 `previewGone` 触发自愈。 */
 type NativePluginPageResource = Extract<ZCodeNativePluginPageResult, { status: "resource" }>;
+export type NativePluginPageDeliveryResult = Extract<
+  ZCodeNativePluginPageResult,
+  { status: "resource" | "previewGone" }
+>;
 
 /** 在途上限与失败原因只在 Main 内部区分，对调用方一律是统一 404。 */
 type NativePluginPageReadOutcome =
@@ -78,6 +82,8 @@ export interface NativePluginPageProtocolDependencies {
   getWindowUrl(webContentsId: number): string | undefined;
   /** 该窗口对应的 Host 子进程；没有 Host 时返回 undefined。 */
   getHostProcess(webContentsId: number): NativePluginPageHostProcess | undefined;
+  /** 可选独立第三 HTTP 预览 Origin；仅当页面实例获授 `platform.untrusted-html-preview` 时写入 `frame-src`。 */
+  getPreviewOrigin?(): string | undefined;
   createMessageChannel(): NativePluginPageMessageChannel;
   logger?: { warn: (...args: unknown[]) => void };
   timeoutMs?: number;
@@ -192,7 +198,29 @@ export function resolveNativePluginPageFrameAncestors(appUrl: string | undefined
   return null;
 }
 
-export function buildNativePluginPageCsp(frameOrigin: string, frameAncestors: string): string {
+function parseHttpPreviewOrigin(origin: string | undefined): string | null {
+  if (!origin) return null;
+  try {
+    const url = new URL(origin);
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) {
+      return null;
+    }
+    return url.origin === origin && url.hostname ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildNativePluginPageCsp(
+  frameOrigin: string,
+  frameAncestors: string,
+  options?: { previewOrigin?: string },
+): string {
+  const previewOrigin = parseHttpPreviewOrigin(options?.previewOrigin);
+  const frameSource =
+    previewOrigin && previewOrigin !== frameOrigin && previewOrigin !== frameAncestors
+      ? previewOrigin
+      : "'none'";
   return [
     "default-src 'none'",
     `script-src 'self' ${frameOrigin}`,
@@ -201,8 +229,8 @@ export function buildNativePluginPageCsp(frameOrigin: string, frameAncestors: st
     `font-src 'self' ${frameOrigin} data:`,
     `media-src 'self' ${frameOrigin} data:`,
     "connect-src 'none'",
-    "frame-src 'none'",
-    "child-src 'none'",
+    `frame-src ${frameSource}`,
+    `child-src ${frameSource}`,
     "worker-src 'none'",
     "object-src 'none'",
     "base-uri 'none'",
@@ -239,12 +267,12 @@ function closePortQuietly(port: NativePluginPageMessagePort): void {
   }
 }
 
-export async function requestNativePluginPageResource(
+export async function requestNativePluginPageDelivery(
   { port1, port2 }: NativePluginPageMessageChannel,
   child: NativePluginPageHostProcess,
   message: HostNativePluginPageResourceRequest,
   timeoutMs = NATIVE_PLUGIN_PAGE_RESOURCE_TIMEOUT_MS,
-): Promise<NativePluginPageResource | null> {
+): Promise<NativePluginPageDeliveryResult | null> {
   try {
     child.postMessage(message, [port2]);
   } catch {
@@ -254,7 +282,7 @@ export async function requestNativePluginPageResource(
   }
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (value: NativePluginPageResource | null) => {
+    const finish = (value: NativePluginPageDeliveryResult | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -264,7 +292,11 @@ export async function requestNativePluginPageResource(
     };
     const onMessage = (event: { data: unknown }) => {
       const parsed = zcodeNativePluginPageResultSchema.safeParse(event?.data);
-      finish(parsed.success && parsed.data.status === "resource" ? parsed.data : null);
+      finish(
+        parsed.success && (parsed.data.status === "resource" || parsed.data.status === "previewGone")
+          ? parsed.data
+          : null,
+      );
     };
     const timer = setTimeout(() => finish(null), timeoutMs);
     timer.unref();
@@ -276,6 +308,16 @@ export async function requestNativePluginPageResource(
       finish(null);
     }
   });
+}
+
+export async function requestNativePluginPageResource(
+  channel: NativePluginPageMessageChannel,
+  child: NativePluginPageHostProcess,
+  message: HostNativePluginPageResourceRequest,
+  timeoutMs = NATIVE_PLUGIN_PAGE_RESOURCE_TIMEOUT_MS,
+): Promise<NativePluginPageResource | null> {
+  const result = await requestNativePluginPageDelivery(channel, child, message, timeoutMs);
+  return result?.status === "resource" ? result : null;
 }
 
 export function createNativePluginPageProtocolHandler(
@@ -359,6 +401,7 @@ export function createNativePluginPageProtocolHandler(
         "Content-Security-Policy": buildNativePluginPageCsp(
           `${NATIVE_PLUGIN_PAGE_SCHEME}://${NATIVE_PLUGIN_PAGE_WINDOW_HOST_PREFIX}${target.webContentsId}`,
           frameAncestors,
+          resource.allowUntrustedHtmlPreview ? { previewOrigin: deps.getPreviewOrigin?.() } : undefined,
         ),
       },
     });

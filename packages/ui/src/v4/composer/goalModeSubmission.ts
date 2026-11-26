@@ -75,11 +75,11 @@ export async function exitGoalMode(options: {
 
 /** 退出失败时保留原选择；只有所有退出命令确认成功才允许选中 Goal。 */
 export async function selectGoalAfterModeExit(options: {
-  exitUiDesign?: () => Promise<void>;
+  exitPluginMode?: () => Promise<void>;
   exitPlan?: () => Promise<void>;
   selectGoal: () => void;
 }): Promise<void> {
-  await options.exitUiDesign?.();
+  await options.exitPluginMode?.();
   await options.exitPlan?.();
   options.selectGoal();
 }
@@ -90,6 +90,6 @@ export function goalModeSwitchBlocked(
 ): boolean {
   return (
     hasUnfinishedGoalMode(snapshot) &&
-    (mode === "plan" || mode === "ui-design" || decodePluginModeSwitch(mode)?.kind === "set")
+    (mode === "plan" || decodePluginModeSwitch(mode)?.kind === "set")
   );
 }

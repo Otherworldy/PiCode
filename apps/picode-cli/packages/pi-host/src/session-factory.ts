@@ -47,7 +47,6 @@ import {
   createRequestDiagnosticsExtension,
   type RequestDiagnostic,
 } from "./request-diagnostics.js";
-import { createUiDesignMode } from "./ui-design-mode.js";
 import { createWorkspaceMemoryExtension } from "./workspace-memory.js";
 import { captureAbandonedBranch, summarizeAbandonedBranch } from "./branch-summary.js";
 import {
@@ -523,12 +522,7 @@ export function createSdkSessionFactory(
           readSshProjectSystemPrompt(ssh, "append"),
         ])
       : [undefined, undefined];
-    let designReviewOpened = false;
     let activePluginModePromptSection: string | undefined;
-    // 审查页由模型自己调 plannotator 打开。宿主只记下来，让时间线留在「工作中」。
-    const uiDesign = createUiDesignMode(input.cwd, () => {
-      designReviewOpened = true;
-    });
     const resourceLoader = createSessionResourceLoader(
       {
         cwd: input.cwd,
@@ -581,7 +575,6 @@ export function createSdkSessionFactory(
                 },
               }]
             : []),
-          uiDesign.extension,
           {
             name: "picode-plugin-mode-prompt",
             hidden: true,
@@ -920,11 +913,6 @@ export function createSdkSessionFactory(
       get isIdle() {
         return session.isIdle;
       },
-      consumeDesignReviewOpened: () => {
-        const opened = designReviewOpened;
-        designReviewOpened = false;
-        return opened;
-      },
       setPluginModePromptSection: (section) => {
         activePluginModePromptSection = section?.trim() || undefined;
       },
@@ -1174,21 +1162,6 @@ export function createSdkSessionFactory(
       setFollowUpMode: (mode) => {
         assertResourcesReady();
         session.setFollowUpMode(mode);
-      },
-      setUiDesignMode: (enabled) => {
-        uiDesign.setEnabled(enabled);
-      },
-      isUiDesignMode: () => uiDesign.isEnabled(),
-      settleDesignReview: () => uiDesign.settleReview(),
-      // 插件把 `plannotator` 的激活放在自己的 `session_start` 里，而绑 UI 是异步的；
-      // 会话重放、阶段恢复也会重算激活列表。发送前用它把工具补回去。
-      toolLoadout: {
-        getToolDefinition: (name) => session.getToolDefinition(name),
-        getActiveToolNames: () => session.getActiveToolNames(),
-        setActiveToolsByName: (names) => {
-          assertResourcesReady();
-          session.setActiveToolsByName(names);
-        },
       },
       bindUi: async (ui) => {
         try {

@@ -265,10 +265,7 @@ async function sendTextWithAdmission(
   }
   const attachments = await mapAttachmentRefsToTurnAttachments(record.app, payload.attachments);
   const submittedExecutionState = resolveSubmittedExecutionState(record, payload);
-  if (
-    submittedExecutionState.planEnabled ||
-    /^\/(?:plan|plannotator-plan-mode)(?:\s|$)/i.test(payload.text.trim())
-  ) {
+  if (submittedExecutionState.planEnabled) {
     if (await hasUnfinishedOrQueuedGoal(host, record)) {
       throw new V4InputAdmissionRejectedError(
         "guard.goalModeActive",

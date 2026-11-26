@@ -16,7 +16,7 @@ export const scenario = {
   switchSession: (_id: string) => {},
   projectAgents: (_id: string, _running: number, _ended: number) => {},
   projectGoal: () => {},
-  projectUiDesign: () => {},
+  projectPluginMode: () => {},
   settle: (index: number, status: string) => {
     const command = scenario.commands[index];
     scenario.resolvers.get(command.commandId)!({
@@ -31,25 +31,33 @@ export const scenario = {
 (window as any).paneGoalScenario = scenario;
 let currentId = "A";
 let projectedGoal = false;
-let projectedUiDesign = false;
+let projectedPluginMode = false;
 const snapshots = new Map<string, any>();
 const agentsBySession = new Map<string, { running: number; ended: number }>();
 function snapshot(id: string) {
   const agents = agentsBySession.get(id);
-  const key = `${currentId}:${id}:${projectedGoal}:${projectedUiDesign}:${JSON.stringify(agents)}`;
+  const key = `${currentId}:${id}:${projectedGoal}:${projectedPluginMode}:${JSON.stringify(agents)}`;
   if (!snapshots.has(key))
     snapshots.set(key, {
       sessionId: id,
       revision: 17,
       logEpoch: "epoch",
       meta: { title: id },
-      config: { mode: "build", provider: "test", model: "test", followupMode: "queue" },
+      config: {
+        mode: "build",
+        provider: "test",
+        model: "test",
+        followupMode: "queue",
+        ...(projectedPluginMode
+          ? { activePluginMode: { pluginId: "test-mode", modeId: "design" } }
+          : {}),
+      },
       control: { phase: "completedSuccess", canStop: false },
       inputRouting: { mode: "startNow" },
       rows: { window: [], hasMoreBefore: false },
       queue: { items: [] },
       pendingInteractions: [],
-      extensionStatuses: projectedUiDesign ? [{ key: "ui-design", text: "active" }] : [],
+      extensionStatuses: [],
       extensionWidgets: [],
       backgroundWorks: [],
       subagents: {
@@ -96,7 +104,7 @@ export const useV4Conversation = () => ({
   layer,
   sendCommand: (command: any) => {
     scenario.commands.push(command);
-    if (command.type === "clearGoal" || command.type === "setUiDesignMode")
+    if (command.type === "clearGoal" || command.type === "setPluginSessionMode")
       return new Promise((resolve) => {
         scenario.resolvers.set(command.commandId, resolve);
       });
@@ -271,8 +279,8 @@ function App() {
     projectedGoal = true;
     render((n) => n + 1);
   };
-  scenario.projectUiDesign = () => {
-    projectedUiDesign = true;
+  scenario.projectPluginMode = () => {
+    projectedPluginMode = true;
     render((n) => n + 1);
   };
   return <SessionPane {...scope} workspacePath="/workspace" focused={false} />;

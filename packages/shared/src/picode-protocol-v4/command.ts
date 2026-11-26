@@ -270,10 +270,6 @@ export const commandPayloadSchemas = {
   switchCollaborationMode: z.object({
     mode: z.enum(["build", "edit", "plan", "yolo"]),
   }),
-  // UI 设计模式。只改宿主状态，不产生用户消息。
-  setUiDesignMode: z.object({
-    enabled: z.boolean(),
-  }),
   // 通用插件会话模式切换：宿主统一校验插件已启用、互斥并同步同包 piExtensions 与 toolPolicy。
   setPluginSessionMode: z.object({
     mode: activePluginModeSchema.nullable(),
@@ -333,7 +329,6 @@ export const COMMANDS_REQUIRING_BASE_REVISION: ReadonlySet<CommandType> = new Se
   "deleteQueueItem",
   "setAutoDrain",
   "switchCollaborationMode",
-  "setUiDesignMode",
   "setPluginSessionMode",
   "setFollowupMode",
   "pauseGoal",

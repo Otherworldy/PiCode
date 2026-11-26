@@ -211,27 +211,6 @@ async function switchCollaborationMode(
   return undefined;
 }
 
-/** 勾选只翻宿主里的 UI 设计模式，不开新回合。 */
-async function setUiDesignMode(
-  host: V4CommandCoreHost,
-  envelope: CommandEnvelope,
-): Promise<CommandResult | undefined> {
-  const payload = envelope.payload as CommandPayloadMap["setUiDesignMode"];
-  const record = requireRecord(host, envelope.sessionId);
-  const hosted = record.hosted;
-  if (!hosted?.setUiDesignMode) {
-    throw new Error("UI design mode is unavailable");
-  }
-  if (payload.enabled && (await hasUnfinishedOrQueuedGoal(host, record))) {
-    throw new V4GoalModeGuardError();
-  }
-  if ((hosted.isUiDesignMode?.() ?? false) === payload.enabled) {
-    throw new V4CommandNoopError(CONFIG_UNCHANGED);
-  }
-  hosted.setUiDesignMode(payload.enabled);
-  return Promise.resolve(undefined);
-}
-
 /** 切换通用插件会话模式；宿主单点校验互斥、策略与同包扩展同步，不产生用户消息。 */
 async function setPluginSessionMode(
   host: V4CommandCoreHost,
@@ -383,6 +362,5 @@ export async function applyRequestedPluginSessionMode(
 export const modelConfigHandlers = {
   switchModelConfig,
   switchCollaborationMode,
-  setUiDesignMode,
   setPluginSessionMode,
 };

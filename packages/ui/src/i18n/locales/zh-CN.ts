@@ -120,7 +120,6 @@ const zhCN: Record<string, string> = {
   "common.close": "关闭",
   "chat.plan.removeMarker": "关闭计划模式",
   "chat.pluginMode.removeMarker": "关闭 {mode} 模式",
-  "chat.uiDesign.removeMarker": "关闭 UI 设计模式",
   "common.confirm": "确认",
   "common.more": "更多",
   "common.refresh": "刷新",
@@ -2537,13 +2536,10 @@ const zhCN: Record<string, string> = {
   "settings.plugins.pi.recommended.installed": "已安装",
   "settings.plugins.pi.recommended.installAll": "全部安装",
   "settings.plugins.pi.recommended.installedToast": "已安装，下次新建会话生效。",
-  "settings.plugins.pi.recommended.tag.plan": "计划模式",
   "settings.plugins.pi.recommended.tag.process": "长驻进程",
   "settings.plugins.pi.recommended.tag.ask": "问卷",
   "settings.plugins.pi.recommended.origin.npm": "npm",
   "settings.plugins.pi.recommended.origin.git": "GitHub",
-  "settings.plugins.pi.recommended.plannotator":
-    "启用后输入框才有计划开关，/plan 会进入它的计划模式。进度挂在状态面板的待办里。",
   "settings.plugins.pi.recommended.processes":
     "正在跑的进程出现在状态面板的终端列表里，可以看日志、停止，不必打 /ps。",
   "settings.plugins.pi.recommended.ask":
@@ -4174,6 +4170,9 @@ const zhCN: Record<string, string> = {
   "settings.plugins.uiCapability.workspace.files.read": "读取工作区文件",
   "settings.plugins.uiCapability.workspace.files.read.description":
     "经宿主路径校验读取有界的工作区文件内容。",
+  "settings.plugins.uiCapability.platform.untrusted-html-preview": "隔离离线 HTML 预览",
+  "settings.plugins.uiCapability.platform.untrusted-html-preview.description":
+    "在独立的无网络离线沙箱源中渲染受控 HTML 原型预览。",
   "settings.plugins.uiCapability.workspace.git.read": "读取工作区 Git 状态和补丁",
   "settings.plugins.uiCapability.workspace.git.read.description":
     "读取此工作区有界的 Git 状态和单文件补丁。",
@@ -4921,13 +4920,12 @@ const zhCN: Record<string, string> = {
   "chat.toolbar.modelSwitch.lockedByRunningTask.short": "任务运行中",
   "chat.goal.runningBlocked": "请结束任务后设定目标。",
   "chat.goal.planModeBlocked": "Goal 无法在 Plan 模式下使用，请切换模式。",
-  "chat.goal.modeSwitchBlocked": "请先关闭 Goal 或验证完成，再切换到计划或 UI 设计模式。",
+  "chat.goal.modeSwitchBlocked": "请先关闭 Goal 或验证完成，再切换模式。",
   "chat.goal.modeSwitchFailed": "未能关闭当前模式，Goal 尚未启用。",
   "chat.goal.objectiveRequired": "请先输入目标内容。",
   "chat.goal.exitFailed": "未能确认 Goal 已退出，草稿和附件已保留。",
   "chat.goal.removeModeMarker": "退出 Goal 模式",
   "chat.plan.attachmentsBlocked": "首版 /plan 仅支持纯文本，请移除附件或上下文后重试。",
-  "chat.plan.pluginRequired": "计划模式需要已启用的 Plannotator 插件。",
   "chat.compact.runningBlocked": "运行中不能压缩上下文，请等待当前任务结束。",
   "chat.compact.queued": "已加入队列，将按顺序压缩上下文。",
   "chat.compact.duplicateBlocked": "已有压缩任务正在运行或排队。",
@@ -5384,8 +5382,6 @@ const zhCN: Record<string, string> = {
   "mode.plan": "计划",
   "mode.goal": "Goal",
   "mode.description.goal": "设定长期目标并持续推进，直到完成验证。",
-  "mode.uiDesign": "UI 设计",
-  "mode.description.uiDesign": "先看 HTML 稿，再改产品。",
   "mode.label.glm.build": "变更前确认",
   "mode.label.glm.edit": "自动编辑",
   "mode.label.glm.plan": "计划模式",

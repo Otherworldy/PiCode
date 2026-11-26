@@ -12,7 +12,10 @@ import {
   ensureWindowsMobileRemoteFirewall,
   resolveAdvertisedLanIPv4,
 } from "./mobileRemoteFirewall.js";
-import { requestNativePluginPageResource } from "./nativePluginPageProtocol.js";
+import {
+  requestNativePluginPageDelivery,
+  requestNativePluginPageResource,
+} from "./nativePluginPageProtocol.js";
 import {
   createMobileRemotePairingController,
   MOBILE_REMOTE_PACKAGED_WEB_DIR,
@@ -71,6 +74,8 @@ export function installMobileRemotePairing(options: {
     getHost: options.getHost,
     readNativePluginPage: (host, request) =>
       requestNativePluginPageResource(new MessageChannelMain(), host, request),
+    readNativePluginPreview: (host, request) =>
+      requestNativePluginPageDelivery(new MessageChannelMain(), host, request),
     attachRemote(params) {
       const attached = options.attachRemote(params);
       return { attachmentId: attached.attachmentId, port: wrapMainPort(attached.port) };

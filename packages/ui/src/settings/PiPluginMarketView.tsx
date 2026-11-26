@@ -19,11 +19,6 @@ import { PiPluginCatalogRow } from "@/settings/PiPluginCatalogRow.js";
 import { pageNumbers } from "@/settings/piPluginMarketFormat.js";
 
 export const recommendedCopy = {
-  "npm:@plannotator/pi-extension": {
-    name: "@plannotator/pi-extension",
-    tag: "settings.plugins.pi.recommended.tag.plan",
-    description: "settings.plugins.pi.recommended.plannotator",
-  },
   "https://github.com/Otherworldy/pi-processes-bash": {
     name: "pi-processes",
     tag: "settings.plugins.pi.recommended.tag.process",

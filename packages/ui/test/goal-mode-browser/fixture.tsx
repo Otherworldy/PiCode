@@ -18,7 +18,38 @@ import { TooltipProvider } from "@/components/ui/tooltip.js";
 import { PlatformProvider } from "@/hooks/usePlatform.js";
 import { ServiceProvider } from "@/hooks/useServices.js";
 import { ZCodeIntlProvider } from "@/i18n/IntlProvider.js";
+import {
+  PluginGuiDirectoryProvider,
+  type PluginGuiModeDescriptor,
+} from "@/native-plugin-gui/index.js";
+import {
+  decodePluginModeSwitch,
+  type ActivePluginModeRef,
+} from "@/v4/composer/pluginSessionMode.js";
 import { V4ComposerModeSwitch } from "@/v4/composer/V4ComposerModeControls.js";
+
+const samplePluginModes: PluginGuiModeDescriptor[] = [
+  {
+    pluginId: "test-plan",
+    contributionId: "plan-mode",
+    modeId: "plan",
+    title: "Plan",
+    titleI18n: { "zh-CN": "计划", "en-US": "Plan" },
+    description: "Plan mode",
+    icon: "list-checks",
+    exclusive: true,
+  },
+  {
+    pluginId: "test-design",
+    contributionId: "design-mode",
+    modeId: "design",
+    title: "Design",
+    titleI18n: { "zh-CN": "设计", "en-US": "Design" },
+    description: "Design mode",
+    icon: "layout-template",
+    exclusive: true,
+  },
+];
 
 const locale = new URLSearchParams(location.search).get("locale");
 const initialLocale = locale === "zh-CN" ? "zh-CN" : "en-US";
@@ -37,6 +68,7 @@ const scenario = {
 
 function ComposerModeFixture() {
   const [goalSelected, setGoalSelected] = useState(false);
+  const [activePluginMode, setActivePluginMode] = useState<ActivePluginModeRef | null>(null);
   const [hostStatus, setHostStatus] = useState<GoalState["status"] | "queued" | null>(null);
   const [disabled, setDisabled] = useState(false);
   const pendingRef = useRef(false);
@@ -70,16 +102,24 @@ function ComposerModeFixture() {
   const [activeConfigPicker, setActiveConfigPicker] = useState<string | null>(null);
   scenario.activateGoal = () => {
     setGoalSelected(false);
+    setActivePluginMode(null);
     setHostStatus("active");
   };
   scenario.projectGoal = (status) => {
     setGoalSelected(false);
+    setActivePluginMode(null);
     setHostStatus(status);
   };
   scenario.setDisabled = setDisabled;
   const switchMode = (mode: string) => {
     if (disabled || pendingRef.current || goalModeSwitchBlocked(snapshot, mode)) return;
     scenario.modeChanges.push(mode);
+    const pluginSwitch = decodePluginModeSwitch(mode);
+    if (pluginSwitch) {
+      setActivePluginMode(pluginSwitch.kind === "set" ? pluginSwitch.mode : null);
+      if (pluginSwitch.kind === "set") setGoalSelected(false);
+      return;
+    }
     if (mode === "goal") setGoalSelected(true);
     if (mode !== "goal-off") return;
     pendingRef.current = true;
@@ -111,7 +151,11 @@ function ComposerModeFixture() {
   scenario.switchMode = switchMode;
 
   return (
-    <>
+    <PluginGuiDirectoryProvider
+      activeSessionId="sess-1"
+      initialModes={samplePluginModes}
+      workspace={{ workspacePath: "/workspace" }}
+    >
       <V4ComposerModeSwitch
         workspacePath="/workspace"
         draftConfig={{ mode: "build" }}
@@ -119,8 +163,8 @@ function ComposerModeFixture() {
         activeConfigPicker={activeConfigPicker as "mode" | null}
         onConfigPickerOpenChange={(picker, open) => setActiveConfigPicker(open ? picker : null)}
         onSwitchMode={switchMode}
+        activePluginMode={activePluginMode}
         goalSelected={goalModeSelected(snapshot, goalSelected)}
-        planAvailable
         goalActive={goalActive}
       />
       <output data-testid="goal-selected">{String(goalSelected)}</output>
@@ -130,13 +174,20 @@ function ComposerModeFixture() {
       <output data-testid="ordinary-input-count">
         {snapshot.queue.items.filter((item) => item.kind === "sendText").length}
       </output>
-    </>
+    </PluginGuiDirectoryProvider>
   );
 }
 
 const services: any = {
   settingService: { get: async () => ({}) },
   zcodeAgentService: {},
+  nativePluginGuiService: {
+    request: async () => ({
+      status: "contributions",
+      contributions: [],
+      modes: samplePluginModes,
+    }),
+  },
 };
 const platform: any = { onSettingsChanged: () => () => {} };
 

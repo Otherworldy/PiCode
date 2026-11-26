@@ -70,10 +70,6 @@ async function fixture() {
       return true;
     },
     setThinkingLevel() {},
-    setUiDesignMode(enabled) {
-      designMode = enabled;
-    },
-    isUiDesignMode: () => designMode,
     async prompt(text) {
       prompts.push(text);
       return promptResult;
@@ -718,24 +714,27 @@ test("initial Pi configuration applies actual model, mode and design capabilitie
       /Core plan execution is unavailable/,
     );
     assert.equal(f.hosted.projector.getSnapshot().config.mode, "yolo");
-    await modelConfigHandlers.setUiDesignMode(
+    await modelConfigHandlers.setPluginSessionMode(
       { getRecord: () => f.record },
       {
-        commandId: "design-on",
+        commandId: "plugin-mode-on",
         clientId: "test",
         sessionId: f.hosted.sessionId,
-        type: "setUiDesignMode",
-        payload: { enabled: true },
+        type: "setPluginSessionMode",
+        payload: { mode: { pluginId: "test-mode", modeId: "design" } },
         issuedAt: 1,
       },
     );
-    assert.equal(f.pi.isUiDesignMode?.(), true);
+    assert.deepEqual(f.hosted.getPluginSessionMode(), {
+      pluginId: "test-mode",
+      modeId: "design",
+    });
   } finally {
     await f.close();
   }
 });
 
-test("Goal mode guards reject entry while allowing UI design exit", async () => {
+test("Goal mode guards reject entry while allowing exclusive plugin mode exit", async () => {
   const f = await fixture();
   const host = { getRecord: () => f.record };
   const envelope = {
@@ -747,28 +746,28 @@ test("Goal mode guards reject entry while allowing UI design exit", async () => 
     issuedAt: 1,
   };
   try {
-    await modelConfigHandlers.setUiDesignMode(host, {
+    await modelConfigHandlers.setPluginSessionMode(host, {
       ...envelope,
-      commandId: "design-on",
-      type: "setUiDesignMode",
-      payload: { enabled: true },
+      commandId: "plugin-mode-on",
+      type: "setPluginSessionMode",
+      payload: { mode: { pluginId: "test-mode", modeId: "design" } },
     });
     await assert.rejects(goalCompactHandlers.sendGoalCommand(host, envelope), (error: unknown) =>
       error instanceof Error && Reflect.get(error, "reasonCode") === "guard.goalModeActive",
     );
-    await modelConfigHandlers.setUiDesignMode(host, {
+    await modelConfigHandlers.setPluginSessionMode(host, {
       ...envelope,
-      commandId: "design-off",
-      type: "setUiDesignMode",
-      payload: { enabled: false },
+      commandId: "plugin-mode-off",
+      type: "setPluginSessionMode",
+      payload: { mode: null },
     });
-    assert.equal(f.pi.isUiDesignMode?.(), false);
+    assert.equal(f.hosted.getPluginSessionMode(), null);
   } finally {
     await f.close();
   }
 });
 
-test("queued Goal mode blocks Plan, UI design, and Plannotator mode admission", async () => {
+test("queued Goal mode blocks Plan collaboration mode admission", async () => {
   const f = await fixture();
   const host = {
     getRecord: () => f.record,
@@ -786,24 +785,6 @@ test("queued Goal mode blocks Plan, UI design, and Plannotator mode admission", 
         ...baseEnvelope,
         type: "switchCollaborationMode",
         payload: { mode: "plan" },
-      }),
-      (error: unknown) =>
-        error instanceof Error && Reflect.get(error, "reasonCode") === "guard.goalModeActive",
-    );
-    await assert.rejects(
-      modelConfigHandlers.setUiDesignMode(host, {
-        ...baseEnvelope,
-        type: "setUiDesignMode",
-        payload: { enabled: true },
-      }),
-      (error: unknown) =>
-        error instanceof Error && Reflect.get(error, "reasonCode") === "guard.goalModeActive",
-    );
-    await assert.rejects(
-      sessionFlowHandlers.sendText(host, {
-        ...baseEnvelope,
-        type: "sendText",
-        payload: { text: "/plannotator-plan-mode" },
       }),
       (error: unknown) =>
         error instanceof Error && Reflect.get(error, "reasonCode") === "guard.goalModeActive",

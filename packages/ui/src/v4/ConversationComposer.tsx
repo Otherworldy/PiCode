@@ -160,7 +160,6 @@ import {
 } from "@/native-plugin-gui/index.js";
 import { ExtensionChrome } from "@/v4/ExtensionChrome.js";
 import { ComposerSessionStats } from "@/v4/ComposerSessionStats.js";
-import { uiDesignModeActive } from "@/v4/slashCommands.js";
 import {
   V4ComposerModeSwitch,
   V4ComposerModelControls,
@@ -315,7 +314,6 @@ interface ConversationComposerProps {
   /** renderer 当前草稿配置意图；只在 draftMode 下覆盖迟到的 prewarm projection。 */
   draftConfig?: Partial<SessionConfigState> & {
     goalModeEnabled?: boolean;
-    uiDesignEnabled?: boolean;
   };
   /** SessionPane 注入的完整 Draft owner；生产路径不再由编辑器直接覆盖持久记录。 */
   composerDraft: V4ComposerDraft;
@@ -492,9 +490,6 @@ function ConversationComposerImpl({
     sessionId == null
       ? (draftConfig?.activePluginMode ?? null)
       : (snapshot?.config.activePluginMode ?? null);
-  const uiDesignActive = uiDesignModeActive(snapshot?.extensionStatuses);
-  const uiDesignChecked =
-    sessionId == null ? draftConfig?.uiDesignEnabled === true : uiDesignActive;
   const goalActive = hasUnfinishedGoalMode(snapshot);
   const goalSelected = goalModeSelected(snapshot, draftConfig?.goalModeEnabled === true);
   const draftScopeId = sessionId ?? V4_DRAFT_SCOPE_ROOT;
@@ -2019,7 +2014,6 @@ function ConversationComposerImpl({
           activePluginMode={activePluginMode}
           goalActive={goalActive}
           goalSelected={goalSelected}
-          uiDesignActive={uiDesignChecked}
         />
         <ConversationBackgroundWorkTrigger
           backgroundWorks={snapshot?.backgroundWorks ?? []}
@@ -2043,7 +2037,6 @@ function ConversationComposerImpl({
       activePluginMode,
       goalActive,
       goalSelected,
-      uiDesignChecked,
       onOpenRunningBackgroundWorks,
       onSwitchMode,
       provider,

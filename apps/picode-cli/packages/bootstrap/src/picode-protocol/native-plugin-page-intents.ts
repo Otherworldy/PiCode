@@ -4,6 +4,7 @@ import {
   PLUGIN_UI_PLATFORM_COPY_TEXT_CAPABILITY,
   PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY,
   PLUGIN_UI_PLATFORM_SELECT_FILE_CAPABILITY,
+  PLUGIN_UI_PLATFORM_UNTRUSTED_HTML_PREVIEW_CAPABILITY,
 } from "@picode/contracts";
 import type { NativePluginBinding, NativePluginGrantTarget } from "@picode/pi-host";
 import { createPluginHostPreferencesDelivery } from "@picode/shared";
@@ -39,7 +40,8 @@ export function canUseWorkspaceFileIntent(
   instance: PageInstance,
   capabilityId:
     | typeof PLUGIN_UI_PLATFORM_SELECT_FILE_CAPABILITY
-    | typeof PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY,
+    | typeof PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY
+    | typeof PLUGIN_UI_PLATFORM_UNTRUSTED_HTML_PREVIEW_CAPABILITY,
 ): boolean {
   if (!capabilitySupported(capabilityId) || !declaresPageCapability(runtime, instance, capabilityId)) {
     return false;
@@ -60,6 +62,19 @@ export function canUseWorkspaceFileIntent(
   } finally {
     if (binding) runtime.authority.releaseBinding(binding.bindingId);
   }
+}
+
+export function canUseUntrustedHtmlPreviewIntent(
+  runtime: NativePluginRuntimeAuthority,
+  capabilitySupported: (id: string) => boolean,
+  instance: PageInstance,
+): boolean {
+  return canUseWorkspaceFileIntent(
+    runtime,
+    capabilitySupported,
+    instance,
+    PLUGIN_UI_PLATFORM_UNTRUSTED_HTML_PREVIEW_CAPABILITY,
+  );
 }
 
 export function copyTextIntents(

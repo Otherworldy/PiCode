@@ -117,7 +117,14 @@ for (const profile of ["desktop-continuous", "web-remote-replayable"] as const)
           [ordinary.queueItemId],
         );
         assert.equal(f.hosted.queue.autoDrain, false);
-        assert.equal((await command(f, "setUiDesignMode", { enabled: true })).status, "accepted");
+        assert.equal(
+          (
+            await command(f, "setPluginSessionMode", {
+              mode: { pluginId: "test-mode", modeId: "design" },
+            })
+          ).status,
+          "accepted",
+        );
         const entries = (await readFile(f.hosted.sessionFile, "utf8"))
           .trim()
           .split("\n")

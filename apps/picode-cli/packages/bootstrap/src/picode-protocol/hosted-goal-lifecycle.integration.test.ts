@@ -100,8 +100,8 @@ test(
         clientId: "desktop",
         sessionId: f.hosted.sessionId,
         ...(await f.cas()),
-        type: "setUiDesignMode",
-        payload: { enabled: true },
+        type: "setPluginSessionMode",
+        payload: { mode: { pluginId: "test-mode", modeId: "design" } },
         issuedAt: Date.now(),
       });
       assert.equal(resumed.status, "accepted", JSON.stringify(resumed));

@@ -110,7 +110,6 @@ function renderModeSwitch(input: {
                 activePluginMode={input.activePluginMode ?? null}
                 goalActive={false}
                 goalSelected={false}
-                uiDesignActive={false}
               />
             </PluginGuiDirectoryProvider>
           </TooltipProvider>
@@ -129,8 +128,8 @@ describe("V4ComposerModeSwitch plugin session modes", () => {
     const html = renderModeSwitch({ initialModes: [] });
     expect(html).not.toContain(`${TID_CHAT_MODE_SELECT_ITEM}-plugin-`);
     expect(html).not.toContain("v4-composer-plugin-mode-marker-");
+    expect(html).not.toContain(`data-testid="${testId(TID_CHAT_MODE_SELECT_ITEM, "ui-design")}"`);
     expect(html).toContain(`data-testid="${testId(TID_CHAT_MODE_SELECT_ITEM, "goal")}"`);
-    expect(html).toContain(`data-testid="${testId(TID_CHAT_MODE_SELECT_ITEM, "ui-design")}"`);
   });
 
   it("renders localized plugin mode checkbox and active marker when initialModes is provided", () => {

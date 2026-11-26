@@ -69,6 +69,8 @@ export function createProtocolNativePluginPage(
           return instances.close(input);
         case "recheckCopyText":
           return instances.recheckCopyText(input);
+        case "registerUntrustedHtmlPreview":
+          return instances.registerUntrustedHtmlPreview(input);
         case "read": {
           if (activeReads >= MAX_CONCURRENT_READS) return unavailable;
           activeReads += 1;
@@ -76,6 +78,25 @@ export function createProtocolNativePluginPage(
             const result = await instances.read(input);
             if (disconnected) return unavailable;
             if (result.status === "error") return result;
+            const { bytes, contentLength, contentType } = result.asset;
+            return {
+              status: "resource",
+              base64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
+              contentLength,
+              contentType,
+              ...(result.allowUntrustedHtmlPreview ? { allowUntrustedHtmlPreview: true } : {}),
+            } satisfies ZCodeNativePluginPageResult;
+          } finally {
+            activeReads -= 1;
+          }
+        }
+        case "readPreview": {
+          if (activeReads >= MAX_CONCURRENT_READS) return unavailable;
+          activeReads += 1;
+          try {
+            const result = await instances.readPreview(input);
+            if (disconnected) return unavailable;
+            if (result.status === "error" || result.status === "previewGone") return result;
             const { bytes, contentLength, contentType } = result.asset;
             return {
               status: "resource",

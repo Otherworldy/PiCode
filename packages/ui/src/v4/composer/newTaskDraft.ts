@@ -48,7 +48,6 @@ export function seedImportedSessionDraft(result: {
           text: "",
           mode: root.mode,
           ...(root.activePluginMode ? { activePluginMode: root.activePluginMode } : {}),
-          ...(root.uiDesignEnabled ? { uiDesignEnabled: true } : {}),
           modelSelection: root.modelSelection,
         }
       : { text: "", initializeFromNewTask: true },

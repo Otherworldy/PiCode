@@ -17,6 +17,8 @@ import {
   type NativePluginPageOpenInput,
   type NativePluginPageOpenOutcome,
   type NativePluginPageReadInput,
+  type NativePluginPageReadPreviewInput,
+  type NativePluginPageRegisterPreviewInput,
   type NativePluginPageSettingsCommand,
   type NativePluginPageWorkspace,
   type PageCandidate,
@@ -60,6 +62,7 @@ export function collectPageCandidates(
       candidates.push({
         contributionId: c.id,
         entry,
+        ...(res.declaration.page.previewBridge ? { previewBridge: res.declaration.page.previewBridge } : {}),
         pluginId: gen.pluginId,
         title: c.title ?? c.id,
         viewId: gen.viewId,
@@ -109,6 +112,7 @@ export function pageHandle(
   instance: PageInstance,
   intents: NonNullable<NativePluginPageHandle["scopedPlatformIntents"]>,
 ): Extract<NativePluginPageOpenOutcome, { status: "opened" }> {
+  const allowPreview = intents.includes("untrusted-html-preview");
   return {
     status: "opened",
     instance: {
@@ -117,6 +121,9 @@ export function pageHandle(
       generation: instance.binding.generation,
       instanceId: instance.instanceId,
       pluginId: instance.pluginId,
+      ...(allowPreview && instance.previewBridgeToken
+        ? { previewBridgeToken: instance.previewBridgeToken }
+        : {}),
       ...(intents.length === 0 ? {} : { scopedPlatformIntents: intents }),
       token: instance.token,
     },
@@ -250,6 +257,48 @@ export function parseCloseInput(raw: unknown): NativePluginPageCloseInput | unde
   const input = parseClientInput(raw, ["connectionAttachmentId", "connectionGeneration", "workspace", "instanceId"]);
   if (!input || !isRecord(raw) || typeof raw.instanceId !== "string" || !raw.instanceId) return undefined;
   return { ...input, instanceId: raw.instanceId };
+}
+
+export function parseRegisterPreviewInput(
+  raw: unknown,
+): NativePluginPageRegisterPreviewInput | undefined {
+  const input = parseClientInput(raw, [
+    "connectionAttachmentId",
+    "connectionGeneration",
+    "workspace",
+    "instanceId",
+    "html",
+  ]);
+  if (
+    !input ||
+    !isRecord(raw) ||
+    typeof raw.instanceId !== "string" ||
+    !raw.instanceId ||
+    typeof raw.html !== "string" ||
+    raw.html.length === 0
+  ) {
+    return undefined;
+  }
+  return { ...input, instanceId: raw.instanceId, html: raw.html };
+}
+
+export function parseReadPreviewInput(raw: unknown): NativePluginPageReadPreviewInput | undefined {
+  const allowed = ["asset", "instanceId", "signal", "token"];
+  if (!isRecord(raw) || !Object.keys(raw).every((k) => allowed.includes(k))) return undefined;
+  if (
+    typeof raw.instanceId !== "string" ||
+    typeof raw.token !== "string" ||
+    (raw.asset !== "doc" && raw.asset !== "bridge")
+  ) {
+    return undefined;
+  }
+  if (raw.signal !== undefined && !(raw.signal instanceof AbortSignal)) return undefined;
+  return {
+    asset: raw.asset,
+    instanceId: raw.instanceId,
+    token: raw.token,
+    ...(raw.signal ? { signal: raw.signal } : {}),
+  };
 }
 
 export function parseReadInput(raw: unknown): NativePluginPageReadInput | undefined {

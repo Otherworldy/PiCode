@@ -59,7 +59,10 @@ test(
       assert.equal(restored.activeInputId, null);
       assert.equal(reopened.queue.snapshot().items.length, 0);
       assert.equal(f.prompts.length, 1);
-      assert.throws(() => reopened.setUiDesignMode(true), /Unfinished Goal/);
+      await assert.rejects(
+        reopened.setPluginSessionMode({ pluginId: "test-mode", modeId: "design" }),
+        /Unfinished Goal/,
+      );
       f.pi.goalVerify = async () =>
         '{"passed":true,"reason":"resumed with original history","nextAction":""}';
       f.release.resolve();

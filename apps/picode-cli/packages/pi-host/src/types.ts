@@ -2,7 +2,6 @@ import type { BackgroundBashOutputResult } from "@picode/shared";
 import type { SessionUsageState, BackgroundWorkSummary } from "@picode/shared/picode-protocol-v4";
 import type { PiContextUsage } from "./context-breakdown.js";
 import type { ToolPermissionCheck } from "./permission-gate.js";
-import type { ToolLoadoutPort } from "./tool-loadout.js";
 
 export type PiThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -291,8 +290,6 @@ export interface PiSessionPort {
   /** 同步撤回仍在 SDK 队列中的精确输入；已被 SDK 取走时返回 false。 */
   cancelSteering?(input: Pick<PiInputIdentity, "sourceCommandId" | "clientId">): boolean;
   abort(): Promise<void>;
-  /** UI 设计标注页刚打开。消费一次，让当前轮保持工作中。 */
-  consumeDesignReviewOpened?(): boolean;
   /** 宿主激活纯声明式插件模式时同步静态 `promptSection`（关闭传 undefined）。 */
   setPluginModePromptSection?(section: string | undefined): void;
   /** 模型失败后从当前上下文接着跑。命令在 agent_start 后返回。 */
@@ -348,12 +345,6 @@ export interface PiSessionPort {
   setThinkingLevel?(level: PiThinkingLevel): void;
   setSteeringMode?(mode: "all" | "one-at-a-time"): void;
   setFollowUpMode?(mode: "all" | "one-at-a-time"): void;
-  setUiDesignMode?(enabled: boolean): void;
-  isUiDesignMode?(): boolean;
-  /** annotate 审查收口：这次是否本模式自己打开的那次，并清掉配对。 */
-  settleDesignReview?(): boolean;
-  /** 声明给模型的激活工具列表。发送前用来把插件工具补回去。 */
-  toolLoadout?: ToolLoadoutPort;
   readonly sessionName?: string;
   setSessionName?(name: string): Promise<void> | void;
   bindUi?(ui: unknown): Promise<void>;

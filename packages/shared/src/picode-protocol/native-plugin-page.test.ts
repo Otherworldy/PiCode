@@ -3,6 +3,8 @@ import {
   ZCODE_NATIVE_PLUGIN_PAGE_CONTROL_STATUS,
   zcodeNativePluginPageControlResultSchema,
   zcodeNativePluginPageParamsSchema,
+  zcodeNativePluginPageReadPreviewSchema,
+  zcodeNativePluginPageResultSchema,
   zcodeNativePluginPageTargetSchema,
 } from "./native-plugin-page.js";
 
@@ -49,9 +51,59 @@ describe("native plugin page open and platform intents", () => {
   it("keeps the opened handle valid and validates scopedPlatformIntents", () => {
     const schema = zcodeNativePluginPageControlResultSchema;
     expect(accepts(schema, opened())).toBe(true);
-    expect(accepts(schema, opened({ scopedPlatformIntents: ["copy-text", "select-file", "open-workspace-file"] }))).toBe(true);
+    expect(accepts(schema, opened({ scopedPlatformIntents: ["copy-text", "select-file", "open-workspace-file", "untrusted-html-preview"], previewBridgeToken: "b".repeat(43) }))).toBe(true);
     expect(accepts(schema, opened({ scopedPlatformIntents: ["copy-text", "copy-text"] }))).toBe(false);
     expect(accepts(schema, opened({ scopedPlatformIntents: [] }))).toBe(false);
+  });
+
+  it("validates registerUntrustedHtmlPreview, readPreview and previewGone", () => {
+    const reg = {
+      kind: "registerUntrustedHtmlPreview",
+      instanceId: "page-1",
+      workspace: privateTarget.workspace,
+      html: "<!doctype html><html><body>hi</body></html>",
+    };
+    expect(accepts(zcodeNativePluginPageTargetSchema, reg)).toBe(true);
+    expect(accepts(zcodeNativePluginPageParamsSchema, {
+      ...reg,
+      connectionAttachmentId: "att-1",
+      connectionGeneration: 1,
+    })).toBe(true);
+    expect(ZCODE_NATIVE_PLUGIN_PAGE_CONTROL_STATUS.registerUntrustedHtmlPreview).toBe("previewRegistered");
+    expect(
+      accepts(zcodeNativePluginPageControlResultSchema, {
+        status: "previewRegistered",
+        previewToken: "c".repeat(43),
+        generation: 1,
+        bridgeAssetAvailable: true,
+      }),
+    ).toBe(true);
+    expect(
+      accepts(zcodeNativePluginPageReadPreviewSchema, {
+        kind: "readPreview",
+        instanceId: "page-1",
+        token: "c".repeat(43),
+        asset: "doc",
+      }),
+    ).toBe(true);
+    expect(
+      accepts(zcodeNativePluginPageReadPreviewSchema, {
+        kind: "readPreview",
+        instanceId: "page-1",
+        token: "b".repeat(43),
+        asset: "bridge",
+      }),
+    ).toBe(true);
+    expect(accepts(zcodeNativePluginPageResultSchema, { status: "previewGone" })).toBe(true);
+    expect(
+      accepts(zcodeNativePluginPageResultSchema, {
+        status: "resource",
+        contentType: "text/html; charset=utf-8",
+        contentLength: 2,
+        base64: Buffer.from("hi").toString("base64"),
+        allowUntrustedHtmlPreview: true,
+      }),
+    ).toBe(true);
   });
 
   it("validates recheckCopyText and settings page controls", () => {

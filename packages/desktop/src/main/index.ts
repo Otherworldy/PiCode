@@ -25,7 +25,12 @@ import {
   NATIVE_PLUGIN_PAGE_PRIVILEGED_SCHEME,
   createNativePluginPageProtocolHandler,
   installNativePluginPageProtocol,
+  requestNativePluginPageDelivery,
 } from "./nativePluginPageProtocol.js";
+import {
+  startNativePluginPreviewServer,
+  type NativePluginPreviewServerHandle,
+} from "./nativePluginPreviewServer.js";
 import {
   bindDesktopPet,
   disposeDesktopPet,
@@ -150,6 +155,7 @@ import {
   disposeHostProcessAndWait,
   listDisposingHostProcesses,
   loadWindow,
+  setNativePluginPreviewOriginGetter,
   spawnHostProcess,
 } from "./desktopHostProcess.js";
 import { spawnCronScheduler, type CronSchedulerHandle } from "./desktopCronScheduler.js";
@@ -1304,8 +1310,43 @@ app.on("second-instance", (_event, argv, _workingDirectory, additionalData) => {
   }
 });
 
+let nativePluginPreviewServer: NativePluginPreviewServerHandle | undefined;
+
 app.whenReady().then(async () => {
   markMainLaunchAppReady();
+  try {
+    nativePluginPreviewServer = await startNativePluginPreviewServer({
+      mode: "desktop",
+      listenHost: "127.0.0.1",
+      publicOriginBase: "http://127.0.0.1",
+      resolve(target) {
+        const wcId = target.webContentsId;
+        if (!wcId) return null;
+        const winTarget = webContents.fromId(wcId);
+        if (!winTarget || winTarget.isDestroyed()) return null;
+        const child = windowHostProcessMap.get(wcId);
+        if (!child) return null;
+        return {
+          read: () =>
+            requestNativePluginPageDelivery(new MessageChannelMain(), child, {
+              type: HostMessageTypes.NativePluginPageResourceRequest,
+              delivery: "desktop",
+              generation: target.generation,
+              request: target.request,
+            }),
+          isStillValid: () =>
+            !winTarget.isDestroyed() && windowHostProcessMap.get(wcId) === child,
+        };
+      },
+    });
+    setNativePluginPreviewOriginGetter(() =>
+      nativePluginPreviewServer?.isListening() ? nativePluginPreviewServer.origin : undefined,
+    );
+  } catch (error) {
+    logger.warn("[native-plugin-preview] loopback listener unavailable", {
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
   installLocalMediaPreviewProtocol(session.defaultSession.protocol, {
     isPathAuthorized: (path) =>
       localMediaPreviewPathRegistry.isAuthorized(path) || isDesktopPetMediaPath(path),
@@ -1319,6 +1360,8 @@ app.whenReady().then(async () => {
         return target && !target.isDestroyed() ? target.getURL() : undefined;
       },
       getHostProcess: (webContentsId) => windowHostProcessMap.get(webContentsId),
+      getPreviewOrigin: () =>
+        nativePluginPreviewServer?.isListening() ? nativePluginPreviewServer.origin : undefined,
       createMessageChannel: () => new MessageChannelMain(),
       logger,
     }),
@@ -1722,6 +1765,7 @@ app.on("before-quit", (event) => {
 
   if (!hasPreparedAppQuit) {
     mobileRemotePairing.stopAll();
+    nativePluginPreviewServer?.close();
     localMediaPreviewPathRegistry.clear();
     event.preventDefault();
     void prepareAppQuit("app-before-quit").finally(() => {
