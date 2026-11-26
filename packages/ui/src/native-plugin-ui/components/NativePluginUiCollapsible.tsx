@@ -33,7 +33,9 @@ export function NativePluginUiCollapsible({
         onOpenChange={setOpen}
         data-plugin-ui-collapsible="composerDrawer"
         data-open={open ? "true" : "false"}
-        className="relative z-0 -mb-7 w-full overflow-hidden rounded-t-2xl border border-border bg-surface p-1 pb-7"
+        // `--color-surface` 在浅/深色主题里仅约 3% 不透明度，会透出下方消息流导致叠字；
+        // 使用非透明底色令牌叠加高强度毛玻璃，确保抽屉在浅/深色下都清晰遮挡背后内容。
+        className="relative z-0 -mb-7 w-full overflow-hidden rounded-t-2xl border border-border bg-background-win-alt/90 p-1 pb-7 backdrop-blur-xl"
       >
         <CollapsibleTrigger
           type="button"
