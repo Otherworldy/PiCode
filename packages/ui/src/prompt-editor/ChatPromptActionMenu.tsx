@@ -19,6 +19,7 @@ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { MentionPanel, type MentionPanelSection } from "@/mentions/components/MentionPanel.js";
 import { PluginMentionOptionContent } from "@/mentions/components/PluginMentionOptionContent.js";
 import { usePluginsMentionProvider } from "@/mentions/providers/pluginsMentionProvider.js";
+import { PluginActionItems } from "@/native-plugin-gui/index.js";
 
 /**
  * 「添加」分区里紧随附件之后的命令快捷项，选中即插入与 `/` 面板相同的命令标签。
@@ -291,24 +292,32 @@ export function ChatPromptActionMenu({
           description=""
           listMaxHeight="min(24rem, max(8rem, calc(var(--radix-popover-content-available-height, 32rem) - 6rem)))"
           footer={
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 text-ui-sm text-foreground-subtle">
-              {(
-                [
-                  ["@", "chat.composer.contextShortcut"],
-                  ["/", "chat.composer.capabilityShortcut"],
-                  ["$", "chat.composer.skillShortcut"],
-                ] as const
-              ).map(([trigger, id]) => (
-                <div key={trigger} className="flex shrink-0 items-center gap-1.5">
-                  <code className="flex size-5 shrink-0 items-center justify-center rounded bg-tooltip-tag font-mono text-foreground">
-                    {trigger}
-                  </code>
-                  <span>{intl.formatMessage({ id })}</span>
+            <div className="flex flex-col gap-2 px-4 py-3 text-ui-sm text-foreground-subtle">
+              <PluginActionItems
+                mode="buttons"
+                onAfterTrigger={() => setOpen(false)}
+                sessionId={sessionId ?? undefined}
+                slot="session.composer.actionMenu"
+              />
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                {(
+                  [
+                    ["@", "chat.composer.contextShortcut"],
+                    ["/", "chat.composer.capabilityShortcut"],
+                    ["$", "chat.composer.skillShortcut"],
+                  ] as const
+                ).map(([trigger, id]) => (
+                  <div key={trigger} className="flex shrink-0 items-center gap-1.5">
+                    <code className="flex size-5 shrink-0 items-center justify-center rounded bg-tooltip-tag font-mono text-foreground">
+                      {trigger}
+                    </code>
+                    <span>{intl.formatMessage({ id })}</span>
+                  </div>
+                ))}
+                <div className="flex items-center gap-1.5">
+                  <Info className="size-4 shrink-0" />
+                  <span>{intl.formatMessage({ id: "chat.composer.contextSearchHint" })}</span>
                 </div>
-              ))}
-              <div className="flex items-center gap-1.5">
-                <Info className="size-4 shrink-0" />
-                <span>{intl.formatMessage({ id: "chat.composer.contextSearchHint" })}</span>
               </div>
             </div>
           }

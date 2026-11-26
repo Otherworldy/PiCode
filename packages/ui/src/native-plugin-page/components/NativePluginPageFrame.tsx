@@ -18,7 +18,7 @@ import {
   settleNativePluginPageSelectFile,
 } from "../domain/fileSelection.js";
 import { resolveNativePluginPageFrameSource } from "../domain/frameSource.js";
-import { createNativePluginPageHostSettingsBridge } from "../domain/hostSettings.js";
+import { useNativePluginPageBridges } from "./useNativePluginPageBridges.js";
 import { NativePluginPageCopyTextPrompt } from "./NativePluginPageCopyTextPrompt.js";
 import { NativePluginPageFileSelectionPrompt } from "./NativePluginPageFileSelectionPrompt.js";
 import { NativePluginPageOpenFilePrompt } from "./NativePluginPageOpenFilePrompt.js";
@@ -47,6 +47,7 @@ export function NativePluginPageFrame({
   channelToken,
   copyText,
   createFrameSource,
+  guiBridge,
   openWorkspaceFile,
   onClose,
   onReady,
@@ -125,28 +126,12 @@ export function NativePluginPageFrame({
     [closeSelectionPort, rememberFile],
   );
 
-  const hostSettingsBridge = useMemo(
-    () =>
-      channel && settingsService
-        ? createNativePluginPageHostSettingsBridge({
-            channel,
-            instanceId: binding.instanceId,
-            schedule: (dispose) => {
-              const timer = setTimeout(dispose, 0);
-              return () => clearTimeout(timer);
-            },
-            service: settingsService,
-          })
-        : null,
-    [binding.instanceId, channel, settingsService],
-  );
-
-  // Strict Mode 会同步重跑 effect：先取消挂起的释放，保留有效端口与同一份租约。
-  useEffect(() => {
-    if (!hostSettingsBridge) return;
-    hostSettingsBridge.retain();
-    return () => hostSettingsBridge.release();
-  }, [hostSettingsBridge]);
+  const { hostSettingsBridge, pageGuiBridge } = useNativePluginPageBridges({
+    channel,
+    binding,
+    settingsService,
+    guiBridge,
+  });
 
   useEffect(() => {
     if (!channel) return;
@@ -167,12 +152,16 @@ export function NativePluginPageFrame({
           closeTransferredPorts(event.ports);
           return;
         }
-        const transferred = event.ports.length === 1 ? event.ports[0] : undefined;
-        if (result.message.hostSettingsEvents === true && transferred && hostSettingsBridge) {
-          hostSettingsBridge.adoptPort(transferred);
-        } else {
-          closeTransferredPorts(event.ports);
+        let portIndex = 0;
+        if (result.message.hostSettingsEvents === true && event.ports[portIndex] && hostSettingsBridge) {
+          hostSettingsBridge.adoptPort(event.ports[portIndex]!);
+          portIndex += 1;
         }
+        if (result.message.guiBridge === true && event.ports[portIndex] && pageGuiBridge) {
+          pageGuiBridge.adoptPort(event.ports[portIndex]!);
+          portIndex += 1;
+        }
+        closeTransferredPorts(event.ports.slice(portIndex));
         callbacks.current.onReady?.(binding.instanceId);
         return;
       }
@@ -242,6 +231,7 @@ export function NativePluginPageFrame({
       releaseFileOpen();
       setPendingSelectFile(null);
       hostSettingsBridge?.dispose();
+      pageGuiBridge?.dispose();
       callbacks.current.onClose?.(result.message.reason);
     };
     window.addEventListener("message", handleMessage);
@@ -255,6 +245,7 @@ export function NativePluginPageFrame({
     closeSelectionPort,
     hostSettingsBridge,
     openWorkspaceFile,
+    pageGuiBridge,
     postSelectFileFrame,
     releaseCopyText,
     releaseFileOpen,
@@ -331,6 +322,7 @@ export function NativePluginPageFrame({
           if (loadedChannel.current === channel) {
             // iframe 的窗口代理跨文档复用，后续加载时回收旧文档的端口。
             hostSettingsBridge?.dispose();
+            pageGuiBridge?.dispose();
             releasePendingSelectFile();
             releaseCopyText(channel);
             releaseFileOpen();

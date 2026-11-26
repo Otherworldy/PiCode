@@ -10,6 +10,7 @@ import {
 } from "@/lib/taskNavigationHistory.js";
 import { shouldBlockTaskSelectionDuringModelRestart } from "@/lib/taskSwitchGuard.js";
 import { logger } from "@/logger.js";
+import type { PluginStoreOpenTarget } from "@/lib/pluginStoreNavigation.js";
 import { toast } from "@/components/ui/toast.js";
 import { getVisibleTaskMetas, useZCodeSessionStore } from "@/store/picodeSessionStore.js";
 import { buildTaskEntityKey, buildTaskWorkspaceKey } from "@/lib/taskQueryCache.js";
@@ -34,7 +35,7 @@ export interface AutomationsNavigationTarget {
 }
 
 /**
- * 商店入口目标：插件页已合并进设置页，插件查找/来源表单意图和所属 Host 一起下发。
+ * 商店入口目标：插件页已合并进设置页，视图、插件详情或来源表单意图和所属 Host 一起下发。
  * 历史里只记工作区身份（纯浏览），回放时按该身份重新打开可安装列表。
  */
 export interface PluginStoreNavigationTarget {
@@ -42,7 +43,7 @@ export interface PluginStoreNavigationTarget {
   workspacePath: string;
   workspaceIdentity?: string;
   pluginId?: string;
-  intent?: "add-marketplace";
+  intent?: PluginStoreOpenTarget["intent"];
 }
 
 export function useWorkspaceTaskNavigation({

@@ -116,7 +116,7 @@ async function writeInstallTree(input: {
             page: { entry: PAGE_ENTRY },
             renderer: "page",
             scope: CAPABILITY.scope,
-            slot: "settings.page",
+            slot: "settings.tab",
             version: 1,
           },
           {
@@ -126,7 +126,7 @@ async function writeInstallTree(input: {
             page: { entry: "other/index.html" },
             renderer: "page",
             scope: CAPABILITY.scope,
-            slot: "settings.page",
+            slot: "settings.tab",
             version: 1,
           },
         ],

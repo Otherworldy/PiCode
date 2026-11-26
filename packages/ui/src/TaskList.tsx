@@ -11,8 +11,6 @@ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { useZCodeSessionStore } from "@/store/picodeSessionStore.js";
 import { NewTaskButtonGroup } from "@/NewTaskButtonGroup.js";
 import { useTabStore } from "@/store/TabStoreProvider.js";
-import { SessionRowNativePluginSections } from "@/native-plugin-sections/SessionRowNativePluginSections.js";
-import { findSessionRowItemKey } from "@/native-plugin-sections/sessionRow.js";
 import { MemoTaskItem, TaskListItemContextMenuContent } from "@/TaskListItem.js";
 import { TaskListLoadingHint } from "@/TaskListLoadingHint.js";
 import { TaskRenameDialog } from "@/TaskRenameDialog.js";
@@ -318,17 +316,6 @@ export const TaskList = memo(function TaskList({
         : [...tasks].sort((left, right) => compareZCodeTaskListItems(left, right, sortBy));
     return orderedTasks;
   }, [sortBy, tasks]);
-  // 会话行区块只跟第一个 active 行挂一次，重复行（例如置顶与分组同时渲染）不会各挂一份。
-  const sessionRowTaskId = useMemo(
-    () =>
-      findSessionRowItemKey({
-        items: visibleSourceTasks,
-        activeWorkspaceKey: buildTaskWorkspaceKey(workspacePath, workspaceIdentity),
-        activeTaskId: isWorkspaceActive ? activeTaskId : null,
-        itemKey: (task) => task.taskId,
-      }),
-    [activeTaskId, isWorkspaceActive, visibleSourceTasks, workspaceIdentity, workspacePath],
-  );
   useEffect(() => {
     if (!pendingArchiveTaskId) {
       return;
@@ -372,9 +359,7 @@ export const TaskList = memo(function TaskList({
 
   function renderTaskItem(task: (typeof visibleSourceTasks)[number]) {
     const isPinned = pinnedTaskIdSet.has(task.taskId);
-    const isActive = task.taskId === sessionRowTaskId &&
-      buildTaskWorkspaceKey(task.workspacePath, task.workspaceIdentity) ===
-        buildTaskWorkspaceKey(workspacePath, workspaceIdentity);
+    const isActive = isWorkspaceActive && task.taskId === activeTaskId;
     return (
       <Fragment key={task.taskId}>
         <MemoTaskItem
@@ -397,12 +382,6 @@ export const TaskList = memo(function TaskList({
           actionsDisabledReason={readOnlyReason}
           intl={intl}
         />
-        {isActive ? (
-          <SessionRowNativePluginSections
-            activeTask={{ taskId: task.taskId, workspacePath, workspaceIdentity, remoteSessionId }}
-            workspacePurpose={workspacePurpose}
-          />
-        ) : null}
       </Fragment>
     );
   }

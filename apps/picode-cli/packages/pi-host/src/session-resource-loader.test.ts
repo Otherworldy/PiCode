@@ -11,7 +11,6 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { createPiProcessBridge } from "./pi-process-bridge.js";
 import { planZcodePluginSession } from "./pi-plugins.js";
 import { createSessionResourceLoader } from "./session-resource-loader.js";
 
@@ -209,15 +208,15 @@ test("resource reload keeps the previous plugin plan when the SDK loader rejects
   assert.deepEqual(names(), ["extra-skill"]);
 });
 
-test("SDK reload reruns process bridge factories without duplicate subscriptions", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "pi-resource-processes-"));
+test("SDK reload reruns extension factories cleanly without duplicate subscriptions", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-resource-reload-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const bridge = createPiProcessBridge();
   const agentDir = join(root, "agent");
   const settingsManager = SettingsManager.inMemory();
   let generation = 0;
   let listRequests = 0;
-  let emitChange = () => {};
+  let activeBus: { emit: (c: string, p: unknown) => void } | undefined;
+  let seenId = "";
   const loader = createSessionResourceLoader(
     {
       cwd: root,
@@ -226,34 +225,16 @@ test("SDK reload reruns process bridge factories without duplicate subscriptions
       extensionFactories: [
         (pi) => {
           const id = String(++generation);
-          emitChange = () => pi.events.emit("processes:changed", {});
-          pi.events.on("processes:request:list", (data: { reply: (rows: unknown[]) => void }) => {
-            listRequests++;
-            data.reply([
-              {
-                id,
-                name: "test",
-                command: "fixture",
-                status: "running",
-                startTime: 1,
-                success: null,
-                exitCode: null,
-                endReason: null,
-              },
-            ]);
+          activeBus = pi.events;
+          pi.events.on("ping", () => {
+            listRequests += 1;
+            seenId = id;
           });
         },
-        ...bridge.factories,
       ],
     },
     async () => undefined,
   );
-  let seen: string[] = [];
-  let notifications = 0;
-  bridge.subscribe((works) => {
-    notifications++;
-    seen = works.map((work) => work.workId);
-  });
   await loader.reload();
   const { session } = await createAgentSession({
     cwd: root,
@@ -269,18 +250,11 @@ test("SDK reload reruns process bridge factories without duplicate subscriptions
     }),
   });
   t.after(() => session.dispose());
-  const assertSingleRefresh = () => {
-    const beforeRequests = listRequests;
-    const beforeNotifications = notifications;
-    emitChange();
-    assert.equal(listRequests, beforeRequests + 1);
-    assert.equal(notifications, beforeNotifications + 1);
-    assert.deepEqual(seen, [`pi-process:${generation}`]);
-  };
-  assertSingleRefresh();
   for (let i = 0; i < 3; i++) {
+    const before = listRequests;
+    activeBus?.emit("ping", {});
+    assert.equal(listRequests, before + 1);
+    assert.equal(seenId, String(i + 1));
     await session.reload();
-    assert.equal(generation, i + 2);
-    assertSingleRefresh();
   }
 });

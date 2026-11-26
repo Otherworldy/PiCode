@@ -1,5 +1,5 @@
 /* oxlint-disable eslint(max-lines) */
-import { ArrowLeft, type LucideIcon } from "lucide-react";
+import { ArrowLeft, Puzzle, type LucideIcon } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -8,6 +8,13 @@ import {
   type ButtonHTMLAttributes,
   type ReactNode,
 } from "react";
+import {
+  PluginGuiDirectoryProvider,
+  PluginPaneHost,
+  PluginSectionHost,
+  useOptionalPluginGuiDirectory,
+  usePluginGuiSlot,
+} from "@/native-plugin-gui/index.js";
 import type {
   AppSettings,
   Locale,
@@ -241,6 +248,78 @@ function SettingsSidebarButton({
   );
 }
 
+function SettingsPagePluginWorkspace({
+  workspacePath,
+  workspaceIdentity,
+  children,
+}: {
+  workspacePath: string | null | undefined;
+  workspaceIdentity?: string;
+  children: ReactNode;
+}) {
+  const existing = useOptionalPluginGuiDirectory();
+  const ws = useMemo(
+    () =>
+      workspacePath
+        ? { workspacePath, ...(workspaceIdentity ? { workspaceIdentity } : {}) }
+        : null,
+    [workspaceIdentity, workspacePath],
+  );
+  if (existing) return <>{children}</>;
+  return <PluginGuiDirectoryProvider workspace={ws}>{children}</PluginGuiDirectoryProvider>;
+}
+
+function SettingsPluginNavGroup({
+  activePluginTab,
+  onSelect,
+}: {
+  activePluginTab: { pluginId: string; surfaceId: string } | null;
+  onSelect: (tab: { pluginId: string; surfaceId: string; title: string }) => void;
+}) {
+  const { intl } = useZCodeIntl();
+  const { contributions } = usePluginGuiSlot("settings.tab");
+  const tabs = contributions.filter((entry) => entry.container === "panel");
+  if (tabs.length === 0) return null;
+  return (
+    <div
+      aria-labelledby="settings-sidebar-group-plugins"
+      className="space-y-1 border-t border-border pt-3"
+      role="group"
+    >
+      <div
+        className="px-2.5 pb-1 text-ui-sm font-medium text-foreground-subtlest max-lg:sr-only"
+        id="settings-sidebar-group-plugins"
+      >
+        {intl.formatMessage({ id: "settings.plugins" })}
+      </div>
+      {tabs.map((entry) => {
+        const active =
+          activePluginTab?.pluginId === entry.pluginId &&
+          activePluginTab?.surfaceId === entry.surfaceId;
+        return (
+          <SettingsSidebarButton
+            active={active}
+            aria-current={active ? "page" : undefined}
+            data-testid={`settings-plugin-tab:${entry.pluginId}/${entry.contributionId}`}
+            icon={Puzzle}
+            key={`${entry.pluginId}:${entry.contributionId}`}
+            label={entry.title}
+            onClick={() =>
+              onSelect({
+                pluginId: entry.pluginId,
+                surfaceId: entry.surfaceId,
+                title: entry.title,
+              })
+            }
+          >
+            <span className="truncate text-ui-base text-foreground">{entry.title}</span>
+          </SettingsSidebarButton>
+        );
+      })}
+    </div>
+  );
+}
+
 export function SettingsPage({
   isDesktop,
   isWindowsDesktop,
@@ -305,6 +384,11 @@ export function SettingsPage({
     () => readPendingSettingsPluginStoreTarget(),
   );
   const [settingsSectionNavigationVersion, setSettingsSectionNavigationVersion] = useState(0);
+  const [activePluginTab, setActivePluginTab] = useState<{
+    pluginId: string;
+    surfaceId: string;
+    title: string;
+  } | null>(null);
   useEffect(() => {
     // React Strict Mode 会双执行 state initializer；来源、scopeKey 和商店目标都在挂载完成后再清理，
     // Marketplace 只返回 User 已安装视图；Workspace 仍通过设置页自身的配置层切换进入。
@@ -981,7 +1065,10 @@ export function SettingsPage({
     (activeSection === "plugin" && pluginNavigationOrigin === "plugin-store");
 
   return (
-    <>
+    <SettingsPagePluginWorkspace
+      workspaceIdentity={activeWorkspaceIdentity}
+      workspacePath={activeWorkspacePath ?? captionWorkspacePath}
+    >
       <DesktopWindowFrame
         title={intl.formatMessage({ id: "settings.title" })}
         isDesktop={isDesktop}
@@ -1085,10 +1172,11 @@ export function SettingsPage({
                               key={id}
                               icon={Icon}
                               label={label}
-                              active={isActive}
-                              aria-current={isActive ? "page" : undefined}
+                              active={!activePluginTab && isActive}
+                              aria-current={!activePluginTab && isActive ? "page" : undefined}
                               data-testid={testId(TID_SETTINGS_SECTION_NAV, id)}
                               onClick={() => {
+                                setActivePluginTab(null);
                                 setPluginNavigationOrigin(undefined);
                                 // 设置侧栏是普通入口：不带商店目标时插件页默认回到 PiCode 已安装。
                                 setPluginStoreTarget(undefined);
@@ -1103,6 +1191,10 @@ export function SettingsPage({
                       </div>
                     );
                   })}
+                  <SettingsPluginNavGroup
+                    activePluginTab={activePluginTab}
+                    onSelect={(tab) => setActivePluginTab(tab)}
+                  />
                 </div>
               </nav>
 
@@ -1203,7 +1295,11 @@ export function SettingsPage({
                       <div>
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <div className="flex min-w-0 flex-wrap items-center gap-3">
-                            {showActiveSectionTitle ? (
+                            {activePluginTab ? (
+                              <h2 className="text-2xl font-semibold tracking-tight text-foreground lg:text-3xl">
+                                {activePluginTab.title}
+                              </h2>
+                            ) : showActiveSectionTitle ? (
                               <h2 className="text-2xl font-semibold tracking-tight text-foreground lg:text-3xl">
                                 {activeSectionLabel}
                               </h2>
@@ -1229,7 +1325,13 @@ export function SettingsPage({
                         ) : null}
                       </div>
                       <div className="space-y-8">
-                        {activeSection === "general" ? (
+                        {activePluginTab ? (
+                          <PluginPaneHost
+                            pluginId={activePluginTab.pluginId}
+                            surfaceId={activePluginTab.surfaceId}
+                            title={activePluginTab.title}
+                          />
+                        ) : activeSection === "general" ? (
                           <GeneralSectionContent
                             localePreference={localePreference}
                             isDesktop={isDesktop}
@@ -1432,6 +1534,7 @@ export function SettingsPage({
                             localWorkspacePath={activeWorkspaceTab?.localWorkspacePath}
                           />
                         ) : null}
+                        {!activePluginTab ? <PluginSectionHost slot="settings.section" /> : null}
                       </div>
                     </div>
                   </main>
@@ -1441,6 +1544,6 @@ export function SettingsPage({
           </section>
         </div>
       </DesktopWindowFrame>
-    </>
+    </SettingsPagePluginWorkspace>
   );
 }

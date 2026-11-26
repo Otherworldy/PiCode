@@ -2,6 +2,7 @@ import type {
   NativePluginPageBinding,
   NativePluginPageCopyTextExecutor,
   NativePluginPageFrameSourceFactory,
+  NativePluginPageGuiBridgeConfig,
   NativePluginPageHostSettingsService,
   NativePluginPageRejectionCode,
   NativePluginPageSelectFileExecutor,
@@ -15,6 +16,7 @@ export interface NativePluginPageFrameProps {
   channelToken?: string;
   title: string;
   settingsService?: NativePluginPageHostSettingsService | null;
+  guiBridge?: NativePluginPageGuiBridgeConfig | null;
   appOrigin?: string;
   allowedSchemes?: readonly string[];
   onReady?: (instanceId: string) => void;

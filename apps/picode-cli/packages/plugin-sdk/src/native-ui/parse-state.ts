@@ -4,17 +4,19 @@ import { PLUGIN_UI_SCOPE_KINDS, type PluginUiScopeKind } from "./catalog.js";
 /** 清单声明的硬上限：任何一侧越界都在校验阶段拒绝，不留到运行期。 */
 export const PLUGIN_UI_LIMITS = {
   maxActions: 32,
-  maxCapabilities: 16,
-  maxDepth: 4,
-  maxFormFields: 16,
-  maxListItems: 32,
-  maxLogLines: 50,
-  maxNodes: 64,
+  maxActionParams: 16,
+  maxCapabilities: 24,
+  maxDepth: 8,
+  maxFormFields: 24,
+  maxListItems: 100,
+  maxLogLines: 500,
+  maxNodes: 256,
   maxSubscriptions: 16,
-  maxTableColumns: 8,
-  maxTableRows: 32,
-  maxTextChars: 500,
+  maxTableColumns: 12,
+  maxTableRows: 100,
+  maxTextChars: 2000,
   maxTitleChars: 200,
+  maxToolNames: 32,
 } as const;
 
 export interface PluginUiIssue {

@@ -151,10 +151,19 @@ export interface PluginManifest {
   author?: unknown;
   channels?: unknown;
   commands?: unknown;
+  /** 同包 Pi Agent 扩展相对路径入口列表（`extensions/*.ts`）。 */
+  piExtensions?: unknown;
   /** 原生能力清单：`{ schemaVersion, entries[] }`，见 contributions.ts。 */
   contributions?: unknown;
+  /** 扩展工具摘要显示名与多语言映射。 */
+  toolLabels?: unknown;
   dependencies?: unknown;
   description?: string;
+  descriptionI18n?: Record<string, string>;
+  description_i18n?: Record<string, string>;
+  displayName?: string;
+  displayNameI18n?: Record<string, string>;
+  displayName_i18n?: Record<string, string>;
   homepage?: string;
   hooks?: unknown;
   keywords?: unknown;
@@ -212,6 +221,9 @@ export interface PluginMetadata {
   dataPath: string;
   declaredMcpServerNames: string[];
   description?: string;
+  descriptionI18n?: Record<string, string>;
+  displayName?: string;
+  displayNameI18n?: Record<string, string>;
   enabled: boolean;
   /** manifest（plugin.json）homepage；商店信息缺失时作为详情页回退。 */
   homepage?: string;
@@ -225,6 +237,8 @@ export interface PluginMetadata {
   skillCount: number;
   skillRootCount: number;
   source: PluginSource;
+  /** 同包 Pi Agent 扩展相对路径列表（经校验）。 */
+  piExtensions?: readonly string[];
   /** 清单 `ui.surfaces[]` 解析结果（已校验）；未声明或全部非法时缺省。 */
   uiSurfaces?: PluginUiSurfaceDefinition[];
   /** 清单 `contributions` 解析结果（已逐条校验）；未声明或全部非法时缺省。 */

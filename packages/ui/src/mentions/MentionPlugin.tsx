@@ -6,8 +6,6 @@ import { createPortal } from "react-dom";
 import { PaletteIcon, WandSparkles } from "lucide-react";
 import {
   $createTextNode,
-  $getSelection,
-  $isRangeSelection,
   BLUR_COMMAND,
   COMMAND_PRIORITY_CRITICAL,
   COMMAND_PRIORITY_LOW,
@@ -46,6 +44,10 @@ import {
 import { $createPromptMentionNode } from "./nodes/PromptMentionNode.js";
 import { useFileMentionProvider } from "./providers/fileMentionProvider.js";
 import { usePluginsMentionProvider } from "./providers/pluginsMentionProvider.js";
+import {
+  dispatchPluginMentionSelect,
+  usePluginMentionSuggestions,
+} from "@/native-plugin-gui/index.js";
 import { useSessionsMentionProvider } from "./providers/sessionsMentionProvider.js";
 import { useSkillsMentionProvider } from "./providers/skillsMentionProvider.js";
 import { useWhiteboardMentionProvider } from "./providers/whiteboardMentionProvider.js";
@@ -218,8 +220,26 @@ export function MentionPlugin({
     intl.formatMessage({ id: "chat.mention.plugins.empty" }),
     intl.formatMessage({ id: "chat.mention.plugins.title" }),
   );
+  const guiMentionResult = usePluginMentionSuggestions({
+    query: deferredActiveQuery,
+    sessionId: sessionId ?? undefined,
+    enabled: isOpen && isContextTrigger,
+  });
 
   const panelGroups = useMemo<MentionResultGroup<MentionItem>[]>(() => {
+    const contextProviderItems: MentionItem[] = guiMentionResult.items.map((entry) => ({
+      id: `gui-ctx:${entry.pluginId}:${entry.id}`,
+      category: "plugins",
+      label: entry.label,
+      description: entry.description ?? "",
+      value: entry.id,
+      markdown: "",
+      data: {
+        pluginId: entry.pluginId,
+        guiContextItem: entry,
+      },
+    }));
+    const mergedPluginItems = [...contextProviderItems, ...pluginsResult.items];
     const groupsById = {
       files: {
         id: "files",
@@ -232,7 +252,7 @@ export function MentionPlugin({
       plugins: {
         id: "plugins",
         title: pluginsResult.title,
-        items: pluginsResult.items,
+        items: mergedPluginItems,
         loading: pluginsResult.loading,
         errorText: pluginsResult.error?.message ?? null,
         emptyText: pluginsResult.emptyText,
@@ -275,6 +295,7 @@ export function MentionPlugin({
     fileResult.loading,
     fileResult.title,
     activeTrigger?.trigger,
+    guiMentionResult.items,
     pluginsResult.emptyText,
     pluginsResult.error,
     pluginsResult.items,
@@ -454,6 +475,38 @@ export function MentionPlugin({
 
   const insertMentionItem = useCallback(
     (item: MentionItem) => {
+      if (item.data?.guiContextItem) {
+        editor.update(() => {
+          const selectionState = getCurrentTextNodeSelection();
+          if (!selectionState) return;
+          const snapshotRange = getActivePromptInputTokenReplacementRange(
+            activeTokenRef.current,
+            selectionState,
+          );
+          const activeMentionTrigger = snapshotRange
+            ? activeTokenRef.current
+            : extractActivePromptInputTrigger(selectionState.textBeforeCursor);
+          if (!activeMentionTrigger || activeMentionTrigger.trigger !== "@") return;
+          const tokenStart =
+            snapshotRange?.start ??
+            selectionState.cursorOffset - activeMentionTrigger.query.length - 1;
+          const tokenEnd = snapshotRange?.end ?? selectionState.cursorOffset;
+          selectionState.selection.setTextNodeRange(
+            selectionState.node,
+            tokenStart,
+            selectionState.node,
+            tokenEnd,
+          );
+          selectionState.selection.insertText("");
+        });
+        dismissedSignatureRef.current = null;
+        activeTokenRef.current = null;
+        setActiveTrigger(null);
+        setSelectedIndex(0);
+        dispatchPluginMentionSelect(item.data.guiContextItem);
+        requestAnimationFrame(() => editor.focus());
+        return;
+      }
       if (item.category === "whiteboards" && onWhiteboardMentionSelected) {
         editor.update(() => {
           const selectionState = getCurrentTextNodeSelection();

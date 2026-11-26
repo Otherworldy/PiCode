@@ -390,6 +390,11 @@ export const commandStateSummarySchema = z.object({
 });
 export type CommandStateSummary = z.infer<typeof commandStateSummarySchema>;
 
+// 原生插件进程快照按行数上限分页投影：宿主只列前 N 行，并把截断前的运行总数与已列
+// 行数之差挂到首行。这个上限只用来挡住离谱上报（避免计数文案被撑爆或整份快照校验失败），
+// 与列表页大小无关，也不参与任何查询或分页。
+export const BACKGROUND_WORK_ADDITIONAL_COUNT_MAX = 1_000_000;
+
 export const backgroundWorkSummarySchema = z.object({
   workId: z.string(),
   kind: z.enum(["bash", "subagent"]),
@@ -400,9 +405,19 @@ export const backgroundWorkSummarySchema = z.object({
   startedAt: timestampSchema,
   endedAt: timestampSchema.optional(),
   cancellable: z.boolean().optional(),
+  stopAuthorized: z.literal(true).optional(),
+  outputAvailable: z.boolean().optional(),
   blocked: z.boolean().optional(),
   anchorRowId: z.number().nullable(),
   childSessionId: z.string().optional(),
+  // 仅原生插件进程行使用：该行之外未能列出的运行中进程数（快照被截断时的溢出量）。
+  // 缺席表示没有溢出；渲染方的进程总数必须是「行数 + 这个计数」，而不是行数。
+  additionalProcessCount: z
+    .number()
+    .int()
+    .min(0)
+    .max(BACKGROUND_WORK_ADDITIONAL_COUNT_MAX)
+    .optional(),
 });
 export type BackgroundWorkSummary = z.infer<typeof backgroundWorkSummarySchema>;
 

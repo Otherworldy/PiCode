@@ -153,6 +153,7 @@ export interface NativePluginUiRunnerCounters {
 }
 
 export interface NativePluginUiRunnerOptions {
+  sessionContext?: { sessionId: string; workspaceDir: string };
   startupTimeoutMs?: number;
   callTimeoutMs?: number;
   /** shutdown 帧之后等待退出的宽限；超时直接 SIGKILL，并等到进程真正退出再归还资源租约。 */

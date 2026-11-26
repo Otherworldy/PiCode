@@ -101,10 +101,13 @@ export {
 } from "./pi-plugin-update-cache.js";
 export {
   toZcodeSubagentProfile,
+  type NativePluginPiExtensionEntry,
+  type NativePluginPiExtensionPlan,
   type NativePluginRuntimeOwnerPort,
   type PiCapabilityPorts,
   type ZcodeSubagentProfile,
 } from "./host-capabilities.js";
+export { PluginGuiHub } from "./plugin-gui-hub.js";
 export type { PiMcpCompat, PiMcpRuntimeServer } from "./pi-mcp.js";
 export type { PiDiscoveredModel, PiModelConfigView, PiProviderDraft } from "./model-config-file.js";
 export { gateTool, type ToolPermissionCheck } from "./permission-gate.js";

@@ -15,10 +15,6 @@ import {
   zcodeNativePluginWorkspaceTaskReadParamsSchema,
   zcodeNativePluginSessionListParamsSchema,
   zcodeNativePluginSessionListResultSchema,
-  zcodeNativePluginSessionMetadataWriteFrameResultSchema,
-  zcodeNativePluginSessionMetadataWriteParamsSchema,
-  zcodeNativePluginTodoCompleteResultSchema,
-  zcodeNativePluginWorkspaceTodoCompleteParamsSchema,
   zcodeWorkspaceCancelGenerateTextParamsSchema,
   zcodeWorkspaceHookTrustGrantParamsSchema,
 } from "@picode/shared";
@@ -81,17 +77,11 @@ import {
   resolveHostPluginStorageRoot,
 } from "./native-plugin-runtime-authority.js";
 import { createProtocolPiProviderAuth } from "./pi-provider-auth.js";
-import { readNativePluginSessionMenu } from "./native-plugin-session-menu.js";
 import { createProtocolNativePluginAttachment } from "./native-plugin-attachment.js";
-import { createProtocolNativePluginPanel } from "./native-plugin-panel.js";
 import {
-  NativePluginColdSessionHistoryError,
-  readNativePluginColdSessionHistory,
-} from "./native-plugin-cold-session-history.js";
-import { createNativePluginPanelSessionInputPort } from "./native-plugin-panel-input.js";
-import { resolveNativePluginStoredSessionScope } from "./native-plugin-stored-session.js";
-import { createNativePluginSessionMessageResolver } from "./native-plugin-session-message.js";
-import { createNativePluginSessionToolResolver } from "./native-plugin-session-tool.js";
+  createProtocolNativePluginGui,
+  type NativePluginGuiProtocolOptions,
+} from "./native-plugin-gui.js";
 import { readSessionAttachment } from "./session-files.js";
 import { dispatchNativePluginHistory } from "../picode-protocol-v4/native-plugin-history-dispatch.js";
 import { createNativePluginHistoryUpdates } from "./native-plugin-history-updates.js";
@@ -104,7 +94,6 @@ import { createProtocolNativePluginPlatformSelection } from "./native-plugin-pla
 import { createNativePluginProjectsPageReader, createNativePluginProjectsReader } from "./native-plugin-projects.js";
 import {
   createNativePluginHostPreferencesReader,
-  createNativePluginHostPreferencesWriter,
 } from "./native-plugin-host-preferences.js";
 import { summarizeSessionTitle } from "./session-title-summary.js";
 import {
@@ -194,6 +183,7 @@ import {
   getPiSdkStatus,
   HostSessionRegistry,
   mapPiToolName,
+  PluginGuiHub,
   requestDiagnosticLogLevel,
   type NativePluginBinding,
 } from "@picode/pi-host";
@@ -319,30 +309,16 @@ export class ZCodeProtocolAgentServer {
    * 原生插件客户端附件：只由 Desktop Host 的私有 stdio 帧调用，不注册成 MessagePort
    * channel，Renderer 与插件页面都拿不到这个入口。
    */
-  private sessionMenuReads = 0;
   private readonly nativePluginAttachment = createProtocolNativePluginAttachment(
     () => this.context.nativePluginRuntime,
   );
-  /**
-   * 静态会话面板：与附件帧同级，必须在会话驻留租约之前分派——没有活会话时不能顺带唤醒
-   * Agent、runner 或 MCP。失败按 `error.data.code` 返回稳定错误码，不透传内部细节。
-   */
-  private readonly nativePluginPanel: ReturnType<typeof createProtocolNativePluginPanel>;
-  /**
-   * `platform.select-file` 与 `platform.open-workspace-file` 的三条私有帧（task 4.6）：Host 交来实例句柄/
-   * 身份与已认证连接，CLI 只回答「这条连接的当前实例、活绑定、附件代次与该能力的逐目标授权是否仍
-   * 成立」。票据、选中项、引用与路径都留在窗口 Host 与已认证客户端之间，插件可见帧与 Renderer 都
-   * 拿不到这些入口。
-   */
+  private readonly pluginGuiHub = new PluginGuiHub();
+  private readonly nativePluginGui: ReturnType<typeof createProtocolNativePluginGui>;
   private readonly nativePluginPlatformSelection: ReturnType<
     typeof createProtocolNativePluginPlatformSelection
   >;
   private pendingNativePluginHistoryReads = 0;
 
-  /**
-   * 3.3 读取的活跃投影行：只有本进程正在托管该会话、且工作区与绑定一致时才提供。
-   * 否则返回 `undefined`，读口回落权威冷读（限定 Pi JSONL 或持久消息）。
-   */
   private pluginHistoryRows(
     binding: NativePluginBinding,
     sessionId: SessionId,
@@ -355,11 +331,34 @@ export class ZCodeProtocolAgentServer {
   }
   private readonly nativePluginPage = createProtocolNativePluginPage(
     () => this.context.nativePluginRuntime,
-    {
+  );
+  private readonly context: ZCodeProtocolAgentServerContext;
+  private readonly logger;
+  /** 本进程唯一的历史更新 owner（3.3 增量切面）：shutdown 时释放。 */
+  private nativePluginHistoryUpdates?: import("./native-plugin-history-updates.js").NativePluginHistoryUpdates;
+  private readonly pendingClientRequests = new Map<string, PendingClientRequest<unknown>>();
+  private readonly workspaceGenerateTextControllers = new Map<string, AbortController>();
+  /**
+   * subscribe initial frame 按 JSON-RPC request id 隔离。connection 必须先 take，
+   * 再写 response line，最后按数组顺序写 notification，不能靠 microtask 猜时序。
+   */
+  private readonly postResponseOutbox = new Map<
+    ZCodeProtocolRequestId,
+    ZCodeProtocolPostResponseBatch
+  >();
+  private nextClientRequestId = 1;
+
+  constructor(deps: ZCodeProtocolAgentDependencies) {
+    const historySource = deps.sessionStore;
+    const listSelectionInputs = historySource?.listSessionInputs?.bind(historySource);
+    this.pluginGuiHub.onEvent((sequence, workspaceKey, event) => {
+      this.messageSink?.({
+        method: zcodeProtocolMethods.nativePluginGui,
+        params: { sequence, workspaceKey, event },
+      });
+    });
+    const runnerPorts: NonNullable<NativePluginGuiProtocolOptions["runnerPorts"]> = {
       readHostPreferences: createNativePluginHostPreferencesReader({
-        requestClient: (...args) => this.requestClient(...args),
-      }),
-      writeHostPreferences: createNativePluginHostPreferencesWriter({
         requestClient: (...args) => this.requestClient(...args),
       }),
       readWorkspaceGit: async (workspace, input, signal) => {
@@ -409,40 +408,9 @@ export class ZCodeProtocolAgentServer {
             { signal, timeoutMs: 5_000 },
           ),
       },
-      // 待办完成：另走一条私有写帧，不借用只读帧，也不经 hostRead。
-      writeWorkspaceTodo: (workspace, todoId, signal) =>
-        this.requestClient(
-          zcodeProtocolMethods.nativePluginCompleteWorkspaceTodo,
-          zcodeNativePluginWorkspaceTodoCompleteParamsSchema.parse({ workspace, todoId }),
-          zcodeNativePluginTodoCompleteResultSchema,
-          { signal, timeoutMs: 5_000 },
-        ),
-      // 会话行单会话写：同一套私有写帧口径，目标与一次性 commandId 由实例给出，一次动作只发一帧。
-      // 帧发出之后的失败（超时、断开、取消、回执不合契约）不能证明领域没跑：交付有界 `unknown` 终态，
-      // 不谎称 `rejected`；只有“发出之前就失败”（没有已连接客户端 / 连接已知断开）才是 `unavailable`。
-      writeSessionMetadata: async (workspace, request, signal) => {
-        const params = zcodeNativePluginSessionMetadataWriteParamsSchema.parse({
-          workspace,
-          ...request,
-        });
-        try {
-          return await this.requestClient(
-            zcodeProtocolMethods.nativePluginWriteSessionMetadata,
-            params,
-            zcodeNativePluginSessionMetadataWriteFrameResultSchema,
-            { signal, timeoutMs: 5_000 },
-          );
-        } catch (error) {
-          return this.clientRequestNeverSent(error)
-            ? ({ status: "unavailable" } as const)
-            : ({ retryable: false, status: "unknown" } as const);
-        }
-      },
       readProjects: createNativePluginProjectsReader({
         requestClient: (...args) => this.requestClient(...args),
       }),
-      // 项目目录的显式分页（3.1）：同一帧、同一所有者。是否可用的唯一判定在区块读口里
-      // （公开目录的 `projects.list.supported`）：目录还没宣告可用时，装了读口也不会被解析。
       readProjectsPage: createNativePluginProjectsPageReader({
         requestClient: (...args) => this.requestClient(...args),
       }),
@@ -453,44 +421,7 @@ export class ZCodeProtocolAgentServer {
           zcodeNativePluginSessionListResultSchema,
           { signal, timeoutMs: 5_000 },
         ),
-    },
-  );
-  private readonly context: ZCodeProtocolAgentServerContext;
-  private readonly logger;
-  /** 本进程唯一的历史更新 owner（3.3 增量切面）：shutdown 时释放。 */
-  private nativePluginHistoryUpdates?: import("./native-plugin-history-updates.js").NativePluginHistoryUpdates;
-  private readonly pendingClientRequests = new Map<string, PendingClientRequest<unknown>>();
-  private readonly workspaceGenerateTextControllers = new Map<string, AbortController>();
-  /**
-   * subscribe initial frame 按 JSON-RPC request id 隔离。connection 必须先 take，
-   * 再写 response line，最后按数组顺序写 notification，不能靠 microtask 猜时序。
-   */
-  private readonly postResponseOutbox = new Map<
-    ZCodeProtocolRequestId,
-    ZCodeProtocolPostResponseBatch
-  >();
-  private nextClientRequestId = 1;
-
-  constructor(deps: ZCodeProtocolAgentDependencies) {
-    const historySource = deps.sessionStore;
-    // 在闭包外绑定可选账本方法，保留类型收窄及 SessionStore 的接收者。
-    const listSelectionInputs = historySource?.listSessionInputs?.bind(historySource);
-    const readStoredSession:
-      | import("./native-plugin-stored-session.js").NativePluginStoredSessionResolver
-      | undefined = historySource
-      ? async (input) => {
-          const piHost = this.context.piHost;
-          if (!piHost) return { status: "unverified", reason: "stored_session_transcript_missing" };
-          return resolveNativePluginStoredSessionScope({
-            ...input,
-            readSession: (sessionId) => historySource.getSession(sessionId),
-            readTranscript: piHost.readScopedSessionHistory.bind(piHost),
-          });
-        }
-      : undefined;
-    this.nativePluginPanel = createProtocolNativePluginPanel(
-      () => this.context.nativePluginRuntime,
-      historySource
+      readSessionHistory: historySource
         ? async (binding, input, signal) => {
             const authority = this.context.nativePluginRuntime?.authority;
             if (!authority || this.pendingNativePluginHistoryReads >= 2) {
@@ -521,8 +452,7 @@ export class ZCodeProtocolAgentServer {
             }
           }
         : undefined,
-      // 内容读口：六项操作共用这一条派发；绑定仍按操作能力单独签发。
-      historySource
+      readSessionContent: historySource
         ? async (binding, input, signal) => {
             const runtime = this.context.nativePluginRuntime;
             if (!runtime) throw new Error("Native plugin content read unavailable");
@@ -544,8 +474,6 @@ export class ZCodeProtocolAgentServer {
                 authority: runtime.authority,
                 binding,
                 signal,
-                // 正文源：会话元数据与持久消息来自 sessionStore；Pi 原生会话的正文归 Pi JSONL，
-                // 与 3.3 历史同一工作区限定读口，否则 Pi 会话的附件与工具读取全部落空。
                 source: createSessionContentSource({
                   readPiTranscript: this.context.piHost?.readScopedSessionHistory.bind(
                     this.context.piHost,
@@ -557,117 +485,48 @@ export class ZCodeProtocolAgentServer {
             );
           }
         : undefined,
-      readStoredSession,
-      // 会话输入：声明 `submits: session-input` 的手势由 Host 向实例句柄冻结的会话提交
-      // 一次同源 `sendText`，因此目标会话、来源与点击都不从插件帧自带。
-      createNativePluginPanelSessionInputPort(() => this.context.v4Gateway),
-      historySource && readStoredSession
-        ? async ({ runtime, target, operation }) => {
-            if (this.pendingNativePluginHistoryReads >= 2) {
-              throw new NativePluginColdSessionHistoryError(
-                "plugin_capability_unavailable",
-                "Session history unavailable",
-              );
-            }
-            this.pendingNativePluginHistoryReads += 1;
-            try {
-              return await readNativePluginColdSessionHistory(
-                {
-                  attachmentId: target.attachmentId,
-                  contributionId: operation.contributionId,
-                  pluginId: operation.pluginId,
-                  resolveStoredSession: readStoredSession,
-                  runtime,
-                  sessionId: target.sessionId,
-                  source: historySource,
-                  workspaceKey: target.workspaceKey,
-                  readPiHistory: this.context.piHost?.readScopedSessionHistory.bind(
-                    this.context.piHost,
-                  ),
-                },
-                operation.query,
-              );
-            } catch (error) {
-              if (error instanceof PluginSessionHistoryError && error.recovery) {
-                return { kind: "error", code: error.code, recovery: error.recovery };
+      readSessionSelection:
+        historySource && listSelectionInputs
+          ? async (binding, input, signal) => {
+              const authority = this.context.nativePluginRuntime?.authority;
+              if (!authority || this.pendingNativePluginHistoryReads >= 2) {
+                throw new Error("Session selection unavailable");
               }
-              throw error;
-            } finally {
-              this.pendingNativePluginHistoryReads -= 1;
+              this.pendingNativePluginHistoryReads += 1;
+              try {
+                return await dispatchNativePluginSessionSelection(
+                  {
+                    activeRows: (sessionId) => this.pluginHistoryRows(binding, sessionId),
+                    authority,
+                    binding,
+                    provenance: { listSessionInputs: listSelectionInputs },
+                    readPiHistory: this.context.piHost?.readScopedSessionHistory.bind(
+                      this.context.piHost,
+                    ),
+                    signal,
+                    source: historySource,
+                  },
+                  input,
+                );
+              } finally {
+                this.pendingNativePluginHistoryReads -= 1;
+              }
             }
-          }
-        : undefined,
-      // 用户选区（3.3）：同一套内容源与授权复核，发布的是被证明过的可见用户/助手选段。
-      historySource && listSelectionInputs
-        ? async (binding, input, signal) => {
-            const authority = this.context.nativePluginRuntime?.authority;
-            if (!authority || this.pendingNativePluginHistoryReads >= 2) {
-              throw new Error("Session selection unavailable");
-            }
-            this.pendingNativePluginHistoryReads += 1;
-            try {
-              return await dispatchNativePluginSessionSelection(
-                {
-                  activeRows: (sessionId) => this.pluginHistoryRows(binding, sessionId),
-                  authority,
-                  binding,
-                  provenance: { listSessionInputs: listSelectionInputs },
-                  readPiHistory: this.context.piHost?.readScopedSessionHistory.bind(
-                    this.context.piHost,
-                  ),
-                  signal,
-                  source: historySource,
-                },
-                input,
-              );
-            } finally {
-              this.pendingNativePluginHistoryReads -= 1;
-            }
-          }
-        : undefined,
-      undefined, // 失效观察沿用协议默认限额。
-      // 会话消息操作栏（2.1）：手势冻结的 messageId 必须属于同一会话。证明与 3.3/3.4 同一份
-      // 会话元数据与内容源，只读、按需、不建运行时；缺这个口时该扩展点不可打开。
-      historySource
-        ? (input) => createNativePluginSessionMessageResolver({
-            readPiTranscript: this.context.piHost?.readScopedSessionHistory.bind(
-              this.context.piHost,
-            ),
-            store: historySource,
-          })(input)
-        : undefined,
-      // 历史更新通知（3.3 增量切面）：端口惰性取本进程的 owner，构造顺序不影响装配。
-      // owner 缺席（存储根不可用）时这条通道整体不接，面板展示与读取不受影响。
-      {
+          : undefined,
+      historyUpdates: {
         retain: (input) =>
           this.context.nativePluginHistoryUpdates?.retain(input) ?? Promise.resolve(undefined),
       },
-      // 工具附页（2.1）：冻结的（消息，工具调用）必须同属本会话的活跃分支。复合证明复用
-      // 消息操作栏的归属证明与 3.4 工具元数据投影；缺这个口时该扩展点不可打开。
-      historySource
-        ? (input) => createNativePluginSessionToolResolver({
-            readPiTranscript: this.context.piHost?.readScopedSessionHistory.bind(
-              this.context.piHost,
-            ),
-            store: historySource,
-          })(input)
-        : undefined,
-    );
+    };
+    this.nativePluginGui = createProtocolNativePluginGui({
+      getRuntime: () => this.context.nativePluginRuntime,
+      getHub: () => this.context.pluginGuiHub,
+      runnerPorts,
+    });
     this.nativePluginPlatformSelection = createProtocolNativePluginPlatformSelection({
       getRuntime: () => this.context.nativePluginRuntime,
-      // 实例身份只由既有登记回答：页面与区块读页面注册表，面板读 runner 注册表。两个注册表在实例
-      // 关闭时就释放绑定，所以这里不需要第二张表，只把同一份查询转交给它们。
       readInstance: (query) => {
-        if (query.surface === "panel") {
-          return this.nativePluginPanel.readSelectionInstance({
-            attachmentId: query.attachmentId,
-            instanceId: query.instanceId,
-            pluginId: query.pluginId,
-            runtime: query.runtime,
-            surface: "panel",
-            workspaceKey: query.workspaceKey,
-          });
-        }
+        if (query.surface !== "page") return undefined;
         return this.nativePluginPage.readSelectionInstance({
           connectionAttachmentId: query.connection.connectionAttachmentId,
           connectionGeneration: query.connection.connectionGeneration,
@@ -725,6 +584,7 @@ export class ZCodeProtocolAgentServer {
     this.context = {
       ...(nativePluginHistoryUpdates ? { nativePluginHistoryUpdates } : {}),
       ...(nativePluginRuntime ? { nativePluginRuntime } : {}),
+      pluginGuiHub: this.pluginGuiHub,
       assertServing: () => this.runtimeResources.assertServing(),
       trackHosted: (hosted) => this.runtimeResources.trackHosted(hosted),
       runSessionCreation: (create) => this.runtimeResources.runSessionCreation(create),
@@ -924,8 +784,8 @@ export class ZCodeProtocolAgentServer {
     this.clientDisconnectError = error;
     this.piProviderAuth.disconnect();
     void this.nativePluginPage.dispose();
-    // 面板观察随连接关闭结算：挂起的停等必须马上结束，不等自己的窗口到期。
-    this.nativePluginPanel.dispose();
+    this.nativePluginGui.dispose();
+    this.pluginGuiHub.dispose();
     // 连接关闭后反向请求已不可能收到响应，必须先结束 pending，
     // 否则正在物化 Session 的 handler 会阻塞 connection 的关闭流程。
     const pendingRequests = new Set(this.pendingClientRequests.values());
@@ -1034,39 +894,21 @@ export class ZCodeProtocolAgentServer {
         : await this.nativePluginAttachment.request(request.params);
       return this.ok(request.id, result);
     }
-    if (request.method === zcodeProtocolMethods.nativePluginPanel) {
+    if (request.method === zcodeProtocolMethods.nativePluginGui) {
       if (this.clientDisconnectError) {
         return this.fail(
           request.id,
           -32000,
-          "Plugin panel request is not attached to this connection",
+          "Plugin GUI request is not attached to this connection",
           {
-            code: "plugin_capability_detached",
+            code: "plugin_gui_detached",
           },
         );
       }
-      const outcome = await this.nativePluginPanel.request(request.params);
+      const outcome = await this.nativePluginGui.request(request.params);
       return outcome.status === "ok"
         ? this.ok(request.id, outcome.result)
         : this.fail(request.id, -32000, outcome.message, { code: outcome.code });
-    }
-    if (request.method === zcodeProtocolMethods.nativePluginSessionMenu) {
-      const runtime = this.context.nativePluginRuntime;
-      if (this.clientDisconnectError || !runtime || this.sessionMenuReads >= 4) {
-        return this.ok(request.id, []);
-      }
-      this.sessionMenuReads += 1;
-      try {
-        const entries = await readNativePluginSessionMenu(runtime, request.params, {
-          env: this.context.deps?.env,
-        });
-        return this.ok(request.id, this.clientDisconnectError ? [] : entries);
-      } catch (error) {
-        const failure = toProtocolError(error);
-        return this.fail(request.id, failure.code, failure.message, failure.data);
-      } finally {
-        this.sessionMenuReads -= 1;
-      }
     }
     if (request.method === zcodeProtocolMethods.nativePluginPage) {
       const outcome = await this.nativePluginPage.request(request.params);

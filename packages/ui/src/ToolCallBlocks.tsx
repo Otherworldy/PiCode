@@ -16,7 +16,12 @@ import {
   ToolSummaryTrailingContext,
 } from "@/ToolCallBlocks/ToolSummaryRow.js";
 import { resolveToolCallRenderer } from "@/ToolCallBlocks/resolveRenderer.js";
+import { CustomPluginToolCallBlock } from "@/ToolCallBlocks/renderers/custom-plugin.js";
 import * as PluginUi from "@/plugin-ui/index.js";
+import {
+  useOptionalPluginGuiDirectory,
+  usePluginGuiSlot,
+} from "@/native-plugin-gui/index.js";
 import { resolveToolCallIdentity } from "@/lib/toolIdentity.js";
 import {
   readRawToolCallFileSummaries,
@@ -331,6 +336,14 @@ function ToolCallBlockComponent({
   );
 
   const ToolCallRenderer = useMemo(() => resolveToolCallRenderer(renderContext), [renderContext]);
+  const pluginGuiDir = useOptionalPluginGuiDirectory();
+  const { contributions: customToolRenderers } = usePluginGuiSlot("session.tool.renderer", {
+    sessionId: pluginGuiDir?.activeSessionId,
+    toolName: toolCall.toolName ?? undefined,
+  });
+  const hasCustomPluginRenderer = customToolRenderers.some(
+    (entry) => entry.container === "section",
+  );
   // early return 必须在所有 hook 之后（见上方注释说明的崩溃原因）
   // 历史 TodoRead/TodoWrite 不再进消息流。待办开关改画 Plannotator 清单卡。
   if (identity.family === "todo") {
@@ -347,7 +360,12 @@ function ToolCallBlockComponent({
           data-status={toolCall.status}
           data-zcode-tool-stream-animate={shouldPlayEntranceAnimation ? "true" : undefined}
         >
-          {toolCall.kind === "cuaGroup" ? (
+          {hasCustomPluginRenderer ? (
+            <CustomPluginToolCallBlock
+              context={renderContext}
+              sessionId={pluginGuiDir?.activeSessionId}
+            />
+          ) : toolCall.kind === "cuaGroup" ? (
             <CuaGroupToolCallBlock
               {...renderContext}
               events={cuaGroupEvents}

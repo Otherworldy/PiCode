@@ -7,6 +7,7 @@ import type {
   ToolCallRow,
 } from "@picode/shared/picode-protocol-v4";
 import { extractPlanToolCallContent, getPlanDirectoryTitle } from "../lib/planToolCall.js";
+import { isNativeProcessWork } from "./nativeProcessWork.js";
 
 export interface ConversationStatusPanelGitModel {
   branchName: string | null;
@@ -51,6 +52,8 @@ export interface ConversationStatusPanelModel {
   sessionPlans: ConversationStatusPanelSessionPlansModel | null;
   plan: ConversationStatusPanelPlanModel | null;
   runningBashWorks: BackgroundWorkSummary[];
+  /** 原生插件进程没有终端输出，必须与终端分区分开渲染。 */
+  runningNativeProcessWorks: BackgroundWorkSummary[];
   runningSubagentWorks: ConversationStatusPanelRunningSubagent[];
 }
 
@@ -181,11 +184,15 @@ export function buildConversationStatusPanelModel(
       : planFromPlannotatorProgress(input.extensionWidgets),
   );
   const runningBashWorks: BackgroundWorkSummary[] = [];
+  const runningNativeProcessWorks: BackgroundWorkSummary[] = [];
   const subagentControlByChildSessionId = new Map<string, BackgroundWorkSummary | null>();
   for (const work of input.backgroundWorks ?? []) {
     if (work.status !== "running") continue;
     if (work.kind === "bash") {
-      runningBashWorks.push(work);
+      // 进程行借用了 bash 的投影形状，但没有可打开的终端输出；按 workId 前缀分开，
+      // 否则「终端」分区会出现点开即空的条目，Composer 的终端计数也会虚高。
+      if (isNativeProcessWork(work)) runningNativeProcessWorks.push(work);
+      else runningBashWorks.push(work);
     } else if (work.kind === "subagent" && work.childSessionId) {
       // 目录投影接管 Agent 展示后，旧 backgroundWorks 的 workId/cancellable
       // 没有再关联回来，导致 Stop 入口消失。只接受唯一 childSessionId 精确匹配；重复或
@@ -234,6 +241,7 @@ export function buildConversationStatusPanelModel(
     sessionPlans,
     plan,
     runningBashWorks,
+    runningNativeProcessWorks,
     runningSubagentWorks,
     hasContent: Boolean(
       git ||
@@ -241,6 +249,7 @@ export function buildConversationStatusPanelModel(
       sessionPlans ||
       plan ||
       runningBashWorks.length > 0 ||
+      runningNativeProcessWorks.length > 0 ||
       runningSubagentWorks.length > 0,
     ),
   };

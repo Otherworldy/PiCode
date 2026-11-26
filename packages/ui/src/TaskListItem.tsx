@@ -41,6 +41,7 @@ import {
 import { getSessionLivePhase, subscribeSessionLivePhase } from "@/v4/sessionLivePhase.js";
 import { getTaskListAttention, getTaskListRowActivity } from "@/v4/taskListRowActivity.js";
 import { TaskListItemContextMenu } from "@/TaskListItemContextMenu.js";
+import { PluginActionItems } from "@/native-plugin-gui/index.js";
 import { TaskInteractionBadge } from "@/TaskInteractionBadge.js";
 import { useDeleteSessionAction } from "@/lib/deleteSessionTask.js";
 import { useTaskListItemContextActions } from "@/useTaskListItemContextActions.js";
@@ -747,6 +748,11 @@ export const MemoTaskItem = memo(function TaskListItem({
                   {worktreeLabel}
                 </span>
               ) : null}
+              <PluginActionItems
+                mode="badges"
+                sessionId={task.taskId}
+                slot="session.row.badge"
+              />
               {changeSummaryNode ? (
                 <span
                   className={cn(
@@ -939,13 +945,6 @@ export function TaskListItemContextMenuContent({
       fileManagerLabel={fileManagerLabel}
       taskSessionFile={taskSessionFile}
       activeSessionId={task.taskId}
-      nativePluginTarget={{
-        sessionId: task.taskId,
-        title: taskTitle,
-        workspacePath,
-        ...(task.workspaceIdentity ? { workspaceIdentity: task.workspaceIdentity } : {}),
-        ...(remoteSessionId ? { remoteSessionId } : {}),
-      }}
       taskNativeSessionLogFile={taskNativeSessionLogFile}
       disableTaskActions={workspaceActionsDisabled}
       disabledReason={workspaceActionsDisabledReason}

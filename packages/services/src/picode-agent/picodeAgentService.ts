@@ -32,7 +32,6 @@ import {
   respondToNativePluginSessionMetadataWriteRequest,
   type NativePluginSessionMetadataWritePort,
 } from "./nativePluginSessionMetadataWrite.js";
-import { failClosedNativePluginSessionPanel } from "./nativePluginPanel.js";
 import { ensureAppDataDir } from "@picode/shared/node";
 import { publishPiModelCatalog } from "#src/picode-agent/piModelCatalog.js";
 import { zcodeMcpUiSamplingResultSchema } from "@picode/shared";
@@ -4511,12 +4510,6 @@ export function createZCodeAgentService(
 
     async resolveSuggestedPluginReference(params: ZCodeAgentResolveSuggestedPluginReferenceParams) {
       return { stableId: params.stableId, status: "unavailable" as const, diagnostics: [] };
-    },
-
-    async requestNativePluginSessionPanel() {
-      // 面板快照必须绑定真实附件与端口身份。base service 与远端 scoped services 没有这层权威，
-      // 入参里的身份字段一律不读、不转发，也不为面板拉起任何进程，因此直接 fail closed。
-      return failClosedNativePluginSessionPanel();
     },
 
     onDynamicPluginOperationProgress(operationId: string) {

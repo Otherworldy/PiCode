@@ -1,7 +1,6 @@
 /* eslint-disable max-lines -- Side pane tab 状态集中维护 Browser/Git/CodeViewer/Treemapping/Whiteboard 的打开、复用、关闭和排序规则；拆分需要同步迁移现有内存恢复逻辑。 */
 import { createUuid, type BrowserTabResidencyState } from "@picode/shared";
 import type { PluginUiSidePaneTab } from "@/plugin-ui/contract.js";
-import type { NativePluginPanelSidePaneTab } from "@/native-plugin-panel/contract.js";
 import { inferMediaPreview, isPptxPreviewPath, type CodeViewerSource } from "@/lib/codeViewer.js";
 import { normalizeCodeViewerSource } from "@/lib/codeViewerSource.js";
 
@@ -240,6 +239,24 @@ export interface OpenScopedSubagentSideTabRequest extends OpenSubagentSideTabReq
   remoteSessionId?: string;
 }
 
+export interface OpenPluginGuiSideTabRequest {
+  pluginId: string;
+  contributionId: string;
+  surfaceId: string;
+  title: string;
+  titleI18n?: Record<string, string>;
+  icon?: string;
+  parentSessionId?: string | null;
+  workspaceKey?: string;
+}
+
+export interface PluginGuiSidePaneTab extends OpenPluginGuiSideTabRequest {
+  id: string;
+  type: "plugin-gui";
+  ownerTaskId?: string | null;
+  openedAt?: number;
+}
+
 export type WorkspaceSidePaneTab =
   | BackgroundBashSidePaneTab
   | BrowserSidePaneTab
@@ -255,7 +272,7 @@ export type WorkspaceSidePaneTab =
   | SelectionSideChatPaneTab
   | PlanDetailSidePaneTab
   | PluginUiSidePaneTab
-  | NativePluginPanelSidePaneTab;
+  | PluginGuiSidePaneTab;
 
 /**
  * Browser/browser-use 的页面与 CDP 生命周期依赖 `<webview>` 持续连接 DOM。
@@ -704,10 +721,12 @@ function getVisibleSidePaneTabsByScope(
     if (
       tab.type === "selection-side-chat" ||
       tab.type === "plan-detail" ||
-      tab.type === "plugin-ui" ||
-      tab.type === "native-plugin-panel"
+      tab.type === "plugin-ui"
     ) {
       return tab.parentSessionId === scope.ownerTaskId;
+    }
+    if (tab.type === "plugin-gui") {
+      return tab.parentSessionId ? tab.parentSessionId === scope.ownerTaskId : true;
     }
     return sidePaneOwnerKey(tab.ownerTaskId) === ownerKey;
   });
@@ -1326,10 +1345,12 @@ export function isSidePaneTabVisibleForParent(
   if (
     tab.type === "selection-side-chat" ||
     tab.type === "plan-detail" ||
-    tab.type === "plugin-ui" ||
-    tab.type === "native-plugin-panel"
+    tab.type === "plugin-ui"
   ) {
     return tab.parentSessionId === parentSessionId;
+  }
+  if (tab.type === "plugin-gui") {
+    return tab.parentSessionId ? tab.parentSessionId === parentSessionId : true;
   }
   if (
     tab.type === "subagent-session" ||
@@ -1638,5 +1659,33 @@ export function openBackgroundBashSidePane(
       ownerTaskId: target.rootSessionId,
       openedAt: Date.now(),
     },
+  );
+}
+
+export function openPluginGuiSidePane(
+  current: WorkspaceSidePaneState | null,
+  request: OpenPluginGuiSideTabRequest,
+): WorkspaceSidePaneState {
+  const scopePart = request.parentSessionId ? `session:${request.parentSessionId}` : "workspace";
+  const id = `plugin-gui:${encodeSidePaneTabIdPart(request.workspaceKey ?? "")}:${encodeSidePaneTabIdPart(request.pluginId)}:${encodeSidePaneTabIdPart(request.surfaceId)}:${encodeSidePaneTabIdPart(scopePart)}`;
+  const existing = current?.tabs.find(
+    (tab): tab is PluginGuiSidePaneTab => tab.type === "plugin-gui" && tab.id === id,
+  );
+  return activateSidePaneTab(
+    current,
+    existing
+      ? {
+          ...existing,
+          title: request.title,
+          ...(request.titleI18n ? { titleI18n: request.titleI18n } : {}),
+          ...(request.icon ? { icon: request.icon } : {}),
+        }
+      : {
+          ...request,
+          id,
+          type: "plugin-gui",
+          ...(request.parentSessionId ? { ownerTaskId: request.parentSessionId } : {}),
+          openedAt: Date.now(),
+        },
   );
 }

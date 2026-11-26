@@ -12,7 +12,7 @@ function uiContribution(overrides: Partial<PluginUiContribution>): PluginUiContr
     kind: "ui",
     required: false,
     scope: "session",
-    slot: "session.panel",
+    slot: "workspace.sidePane.tab",
     subscriptions: [],
     version: 1,
     ...overrides,
@@ -35,7 +35,6 @@ describe("declared ui capabilities", () => {
         version,
       })),
       [
-        // 顺序跟随公开目录，避免清单条目顺序改变 UI 列表。
         {
           available: true,
           id: "session.read",
@@ -43,7 +42,7 @@ describe("declared ui capabilities", () => {
           version: PLUGIN_UI_CONTRACT_VERSION,
         },
         {
-          available: false,
+          available: true,
           id: "session.input",
           scope: "session",
           version: PLUGIN_UI_CONTRACT_VERSION,
@@ -61,9 +60,9 @@ describe("declared ui capabilities", () => {
   it("keeps unavailable capabilities false in declaration projections", () => {
     const projection = projectDeclaredUiCapabilities([
       uiContribution({
-        capabilities: ["projects.read", "plugin.settings.write"],
+        capabilities: ["projects.read", "session.create"],
         scope: "workspace",
-        slot: "project.row",
+        slot: "workspace.menu",
       }),
     ]);
     assert.deepEqual(
@@ -74,7 +73,6 @@ describe("declared ui capabilities", () => {
 
   it("reports ids the catalog does not know separately instead of guessing scope", () => {
     const projection = projectDeclaredUiCapabilities([
-      // 清单解析已拦截未知 ID；这里防的是目录回退后遗留的旧声明。
       uiContribution({ capabilities: ["session.read", "session.noSuchCapability"] as string[] }),
     ]);
     assert.deepEqual(

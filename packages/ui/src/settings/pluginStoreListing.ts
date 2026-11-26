@@ -119,13 +119,22 @@ export function resolveLocalizedList(
 }
 
 export function resolveItemDisplayName(item: StorePluginItem, locale: string): string {
-  return resolvePluginDisplayName(item, locale);
+  return resolvePluginDisplayName(
+    {
+      name: item.name,
+      displayName: item.info?.displayName,
+      displayNameI18n: item.info?.displayNameI18n,
+      listing: item.listing,
+    },
+    locale,
+  );
 }
 
 export function resolveItemDescription(item: StorePluginItem, locale: string): string | undefined {
   const base =
     item.summary?.description ?? item.info?.description ?? item.installedMeta?.description;
-  return resolveLocalizedText(locale, base, item.listing?.descriptionI18n);
+  const i18n = item.listing?.descriptionI18n ?? item.info?.descriptionI18n;
+  return resolveLocalizedText(locale, base, i18n);
 }
 
 /** 管理列表与商店复用完整 ID 关联的展示信息，避免英文 manifest 绕过本地化。 */
@@ -136,8 +145,10 @@ export function resolveManagedPluginDisplay(
 ): { name: string; description: string | undefined } {
   const matchingItem = item?.id === plugin.id ? item : undefined;
   return {
-    name: resolvePluginDisplayName(matchingItem ?? plugin, locale),
-    description: matchingItem ? resolveItemDescription(matchingItem, locale) : plugin.description,
+    name: matchingItem ? resolveItemDisplayName(matchingItem, locale) : resolvePluginDisplayName(plugin, locale),
+    description: matchingItem
+      ? resolveItemDescription(matchingItem, locale)
+      : resolveLocalizedText(locale, plugin.description, plugin.descriptionI18n),
   };
 }
 
@@ -393,7 +404,13 @@ export function storeItemMatches(item: StorePluginItem, keyword: string, locale:
       item.listing?.category ?? "",
       item.listing?.author ?? "",
     ],
-    [item.name, item.listing?.displayName, ...Object.values(item.listing?.displayNameI18n ?? {})],
+    [
+      item.name,
+      item.listing?.displayName,
+      item.info?.displayName,
+      ...Object.values(item.listing?.displayNameI18n ?? {}),
+      ...Object.values(item.info?.displayNameI18n ?? {}),
+    ],
   );
 }
 

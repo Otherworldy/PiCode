@@ -1,9 +1,12 @@
-import type { PluginUiActionResult } from "@picode/plugin-sdk";
+import type { PluginUiActionResult, PluginUiScalar } from "@picode/plugin-sdk";
 
 /** 宿主渲染器消费 SDK 的节点契约；不维护第二份 schema。 */
 export { PLUGIN_UI_NODE_TYPES as NATIVE_PLUGIN_UI_NODE_TYPES } from "@picode/plugin-sdk";
 export type {
+  PluginUiButtonSize as NativePluginUiButtonSize,
+  PluginUiButtonTone as NativePluginUiButtonTone,
   PluginUiFormField as NativePluginUiFormField,
+  PluginUiIconName as NativePluginUiIconName,
   PluginUiNode as NativePluginUiNode,
   PluginUiStatusTone as NativePluginUiStatusTone,
 } from "@picode/plugin-sdk";
@@ -14,8 +17,8 @@ export type NativePluginUiFormValues = Record<string, string | number | boolean>
 /** 一次显式调用：只由真实用户手势产生，渲染器不批量、不重放。 */
 export interface NativePluginUiInvocation {
   actionId: string;
-  /** 表单提交携带归一后的字段值；按钮动作没有载荷。 */
-  input?: NativePluginUiFormValues;
+  /** 表单提交携带归一后的字段值，或按钮声明的绑定参数。 */
+  input?: NativePluginUiFormValues | Record<string, PluginUiScalar>;
 }
 
 /** 回执只消费宿主状态；错误码不承载正文、凭据或本地路径。 */

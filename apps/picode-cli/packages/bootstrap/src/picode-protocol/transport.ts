@@ -95,44 +95,29 @@ function isSettingsCatalogRead(message: ZCodeProtocolMessage): boolean {
  *
  * 这里只读未校验载荷里的 `operation.kind` 作分派提示，真正的形状校验仍由 server 侧 schema 完成。
  */
-function isRunnerPanelInvoke(message: ZCodeProtocolMessage): boolean {
+function isConcurrentNativePluginGui(message: ZCodeProtocolMessage): boolean {
   if (!("method" in message)) return false;
-  if (message.method !== zcodeProtocolMethods.nativePluginPanel) return false;
+  if (message.method !== zcodeProtocolMethods.nativePluginGui) return false;
   const params = (message as { params?: unknown }).params;
   if (typeof params !== "object" || params === null) return false;
   const operation = (params as { operation?: unknown }).operation;
   if (typeof operation !== "object" || operation === null) return false;
-  return (operation as { kind?: unknown }).kind === "invoke";
+  const kind = (operation as { kind?: unknown }).kind;
+  return (
+    kind === "listContributions" ||
+    kind === "subscribeSurface" ||
+    kind === "call" ||
+    kind === "resolveInteraction" ||
+    kind === "pollEvents"
+  );
 }
 
-/**
- * 页面设置帧由 CLI 侧的实例注册表独占排序：如果等串行队列，模型回合会把 ACK 挡在后面，
- * 一帧在途槽位就再也放不出来。注册表的四个动作都是同步完成的，旁路不会改变到达顺序；
- * 其它方法的 FIFO 语义不变。
- */
 function isNativePluginPageSettings(message: ZCodeProtocolMessage): boolean {
   return (
     "id" in message &&
     "method" in message &&
     message.method === zcodeProtocolMethods.nativePluginPageSettings
   );
-}
-
-/**
- * 面板快照的失效观察（`observe` / `await`）是停等请求：`await` 会在有界窗口内挂起。
- * 让它进串行队列就会把自己的 detach、会话 close 与面板 close 一并挡在后面，所以与 runner
- * `invoke` 一样旁路；挂起本身由 CLI 侧的观察注册表限为一个窗口并受 `holdMs` 约束。
- * 这里只读未校验载荷里的 `operation.kind` 作分派提示，形状校验仍在 server 侧 schema。
- */
-function isNativePluginPanelObservation(message: ZCodeProtocolMessage): boolean {
-  if (!("method" in message)) return false;
-  if (message.method !== zcodeProtocolMethods.nativePluginPanel) return false;
-  const params = (message as { params?: unknown }).params;
-  if (typeof params !== "object" || params === null) return false;
-  const operation = (params as { operation?: unknown }).operation;
-  if (typeof operation !== "object" || operation === null) return false;
-  const kind = (operation as { kind?: unknown }).kind;
-  return kind === "observe" || kind === "await";
 }
 
 interface ZCodeProtocolNdjsonConnectionOptions {
@@ -445,15 +430,12 @@ export class ZCodeProtocolNdjsonConnection {
       (message.method === zcodeProtocolMethods.sessionStop ||
         message.method === zcodeProtocolMethods.workspaceCancelGenerateText ||
         MCP_APP_CONCURRENT_METHODS.has(message.method) ||
-        isRunnerPanelInvoke(message) ||
-        // 页面资源、区块动作和等待安装锁的宿主保存不能挡住 close/detach。
+        isConcurrentNativePluginGui(message) ||
         (message.method === zcodeProtocolMethods.nativePluginPage &&
           typeof message.params === "object" &&
           message.params !== null &&
-          ["read", "invokeSection", "configureSettingsPage"].includes(String((message.params as { kind?: unknown }).kind))) ||
-        message.method === zcodeProtocolMethods.nativePluginSessionMenu ||
+          ["read", "configureSettingsPage"].includes(String((message.params as { kind?: unknown }).kind))) ||
         isNativePluginPageSettings(message) ||
-        isNativePluginPanelObservation(message) ||
         isSettingsCatalogRead(message))
     );
   }

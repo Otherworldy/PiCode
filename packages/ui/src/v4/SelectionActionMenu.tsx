@@ -12,6 +12,7 @@ export function SelectionActionMenu({
   singleLimit,
   sideActionDisabled,
   sideDisabledTitle,
+  extraActions,
   onAddToCurrentTask,
   onAskInSideChat,
 }: {
@@ -21,6 +22,7 @@ export function SelectionActionMenu({
   singleLimit?: boolean;
   sideActionDisabled?: boolean;
   sideDisabledTitle?: string;
+  extraActions?: React.ReactNode;
   onAddToCurrentTask: () => void;
   onAskInSideChat: () => void;
 }) {
@@ -84,6 +86,7 @@ export function SelectionActionMenu({
           >
             {intl.formatMessage({ id: "chat.selections.askInSideChat" })}
           </button>
+          {extraActions}
         </>
       )}
     </div>,

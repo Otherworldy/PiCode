@@ -36,8 +36,6 @@ import type {
   ZCodeMcpUiUnregisterAppToolsResult,
   ZCodeMcpUiListResourceTemplatesResult,
   ZCodePluginsListUiSurfacesResult,
-  ZCodeNativePluginPanelResult,
-  ZCodeNativePluginPanelTarget,
   ZCodePluginsUninstallResult,
   ZCodePluginsRestoreBuiltinResult,
   ZCodePluginsConfigureResult,
@@ -644,14 +642,6 @@ export interface IZCodeAgentService {
   listPluginUiSurfaces(
     params: ZCodeAgentWorkspaceTarget,
   ): Promise<ZCodePluginsListUiSurfacesResult>;
-  /**
-   * 静态原生会话面板（`session.panel`）：只在本地 Desktop Host 的端口上可用。
-   * 端口 facade 先登记附件，再经受信 stdio client 发私有帧 `nativePlugin/panel`；
-   * base、独立 Web 与远端 scoped services 一律 fail closed，不启动 Agent/runner/MCP。
-   */
-  requestNativePluginSessionPanel(
-    params: ZCodeNativePluginPanelTarget,
-  ): Promise<ZCodeNativePluginPanelResult>;
   resolveSuggestedPluginReference(
     params: ZCodeAgentResolveSuggestedPluginReferenceParams,
   ): Promise<import("@picode/shared").ZCodePluginsResolveSuggestedReferenceResult>;

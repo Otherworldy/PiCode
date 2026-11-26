@@ -151,7 +151,13 @@ import { useOpenPptxElementReference } from "@/v4/composer/useOpenPptxElementRef
 import type { CodeViewerSource } from "@/lib/codeViewer.js";
 import { useConversationSelectionReferences } from "@/v4/composer/useConversationSelectionReferences.js";
 import { ConversationBackgroundWorkTrigger } from "@/v4/composer/ConversationBackgroundWorkTrigger.js";
-import { NativePluginComposerToolbarItems, type NativePluginComposerContextRequest } from "@/native-plugin-panel/index.js";
+import {
+  PluginActionItems,
+  PluginMentionHost,
+  PluginSectionHost,
+  subscribePluginMentionSelect,
+  type PluginGuiMentionItem,
+} from "@/native-plugin-gui/index.js";
 import { ExtensionChrome } from "@/v4/ExtensionChrome.js";
 import { ComposerSessionStats } from "@/v4/ComposerSessionStats.js";
 import { useSlashCommands } from "@/hooks/useSlashCommands.js";
@@ -676,13 +682,24 @@ function ConversationComposerImpl({
     hasContexts: hasPluginUiContexts,
     removeContext: removePluginUiContext,
     clearContexts: clearPluginUiContexts,
-    addContext: addPluginUiContext,
   } = usePluginUiModelContexts({ sessionId, workspacePath, workspaceIdentity });
-  const addComposerPluginContext = useCallback(({ pluginId, contributionId, actionId, text }: NativePluginComposerContextRequest) => {
-    if (disabled || !sessionId) return false;
-    const toolCallId = `composer:${contributionId}/${actionId}`;
-    return addPluginUiContext({ id: JSON.stringify([pluginId, toolCallId]), sessionId, pluginId, toolCallId, text });
-  }, [addPluginUiContext, disabled, sessionId]);
+  const [pluginMentionItems, setPluginMentionItems] = useState<PluginGuiMentionItem[]>([]);
+  useEffect(() => {
+    setPluginMentionItems([]);
+    return subscribePluginMentionSelect((item) => {
+      setPluginMentionItems((prev) =>
+        prev.some((entry) => entry.pluginId === item.pluginId && entry.id === item.id)
+          ? prev
+          : [...prev, item],
+      );
+    });
+  }, [sessionId]);
+  const removePluginMentionItem = useCallback((pluginId: string, id: string) => {
+    setPluginMentionItems((prev) =>
+      prev.filter((entry) => !(entry.pluginId === pluginId && entry.id === id)),
+    );
+  }, []);
+  const hasPluginMentionItems = pluginMentionItems.length > 0;
   // 上下文里的 image 块 → 本 composer 的图片附件，随下一回合发送。
   usePluginUiContextImages(pluginUiContexts, attachmentsApi);
   const {
@@ -1070,6 +1087,7 @@ function ConversationComposerImpl({
     hasPptxElementReferences ||
     hasConversationSelectionReferences ||
     hasPluginUiContexts ||
+    hasPluginMentionItems ||
     Boolean(pendingShareContext);
   const hasComposerDraftContent =
     text.length > 0 ||
@@ -1079,6 +1097,7 @@ function ConversationComposerImpl({
     hasPptxElementReferences ||
     hasConversationSelectionReferences ||
     hasPluginUiContexts ||
+    hasPluginMentionItems ||
     Boolean(pendingShareContext);
   useEffect(() => {
     onDraftStateChange?.({
@@ -1128,7 +1147,9 @@ function ConversationComposerImpl({
       const currentWebElementContexts = webElementContexts;
       const hasPendingWebElementContexts = currentWebElementContexts.length > 0;
       const currentPluginUiContexts = pluginUiContexts;
-      const hasPendingPluginUiContexts = currentPluginUiContexts.length > 0;
+      const currentPluginMentionItems = pluginMentionItems;
+      const hasPendingPluginUiContexts =
+        currentPluginUiContexts.length > 0 || currentPluginMentionItems.length > 0;
       const currentPptxElementReferences = pptxElementReferences;
       const hasPendingPptxElementReferences = currentPptxElementReferences.length > 0;
       const currentConversationSelections = conversationSelectionReferences;
@@ -1238,7 +1259,12 @@ function ConversationComposerImpl({
           },
           submittedDraft.restoredGoalInput,
         );
-        const promptText = goalInput.initialInputText;
+        const mentionSuffix = currentPluginMentionItems
+          .map((item) =>
+            `\n\n[Plugin context (${item.pluginId}): ${item.label}]\n${typeof item.payload === "string" ? item.payload : JSON.stringify(item.payload)}`,
+          )
+          .join("");
+        const promptText = `${goalInput.initialInputText}${mentionSuffix}`;
         const sharedContextRefs = [...(submittedDraft.restoredGoalInput?.sharedContextRefs ?? [])];
         if (
           submittedShareContext &&
@@ -1318,6 +1344,9 @@ function ConversationComposerImpl({
         currentCodeCommentContexts.forEach(removeCodeCommentContext);
         currentWebElementContexts.forEach((context) => removeWebElementContext(context.id));
         currentPluginUiContexts.forEach((context) => removePluginUiContext(context.id));
+        currentPluginMentionItems.forEach((item) =>
+          removePluginMentionItem(item.pluginId, item.id),
+        );
         currentPptxElementReferences.forEach((reference) =>
           removePptxElementReference(reference.id),
         );
@@ -1804,7 +1833,8 @@ function ConversationComposerImpl({
         webElementContexts.length > 0 ||
         pptxElementReferences.length > 0 ||
         conversationSelectionReferences.length > 0 ||
-        pluginUiContexts.length > 0 ? (
+        pluginUiContexts.length > 0 ||
+        pluginMentionItems.length > 0 ? (
           <div
             className="flex max-w-full flex-wrap items-center gap-2"
             data-composer-context-attachments-row="true"
@@ -1824,6 +1854,7 @@ function ConversationComposerImpl({
               onRemove={removePluginUiContext}
               onRemoveAll={clearPluginUiContexts}
             />
+            <PluginMentionHost items={pluginMentionItems} onRemove={removePluginMentionItem} />
             <PptxElementReferenceChip
               references={pptxElementReferences}
               onOpen={onOpenCodeViewer ? openPptxElementReference : undefined}
@@ -1862,6 +1893,8 @@ function ConversationComposerImpl({
     pendingShareContext,
     webElementContexts,
     pluginUiContexts,
+    pluginMentionItems,
+    removePluginMentionItem,
     pptxElementReferences,
     onOpenCodeViewer,
     openPptxElementReference,
@@ -1999,19 +2032,16 @@ function ConversationComposerImpl({
           runningSubagentCount={runningSubagentCount}
           onOpen={onOpenRunningBackgroundWorks}
         />
-        {/* 输入工具栏的插件入口组（`session.composer.toolbar`）：没有贡献时不渲染。 */}
-        <NativePluginComposerToolbarItems
-          onAddComposerContext={addComposerPluginContext}
-          workspacePath={workspacePath}
-          workspaceIdentity={workspaceIdentity}
-          remoteSessionId={remoteSessionId}
-          sessionId={sessionId ?? null}
+        {/* 输入工具栏的插件入口组（`session.composer.toolbar`）：零贡献时不渲染。 */}
+        <PluginActionItems
+          mode="buttons"
+          sessionId={sessionId ?? undefined}
+          slot="session.composer.toolbar"
         />
       </>
     ),
     [
       activeConfigPicker,
-      addComposerPluginContext,
       canStop,
       disabled,
       draftConfig,
@@ -2064,6 +2094,7 @@ function ConversationComposerImpl({
         onChange={attachmentsApi.handleAttachmentInputChange}
       />
       <ExtensionChrome snapshot={snapshot} placement="aboveEditor" />
+      <PluginSectionHost sessionId={sessionId ?? undefined} slot="session.composer.above" />
       {visibleError ? (
         // 仅展示附件错误会漏掉会话级 lastError，任务失败后也应在输入框上方显示原因。
         // 这里复用旧 ChatErrorBanner 壳，只接收 SessionPane 已归一化后的当前错误。
@@ -2117,7 +2148,8 @@ function ConversationComposerImpl({
             hasWebElementContexts ||
             hasPptxElementReferences ||
             hasConversationSelectionReferences ||
-            hasPluginUiContexts
+            hasPluginUiContexts ||
+            hasPluginMentionItems
           }
           enterSubmits={enterSubmits}
           onModifiedSubmit={modifiedEnterSubmits ? handleModifiedEditorSubmit : undefined}
@@ -2158,6 +2190,11 @@ function ConversationComposerImpl({
       <div className="mt-1 flex min-w-0 items-center justify-center gap-1 empty:hidden">
         {snapshot ? <ComposerSessionStats cumulative={snapshot.usage.cumulative} /> : null}
         <ExtensionChrome snapshot={snapshot} placement="status" />
+        <PluginActionItems
+          mode="buttons"
+          sessionId={sessionId ?? undefined}
+          slot="session.composer.footer"
+        />
       </div>
       <ImagePreviewDialog
         initialIndex={attachmentPreviewIndex}

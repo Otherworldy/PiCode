@@ -18,7 +18,6 @@ import {
   pluginHostPreferencesPatchSchema,
   zcodeNativePluginSessionCreateInputSchema,
   type ZCodeNativePluginSessionMetadataWriteParams,
-  type ZCodeNativePluginWorkspaceSectionSlot,
 } from "@picode/shared";
 
 export const SETTINGS_WRITE = "app.settings.write";
@@ -88,16 +87,9 @@ export function workspaceSectionReadCapability(
   return workspaceSectionReadCapabilities(slot)[0];
 }
 
-export function sectionActionTarget(action: PluginUiActionDeclaration, slot: "settings.section" | ZCodeNativePluginWorkspaceSectionSlot) {
+export function sectionActionTarget(action: PluginUiActionDeclaration, slot: string) {
   if (action.access !== "write" || action.gesture !== true) return undefined;
   if (slot !== "settings.section") {
-    // 已安装插件详情：runner 动作只持有工作区执行授权，不接读取授权。
-    if (slot === "plugins.detail") {
-      return action.requires.length === 1 &&
-        action.requires[0] === PLUGIN_UI_WORKSPACE_SECTION_RUN_CAPABILITY
-        ? SECTION_DETAIL_RUNNER_TARGET
-        : undefined;
-    }
     if (action.requires.includes(SESSION_CREATE_CAPABILITY)) {
       return slot === SESSION_CREATE_SLOT && action.requires.length === 2 &&
         action.requires.includes(PLUGIN_UI_WORKSPACE_SECTION_RUN_CAPABILITY)
@@ -106,7 +98,9 @@ export function sectionActionTarget(action: PluginUiActionDeclaration, slot: "se
     }
     // 会话行的单会话写：`requires` 恰好一项会话能力，走私有写帧而不是 runner。
     if (sessionWriteCapability(action) !== undefined) {
-      return slot === SESSION_ROW_WRITE_SLOT ? SECTION_SESSION_METADATA_TARGET : undefined;
+      return slot === SESSION_ROW_WRITE_SLOT || slot === "session.row.badge"
+        ? SECTION_SESSION_METADATA_TARGET
+        : undefined;
     }
     if (action.requires.length !== 2 || !action.requires.includes(PLUGIN_UI_WORKSPACE_SECTION_RUN_CAPABILITY)) return undefined;
     // 私有存储使用独立的读写授权，不能借用该宿主区域的领域读取能力。
@@ -128,8 +122,8 @@ export function sectionActionTarget(action: PluginUiActionDeclaration, slot: "se
   return undefined;
 }
 
-/** 会话行单会话写的槽位：会话作用域写绑定只对这一槽位成立。 */
-export const SESSION_ROW_WRITE_SLOT = "session.row" as const;
+/** 会话行单会话写的槽位：会话作用域写绑定对这两个槽位成立。 */
+export const SESSION_ROW_WRITE_SLOT = "session.menu" as const;
 
 /**
  * 贡献是否用这条会话能力声明了单会话写动作：`access: "write"` + `gesture: true`，且 `requires`
@@ -260,7 +254,8 @@ export function parseSectionSessionMetadataInput(
 /** 视图里是否有本次提交动作对应的表单，且该表单声明了这些字段。 */
 function hasSubmitFields(view: PluginUiNode, actionId: string, ids: readonly string[]): boolean {
   function accepts(node: PluginUiNode): boolean {
-    if (node.type === "list") return node.items.some(accepts);
+    if (node.type === "list") return (node.items ?? []).some(accepts) || (node.template ? accepts(node.template) : false);
+    if (node.type === "row" || node.type === "column") return node.children.some(accepts);
     return node.type === "form" && node.submitAction === actionId &&
       ids.every((id) => node.fields.some((field) => field.id === id));
   }

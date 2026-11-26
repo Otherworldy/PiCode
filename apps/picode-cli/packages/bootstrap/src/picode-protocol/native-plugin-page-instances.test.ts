@@ -101,36 +101,18 @@ const BOARD_PAGE: UiEntry = {
   page: { entry: BOARD_ENTRY },
   renderer: "page",
   scope: "app",
-  slot: "app.page",
+  slot: "app.mainView",
   title: "Board",
 };
 
-/**
- * 夹具插件：一个可打开的独立页，外加四种「不能当页面打开」的同类声明
- * （原生主声明、工作区作用域、未声明展示授权、别的槽位）。
- */
 const PRIMARY_ENTRIES: UiEntry[] = [
   BOARD_PAGE,
-  ...([
-    ["app-menu", "app.navigation", "app", "board"],
-    ["workspace-menu", "workspace.navigation", "workspace", "board"],
-    ["hidden-menu", "app.navigation", "app", "undeclared"],
-    ["other-plugin-target", "app.navigation", "app", "announcement"],
-  ] as const).map(([id, slot, scope, pageContributionId]) => ({
-    id,
-    slot,
-    scope,
-    pageContributionId,
-    renderer: "native" as const,
-    title: id,
-    view: { type: "text", text: "Not evaluated when listing" },
-  })),
   {
     capabilities: [DISPLAY_CAPABILITY.id],
     id: "native-board",
     renderer: "native",
     scope: "app",
-    slot: "app.page",
+    slot: "app.mainView",
     view: { type: "text", text: "native board" },
     fallback: { page: { entry: "native/index.html" }, renderer: "page" },
   },
@@ -140,14 +122,15 @@ const PRIMARY_ENTRIES: UiEntry[] = [
     page: { entry: "workspace/index.html" },
     renderer: "page",
     scope: "workspace",
-    slot: "app.page",
+    slot: "app.mainView",
   },
   {
     id: "undeclared",
     page: { entry: "bare/index.html" },
     renderer: "page",
     scope: "app",
-    slot: "app.page",
+    slot: "app.mainView",
+    title: "Bare",
   },
   {
     capabilities: [DISPLAY_CAPABILITY.id],
@@ -155,7 +138,8 @@ const PRIMARY_ENTRIES: UiEntry[] = [
     page: { entry: "settings/index.html" },
     renderer: "page",
     scope: "app",
-    slot: "settings.page",
+    slot: "settings.tab",
+    title: "Settings",
   },
 ];
 
@@ -166,7 +150,7 @@ const SECOND_ENTRIES: UiEntry[] = [
     page: { entry: ANNOUNCEMENT_ENTRY },
     renderer: "page",
     scope: "app",
-    slot: "app.page",
+    slot: "app.mainView",
     title: "Announcement",
   },
 ];
@@ -461,75 +445,36 @@ function failureCode(outcome: { status: string; code?: unknown }): unknown {
     : outcome.code;
 }
 
-test("lists only page-selected, granted app.page contributions for the authenticated attachment", async () => {
+test("lists page contributions including self-contained pages and granted capability pages", async () => {
   await withHarness(async (harness) => {
     const first = await harness.instances.list(harness.client);
     assert.equal(first.status, "listed", JSON.stringify(first));
     const pages = (first as { pages: Array<{ contributionId: string; pluginId: string; title: string }> })
       .pages;
-    // 原生主声明、工作区作用域、未声明展示授权与别的槽位都不进入目录。
     assert.deepEqual(
       pages.map((page) => `${page.pluginId}/${page.contributionId}`),
-      [`${harness.secondPluginId}/announcement`, `${harness.pluginId}/board`],
+      [
+        `${harness.secondPluginId}/announcement`,
+        `${harness.pluginId}/board`,
+        `${harness.pluginId}/settings`,
+        `${harness.pluginId}/undeclared`,
+      ],
     );
-    assert.deepEqual(
-      pages.map((page) => page.title),
-      ["Announcement", "Board"],
-    );
-    // 目录顺带复核：同一输入两次调用给出同一顺序与同一结果。
     assert.deepEqual(await harness.instances.list(harness.client), first);
-  });
-});
-
-test("negotiates a same-install navigation listing for the authenticated workspace", async () => {
-  await withHarness(async (harness) => {
-    const gateway = createProtocolNativePluginPage(() => harness.authority);
-    try {
-      const legacy = await gateway.request({ ...harness.client, kind: "list" });
-      assert.equal(legacy.status, "listed");
-      assert.deepEqual(Object.keys(legacy).sort(), ["pages", "status"]);
-      const target = { ...harness.client, kind: "listWithNavigation" };
-      const reply = zcodeNativePluginPageControlResultSchema.parse(await gateway.request(target));
-      assert.equal(reply.status, "listedWithNavigation");
-      assert.deepEqual(reply.pages, legacy.pages);
-      assert.deepEqual(reply.navigationEntries, [
-        { slot: "app.navigation", contributionId: "app-menu", pageContributionId: "board", pluginId: harness.pluginId, title: "app-menu" },
-        { slot: "workspace.navigation", contributionId: "workspace-menu", pageContributionId: "board", pluginId: harness.pluginId, title: "workspace-menu" },
-      ]);
-      assert.deepEqual(await gateway.request({ ...target, ...harness.otherClient }), {
-        status: "listedWithNavigation", pages: [], navigationEntries: [],
-      });
-      assert.equal(
-        failureCode(await gateway.request({ ...target, workspace: harness.otherClient.workspace })),
-        "plugin_page_instance_detached",
-      );
-      await harness.revoke();
-      assert.deepEqual(await gateway.request(target), {
-        status: "listedWithNavigation",
-        pages: [{ pluginId: harness.secondPluginId, contributionId: "announcement", title: "Announcement" }],
-        navigationEntries: [],
-      });
-      assert.equal(
-        failureCode(await gateway.request({ ...target, kind: "open", pluginId: harness.pluginId, contributionId: "board" })),
-        "plugin_page_instance_not_granted",
-      );
-    } finally {
-      await gateway.dispose();
-    }
-  });
-});
-
-test("does not deliver a navigation listing when its connection closes during assembly", async () => {
-  await withHarness(async (harness) => {
-    const gateway = createProtocolNativePluginPage(() => harness.authority);
-    const target = { ...harness.client, kind: "listWithNavigation" };
-    const pending = gateway.request(target);
-    harness.detach();
-    assert.equal(failureCode(await pending), "plugin_page_instance_detached");
-    harness.reattach(2);
-    const current = gateway.request({ ...target, connectionGeneration: 2 });
-    await gateway.dispose();
-    assert.equal(failureCode(await current), "plugin_page_instance_unavailable");
+    // 自通信页面不需 app.client.read 即可打开；声明了 app.client.read 的页面仍受撤权阻断。
+    const bare = await harness.instances.open({
+      ...harness.client,
+      contributionId: "undeclared",
+      pluginId: harness.pluginId,
+    });
+    assert.equal(bare.status, "opened");
+    await harness.revoke();
+    const afterRevokeBoard = await harness.instances.open({
+      ...harness.client,
+      contributionId: "board",
+      pluginId: harness.pluginId,
+    });
+    assert.equal(failureCode(afterRevokeBoard), "plugin_page_instance_not_granted");
   });
 });
 
@@ -588,8 +533,8 @@ test("opens an opaque per-instance handle and reuses it for the same contributio
     assert.notEqual(handle.instanceId, board.instanceId);
     assert.notEqual(handle.token, board.token);
 
-    // 非页面声明、别的槽位与未声明展示授权都不能打开。
-    for (const contributionId of ["native-board", "workspace-board", "undeclared", "settings"]) {
+    // 非页面声明、跨工作区能力不合规声明不能打开；settings.tab 等统一面板槽位可打开。
+    for (const contributionId of ["native-board", "workspace-board"]) {
       const outcome = await harness.instances.open({
         ...harness.client,
         contributionId,
@@ -811,9 +756,12 @@ test("does not deliver bytes when the display grant is revoked after the read", 
     assert.equal(failureCode(await read(harness, board, BOARD_ENTRY)), "plugin_page_instance_denied");
     harness.authority.afterRead = undefined;
 
-    // 撤权只隐藏对应插件；其余插件继续可见，旧实例不再交付字节。
+    // 撤权只隐藏需要该授权的贡献；自通信页面与其余插件继续可见，旧实例不再交付字节。
     assert.deepEqual(await harness.instances.list(harness.client), {
-      pages: [{ contributionId: "announcement", pluginId: harness.secondPluginId, title: "Announcement" }],
+      pages: [
+        { contributionId: "announcement", pluginId: harness.secondPluginId, title: "Announcement" },
+        { contributionId: "undeclared", pluginId: harness.pluginId, title: "Bare" },
+      ],
       status: "listed",
     });
     assert.equal(
@@ -1142,9 +1090,9 @@ test("projects copy-text only when that contribution declares it, the catalog al
   });
 });
 
-test("the published settings slot rejects listing and opening even for an installed, granted page", async () => {
+test("rejects settings page listing and opening when explicitly disabled", async () => {
   await withHarness(async (harness) => {
-    const gateway = createProtocolNativePluginPage(() => harness.authority);
+    const gateway = createProtocolNativePluginPage(() => harness.authority, { settingsPageSupported: false });
     try {
       const target = { ...harness.client, installedPluginId: harness.pluginId };
       const generation = harness.authority.listAssembledContributions(harness.workspacePath)

@@ -90,6 +90,7 @@ export function createNativePluginPageChannel(
   }
   let state: NativePluginPageChannel["state"] = "pending";
   let negotiatedHostSettingsEvents = false;
+  let negotiatedGuiBridge = false;
   // 同一实例同时只保留一条待处理选择请求与一条待处理复制请求；关闭或文档替换都清空它们。
   let pendingSelectFileRequest: string | null = null;
   let pendingCopyTextRequest: string | null = null;
@@ -162,6 +163,9 @@ export function createNativePluginPageChannel(
     get hostSettingsEvents() {
       return negotiatedHostSettingsEvents;
     },
+    get guiBridge() {
+      return negotiatedGuiBridge;
+    },
     fileSelection,
     copyText,
     accept({
@@ -211,6 +215,7 @@ export function createNativePluginPageChannel(
       if (message.type === "ready" && state === "pending") {
         state = "ready";
         negotiatedHostSettingsEvents = message.hostSettingsEvents === true;
+        negotiatedGuiBridge = message.guiBridge === true;
       }
       return { accepted: true, message };
     },
@@ -289,12 +294,15 @@ function readMessage(data: Record<string, unknown>): NativePluginPageInboundMess
     version: NATIVE_PLUGIN_PAGE_PROTOCOL_VERSION,
   };
   if (data.type === "ready") {
-    const hasFeature = Object.hasOwn(data, "hostSettingsEvents");
-    if (hasFeature && data.hostSettingsEvents !== true) return null;
+    const hasSettings = Object.hasOwn(data, "hostSettingsEvents");
+    if (hasSettings && data.hostSettingsEvents !== true) return null;
+    const hasGuiBridge = Object.hasOwn(data, "guiBridge");
+    if (hasGuiBridge && data.guiBridge !== true) return null;
     return {
       ...envelope,
       type: "ready",
-      ...(hasFeature ? { hostSettingsEvents: true as const } : {}),
+      ...(hasSettings ? { hostSettingsEvents: true as const } : {}),
+      ...(hasGuiBridge ? { guiBridge: true as const } : {}),
     };
   }
   if (data.type === "hostSettingsEventAck") {

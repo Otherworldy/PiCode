@@ -307,3 +307,30 @@ test("a local reimport with different content stops offering the old entry", asy
     assert.deepEqual(await harness.listTools(), []);
   });
 });
+
+test("retired backgroundProcessSnapshot and local-ipc-v1 declarations are ignored when binding tools", async (t) => {
+  await withHarness(t, async (harness) => {
+    const plugin = await harness.install({
+      name: "retired-snapshot-status",
+      contributions: [
+        {
+          backgroundProcessSnapshot: true,
+          backgroundProcessSnapshotTransport: "local-ipc-v1",
+          entry: "status.mjs",
+          id: "progress",
+          kind: "status",
+          tool: { ...ASK_TOOL, name: "report_progress" },
+          version: 2,
+        },
+        { entry: "ask.mjs", id: "ask", kind: "ask", tool: ASK_TOOL, version: 2 },
+      ],
+      files: { "ask.mjs": "export {};\n", "status.mjs": "export {};\n" },
+    });
+    await harness.commit();
+    await harness.grant({ ...plugin, capabilities: ["ask", "status"] });
+
+    const tools = await harness.listTools();
+    assert.equal(tools.some(({ kind }) => kind === "status"), false);
+    assert.equal(tools.some(({ kind }) => kind === "ask"), true);
+  });
+});

@@ -74,6 +74,9 @@ export interface PluginUiRunnerCallFrame {
   hostRead?: true;
   /** 与 `hostRead` 同形：只有该动作声明了写等级能力且 Host 装了写端口时才出现。 */
   hostWrite?: true;
+  /** Trusted identity injected by the Host only for opted-in session UI runners. */
+  sessionId?: string;
+  workspaceDir?: string;
   input?: unknown;
 }
 
@@ -336,7 +339,7 @@ export type PluginUiRunnerFrameParse<T> =
   | { frame?: undefined; problem: string };
 
 const HOST_FRAME_FIELDS: Readonly<Record<PluginUiRunnerHostFrame["type"], readonly string[]>> = {
-  call: ["type", "version", "id", "action", "hostRead", "hostWrite", "input"],
+  call: ["type", "version", "id", "action", "hostRead", "hostWrite", "input", "sessionId", "workspaceDir"],
   cancel: ["type", "version", "id"],
   hostReadResult: ["type", "version", "id", "sequence", "status", "output"],
   hostWriteResult: ["type", "version", "id", "sequence", "status", "output"],
@@ -503,12 +506,21 @@ export function parsePluginUiRunnerHostFrame(
       if (Object.hasOwn(raw, "hostWrite") && raw.hostWrite !== true) {
         return { problem: "call frame hostWrite must be true when present" };
       }
+      if (
+        Object.hasOwn(raw, "sessionId") !== Object.hasOwn(raw, "workspaceDir") ||
+        (Object.hasOwn(raw, "sessionId") &&
+          (typeof raw.sessionId !== "string" || raw.sessionId.length < 1 || raw.sessionId.length > 256 ||
+            typeof raw.workspaceDir !== "string" || raw.workspaceDir.length < 1 || raw.workspaceDir.length > 32768))
+      ) {
+        return { problem: "call frame session context must contain bounded sessionId and workspaceDir" };
+      }
       return {
         frame: {
           action: raw.action,
           ...(raw.hostRead === true ? { hostRead: true as const } : {}),
           ...(raw.hostWrite === true ? { hostWrite: true as const } : {}),
           id: raw.id,
+          ...(typeof raw.sessionId === "string" ? { sessionId: raw.sessionId, workspaceDir: raw.workspaceDir as string } : {}),
           input: raw.input,
           type: "call",
           version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,

@@ -74,11 +74,10 @@ import { zcodeTaskModeSchema } from "../picode-task-mode-schema.js";
 
 export * from "./pi-provider-auth.js";
 export * from "./native-plugin-attachment.js";
-export * from "./native-plugin-panel.js";
+export * from "./native-plugin-gui.js";
 export * from "./native-plugin-session-history.js";
 export * from "./native-plugin-session-selection.js";
 export * from "./native-plugin-page.js";
-export * from "./native-plugin-session-menu.js";
 export * from "./native-plugin-platform-selection.js";
 
 export {
@@ -2695,7 +2694,10 @@ export const zcodePluginInfoSchema = z
   .object({
     id: nonEmptyString,
     name: nonEmptyString,
+    displayName: z.string().optional(),
+    displayNameI18n: z.record(z.string(), z.string()).optional(),
     description: z.string().optional(),
+    descriptionI18n: z.record(z.string(), z.string()).optional(),
     version: z.string().optional(),
     enabled: z.boolean(),
     source: nonEmptyString,
@@ -3840,10 +3842,9 @@ export const zcodeProtocolMethods = {
   nativePluginWriteSessionMetadata: "nativePlugin/writeSessionMetadata",
   // 有界变更监听的停等接收（subscribe/next/release）：只回答合并且无路径的失效事件。
   nativePluginWorkspaceChanges: "nativePlugin/workspaceChanges",
+  nativePluginGui: "nativePlugin/gui",
   nativePluginPageSettings: "nativePlugin/pageSettings",
-  nativePluginPanel: "nativePlugin/panel",
   nativePluginPage: "nativePlugin/page",
-  nativePluginSessionMenu: "nativePlugin/sessionMenu",
   // 选择票据签发与交接的 Host→CLI 复核帧（task 4.6）：只复核实例、附件、来源与授权，
   // 票据与选中项本体留在窗口 Host，不上这条通道。方法名与
   // `PLUGIN_PLATFORM_SELECTION_TICKET_METHOD` / `PLUGIN_PLATFORM_SELECTION_HANDOVER_METHOD` 同值。

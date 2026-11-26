@@ -8,8 +8,7 @@ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import type { PluginStoreOpenTarget } from "@/lib/pluginStoreNavigation.js";
 import { AddMarketplaceSourceDialog } from "./AddMarketplaceSourceDialog.js";
 import { LocalPluginInstallMenu } from "./LocalPluginInstallMenu.js";
-import { NativePluginSections } from "@/NativePluginSections.js";
-import { InstalledPluginDetailNativePluginSections } from "@/native-plugin-sections/InstalledPluginDetailNativePluginSections.js";
+import { PluginSectionHost } from "@/native-plugin-gui/index.js";
 import { InstalledPluginDetailConfiguration } from "./InstalledPluginDetailConfiguration.js";
 import { canEditPluginUserConfig } from "./pluginConfigPatch.js";
 import { PluginDetailDrawer } from "./PluginDetailDrawer.js";
@@ -289,22 +288,11 @@ export function PiCodePluginStoreView({
         actions={actions}
         onUiCapabilitiesChanged={() => setSectionRevision((revision) => revision + 1)}
         configuration={<>
-          {nativePageService && detail?.installed && detail.info?.enabled && workspacePath &&
+          {detail?.installed && detail.info?.enabled && workspacePath &&
             !resolution.isRemoteTarget && (
-              <NativePluginSections
-                key={`${inventory.contextGeneration}:${detail.id}:${sectionRevision}`}
-                pluginId={detail.id}
-                service={nativePageService}
-                workspace={sectionWorkspace}
-              />
-            )}
-          {nativePageService && detail?.installed && detail.info?.enabled && workspacePath &&
-            !resolution.isRemoteTarget && (
-              <InstalledPluginDetailNativePluginSections
-                pluginId={detail.id}
-                revision={sectionRevision}
-                service={nativePageService}
-                workspace={sectionWorkspace}
+              <PluginSectionHost
+                frozenContext={{ installedPluginId: detail.id }}
+                slot="settings.section"
               />
             )}
           {detail?.installed && detail.info && !detail.info.packageStatus ? (

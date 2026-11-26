@@ -16,3 +16,7 @@ test("unknown tool result keeps text and does not rewrap a string", () => {
   assert.equal(readUnknownToolResult("front-build/dist/a.js\n1: title"), "front-build/dist/a.js\n1: title");
   assert.equal(readUnknownToolResult({ text: "ok" }), "ok");
 });
+
+test("unknown tool summary extracts id when no command or path is provided", () => {
+  assert.equal(summarizeUnknownToolInput({ id: "proc_1", tailLines: 200 }), "proc_1");
+});

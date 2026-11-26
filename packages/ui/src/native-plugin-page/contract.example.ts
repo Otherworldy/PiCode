@@ -11,7 +11,6 @@ import {
   type NativePluginPageFrameSource,
   type NativePluginPageHostSettingsEvent,
   type NativePluginPageHostSettingsService,
-  type NativePluginPageNavigationEntry,
   type NativePluginPageMessageEvent,
 } from "./index.js";
 
@@ -22,14 +21,6 @@ export const exampleNativePluginPageBinding: NativePluginPageBinding = {
   instanceId: "pg-7f1c2d9e4b6a4c8f9d0e",
   pluginId: "acme.release-tools",
   scopeKey: "/work/acme",
-};
-
-export const exampleNativePluginNavigationEntry: NativePluginPageNavigationEntry = {
-  slot: "workspace.navigation",
-  pluginId: exampleNativePluginPageBinding.pluginId,
-  contributionId: "workspace-release-entry",
-  pageContributionId: exampleNativePluginPageBinding.contributionId,
-  title: "Releases",
 };
 
 const frameOrigin = "http://127.0.0.1:7311";

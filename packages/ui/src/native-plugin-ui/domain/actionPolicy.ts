@@ -12,8 +12,16 @@ export function collectViewActions(view: NativePluginUiNode): string[] {
       case "form":
         actions.push(node.submitAction);
         return;
+      case "row":
+        if (node.action) actions.push(node.action);
+        for (const child of node.children) visit(child);
+        return;
+      case "column":
+        for (const child of node.children) visit(child);
+        return;
       case "list":
-        for (const item of node.items) visit(item);
+        for (const item of node.items ?? []) visit(item);
+        if (node.template) visit(node.template);
         return;
       default:
         return;

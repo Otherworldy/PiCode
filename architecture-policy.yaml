@@ -182,20 +182,21 @@ modules:
     layerOrder: [domain, ui]
     owner: plugin
 
-  # 原生静态会话面板：端口快照到客户端侧栏，不持有宿主授权状态。
-  - id: native-plugin-panel
-    roots: [packages/ui/src/native-plugin-panel]
+  # 统一原生插件 GUI 客户端宿主：单次订阅目录、四类通用容器（panel/section/action/mention）。
+  - id: native-plugin-gui
+    roots: [packages/ui/src/native-plugin-gui]
     managed: true
-    requires: [ui, native-plugin-ui, shared]
+    requires: [ui, services, shared, rpc, native-plugin-ui, native-plugin-page]
     publicEntrypoints:
-      [packages/ui/src/native-plugin-panel/index.ts, packages/ui/src/native-plugin-panel/contract.ts]
+      [
+        packages/ui/src/native-plugin-gui/index.ts,
+        packages/ui/src/native-plugin-gui/contract.ts,
+      ]
     layers:
       domain: domain
-      adapters: adapters
-      hooks: hooks
-      sidePane: sidePane
+      app: store
       ui: components
-    layerOrder: [domain, adapters, hooks, sidePane, ui]
+    layerOrder: [domain, app, ui]
     owner: plugin
 
   # 原生插件包内隔离页面的客户端宿主：只挂载宿主交付的隔离 origin 文档。

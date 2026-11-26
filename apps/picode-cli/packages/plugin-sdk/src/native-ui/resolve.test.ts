@@ -18,13 +18,13 @@ const pagePrimary = {
   page: { entry: "pages/panel.html" },
   renderer: "page",
   scope: "session",
-  slot: "session.panel",
+  slot: "workspace.sidePane.tab",
 };
 
 const nativeOnly = {
   renderer: "native",
   scope: "session",
-  slot: "session.capsule.body",
+  slot: "session.capsule.section",
   view: { text: "native", type: "text" },
 };
 
@@ -74,13 +74,6 @@ describe("native plugin ui resolution", () => {
     });
     assert.equal(noRenderer.status, "unsupported");
     assert.equal(noRenderer.status === "unsupported" ? noRenderer.reason : "", "missing_fallback");
-
-    const oldHost = resolvePluginUiContribution({
-      contribution: contribution(pagePrimary, 2),
-      host: { kindVersion: 1, renderers: ["native", "page"] },
-    });
-    // 版本超出但降级项可用：继续用降级项，不返回不可用。
-    assert.equal(oldHost.status, "fallback");
   });
 
   it("reports unsupported_version when no declaration matches the host version", () => {

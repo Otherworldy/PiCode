@@ -4,7 +4,7 @@ import { abortInflightNetworkFetches } from "@picode/adapters/network";
 import { setInflightNetworkAbort } from "@picode/pi-host";
 import { copyFile, mkdir, readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { constants as fsConstants } from "node:fs";
 import { resolveProjectMemoryRoot } from "@picode/core";
 import {
@@ -261,15 +261,20 @@ async function createPiSessionRecordInternal(
   context.assertServing?.();
   const registry = context.piHost;
   if (!registry) throw new Error("pi-host registry missing");
+  // 本地会话的持久化身份是工作区目录，恢复请求不能把进程和面板绑定到其他目录。
+  const storedIdentity = params.storedSession?.identity;
+  const workspace = storedIdentity && isAbsolute(storedIdentity)
+    ? { workspaceKey: storedIdentity, workspacePath: storedIdentity }
+    : params.workspace;
   // 能力位与开关分开：能力位决定是否注册注入扩展，开关每轮由扩展重读。
   // 只有开关在创建时会顺手建目录并迁移旧全局记忆，之后改开关不再重开会话。
-  const memoryCapable = isWorkspaceMemorySupported(params.workspace.workspaceIdentity);
+  const memoryCapable = isWorkspaceMemorySupported(workspace.workspaceIdentity);
   const memoryEnabledAtCreation = memoryCapable
-    ? await preparePiWorkspaceMemory(context, params.workspace)
+    ? await preparePiWorkspaceMemory(context, workspace)
     : false;
   const hosted = await registry.create({
-    workspaceIdentity: params.workspace.workspaceIdentity,
-    workspacePath: params.workspace.workspacePath,
+    workspaceIdentity: workspace.workspaceIdentity,
+    workspacePath: workspace.workspacePath,
     workingDirectory: params.workingDirectory,
     sessionId: params.sessionId ?? createSessionId(),
     parentSessionId: params.parentSessionId,
@@ -282,9 +287,9 @@ async function createPiSessionRecordInternal(
     sessionId: hosted.sessionId,
     memoryCapable,
     memoryEnabledAtCreation: hosted.memoryEnabledAtCreation,
-    workspacePath: params.workspace.workspacePath,
+    workspacePath: workspace.workspacePath,
   });
-  return bindHostedSession(context, hosted, params.workspace);
+  return bindHostedSession(context, hosted, workspace);
 }
 
 /** 每个 workspace 只尝试一次旧数据迁移，避免每次打开会话都扫旧目录。 */

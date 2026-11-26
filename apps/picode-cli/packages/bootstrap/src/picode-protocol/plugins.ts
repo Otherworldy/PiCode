@@ -79,7 +79,6 @@ import {
   isCapabilitySourceEligible,
   legacyCapabilityKinds,
   PLUGIN_CONTRIBUTION_HOST_READY,
-  PLUGIN_UI_SESSION_MENU_OPEN_DETAILS,
   projectDeclaredUiCapabilities,
   ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
   type PluginCapabilityGrantRecord,
@@ -113,7 +112,10 @@ function toPluginInfo(plugin: PluginMetadata, configResult?: ConfigResult): ZCod
   return {
     id: plugin.id,
     name: plugin.name,
+    ...(plugin.displayName !== undefined ? { displayName: plugin.displayName } : {}),
+    ...(plugin.displayNameI18n !== undefined ? { displayNameI18n: plugin.displayNameI18n } : {}),
     ...(plugin.description !== undefined ? { description: plugin.description } : {}),
+    ...(plugin.descriptionI18n !== undefined ? { descriptionI18n: plugin.descriptionI18n } : {}),
     ...(plugin.version !== undefined ? { version: plugin.version } : {}),
     enabled: plugin.enabled,
     source: plugin.source,
@@ -1222,9 +1224,9 @@ function resolveUiGrantRequest(input: {
       );
     }
     return {
-      id: capability.id, scope: capability.scope, version: capability.version,
-      ...(capability.id === PLUGIN_UI_SESSION_MENU_OPEN_DETAILS
-        ? { contributionIds: capability.contributionIds } : {}),
+      id: capability.id,
+      scope: capability.scope,
+      version: capability.version,
     };
   });
 }

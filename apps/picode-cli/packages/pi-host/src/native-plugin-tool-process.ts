@@ -59,7 +59,9 @@ export interface NativePluginToolInvocationInput {
   rootPath: string;
   args: unknown;
   kind: NativePluginToolBinding["kind"];
-  /** 停止会话、撤销授权或超时都会 abort；abort 后不得返回成功结果。 */
+  /** Trusted host context for scoped local-session tools; never sourced from args. */
+  sessionContext?: { sessionId: string; workspaceDir: string };
+  /** Stop session, revocation, or timeout aborts; success must not escape after abort. */
   signal: AbortSignal;
   ask: (questions: unknown, signal: AbortSignal) => Promise<NativePluginToolAskOutcome>;
   status?: (key: string, text: string) => void;
@@ -641,7 +643,12 @@ export function invokeNativePluginTool(input: NativePluginToolInvocationInput): 
     });
 
     startPhaseTimer();
-    if (!write({ args: input.args, type: "invoke", version: PROTOCOL_VERSION })) {
+    if (!write({
+      ...(input.sessionContext ?? {}),
+      args: input.args,
+      type: "invoke",
+      version: PROTOCOL_VERSION,
+    })) {
       fail(toolError("plugin_tool_exited", "Native plugin tool process is not accepting input"));
     }
   });

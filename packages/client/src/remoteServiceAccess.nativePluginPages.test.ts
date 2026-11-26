@@ -18,8 +18,11 @@ function fixture() {
 
 it("does not probe native plugin pages on connections without a delivery endpoint", () => {
   const { getChannel, channelClient } = fixture();
-  expect(new RemoteServiceAccess(channelClient).nativePluginPageService).toBeUndefined();
+  const access = new RemoteServiceAccess(channelClient);
+  expect(access.nativePluginPageService).toBeUndefined();
+  expect(access.nativePluginGuiService).toBeUndefined();
   expect(getChannel).not.toHaveBeenCalledWith(ServiceChannels.NativePluginPages);
+  expect(getChannel).not.toHaveBeenCalledWith(ServiceChannels.NativePluginGui);
 });
 
 it("sends only renderer settings operations and filters invalid events", async () => {
@@ -38,19 +41,35 @@ it("sends only renderer settings operations and filters invalid events", async (
   expect(listener).toHaveBeenCalledExactlyOnceWith({ status: "closed" });
 });
 
-it("negotiates navigation through the page channel without accepting legacy replies for the new request", async () => {
-  const { call, channelClient } = fixture();
-  const service = new RemoteServiceAccess(channelClient, { nativePluginPages: true })
-    .nativePluginPageService!;
-  const target = { ...list, kind: "listWithNavigation" } as const;
-  await expect(service.control(target)).rejects.toThrow("Plugin page is not available");
-  expect(call).toHaveBeenLastCalledWith("control", target);
-  const reply = { status: "listedWithNavigation", pages: [], navigationEntries: [] };
-  call.mockResolvedValueOnce(reply);
-  await expect(service.control(target)).resolves.toEqual(reply);
-  call.mockResolvedValueOnce(reply);
-  await expect(service.control(list)).rejects.toThrow("Plugin page is not available");
-  await expect(service.control(list)).resolves.toEqual({ status: "listed", pages: [] });
+it("bridges nativePlugin/gui request and events over ServiceChannels.NativePluginGui", async () => {
+  const { call, listen, getChannel, channelClient } = fixture();
+  const access = new RemoteServiceAccess(channelClient, { nativePluginPages: true });
+  const gui = access.nativePluginGuiService!;
+  expect(getChannel).toHaveBeenCalledWith(ServiceChannels.NativePluginGui);
+
+  call.mockResolvedValueOnce({ status: "contributions", contributions: [] });
+  await expect(
+    gui.request({ kind: "listContributions", workspace: { workspacePath: "/repo" } }),
+  ).resolves.toEqual({ status: "contributions", contributions: [] });
+  expect(call).toHaveBeenCalledWith("request", {
+    kind: "listContributions",
+    workspace: { workspacePath: "/repo" },
+  });
+
+  // 禁止注入保留字段
+  await expect(
+    gui.request({
+      kind: "call",
+      workspace: { workspacePath: "/repo" },
+      pluginId: "p@local",
+      method: "run",
+      commandId: "cmd-1",
+      params: { attachmentId: "spoofed" },
+    }),
+  ).rejects.toThrow("Plugin GUI bridge is unavailable");
+
+  gui.onGuiEvent?.("/repo")(() => {});
+  expect(listen).toHaveBeenCalledWith("events", "/repo");
 });
 
 it("offers only typed page controls and validates replies against the operation", async () => {

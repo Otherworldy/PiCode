@@ -1,9 +1,7 @@
 import type { PluginUiAccess, PluginUiRendererKind, PluginUiScopeKind } from "./catalog.js";
 
 /**
- * 原生 UI 的动作/能力/事件类型契约。
- * 这里只定义有界的形状与寻址方式；领域 DTO 与输入输出 schema 由后续任务按已有服务投影，
- * 不在此处提前发明。
+ * 原生 GUI 的动作、动态状态绑定、流式日志与容器渲染契约。
  */
 
 /** 一次调用/订阅绑定到的作用域。ID 由宿主签发，插件不能靠请求参数扩大范围。 */
@@ -16,25 +14,50 @@ export interface PluginUiScope {
   resourceRef?: string;
 }
 
-/** 清单声明的动作；执行由宿主按 `requires` 再授权，插件不能自报能力。 */
+/**
+ * 动态状态绑定表达式：从插件后端发布的 `state` 对象（或 `list.each` 当前项 `$item`）读取字段。
+ * 支持点分路径，禁止原型链关键字。
+ */
+export interface PluginUiStateBinding<T = unknown> {
+  $bind: string;
+  fallback?: T;
+}
+
+export type PluginUiBindable<T> = T | PluginUiStateBinding<T>;
+
+export type PluginUiScalar = string | number | boolean | null;
+
+export type PluginUiI18nMap = Record<string, string>;
+
+/** 多语言本地化文本表达式，支持参数占位插值（如 `"{count} running"` / `"{count} 个运行中"`）。 */
+export interface PluginUiI18nText {
+  $i18n: PluginUiI18nMap;
+  params?: Record<string, PluginUiBindable<PluginUiScalar>>;
+}
+
+export type PluginUiLocalizedText = string | PluginUiI18nText;
+export type PluginUiTextBindable =
+  | PluginUiLocalizedText
+  | PluginUiStateBinding<PluginUiLocalizedText>;
+
+/** 清单声明的动作；若 `requires` 为空则属于本插件自通信动作，无需宿主业务权限。 */
 export interface PluginUiActionDeclaration {
   id: string;
   title: string;
+  titleI18n?: PluginUiI18nMap;
   access: PluginUiAccess;
-  /** 本贡献声明的 capability id；空数组表示纯导航/展示动作。 */
+  /** 本贡献声明的宿主 capability id；空数组表示插件自通信动作或纯导航/展示动作。 */
   requires: string[];
   /** 需要真实用户手势；页面不能转交或批量执行。 */
   gesture?: boolean;
 }
 
 export interface PluginUiActionRequest {
-  /** 跨断线重试沿用同一 commandId；由宿主在 owner 幂等边界保存终态。 */
   commandId: string;
   pluginId: string;
   contributionId: string;
   actionId: string;
   scope: PluginUiScope;
-  /** 动作载荷；字段语义随对应 capability 的 schema 发布。 */
   input?: unknown;
 }
 
@@ -43,7 +66,6 @@ export type PluginUiActionStatus = "ok" | "error" | "rejected";
 export interface PluginUiActionResult {
   commandId: string;
   status: PluginUiActionStatus;
-  /** 稳定错误码；不承载内容正文、凭据或本地路径。 */
   code?: string;
   retryable?: boolean;
   output?: unknown;
@@ -57,7 +79,6 @@ export interface PluginUiEventSubscription {
 export interface PluginUiEventFrame {
   eventId: string;
   scope: PluginUiScope;
-  /** 绑定/订阅代次；代次变化的迟到帧必须丢弃。 */
   generation: number;
   sequence: number;
   payload?: unknown;
@@ -66,6 +87,10 @@ export interface PluginUiEventFrame {
 export const PLUGIN_UI_NODE_TYPES = [
   "text",
   "status",
+  "badge",
+  "icon",
+  "row",
+  "column",
   "list",
   "table",
   "log",
@@ -75,50 +100,152 @@ export const PLUGIN_UI_NODE_TYPES = [
 
 export type PluginUiNodeType = (typeof PLUGIN_UI_NODE_TYPES)[number];
 
-export type PluginUiStatusTone = "neutral" | "info" | "warning" | "danger";
+export const PLUGIN_UI_ICON_NAMES = [
+  "terminal",
+  "cpu",
+  "activity",
+  "stop",
+  "play",
+  "logs",
+  "refresh",
+  "trash",
+  "clock",
+  "check",
+  "alert",
+  "chevronRight",
+] as const;
 
+export type PluginUiIconName = (typeof PLUGIN_UI_ICON_NAMES)[number];
+
+export type PluginUiStatusTone = "neutral" | "info" | "warning" | "danger" | "success";
+export type PluginUiButtonTone = "default" | "primary" | "destructive" | "ghost";
+export type PluginUiButtonSize = "xs" | "sm";
+export type PluginUiGapSize = "none" | "xs" | "sm" | "md";
+export type PluginUiLayoutJustify = "start" | "between" | "end";
+export type PluginUiLayoutAlign = "start" | "center" | "stretch";
+export type PluginUiLayoutDensity = "default" | "compact" | "header" | "item" | "toolbar";
+export type PluginUiTextTone = "default" | "subtle" | "subtlest" | "mono";
+export type PluginUiTextSize = "sm" | "base";
+export type PluginUiTextWeight = "normal" | "medium";
+export type PluginUiLogPresentation = "card" | "panel";
 export type PluginUiFieldType = "text" | "number" | "boolean";
 
 export interface PluginUiFormField {
   id: string;
-  title: string;
+  title: PluginUiLocalizedText;
   type?: PluginUiFieldType;
+  placeholder?: PluginUiLocalizedText;
+  defaultValue?: string | number | boolean;
 }
 
-/**
- * 会话输入路由标记（task 4.5）：该连接点由用户手势把正文提交成一次会话输入，
- * 而不是执行贡献声明的 runner。仍是 `session.panel.run` 授权的写动作，不新增能力。
- */
+export interface PluginUiOpenSurfaceIntent {
+  surfaceId: string;
+  params?: Record<string, PluginUiBindable<PluginUiScalar>>;
+}
+
 export const PLUGIN_UI_SESSION_INPUT_SUBMIT = "session-input" as const;
 export type PluginUiSessionInputSubmit = typeof PLUGIN_UI_SESSION_INPUT_SUBMIT;
 
-/** 宿主组件渲染器的有界节点：列表、表格、状态、日志、表单、按钮。 */
+interface PluginUiNodeCondition {
+  /** 条件显示绑定：值为 truthy 时才渲染该节点。 */
+  when?: PluginUiStateBinding<boolean>;
+}
+
+/** 数据驱动原生组件树节点：支持静态常量与 `$bind` 动态状态表达式。 */
 export type PluginUiNode =
-  | { type: "text"; text: string }
-  | { type: "status"; label: string; tone?: PluginUiStatusTone }
-  | { type: "list"; items: PluginUiNode[] }
-  | { type: "table"; columns: string[]; rows: string[][] }
-  | { type: "log"; lines: string[] }
-  | {
+  | (PluginUiNodeCondition & {
+      type: "text";
+      text?: PluginUiTextBindable;
+      tone?: PluginUiTextTone;
+      size?: PluginUiTextSize;
+      weight?: PluginUiTextWeight;
+      clamp?: 1 | 2 | 3;
+      elapsedSince?: PluginUiStateBinding<number>;
+    })
+  | (PluginUiNodeCondition & {
+      type: "status";
+      label: PluginUiTextBindable;
+      tone?: PluginUiBindable<PluginUiStatusTone>;
+    })
+  | (PluginUiNodeCondition & {
+      type: "badge";
+      label: PluginUiTextBindable;
+      tone?: PluginUiBindable<PluginUiStatusTone>;
+    })
+  | (PluginUiNodeCondition & {
+      type: "icon";
+      name: PluginUiBindable<PluginUiIconName>;
+      tone?: "default" | "subtle" | "subtlest" | PluginUiStatusTone;
+    })
+  | (PluginUiNodeCondition & {
+      type: "row";
+      gap?: PluginUiGapSize;
+      wrap?: boolean;
+      justify?: PluginUiLayoutJustify;
+      align?: PluginUiLayoutAlign;
+      density?: PluginUiLayoutDensity;
+      grow?: boolean;
+      action?: string;
+      params?: Record<string, PluginUiBindable<PluginUiScalar>>;
+      openSurface?: PluginUiOpenSurfaceIntent;
+      children: PluginUiNode[];
+    })
+  | (PluginUiNodeCondition & {
+      type: "column";
+      gap?: PluginUiGapSize;
+      justify?: PluginUiLayoutJustify;
+      align?: PluginUiLayoutAlign;
+      density?: PluginUiLayoutDensity;
+      grow?: boolean;
+      children: PluginUiNode[];
+    })
+  | (PluginUiNodeCondition & {
+      type: "list";
+      gap?: "none" | "xs" | "sm";
+      direction?: "column" | "row";
+      wrap?: boolean;
+      items?: PluginUiNode[];
+      each?: PluginUiStateBinding<unknown[]>;
+      itemAs?: string;
+      emptyText?: PluginUiLocalizedText;
+      template?: PluginUiNode;
+    })
+  | (PluginUiNodeCondition & {
+      type: "table";
+      columns: PluginUiLocalizedText[];
+      rows: PluginUiBindable<string[][]>;
+    })
+  | (PluginUiNodeCondition & {
+      type: "log";
+      lines?: string[];
+      streamId?: PluginUiBindable<string>;
+      maxLines?: number;
+      presentation?: PluginUiLogPresentation;
+      running?: PluginUiBindable<boolean>;
+    })
+  | (PluginUiNodeCondition & {
       type: "form";
       fields: PluginUiFormField[];
       submitAction: string;
-      /** 声明后，提交不是调用 runner，而是把正文发给会话。 */
+      submitTitle?: PluginUiLocalizedText;
       submits?: PluginUiSessionInputSubmit;
-      /** `submits` 时必须声明：作为正文的 `text` 字段 ID。 */
       textField?: string;
-    }
-  | {
+    })
+  | (PluginUiNodeCondition & {
       type: "button";
-      title: string;
+      title: PluginUiTextBindable;
       action: string;
-      /** 声明后，点击不是调用 runner，而是把 `text` 作为一条会话输入提交。 */
+      tone?: PluginUiButtonTone;
+      active?: PluginUiBindable<boolean>;
+      size?: PluginUiButtonSize;
+      icon?: PluginUiIconName;
+      disabled?: PluginUiBindable<boolean>;
+      params?: Record<string, PluginUiBindable<PluginUiScalar>>;
+      openSurface?: PluginUiOpenSurfaceIntent;
       submits?: PluginUiSessionInputSubmit;
-      /** 将声明文本加入当前输入草稿，等用户发送时才提交。 */
       adds?: "composer-context";
-      /** 声明提交或添加输入上下文时，必须提供固定正文。 */
       text?: string;
-    };
+    });
 
 export interface PluginUiPage {
   /** 插件根内、只用 `/` 分隔的相对 `.html` 入口。 */
@@ -132,4 +259,43 @@ export type PluginUiRendererDeclaration =
 
 export function isPluginUiRenderer(value: unknown): value is PluginUiRendererKind {
   return value === "native" || value === "page";
+}
+
+const STATE_BIND_PATH_PATTERN = /^\$?[A-Za-z_][A-Za-z0-9_.]{0,127}$/;
+const I18N_LOCALE_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+const FORBIDDEN_BIND_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function isValidI18nLocaleKey(key: string): boolean {
+  return I18N_LOCALE_KEY_PATTERN.test(key) && !FORBIDDEN_BIND_SEGMENTS.has(key);
+}
+
+export function isValidStateBindPath(path: string): boolean {
+  if (!STATE_BIND_PATH_PATTERN.test(path)) return false;
+  const segments = path.split(".");
+  if (segments.length > 8) return false;
+  return segments.every((segment) => segment.length > 0 && !FORBIDDEN_BIND_SEGMENTS.has(segment));
+}
+
+export function isPluginUiStateBinding(value: unknown): value is PluginUiStateBinding {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (!Object.hasOwn(record, "$bind") || keys.some((key) => key !== "$bind" && key !== "fallback")) {
+    return false;
+  }
+  return typeof record.$bind === "string" && isValidStateBindPath(record.$bind);
+}
+
+export function isPluginUiI18nText(value: unknown): value is PluginUiI18nText {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (!Object.hasOwn(record, "$i18n") || keys.some((key) => key !== "$i18n" && key !== "params")) {
+    return false;
+  }
+  const map = record.$i18n;
+  if (typeof map !== "object" || map === null || Array.isArray(map)) return false;
+  const entries = Object.entries(map as Record<string, unknown>);
+  if (entries.length === 0 || entries.length > 32) return false;
+  return entries.every(([locale, text]) => isValidI18nLocaleKey(locale) && typeof text === "string");
 }

@@ -31,9 +31,8 @@ import {
 import { toast } from "@/components/ui/toast.js";
 import { ControlHintTooltip } from "@/ControlHintTooltip.js";
 import { usePlatform } from "@/hooks/usePlatform.js";
-import { useWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
-import { NativePluginSections } from "@/NativePluginSections.js";
+import { PluginSectionHost } from "@/native-plugin-gui/index.js";
 import {
   isRemoteWorkspaceIdentity,
   TID_WORKSPACE_FILE_TREE_PANEL,
@@ -104,14 +103,6 @@ export function WorkspaceFileTree({
 }: WorkspaceFileTreeProps) {
   const { intl } = useZCodeIntl();
   const platform = usePlatform();
-  const { nativePluginPageService } = useWorkspaceServices(
-    workspacePath, workspaceRemoteSessionId, workspaceIdentity,
-  );
-  const pluginWorkspace = useMemo(() => ({
-    workspacePath,
-    ...(workspaceIdentity ? { workspaceIdentity } : {}),
-    ...(workspaceRemoteSessionId ? { remoteSessionId: workspaceRemoteSessionId } : {}),
-  }), [workspacePath, workspaceIdentity, workspaceRemoteSessionId]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const pendingActivePreviewRevealPathRef = useRef<string | null>(null);
@@ -745,14 +736,11 @@ export function WorkspaceFileTree({
           </Button>
         </ControlHintTooltip>
       </div>
-      {showNativePluginSections && !temporaryExternalDirectory && nativePluginPageService &&
-        !workspaceRemoteSessionId && !isRemoteWorkspaceIdentity(workspaceIdentity ?? "") ? (
-        <NativePluginSections
-          key={JSON.stringify(pluginWorkspace)}
-          workspace={pluginWorkspace}
-          service={nativePluginPageService}
-          slot="workspace.files.actions"
-        />
+      {showNativePluginSections &&
+      !temporaryExternalDirectory &&
+      !workspaceRemoteSessionId &&
+      !isRemoteWorkspaceIdentity(workspaceIdentity ?? "") ? (
+        <PluginSectionHost slot="workspace.files.actions" />
       ) : null}
       <div className="flex min-h-0 flex-1 flex-col">
         <div

@@ -16,7 +16,7 @@ type Delivery = "desktop" | "mobile";
 type Workspace = ZCodeNativePluginPageTarget["workspace"];
 type Page = Extract<
   ZCodeNativePluginPageResult,
-  { status: "opened" | "openedSection" | "openedSettingsPage" }
+  { status: "opened" | "openedSettingsPage" }
 >["instance"];
 type PageFacade = Pick<
   NativePluginAttachmentFacade,
@@ -29,7 +29,7 @@ interface Route {
   facade: PageFacade;
   workspace: Workspace;
   page: Page;
-  kind: "open" | "openSection" | "openSettingsPage";
+  kind: "open" | "openSettingsPage";
   settings?: ReturnType<typeof createNativePluginPageSettings>;
 }
 
@@ -89,32 +89,29 @@ export function createNativePluginPageRoutes() {
           const operation = target.data;
           if (
             operation.kind === "close" ||
-            operation.kind === "invokeSection" ||
             operation.kind === "configureSettingsPage" ||
             operation.kind === "recheckCopyText"
           ) {
             const route = routes.get(operation.instanceId);
-            if (!route || !owned.has(route) || !sameWorkspace(route.workspace, operation.workspace))
+            if (!route || !owned.has(route) || !sameWorkspace(route.workspace, operation.workspace)) {
               throw new Error(UNAVAILABLE);
-            const pageRoute = "token" in route.page;
-            if (operation.kind === "invokeSection" && pageRoute) throw new Error(UNAVAILABLE);
-            if (operation.kind === "configureSettingsPage" && route.kind !== "openSettingsPage") throw new Error(UNAVAILABLE);
-            // 复制复核只属于页面实例：区块实例没有 `open` 投影，也没有第二条宣告路径。
-            if (operation.kind === "recheckCopyText" && route.kind !== "open") throw new Error(UNAVAILABLE);
+            }
+            if (operation.kind === "configureSettingsPage" && route.kind !== "openSettingsPage") {
+              throw new Error(UNAVAILABLE);
+            }
+            if (operation.kind === "recheckCopyText" && route.kind !== "open") {
+              throw new Error(UNAVAILABLE);
+            }
             if (operation.kind === "close") remove(route);
             return facade.requestPage(operation);
           }
-          if (
-            operation.kind === "list" ||
-            operation.kind === "listWithNavigation" ||
-            operation.kind === "listSections" ||
-            operation.kind === "listSettingsPages"
-          ) {
+          if (operation.kind === "list" || operation.kind === "listSettingsPages") {
             const result = await facade.requestPage(operation);
             if (disposed) throw new Error(UNAVAILABLE);
             return result;
           }
-          const pluginId = operation.kind === "openSettingsPage" ? operation.installedPluginId : operation.pluginId;
+          const pluginId =
+            operation.kind === "openSettingsPage" ? operation.installedPluginId : operation.pluginId;
           const previous = [...owned].find(
             ({ workspace, page, kind }) =>
               kind === operation.kind &&
@@ -126,22 +123,25 @@ export function createNativePluginPageRoutes() {
             opening ||
             pendingOpens >= MAX_PENDING_OPENS ||
             (!previous && routes.size + pendingOpens >= MAX_ROUTES)
-          )
+          ) {
             throw new Error(UNAVAILABLE);
+          }
           opening = true;
           pendingOpens += 1;
           try {
             const result = await facade.requestPage(operation);
-            const expected = operation.kind === "openSettingsPage" ? "openedSettingsPage"
-              : operation.kind === "openSection" ? "openedSection" : "opened";
+            const expected = operation.kind === "openSettingsPage" ? "openedSettingsPage" : "opened";
             if (disposed || result.status !== expected) throw new Error(UNAVAILABLE);
             const page = result.instance;
-            if (operation.kind === "openSettingsPage" &&
-                (result.status !== "openedSettingsPage" || result.instance.viewId !== operation.viewId ||
-                  page.pluginId !== pluginId || page.contributionId !== operation.contributionId)) {
+            if (
+              operation.kind === "openSettingsPage" &&
+              (result.status !== "openedSettingsPage" ||
+                result.instance.viewId !== operation.viewId ||
+                page.pluginId !== pluginId ||
+                page.contributionId !== operation.contributionId)
+            ) {
               throw new Error(UNAVAILABLE);
             }
-            // close 回执可能先到，不能重新登记重复 open 返回的同一已关闭实例。
             if (previous?.page.instanceId === page.instanceId && !owned.has(previous)) {
               throw new Error(UNAVAILABLE);
             }
@@ -153,7 +153,13 @@ export function createNativePluginPageRoutes() {
             if (previous) remove(previous);
             if (routes.size >= MAX_ROUTES) throw new Error(UNAVAILABLE);
             const requestPageSettings = facade.requestPageSettings;
-            const route: Route = { delivery, facade, workspace: operation.workspace, page, kind: operation.kind };
+            const route: Route = {
+              delivery,
+              facade,
+              workspace: operation.workspace,
+              page,
+              kind: operation.kind,
+            };
             if (operation.kind !== "openSettingsPage" && settingsSource && requestPageSettings) {
               route.settings = createNativePluginPageSettings({
                 instanceId: page.instanceId,
@@ -189,12 +195,11 @@ export function createNativePluginPageRoutes() {
         route.delivery !== delivery ||
         (delivery === "mobile" && route.facade.attachmentId !== attachmentId) ||
         route.page.generation !== generation ||
-        !("token" in route.page) ||
         route.page.token !== request.data.token
-      )
+      ) {
         return undefined;
+      }
       const result = await route.facade.readPageResource(route.workspace, request.data);
-      // 关闭或重装替换路由后，旧请求即使拿到响应也不能继续交付。
       return routes.get(request.data.instanceId) === route ? result : undefined;
     },
   };

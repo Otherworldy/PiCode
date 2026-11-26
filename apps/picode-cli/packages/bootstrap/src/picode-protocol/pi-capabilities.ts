@@ -1,19 +1,25 @@
 import { ensureAppDataDir } from "@picode/shared/node";
 import { readFileSync, realpathSync, statSync } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { createConfig, resolvePath } from "@picode/adapters/config";
 import {
   computePluginInstallDigest,
   computePluginInstallDigestAsync,
+  getPluginInstallView,
   listInstalledPluginRecords,
   PICODE_LOCAL_PLUGIN_MARKETPLACE,
   readLocalPluginInstallDigest,
   readPluginCapabilityGrants,
+  resolveCapabilitySourceKind,
+  resolvePluginInstallIdentity,
 } from "@picode/adapters/plugins";
 import {
+  isCapabilitySourceEligible,
   isNativePluginToolContribution,
+  isValidPluginPiExtensionEntry,
+  ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
   type NativePluginToolBinding,
   type PluginMetadata,
 } from "@picode/contracts";
@@ -21,7 +27,12 @@ import { resolveZCodePlugins } from "../plugins.js";
 import { normalizeAgentProfiles } from "@picode/core";
 import { type Logger, type McpServerConfig } from "@picode/contracts";
 import type { PluginCapabilityGrantRecord } from "@picode/contracts";
-import { toZcodeSubagentProfile, type PiCapabilityPorts } from "@picode/pi-host";
+import {
+  toZcodeSubagentProfile,
+  type NativePluginPiExtensionEntry,
+  type PiCapabilityPorts,
+} from "@picode/pi-host";
+import { readNativePluginManifestPiExtensions } from "./native-plugin-runtime-descriptor.js";
 import { resolveHostBrowserCapability } from "../app/built-in-node-repl.js";
 import { getCliStorageRoot, getPluginStorageRoot } from "../app/paths.js";
 import { resolveStartupPlugins } from "../app/startup-marks.js";
@@ -203,6 +214,7 @@ interface GrantedPluginEntry {
   /** 当前安装树根：插件根或安装记录里的 installPath。 */
   rootPath: string;
   installDigest: string;
+  installIdentity?: string;
 }
 
 /**
@@ -251,7 +263,10 @@ function grantedPlugins(
     ) {
       continue;
     }
-    entries.push({ grant, installDigest: digest, plugin, rootPath });
+    entries.push({
+      grant, installDigest: digest, plugin, rootPath,
+      ...(record && grant.ui ? { installIdentity: resolvePluginInstallIdentity(record) } : {}),
+    });
   }
   return { entries, storageRoot };
 }
@@ -318,9 +333,10 @@ interface NativeToolAuthority {
 
 function readNativeToolAuthority(
   binding: NativePluginToolBinding,
+  grant = binding.storageRoot
+    ? readPluginCapabilityGrants(binding.storageRoot).plugins[binding.pluginId]
+    : undefined,
 ): NativeToolAuthority | undefined {
-  if (!binding.storageRoot) return undefined;
-  const grant = readPluginCapabilityGrants(binding.storageRoot).plugins[binding.pluginId];
   if (!grant || grant.epoch !== binding.epoch) return undefined;
   if (!grant.capabilities.includes(binding.kind)) return undefined;
   if (grant.installDigest !== binding.installDigest) return undefined;
@@ -362,6 +378,120 @@ export function createPiCapabilityPorts(
       openSessionScope(input) {
         return getContext().nativePluginRuntime?.openSessionScope(input);
       },
+    },
+    async nativePluginPiExtensions(input) {
+      const context = getContext();
+      const hub = context.pluginGuiHub;
+      if (!hub) return { entries: [], dispose: () => undefined };
+      const configResult = createConfig({ env: context.deps.env, workingDirectory: input.cwd });
+      const storageRoot = getPluginStorageRoot(
+        getCliStorageRoot(resolvePath(configResult.config.storage.dir)),
+      );
+      const outcome = resolveZCodePlugins({
+        configResult,
+        logger: context.logger,
+        workingDirectory: input.cwd,
+      });
+      const records = new Map(
+        listInstalledPluginRecords(storageRoot).map((record) => [record.id, record]),
+      );
+      const workspaceKey = input.workspaceIdentity?.trim() || input.cwd;
+      const entries: NativePluginPiExtensionEntry[] = [];
+      const cleanups: Array<() => void> = [];
+
+      for (const plugin of outcome.plugins) {
+        if (!plugin.enabled || !plugin.piExtensions?.length) continue;
+        const record = records.get(plugin.id);
+        if (record) {
+          if (
+            !isCapabilitySourceEligible(
+              resolveCapabilitySourceKind(record, ZCODE_OFFICIAL_PLUGIN_MARKETPLACE),
+            )
+          ) {
+            continue;
+          }
+          try {
+            const view = await getPluginInstallView({ pluginId: plugin.id, storageRoot });
+            let kept = false;
+            try {
+              const exts = await readNativePluginManifestPiExtensions({
+                name: record.name,
+                pluginId: plugin.id,
+                view,
+              });
+              if (exts.length > 0) {
+                const resolvedPaths: string[] = [];
+                for (const rel of exts) {
+                  resolvedPaths.push(await view.resolveExtensionEntry(rel));
+                }
+                const minted = hub.mintSessionHandle({
+                  pluginId: plugin.id,
+                  workspaceKey,
+                  sessionId: input.sessionId,
+                });
+                cleanups.push(minted.dispose);
+                cleanups.push(() => {
+                  void view.release().catch(() => undefined);
+                });
+                for (const entryPath of resolvedPaths) {
+                  entries.push({ pluginId: plugin.id, entryPath, gui: minted.handle });
+                }
+                kept = true;
+              }
+            } finally {
+              if (!kept) void view.release().catch(() => undefined);
+            }
+          } catch (error) {
+            context.logger?.warn("failed to load package piExtension from install view", {
+              error: error instanceof Error ? error.message : String(error),
+              pluginId: plugin.id,
+            });
+          }
+        } else if (plugin.source === "inline" && plugin.rootPath) {
+          try {
+            const rootReal = await realpath(plugin.rootPath);
+            const resolvedPaths: string[] = [];
+            for (const rel of plugin.piExtensions) {
+              if (!isValidPluginPiExtensionEntry(rel)) continue;
+              const candidate = join(rootReal, rel);
+              const linkInfo = await lstat(candidate);
+              if (linkInfo.isSymbolicLink() || !linkInfo.isFile()) continue;
+              const resolvedEntry = await realpath(candidate);
+              if (!isPathInside(rootReal, resolvedEntry)) continue;
+              resolvedPaths.push(resolvedEntry);
+            }
+            if (resolvedPaths.length > 0) {
+              const minted = hub.mintSessionHandle({
+                pluginId: plugin.id,
+                workspaceKey,
+                sessionId: input.sessionId,
+              });
+              cleanups.push(minted.dispose);
+              for (const entryPath of resolvedPaths) {
+                entries.push({ pluginId: plugin.id, entryPath, gui: minted.handle });
+              }
+            }
+          } catch (error) {
+            context.logger?.warn("failed to load inline package piExtension", {
+              error: error instanceof Error ? error.message : String(error),
+              pluginId: plugin.id,
+            });
+          }
+        }
+      }
+
+      return {
+        entries,
+        dispose: () => {
+          for (const fn of cleanups) {
+            try {
+              fn();
+            } catch {
+              // ignore cleanup errors
+            }
+          }
+        },
+      };
     },
     async listSubagents(cwd) {
       const context = getContext();

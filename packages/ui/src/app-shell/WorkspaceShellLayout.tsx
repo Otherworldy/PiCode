@@ -40,7 +40,8 @@ import { DesktopTopOverlay } from "@/DesktopTopOverlay.js";
 import { DesktopWindowControls } from "@/DesktopWindowControls.js";
 import { DesktopWindowFrame } from "@/DesktopWindowFrame.js";
 import { TodoListPane } from "@/todos/TodoListPane.js";
-import { WorkspaceNativePluginSections } from "@/native-plugin-sections/WorkspaceNativePluginSections.js";
+import { resolveLocalizedText } from "@picode/shared";
+import { PluginPaneHost, PluginSectionHost } from "@/native-plugin-gui/index.js";
 import { GitBranchSwitcher } from "@/GitBranchSwitcher.js";
 import {
   bindDraftWorktree,
@@ -196,6 +197,10 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
   services,
   workspaceReadOnlyReason,
   workspaceMainView,
+  activePluginMainView = null,
+  onSelectPluginMainView,
+  requestedBottomPluginTab = null,
+  onRequestedBottomPluginTabHandled,
   pluginStoreOpenVersion: _pluginStoreOpenVersion,
   openAutomationId,
   openAutomationTab,
@@ -332,7 +337,7 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
   setGitSelectedSourceId,
   taskFindDialogProps,
 }: WorkspaceShellLayoutProps) {
-  const { intl } = useZCodeIntl();
+  const { intl, locale } = useZCodeIntl();
   const baseServices = useBaseWorkspaceServices();
   const tabStoreApi = useTabStoreApi();
   const isLinuxDesktop = Boolean(isDesktop && !isMacDesktop && !isWindowsDesktop);
@@ -1518,6 +1523,18 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
                   automationsActive={workspaceMainView === "automations"}
                   onOpenPluginStore={handleOpenPluginStore}
                   pluginStoreActive={workspaceMainView === "plugin-store"}
+                  activePluginMainView={
+                    workspaceMainView === "plugin-main" ? (activePluginMainView ?? null) : null
+                  }
+                  onSelectPluginMainView={(req) => {
+                    onSelectPluginMainView?.({
+                      pluginId: req.pluginId,
+                      surfaceId: req.surfaceId,
+                      title: req.title,
+                      ...(req.sessionId ? { sessionId: req.sessionId } : {}),
+                    });
+                    closeSidebarAfterNavigation();
+                  }}
                   onFileTreeOpenChange={setIsSidebarFileTreeOpen}
                 />
               </V4SplitPaneEntryProvider>
@@ -1675,15 +1692,31 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
                               {usesInlineWindowControls ? <DesktopWindowControls /> : null}
                             </div>
                           ) : null}
-                          {/* 待办表面与 Git 面板共用同一套工作区区块协议：列表在顶栏下堆叠，
-                              只有本窗口本地工作区才出现入口。 */}
-                          <WorkspaceNativePluginSections
-                            slot="workspace.todos.actions"
-                            workspacePath={workspaceAbsPath}
-                            workspaceIdentity={workspaceIdentity}
-                            workspaceRemoteSessionId={workspaceRemoteSessionId}
-                          />
+                          <PluginSectionHost slot="workspace.todos.actions" />
                           <TodoListPane onOpenSession={handleSelectTaskInChat} />
+                        </main>
+                      ) : null}
+                      {workspaceMainView === "plugin-main" && activePluginMainView ? (
+                        <main className="absolute inset-0 z-10 flex h-full min-h-0 flex-col overflow-hidden bg-background">
+                          <div className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4 [app-region:drag]">
+                            <h1 className="truncate text-ui-base font-medium text-foreground">
+                              {resolveLocalizedText(
+                                locale,
+                                activePluginMainView.title,
+                                activePluginMainView.titleI18n,
+                              ) ?? activePluginMainView.title}
+                            </h1>
+                            {usesInlineWindowControls ? <DesktopWindowControls /> : null}
+                          </div>
+                          <div className="min-h-0 flex-1 overflow-hidden">
+                            <PluginPaneHost
+                              pluginId={activePluginMainView.pluginId}
+                              surfaceId={activePluginMainView.surfaceId}
+                              sessionId={activePluginMainView.sessionId}
+                              title={activePluginMainView.title}
+                              titleI18n={activePluginMainView.titleI18n}
+                            />
+                          </div>
                         </main>
                       ) : null}
                       {workspaceMainView === "automations" ? (
@@ -1700,13 +1733,6 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
                               id: "automations.breadcrumbLabel",
                             })}
                           >
-                            {/* 自动化表面不新增页签：区块堆叠在面包屑与列表之间，随主视图切换卸载。 */}
-                            <WorkspaceNativePluginSections
-                              slot="workspace.automations.actions"
-                              workspacePath={workspaceAbsPath}
-                              workspaceIdentity={workspaceIdentity}
-                              workspaceRemoteSessionId={workspaceRemoteSessionId}
-                            />
                             <div
                               // 不同 Automations tab 的内容高度不同，滚动条出现/消失会改变
                               // mx-auto 内容列的可用宽度，造成整页左右弹动；预留稳定槽位保持居中基准不变。
@@ -1825,6 +1851,7 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
                 </ResizablePanel>
                 {workspaceMainView !== "automations" &&
                 workspaceMainView !== "plugin-store" &&
+                workspaceMainView !== "plugin-main" &&
                 workspaceMainView !== "todos" ? (
                   <AnimatedTerminalPanel
                     frameClassName={cn(
@@ -1849,6 +1876,8 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
                     openWorkspaceKeys={openWorkspaceKeys}
                     isVisible={isTerminalVisible}
                     isWindowsDesktop={isWindowsDesktop}
+                    requestedPluginTab={requestedBottomPluginTab}
+                    onRequestedPluginTabHandled={onRequestedBottomPluginTabHandled}
                     panelRef={terminalPanelRef}
                     panelElementRef={terminalPanelElementRef}
                     onClose={() => setIsTerminalOpen(false)}

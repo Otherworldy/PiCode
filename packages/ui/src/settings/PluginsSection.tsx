@@ -114,7 +114,9 @@ export function PluginsSection({
   }, [initialScopeKey]);
   const [searchQuery, setSearchQuery] = useState("");
   const [view, setView] = useState<PluginView>(
-    pluginStoreTarget && !pluginStoreTarget.pluginId ? "marketplace" : "installed",
+    pluginStoreTarget && pluginStoreTarget.intent !== "installed" && !pluginStoreTarget.pluginId
+      ? "marketplace"
+      : "installed",
   );
   const [pendingTarget, setPendingTarget] = useState(pluginStoreTarget);
   const consumeTarget = useCallback(() => setPendingTarget(undefined), []);

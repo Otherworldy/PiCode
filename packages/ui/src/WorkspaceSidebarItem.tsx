@@ -28,6 +28,7 @@ import {
   ScrollText,
   XIcon,
 } from "lucide-react";
+import { PluginActionItems } from "@/native-plugin-gui/index.js";
 import type { useSortable } from "@dnd-kit/sortable";
 import { BorderBeam } from "border-beam";
 import { Button, buttonVariants } from "@/components/ui/button.js";
@@ -962,6 +963,11 @@ export const WorkspaceSidebarItem = memo(function WorkspaceSidebarItem({
                           </DropdownMenuTrigger>
                         </ControlHintTooltip>
                         <DropdownMenuContent align="end" onClick={handleActionMenuClick}>
+                          <PluginActionItems
+                            mode="dropdownItems"
+                            onAfterTrigger={() => setWorkspaceActionMenuOpen(false)}
+                            slot="workspace.menu"
+                          />
                           <RemoteSyncMenuItems
                             canSyncSkills={showRemoteSkillSyncAction}
                             canSyncMcp={showRemoteSkillSyncAction}

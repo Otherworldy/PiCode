@@ -167,9 +167,6 @@ export interface HostedSession {
     model: string;
     thought: string;
   }): Promise<boolean>;
-  readManagedProcessOutput(
-    workId: string,
-  ): Promise<import("@picode/shared").BackgroundBashOutputResult>;
   compact(): Promise<void>;
   navigateTree(
     targetId: string,
@@ -995,6 +992,8 @@ export class HostSessionRegistry {
     let owner: HostedSession | undefined;
     const pi = await this.options.createSession({
       sessionId: input.sessionId,
+      workspacePath: input.workspacePath,
+      workspaceIdentity: input.identity,
       ...(verifyNativeTool &&
       verifyNativeInstall &&
       !input.omitHostExtensions &&
@@ -1818,11 +1817,6 @@ export class HostSessionRegistry {
       if (event.kind === "settled") void history.refresh();
     });
     publishSubagents();
-    const unsubscribeProcesses =
-      pi.subscribeManagedProcesses?.((works) => {
-        emit(projector.replaceManagedProcesses(works));
-        goal.wake();
-      }) ?? (() => undefined);
     const unsubscribePersisted =
       pi.notePersistedMessage?.((notice) => {
         if (notice.role === "user" && notice.picodeInput) {
@@ -2276,9 +2270,7 @@ export class HostSessionRegistry {
         return pi.continueAfterError();
       },
       cancelManagedProcess: async (workId) => {
-        const id = workId.startsWith("pi-process:") ? workId.slice("pi-process:".length) : "";
-        if (id) return (await pi.killManagedProcess?.(id)) ? "killed" : "missing";
-        // 子会话的 workId 就是子会话 id。停不到就交给注册表里的子会话，不要回落去停父会话。
+        // 子会话的 workId 就是子会话 id。交给注册表里的子会话处理，不中止父会话。
         if (abortLiveSubagent(workId, meta.subagentOwner)) return "killed";
         if (hasLiveSubagent(workId)) return "missing";
         return "unrelated";
@@ -2293,8 +2285,6 @@ export class HostSessionRegistry {
           },
           meta.subagentOwner,
         ),
-      readManagedProcessOutput: (workId) =>
-        pi.readManagedProcessOutput?.(workId) ?? Promise.resolve({ kind: "unavailable", workId }),
       compact: () => pi.compact(),
       setModel: async (provider, modelId, thought) => {
         // 切换失败必须上行：静默成功会让 UI 停在“已切换”而 runtime 仍是旧模型。
@@ -2553,7 +2543,6 @@ export class HostSessionRegistry {
         history.dispose();
         stopHistoryWatch();
         unsubscribeLiveSubagents();
-        unsubscribeProcesses();
         historyCommitListeners.clear();
         unsubscribePersisted();
         unsubscribe();

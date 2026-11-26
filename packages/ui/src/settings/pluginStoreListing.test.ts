@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE_ID as official } from "@picode/shared";
-import { buildStoreItems, canUpdatePluginItem } from "./pluginStoreListing.js";
+import {
+  buildStoreItems,
+  canUpdatePluginItem,
+  resolveItemDescription,
+  resolveItemDisplayName,
+  storeItemMatches,
+} from "./pluginStoreListing.js";
 const base = {
   marketplaces: [],
   marketplaceAvailabilityKnown: true,
@@ -73,5 +79,34 @@ describe("PiCode managed inventory", () => {
     const [item] = buildStoreItems({ ...base, installedPlugins: [localImport] });
     expect(item).toMatchObject({ id: localImport.id, installed: true, orphaned: false });
     expect(canUpdatePluginItem(item)).toBe(false);
+  });
+
+  it("localizes local import displayNameI18n and descriptionI18n from runtime info", () => {
+    const [item] = buildStoreItems({
+      ...base,
+      plugins: [
+        {
+          id: "picode-process@picode-local",
+          name: "picode-process",
+          displayName: "Background Processes",
+          displayNameI18n: { "zh-CN": "后台进程" },
+          description: "Manage background shell processes.",
+          descriptionI18n: { "zh-CN": "管理后台命令进程。" },
+          enabled: true,
+          source: "cache",
+          marketplace: "picode-local",
+          skillRootCount: 0,
+          commandRootCount: 0,
+          mcpServerNames: [],
+          rootPath: "/plugins/picode-process",
+        },
+      ],
+    });
+    expect(item).toBeDefined();
+    expect(resolveItemDisplayName(item!, "zh-CN")).toBe("后台进程");
+    expect(resolveItemDescription(item!, "zh-CN")).toBe("管理后台命令进程。");
+    expect(resolveItemDisplayName(item!, "en-US")).toBe("Background Processes");
+    expect(resolveItemDescription(item!, "en-US")).toBe("Manage background shell processes.");
+    expect(storeItemMatches(item!, "后台", "zh-CN")).toBe(true);
   });
 });

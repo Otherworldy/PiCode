@@ -71,6 +71,8 @@ const enUS: Record<string, string> = {
   "startup.database.longRunning":
     "Large histories can take longer. The app is still waiting for the database to finish.",
   "bashOutput.open": "View output for {title}",
+  "bashOutput.openProcessLogs": "View logs",
+  "bashOutput.openProcessLogsFor": "View logs: {title}",
   "bashOutput.fullFile": "Full output file",
   "bashOutput.retry": "Retry",
   "bashOutput.empty": "No output yet",
@@ -79,6 +81,7 @@ const enUS: Record<string, string> = {
   "bashOutput.error.unsupported": "This runtime does not support background output",
   "bashOutput.error.read_failed": "Could not read the output file",
   "bashOutput.error.query_failed": "Could not connect to the task runtime",
+  "backgroundWork.cancelFailed": "Couldn't stop the background process. Try again.",
 
   "purchase.entry.loading": "Loading plans…",
   "purchase.entry.retry": "Could not load plans. Retry",
@@ -687,6 +690,15 @@ const enUS: Record<string, string> = {
   "pluginUi.native.blocked.pending": "Another request is still running",
   "pluginUi.native.submit": "Submit",
   "pluginUi.native.log": "Plugin output",
+  "pluginUi.native.log.copy": "Copy output",
+  "pluginUi.native.log.copied": "Copied",
+  "pluginUi.native.log.follow": "Follow tail",
+  "pluginUi.native.log.empty": "No output yet.",
+  "pluginUi.gui.openPanel": "Open panel",
+  "pluginUi.gui.addPanel": "Add plugin tab",
+  "pluginUi.gui.closePanel": "Close",
+  "pluginUi.gui.mentionEmpty": "No matching plugin context items",
+  "pluginUi.gui.mentionHint": "Plugin context",
   "pluginUi.page.unavailable":
     "This plugin page needs an isolated host context that is not available here.",
   "nativePluginPage.launcher": "Plugin pages",
@@ -4348,7 +4360,7 @@ const enUS: Record<string, string> = {
     "Ask native questions and confirmations inside the session, answering across desktop and mobile.",
   "settings.plugins.capability.kind.status": "Status and progress",
   "settings.plugins.capability.kind.status.description":
-    "Report namespaced status and limited progress into the session UI; arbitrary UI is not accepted.",
+    "Report namespaced status and progress. Plugins that declare a background process snapshot can also provide their running process names and counts for the current workspace.",
   "settings.plugins.capability.kind.mode": "Session modes",
   "settings.plugins.capability.kind.mode.description":
     "Provide a session mode with its own prompt section, arbitrated by the host.",
@@ -5168,9 +5180,10 @@ const enUS: Record<string, string> = {
   "chat.summaryPanel.openRunningSubagentSession": "Open subagent session",
   "chat.composer.backgroundWorks.tooltipTerminal": "Open running terminals",
   "chat.composer.backgroundWorks.tooltipAgent": "Open running agents",
-  "chat.composer.backgroundWorks.tooltipMixed": "Open running terminals and agents",
+  "chat.composer.backgroundWorks.tooltipProcess": "Open running plugin processes",
+  "chat.composer.backgroundWorks.tooltipMixed": "Open running terminals, processes, and agents",
   "chat.composer.backgroundWorks.ariaLabel":
-    "Open running background tasks: {bashCount} Bash, {subagentCount} Subagent, {count} total",
+    "Open running background tasks: {bashCount} Bash, {processCount} plugin processes, {subagentCount} Subagent, {count} total",
   "chat.summaryPanel.goalIterationValue": "Iteration {count}",
   "chat.summaryPanel.todoGoalIterationGroup": "Iteration {count}",
   "chat.summaryPanel.todoSessionGroup": "Session",
@@ -5195,6 +5208,7 @@ const enUS: Record<string, string> = {
   "chat.statusPanel.todoWaitingExpanded": "Hide {count} waiting",
   "chat.statusPanel.todoWaitingFold": "{count} waiting",
   "chat.statusPanel.terminals": "Terminals",
+  "chat.statusPanel.processes": "Processes",
   "chat.statusPanel.agents": "Agents",
   "chat.statusPanel.openSubagentDirectory": "Open subagent directory",
   "chat.statusPanel.subagentUsage.total": "Total",
@@ -5207,7 +5221,16 @@ const enUS: Record<string, string> = {
   "chat.statusPanel.runningStatusValuePlural": "{count} in background",
   "chat.statusPanel.runningAgentsValue": "{count} running",
   "chat.statusPanel.runningAgentsValuePlural": "{count} running",
+  "chat.statusPanel.runningProcessesValue": "{count} processes",
+  "chat.statusPanel.runningProcessesValuePlural": "{count} processes",
   "chat.statusPanel.runningStop": "Stop",
+  "chat.statusPanel.manageProcessPermissions": "Manage permissions",
+  "chat.statusPanel.processLogsUnavailable":
+    "Logs are unavailable for some processes. Check log permissions in Installed Plugins.",
+  "chat.statusPanel.processStopUnavailable":
+    "Some processes cannot be stopped. Check stop permissions in Installed Plugins.",
+  "chat.statusPanel.processLogsAndStopUnavailable":
+    "Logs or stop controls are unavailable for some processes. Check both permissions in Installed Plugins.",
   "chat.toolbar.model.label": "Choose model",
   "chat.toolbar.draftConfigWriteFailed": "Failed to update configuration. Please try again.",
   "chat.toolbar.model.description":

@@ -297,10 +297,6 @@ export interface PiSessionPort {
   consumeDesignReviewOpened?(): boolean;
   /** 模型失败后从当前上下文接着跑。命令在 agent_start 后返回。 */
   continueAfterError?(): Promise<void>;
-  /** pi-processes 列表变化。没装插件时列表一直是空的。 */
-  subscribeManagedProcesses?(listener: (works: BackgroundWorkSummary[]) => void): () => void;
-  killManagedProcess?(id: string): Promise<boolean>;
-  readManagedProcessOutput?(workId: string): Promise<BackgroundBashOutputResult>;
   compact(): Promise<void>;
   /** Pi `getContextUsage()`，外加按来源拆开的估算。 */
   contextUsage?(): PiContextUsage | null;
@@ -374,6 +370,8 @@ export interface CreatePiSessionInput {
   sessionId: string;
   subagentOwner?: import("./live-subagents.js").LiveSubagentOwner;
   cwd: string;
+  workspacePath?: string;
+  workspaceIdentity?: string;
   sessionFile: string;
   parentSessionId?: string;
   /** 子会话不挂 codemode、tool_search、MCP。对话分叉即使有 parentSessionId 也不要设。 */

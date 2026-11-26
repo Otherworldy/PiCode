@@ -302,6 +302,7 @@ function initializeBusinessRoot(port: MessagePort): void {
   // 根端口固定连本机窗口 Host；远程工作区走各自的端口，不启用目录代理。
   const services = connectViaMessagePort(port, {
     projectCatalog: true,
+    nativePluginGui: true,
     nativePluginPages: desktopPlatform.resolveNativePluginPageOrigin !== undefined,
     nativePluginPlatformSelection: true,
   });

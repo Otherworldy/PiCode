@@ -18,7 +18,6 @@ import {
   type TurnUsage,
 } from "@picode/shared/picode-protocol-v4";
 import { summarizeTurnFileChanges } from "./file-rewind.js";
-import { PI_PROCESS_WORK_PREFIX } from "./pi-process-bridge.js";
 import {
   bashDisplay,
   editDisplay,
@@ -605,12 +604,6 @@ export class PiToV4Projector {
 
   replaceSubagents(subagents: ConversationSnapshot["subagents"]): ConversationDelta[] {
     return this.applyState({ subagents });
-  }
-
-  replaceManagedProcesses(works: ConversationSnapshot["backgroundWorks"]): ConversationDelta[] {
-    return this.replaceBackgroundWorks(works, (work) =>
-      work.workId.startsWith(PI_PROCESS_WORK_PREFIX),
-    );
   }
 
   replaceSubagentWorks(works: ConversationSnapshot["backgroundWorks"]): ConversationDelta[] {

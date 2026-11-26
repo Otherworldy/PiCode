@@ -278,7 +278,10 @@ export interface PiCapabilityPorts {
   /** 声明式工具策略的已授权绑定；不依赖 MCP，也不装配原生执行端口。 */
   capabilityBindings?(cwd: string): Promise<NativePluginCapabilityBinding[]>;
   /** 原生执行仅接通 ask/status；其余动态能力没有生产端口。 */
-  nativePluginTools?(cwd: string): Promise<import("@picode/contracts").NativePluginToolBinding[]>;
+  nativePluginTools?(
+    cwd: string,
+    options?: { workspaceIdentity?: string },
+  ): Promise<import("@picode/contracts").NativePluginToolBinding[]>;
   verifyNativePluginTool?(binding: import("@picode/contracts").NativePluginToolBinding): boolean;
   verifyNativePluginToolInstall?(
     binding: import("@picode/contracts").NativePluginToolBinding,
@@ -287,6 +290,23 @@ export interface PiCapabilityPorts {
   verifyCapabilityBinding?(binding: NativePluginCapabilityBinding): boolean;
   /** 原生插件页面的 Host 级运行时授权 owner；未接通的宿主不提供。 */
   nativePluginRuntimeOwner?: NativePluginRuntimeOwnerPort;
+  /** 解析同包已启用 Pi Extension 并为其注入隔离 GUI 句柄。 */
+  nativePluginPiExtensions?(input: {
+    cwd: string;
+    workspaceIdentity?: string;
+    sessionId: string;
+  }): Promise<NativePluginPiExtensionPlan>;
+}
+
+export interface NativePluginPiExtensionEntry {
+  pluginId: string;
+  entryPath: string;
+  gui: import("@picode/contracts").PluginGuiSessionHandle;
+}
+
+export interface NativePluginPiExtensionPlan {
+  entries: readonly NativePluginPiExtensionEntry[];
+  dispose: () => void;
 }
 
 /**

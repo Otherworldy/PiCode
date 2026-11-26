@@ -12,8 +12,6 @@ import { getTaskChangeSummary } from "@/lib/taskChangeSummary.js";
 import { getPathLeaf } from "@/lib/path.js";
 import { resolveWorkspaceDisplayLabel } from "@/lib/workspaceDisplayName.js";
 import { logger } from "@/logger.js";
-import { SessionRowNativePluginSections } from "@/native-plugin-sections/SessionRowNativePluginSections.js";
-import { findSessionRowItemKey } from "@/native-plugin-sections/sessionRow.js";
 import { useRemoteWorkspaceSessionStore } from "@/store/remoteWorkspaceSessionStore.js";
 import type { WorkspaceTabState } from "@/store/tabStore.js";
 import { buildTaskWorkspaceKey } from "@/lib/taskQueryCache.js";
@@ -98,15 +96,6 @@ export function WorkspaceArchivedTasksFlatSection({
     collapsedLimit,
   });
   const canToggleExpanded = total > collapsedLimit;
-  const activeTab = workspaceTabs.find(
-    (tab) => buildTaskWorkspaceKey(tab.workspacePath, tab.workspaceIdentity) === activeWorkspaceKey,
-  );
-  const sectionTaskKey = findSessionRowItemKey({
-    items,
-    activeWorkspaceKey,
-    activeTaskId,
-    itemKey: (task) => `${activeWorkspaceKey}:${task.taskId}`,
-  });
 
   return (
     <div>
@@ -354,17 +343,6 @@ export function WorkspaceArchivedTasksFlatSection({
           return (
             <Fragment key={taskKey}>
               {archivedRow}
-              {taskKey === sectionTaskKey && activeTab ? (
-                <SessionRowNativePluginSections
-                  activeTask={{
-                    taskId: task.taskId,
-                    workspacePath: task.workspacePath,
-                    workspaceIdentity: task.workspaceIdentity,
-                    remoteSessionId: activeTab.remoteSessionId,
-                  }}
-                  workspacePurpose={activeTab.workspacePurpose}
-                />
-              ) : null}
             </Fragment>
           );
         })}

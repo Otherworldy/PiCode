@@ -11,9 +11,11 @@ import {
   type PluginContributionIssueCode,
   type PluginContributionKind,
   type PluginContributionsParseResult,
+  type PluginUiContribution,
 } from "../contract.js";
-import { linkNavigationPages, PAGE_CONTRIBUTION_ID_SLOT_ERROR } from "../native-ui/parse-navigation.js";
+import { getPluginUiSlot } from "../native-ui/catalog.js";
 import { parsePluginUiContribution } from "../native-ui/parse.js";
+import type { PluginUiNode } from "../native-ui/wire.js";
 import {
   asStringList,
   asText,
@@ -24,14 +26,11 @@ import {
 } from "../validation.js";
 
 const PROMPT_MAX_CHARS = 8000;
-/** 胶囊正文扩展点：入口的 `bodyContributionId` 只能指向这里。 */
-const CAPSULE_BODY_SLOT = "session.capsule.body";
 const PROMPT_SECTION_MAX_CHARS = 4000;
 const MAX_TOOL_NAMES = 24;
 const MAX_PATH_PATTERNS = 16;
 const NATIVE_TOOL_DESCRIPTION_MAX_CHARS = 2000;
 
-/** 原生工具入口：插件根内、只用 `/` 分隔的相对 `.mjs`，不接受盘符或 `..`。 */
 function isNativeToolEntry(value: string): boolean {
   if (!value.toLowerCase().endsWith(".mjs")) return false;
   if (value.startsWith("/") || /^[A-Za-z]:/.test(value)) return false;
@@ -47,10 +46,6 @@ function asNativeTool(value: unknown): PluginAskToolDescriptor | null {
   return { description, inputSchema: value.inputSchema, name };
 }
 
-/**
- * 逐条校验 `contributions`。非法条目丢弃并记 issue；合法条目保留。
- * `schemaVersion` 不是 1 时整体拒绝（不认识后续语义，不能逐条猜）。
- */
 export function parsePluginContributions(input: {
   raw: unknown;
   /** @deprecated 保留供既有调用方迁移；MCP 声明不参与原生贡献校验。 */
@@ -112,24 +107,50 @@ export function parsePluginContributions(input: {
     contributions.push(contribution);
     seenIndexes.set(contribution.id, index);
   });
-  const linked = linkCapsuleBodies({ contributions, push, seenIndexes });
   return {
-    contributions: linkNavigationPages(linked, (id, message) =>
-      push(seenIndexes.get(id) ?? 0, "plugin_contribution_invalid", `"${id}": ${message}`, "error"),
-    ),
+    contributions: linkTargetSurfaces({ contributions, push, seenIndexes }),
     issues,
   };
 }
 
-/**
- * 胶囊入口 → 正文的清单级后置校验（见 docs/specs/picode-native-plugin-session-capsule.md）。
- *
- * 贡献 ID 在插件内唯一，所以入口与正文是两条不同贡献；入口的 `bodyContributionId` 必须指向
- * 同一份清单（即同一插件、同一安装副本）里 `slot: "session.capsule.body"` 的 `kind: "ui"` 贡献。
- * 未声明的目标、指向其它扩展位的目标与跨插件引用都无法解析，因此一律记录错误并丢弃该入口
- * 贡献；同一清单里的其它贡献照旧生效。
- */
-function linkCapsuleBodies(input: {
+function collectButtonSurfaceTargets(node: PluginUiNode | undefined, out: Set<string>): void {
+  if (!node) return;
+  if (node.type === "button" && node.openSurface) {
+    out.add(node.openSurface.surfaceId);
+  } else if (node.type === "row" || node.type === "column") {
+    for (const child of node.children) collectButtonSurfaceTargets(child, out);
+  } else if (node.type === "list") {
+    if (node.items) {
+      for (const item of node.items) collectButtonSurfaceTargets(item, out);
+    }
+    if (node.template) collectButtonSurfaceTargets(node.template, out);
+  }
+}
+
+function findInvalidOpenSurfaceTarget(
+  contribution: PluginUiContribution,
+  openableIds: ReadonlySet<string>,
+): string | undefined {
+  if (contribution.targetSurfaceId !== undefined && !openableIds.has(contribution.targetSurfaceId)) {
+    return `\`targetSurfaceId\` "${contribution.targetSurfaceId}" must target a panel or section UI contribution in this plugin`;
+  }
+  const refs = new Set<string>();
+  if (contribution.primary?.renderer === "native") {
+    collectButtonSurfaceTargets(contribution.primary.view, refs);
+  }
+  if (contribution.fallback?.renderer === "native") {
+    collectButtonSurfaceTargets(contribution.fallback.view, refs);
+  }
+  for (const ref of refs) {
+    if (!openableIds.has(ref)) {
+      return `\`openSurface.surfaceId\` "${ref}" must target a panel or section UI contribution in this plugin`;
+    }
+  }
+  return undefined;
+}
+
+/** 清单级后置校验：确认 `targetSurfaceId` 与按钮 `openSurface.surfaceId` 指向同一插件内的合法面板或区块。 */
+function linkTargetSurfaces(input: {
   contributions: PluginContribution[];
   push: (
     index: number,
@@ -139,34 +160,27 @@ function linkCapsuleBodies(input: {
   ) => void;
   seenIndexes: ReadonlyMap<string, number>;
 }): PluginContribution[] {
+  const openableIds = new Set<string>();
+  for (const entry of input.contributions) {
+    if (!isPluginUiContribution(entry)) continue;
+    const slot = getPluginUiSlot(entry.slot);
+    if (slot && (slot.container === "panel" || slot.container === "section")) {
+      openableIds.add(entry.id);
+    }
+  }
   const kept: PluginContribution[] = [];
-  for (const contribution of input.contributions) {
-    if (!isPluginUiContribution(contribution) || contribution.bodyContributionId === undefined) {
-      kept.push(contribution);
+  for (const entry of input.contributions) {
+    if (!isPluginUiContribution(entry)) {
+      kept.push(entry);
       continue;
     }
-    const bodyId = contribution.bodyContributionId;
-    const target = input.contributions.find((entry) => entry.id === bodyId);
-    const index = input.seenIndexes.get(contribution.id) ?? 0;
-    if (!target) {
-      input.push(
-        index,
-        "plugin_contribution_invalid",
-        `"${contribution.id}": \`bodyContributionId\` "${bodyId}" is not declared in this plugin`,
-        "error",
-      );
+    const problem = findInvalidOpenSurfaceTarget(entry, openableIds);
+    if (problem) {
+      const index = input.seenIndexes.get(entry.id) ?? 0;
+      input.push(index, "plugin_contribution_invalid", `"${entry.id}": ${problem}`, "error");
       continue;
     }
-    if (!isPluginUiContribution(target) || target.slot !== CAPSULE_BODY_SLOT) {
-      input.push(
-        index,
-        "plugin_contribution_invalid",
-        `"${contribution.id}": \`bodyContributionId\` must target a session.capsule.body contribution`,
-        "error",
-      );
-      continue;
-    }
-    kept.push(contribution);
+    kept.push(entry);
   }
   return kept;
 }
@@ -196,8 +210,16 @@ function parseEntry(input: {
     return null;
   }
   const kind = raw.kind;
-  if (kind !== "ui" && raw.pageContributionId !== undefined) {
-    push("plugin_contribution_invalid", `"${id}": ${PAGE_CONTRIBUTION_ID_SLOT_ERROR}`, "error");
+  if (
+    raw.backgroundProcessSnapshot !== undefined ||
+    raw.backgroundProcessSnapshotTransport !== undefined ||
+    raw["local-ipc-v1"] !== undefined
+  ) {
+    push(
+      "plugin_contribution_invalid",
+      `"${id}": \`backgroundProcessSnapshot\` and \`local-ipc-v1\` are retired and no longer supported`,
+      "error",
+    );
     return null;
   }
   if (kind === "ui" && typeof raw.version !== "number") {
@@ -219,7 +241,6 @@ function parseEntry(input: {
     );
     return null;
   }
-  // 旧版贡献即使省略 server 也不能被普通 MCP 声明或已有授权恢复。
   if (version === 1 && (kind === "ask" || kind === "status" || kind === "backgroundWork")) {
     push(
       "plugin_contribution_unsupported_version",
@@ -338,14 +359,14 @@ function parseKind(input: {
       return { ...base, kind: "modelCatalog", providerName };
     }
     case "ui": {
-      // 版本协商、slot/scope 与引用校验都在纯 UI 校验器里，宿主与 SDK 共用同一份实现。
       const parsed = parsePluginUiContribution({
         declaredVersion: base.version,
         hostVersion: PLUGIN_CONTRIBUTION_HOST_VERSION.ui,
         raw,
       });
-      for (const issue of parsed.issues)
+      for (const issue of parsed.issues) {
         push(issue.code, `"${id}": ${issue.message}`, issue.severity);
+      }
       if (!parsed.contribution) return null;
       return {
         ...parsed.contribution,
@@ -362,7 +383,12 @@ function parseKind(input: {
       }
       const tool = asNativeTool(raw.tool);
       if (!tool) return invalid("`tool` must be { name, description, inputSchema }");
-      return { ...base, kind: input.kind, entry, tool };
+      return {
+        ...base,
+        kind: input.kind,
+        entry,
+        tool,
+      };
     }
     default:
       return invalid("unsupported `kind`");

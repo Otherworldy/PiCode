@@ -44,13 +44,72 @@ export interface NativePluginPageFrameEnvelope {
   instanceId: string;
 }
 
+import type { Event } from "@picode/rpc";
+import type {
+  ZCodeNativePluginGuiEvent,
+  ZCodeNativePluginGuiFrozenContext,
+  ZCodeNativePluginGuiResult,
+  ZCodeNativePluginGuiTarget,
+} from "@picode/shared";
+
+/** 统一 GUI Bridge 宿主服务最小端口（与 `INativePluginGuiService` 结构兼容）。 */
+export interface NativePluginPageGuiBridgeService {
+  request(target: ZCodeNativePluginGuiTarget): Promise<ZCodeNativePluginGuiResult>;
+  onGuiEvent?(workspaceKey: string): Event<{
+    sequence: number;
+    workspaceKey: string;
+    event: ZCodeNativePluginGuiEvent;
+  }>;
+}
+
+export interface NativePluginPageGuiBridgeConfig {
+  service: NativePluginPageGuiBridgeService;
+  workspace: { workspacePath: string; workspaceIdentity?: string };
+  surfaceId: string;
+  sessionId?: string;
+  frozenContext?: ZCodeNativePluginGuiFrozenContext;
+  onOpenSurface?: (surfaceId: string, params?: Record<string, unknown>) => void;
+}
+
 export interface NativePluginPageReadyMessage extends NativePluginPageFrameEnvelope {
   type: "ready";
-  /**
-   * 可选能力协商：只有精确 `true` 启用；缺省表示旧页面。首个有效 ready 固定结果，
-   * 重复 ready 不能升级或降级。带该字段但不是 `true` 的帧按畸形拒绝。
-   */
   hostSettingsEvents?: true;
+  /** 协商统一 GUI Bridge MessagePort 通道（状态、流式日志、带返回值 call 与 openSurface）。 */
+  guiBridge?: true;
+}
+
+export interface NativePluginPageGuiSubscribeMessage extends NativePluginPageFrameEnvelope {
+  type: "guiSubscribe";
+  surfaceId?: string;
+  sinceStateRevision?: number;
+  sinceStreamWatermark?: string;
+}
+
+export interface NativePluginPageGuiCallMessage extends NativePluginPageFrameEnvelope {
+  type: "guiCall";
+  requestId: string;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+export interface NativePluginPageGuiOpenSurfaceMessage extends NativePluginPageFrameEnvelope {
+  type: "guiOpenSurface";
+  surfaceId: string;
+  params?: Record<string, unknown>;
+}
+
+export interface NativePluginPageGuiStateFrame extends NativePluginPageFrameEnvelope {
+  type: "guiState";
+  surfaceId: string;
+  stateRevision: number;
+  state: unknown;
+  streams?: unknown[];
+}
+
+export interface NativePluginPageGuiCallResultFrame extends NativePluginPageFrameEnvelope {
+  type: "guiCallResult";
+  requestId: string;
+  result: unknown;
 }
 
 export interface NativePluginPageResizeMessage extends NativePluginPageFrameEnvelope {

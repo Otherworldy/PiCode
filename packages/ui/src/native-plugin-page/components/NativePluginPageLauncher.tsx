@@ -183,7 +183,6 @@ export function NativePluginPageLauncher({
       setListState({
         status: result ? "ready" : "failed",
         pages: result?.pages ?? [],
-        navigationEntries: result?.status === "listedWithNavigation" ? result.navigationEntries : [],
       });
     });
   }, []);
@@ -378,7 +377,6 @@ export function NativePluginPageLauncher({
           <DropdownMenuLabel>{label}</DropdownMenuLabel>
           <NativePluginPageLauncherMenu
             listState={listState}
-            navigationEntries={listState.navigationEntries}
             notice={notice}
             onSelect={handleSelect}
           />

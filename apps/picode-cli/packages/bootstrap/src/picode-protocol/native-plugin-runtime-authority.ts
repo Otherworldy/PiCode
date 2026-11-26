@@ -3,6 +3,7 @@ import {
   isPluginUiContribution,
   type Logger,
   type PluginContribution,
+  type PluginToolLabelEntry,
   type PluginUiContribution,
 } from "@picode/contracts";
 import {
@@ -49,6 +50,7 @@ export { resolveHostPluginStorageRoot } from "./native-plugin-runtime-contract.j
 interface ScopeLease {
   lease: NativePluginOwnerLease;
   scope: NativePluginScope;
+  workspacePath?: string;
 }
 
 /**
@@ -64,7 +66,9 @@ function declaresBindingScope(
 ): boolean {
   if (contribution.scope === binding.scope.kind) return true;
   if (contribution.scope !== "workspace" || binding.scope.kind !== "session") return false;
-  if (contribution.slot !== SESSION_ROW_WRITE_SLOT) return false;
+  if (contribution.slot !== SESSION_ROW_WRITE_SLOT && contribution.slot !== "session.row.badge") {
+    return false;
+  }
   return (
     binding.target.family === "capability" &&
     declaresSessionWriteAction(contribution.actions, binding.target.id)
@@ -177,12 +181,18 @@ export class NativePluginRuntimeAuthority implements NativePluginAuthoritySource
     const contribution = generation?.contributions.find(
       (item) => isPluginUiContribution(item) && item.id === input.contributionId,
     );
-    if (
-      !(contribution && isPluginUiContribution(contribution)) ||
-      binding.target.family !== "capability" ||
-      !contribution.capabilities.includes(binding.target.id) ||
-      !declaresBindingScope(contribution, binding)
-    ) {
+    const isUi = contribution !== undefined && isPluginUiContribution(contribution);
+    const selfPageAllowed =
+      isUi &&
+      binding.target.family === "self" &&
+      (contribution.primary?.renderer === "page" || contribution.fallback?.renderer === "page") &&
+      (contribution.scope === binding.scope.kind || binding.scope.kind === "workspace");
+    const capAllowed =
+      isUi &&
+      binding.target.family === "capability" &&
+      contribution.capabilities.includes(binding.target.id) &&
+      declaresBindingScope(contribution, binding);
+    if (!isUi || (!selfPageAllowed && !capAllowed)) {
       this.authority.releaseBinding(binding.bindingId);
       throw runtimeError(
         "plugin_runtime_surface_unknown",
@@ -195,11 +205,13 @@ export class NativePluginRuntimeAuthority implements NativePluginAuthoritySource
 
   /**
    * 某工作区已装配代次的贡献声明快照（只读、已核对安装仍是当前代次）。
-   * 静态面板投影用它发现候选；不返回副本、租约或绑定。
+   * 不返回副本、租约或绑定。
    */
   listAssembledContributions(workspaceKey: string): Array<{
     pluginId: string;
     contributions: readonly PluginContribution[];
+    piExtensions: readonly string[];
+    toolLabels?: Readonly<Record<string, PluginToolLabelEntry>>;
     viewId: string;
   }> {
     return this.generations.listContributions(workspaceKey);
@@ -292,7 +304,7 @@ export class NativePluginRuntimeAuthority implements NativePluginAuthoritySource
     };
     // 重载：同一作用域重新取得租约即换代，旧 leaseId 自动失效。
     const key = pluginScopeKey(scope);
-    const lease = this.acquireScopeLease(scope, `session:${input.sessionId}`);
+    const lease = this.acquireScopeLease(scope, `session:${input.sessionId}`, input.workspacePath);
     void this.prepare({ workspaceKey: input.workspaceKey, workspacePath: input.workspacePath });
     // 释放函数只认签发时的租约；旧会话的迟到关闭不能使重载后的新绑定失效。
     return () => {
@@ -306,6 +318,12 @@ export class NativePluginRuntimeAuthority implements NativePluginAuthoritySource
         workspaceKey: input.workspaceKey,
       });
     };
+  }
+
+  readLiveSessionWorkspacePath(scope: NativePluginScope): string | undefined {
+    if (scope.kind !== "session") return undefined;
+    const entry = this.scopeLeases.get(pluginScopeKey(scope));
+    return entry?.lease === this.authority.readLease(scope) ? entry?.workspacePath : undefined;
   }
 
   waitForAssembly(): Promise<void> {
@@ -430,9 +448,13 @@ export class NativePluginRuntimeAuthority implements NativePluginAuthoritySource
     });
   }
 
-  private acquireScopeLease(scope: NativePluginScope, ownerId: string): NativePluginOwnerLease {
+  private acquireScopeLease(
+    scope: NativePluginScope,
+    ownerId: string,
+    workspacePath?: string,
+  ): NativePluginOwnerLease {
     const lease = this.authority.acquireLease({ ownerId, scope });
-    this.scopeLeases.set(pluginScopeKey(scope), { lease, scope });
+    this.scopeLeases.set(pluginScopeKey(scope), { lease, scope, ...(workspacePath !== undefined ? { workspacePath } : {}) });
     return lease;
   }
 

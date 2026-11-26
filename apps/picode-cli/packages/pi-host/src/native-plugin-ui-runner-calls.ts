@@ -14,6 +14,7 @@ import {
  */
 
 export interface NativePluginUiRunnerCallsInput {
+  sessionContext?: { sessionId: string; workspaceDir: string };
   callTimeoutMs: number;
   maxPendingCalls: number;
   /** 调用表可能变空时通知调用方做空闲回收。 */
@@ -57,7 +58,7 @@ export interface NativePluginUiRunnerOpenCall {
   promise: Promise<unknown>;
   /** 启动期间被取消或超时：不再发帧。 */
   pending(): boolean;
-  /** 宿主生成的 `call` 帧；身份、作用域与能力都不在帧里。 */
+  /** 宿主生成的 `call` 帧；可选会话上下文来自已绑定的 runner。 */
   send(): boolean;
 }
 
@@ -129,6 +130,7 @@ export class NativePluginUiRunnerCalls {
         ...(request.hostWrite ? { hostWrite: true } : {}),
         id: call.id,
         ...(request.hasInput ? { input: request.input } : {}),
+        ...this.input.sessionContext,
         type: "call",
         version: 1,
       })),

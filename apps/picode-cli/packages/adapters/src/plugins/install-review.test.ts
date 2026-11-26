@@ -68,13 +68,13 @@ describe("local install review", () => {
       contributions: {
         entries: [
           {
-            capabilities: ["session.read", "session.input"],
+            capabilities: ["workspace.todos.read", "session.create"],
             id: "panel",
             kind: "ui",
             renderer: "native",
             required: true,
-            scope: "session",
-            slot: "session.panel",
+            scope: "workspace",
+            slot: "workspace.sidePane.tab",
             version: 1,
             view: { text: "Hello", type: "text" },
           },
@@ -93,17 +93,17 @@ describe("local install review", () => {
       {
         available: true,
         contributionIds: ["panel"],
-        id: "session.read",
+        id: "workspace.todos.read",
         required: true,
-        scope: "session",
+        scope: "workspace",
         version: 1,
       },
       {
         available: false,
         contributionIds: ["panel"],
-        id: "session.input",
+        id: "session.create",
         required: true,
-        scope: "session",
+        scope: "workspace",
         version: 1,
       },
     ]);

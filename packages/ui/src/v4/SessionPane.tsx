@@ -26,6 +26,7 @@ import { Hand } from "lucide-react";
 import {
   BUILTIN_MODEL_PROVIDER_IDS,
   buildCustomSupplierKey,
+  isRemoteWorkspaceIdentity,
   TID_CHAT_EMPTY,
   TID_V4_SESSION_PANE,
   testId,
@@ -72,6 +73,7 @@ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { DEFAULT_CODE_PREVIEW_SETTINGS } from "@/lib/codePreviewSettings.js";
 import type { CodeViewerSource } from "@/lib/codeViewer.js";
 import type { OpenAutomationsMain } from "@/lib/taskNavigationHistory.js";
+import { requestPluginStoreOpen } from "@/lib/pluginStoreNavigation.js";
 import { WORKSPACE_FILE_DRAG_MIME } from "@/lib/workspaceFileDrag.js";
 import { buildChatSessionScrollMemoryKey } from "@/lib/chatSessionScrollMemory.js";
 import type { MessageFileLinkTarget } from "@/components/ai-elements/message.js";
@@ -134,10 +136,7 @@ import type { ConversationDropTargetController } from "@/v4/composer/conversatio
 import { shouldIgnoreEscapeForStopGeneration } from "@/v4/composer/escapeStop.js";
 import { ConversationDraftEmptyState } from "@/v4/ConversationDraftEmptyState.js";
 import { ConversationHeader, type PaneWorkspaceBadge } from "@/v4/ConversationHeader.js";
-import {
-  NativePluginSessionHeaderItems,
-  NativePluginSessionTargetsProvider,
-} from "@/native-plugin-panel/index.js";
+import { PluginSectionHost, useHasVisibleGuiSection } from "@/native-plugin-gui/index.js";
 import { ConversationQueuePanel } from "@/v4/ConversationQueuePanel.js";
 import { projectPendingGuideQueue } from "@/v4/pendingGuideProjection.js";
 import { ConversationQuotaBanner } from "@/v4/ConversationQuotaBanner.js";
@@ -274,6 +273,7 @@ export interface SessionPaneProps {
   paneId: string;
   sessionId: string | null;
   rootSessionId?: string;
+  isDesktop?: boolean;
   /** subagent 右侧详情等观察视图：不显示 composer/input，也不发送行内编辑类命令。 */
   readOnly?: boolean;
   /** 观察视图的显式例外：允许文件摘要恢复 workspace，但不开放会话编辑能力。 */
@@ -359,6 +359,11 @@ const EMPTY_SUBAGENT_PROJECTION: NonNullable<ConversationSnapshot["subagents"]> 
   running: [],
   endedTotal: 0,
 };
+// 修复：共享只读空数组，避免 SessionPane 重渲染时向 memo(ConversationTimeline) 与
+// ConversationStatusPanel 传入新引用导致无效的 layout effect 重跑。
+const EMPTY_TIMELINE_ROWS: NonNullable<ConversationSnapshot["rows"]["window"]> = [];
+const EMPTY_PENDING_GUIDES: NonNullable<ConversationSnapshot["queue"]>["items"] = [];
+const EMPTY_BACKGROUND_WORKS: NonNullable<ConversationSnapshot["backgroundWorks"]> = [];
 
 const MAX_CONVERSATION_FILE_CHANGES_CACHE_ENTRIES = 20;
 
@@ -427,6 +432,7 @@ export function SessionPane({
   paneId,
   sessionId,
   rootSessionId,
+  isDesktop = false,
   readOnly = false,
   allowWorkspaceFileRewind = false,
   selectionSideChat = false,
@@ -909,6 +915,7 @@ export function SessionPane({
   const [paneLocalSummaryPanelVariantOverride, setPaneLocalSummaryPanelVariantOverride] =
     useState<ChatViewSummaryPanelVariant | null>(null);
   const [terminalSectionOpen, setTerminalSectionOpen] = useState(false);
+  const [processSectionOpen, setProcessSectionOpen] = useState(false);
   const [agentSectionOpen, setAgentSectionOpen] = useState(false);
   const [dropTargetController, setDropTargetController] =
     useState<ConversationDropTargetController | null>(null);
@@ -1782,14 +1789,18 @@ export function SessionPane({
     (workId: string) => {
       if (!sessionId) return;
       void dispatchCommand("cancelBackgroundWork", { workId }, sessionId).then((ack) => {
-        if (ack.status !== "accepted" && ack.status !== "noop") {
+        if (ack.status !== "accepted" && ack.status !== "noop" && ack.status !== "duplicate") {
+          toast(intl.formatMessage({ id: "backgroundWork.cancelFailed" }));
           logger.warn(
             `[v4-pane] cancelBackgroundWork 被拒绝: ${ack.status} ${ack.reasonCode ?? ""}`,
           );
         }
+      }).catch((error: unknown) => {
+        toast(intl.formatMessage({ id: "backgroundWork.cancelFailed" }));
+        logger.warn("[v4-pane] cancelBackgroundWork 调用失败", { error });
       });
     },
-    [dispatchCommand, sessionId],
+    [dispatchCommand, intl, sessionId],
   );
   const handleSetRunningSubagentModel = useCallback(
     (childSessionId: string, next: { provider: string; model: string; thought: string }) => {
@@ -4010,6 +4021,14 @@ export function SessionPane({
   // editUserQuery 已由 command 层防御 latest real user query，并在 running
   // 提交时先 stop barrier 再 rewind/rerun；UI 不应再用 completed gate 把入口整轮隐藏。
   const editActionsEnabled = !readOnly && !selectionSideChat && Boolean(sessionId);
+  const handleManageProcessPermissions = useCallback(() => {
+    requestPluginStoreOpen({ intent: "installed", workspacePath, workspaceIdentity });
+  }, [workspacePath, workspaceIdentity]);
+  const canManageProcessPermissions =
+    editActionsEnabled &&
+    isDesktop &&
+    !remoteSessionId &&
+    !isRemoteWorkspaceIdentity(workspaceIdentity?.trim() ?? "");
   const isDraft = sessionId === null;
   // 滚动恢复必须使用与 sessionId 匹配的 lease projection。切换 session 的 render 与
   // passive effect 不在同一时刻，旧 lease 的 rows 若提前交给 timeline，会让新记忆按旧
@@ -4178,11 +4197,15 @@ export function SessionPane({
     ],
   );
   const runningBackgroundWorkCount =
-    statusPanelModel.runningBashWorks.length + statusPanelModel.runningSubagentWorks.length;
+    statusPanelModel.runningBashWorks.length +
+    statusPanelModel.runningNativeProcessWorks.length +
+    statusPanelModel.runningSubagentWorks.length;
   const runningTerminalCount = statusPanelModel.runningBashWorks.length;
+  const runningProcessCount = statusPanelModel.runningNativeProcessWorks.length;
   const runningAgentCount = statusPanelModel.runningSubagentWorks.length;
   useEffect(() => {
     setTerminalSectionOpen(false);
+    setProcessSectionOpen(false);
     setAgentSectionOpen(false);
   }, [sessionId]);
   useEffect(() => {
@@ -4190,6 +4213,10 @@ export function SessionPane({
       setTerminalSectionOpen(false);
     }
   }, [runningTerminalCount]);
+  useEffect(() => {
+    if (snapshot?.sessionId !== sessionId) return;
+    setProcessSectionOpen(runningProcessCount > 0);
+  }, [sessionId, snapshot?.sessionId, runningProcessCount > 0]);
   useEffect(() => {
     // 切回常驻会话时计数可能相同；必须按匹配的会话快照重新展开，避免切换时的收起状态留住。
     if (snapshot?.sessionId !== sessionId) return;
@@ -4206,14 +4233,19 @@ export function SessionPane({
     // 产品规则：Composer 是全部实时活动的入口；分区拆开后一次点击仍要展开所有非空类型，
     // 但区块后续保持独立折叠状态，不能再共享一个 open 布尔值。
     setTerminalSectionOpen(runningTerminalCount > 0);
+    setProcessSectionOpen(runningProcessCount > 0);
     setAgentSectionOpen(runningAgentCount > 0);
     handleSummaryPanelVariantChange("panel");
   }, [
     handleSummaryPanelVariantChange,
     runningAgentCount,
     runningBackgroundWorkCount,
+    runningProcessCount,
     runningTerminalCount,
   ]);
+  const hasVisibleCapsulePlugin = useHasVisibleGuiSection("session.capsule.section", {
+    sessionId: sessionId ?? undefined,
+  });
   const statusPanelVariant = resolveConversationStatusPanelVariant({
     variantOverride: effectiveSummaryPanelVariantOverride,
   });
@@ -4222,7 +4254,7 @@ export function SessionPane({
   const shouldUseStatusPanelInlineLayout =
     !isDraft &&
     shouldUseConversationStatusPanelInlineLayout({
-      hasContent: statusPanelModel.hasContent,
+      hasContent: statusPanelModel.hasContent || hasVisibleCapsulePlugin,
       variant: statusPanelVariant,
     });
   const statusPanelLayout = !shouldUseStatusPanelInlineLayout
@@ -4936,13 +4968,8 @@ export function SessionPane({
           onClosePane={onClosePane}
           workspaceBadge={workspaceBadge}
         />
-        {/* 会话页头的插件入口条（`session.header`）：没有贡献时整条不渲染，pane 高度不变。 */}
-        <NativePluginSessionHeaderItems
-          workspacePath={workspacePath}
-          workspaceIdentity={workspaceIdentity}
-          remoteSessionId={remoteSessionId ?? undefined}
-          sessionId={sessionId}
-        />
+        {/* 会话页头的插件区块（`session.header`）：零贡献时不渲染。 */}
+        <PluginSectionHost sessionId={sessionId ?? undefined} slot="session.header" />
 
         <div
           ref={conversationLayoutContainerRef}
@@ -4980,7 +5007,7 @@ export function SessionPane({
               sessionPlans={state.sessionPlans}
               plan={snapshot?.plan ?? null}
               extensionWidgets={snapshot?.extensionWidgets}
-              backgroundWorks={snapshot?.backgroundWorks ?? []}
+              backgroundWorks={snapshot?.backgroundWorks ?? EMPTY_BACKGROUND_WORKS}
               runningSubagents={subagents.running}
               endedSubagentCount={subagents.endedTotal}
               rootSessionId={rootSessionId ?? sessionId ?? undefined}
@@ -4990,6 +5017,8 @@ export function SessionPane({
               onVariantChange={handleSummaryPanelVariantChange}
               terminalSectionOpen={terminalSectionOpen}
               onTerminalSectionOpenChange={setTerminalSectionOpen}
+              processSectionOpen={processSectionOpen}
+              onProcessSectionOpenChange={setProcessSectionOpen}
               agentSectionOpen={agentSectionOpen}
               onAgentSectionOpenChange={setAgentSectionOpen}
               onRefreshGit={onRefreshGit}
@@ -5020,6 +5049,9 @@ export function SessionPane({
                   : undefined
               }
               onCancelBackgroundWork={readOnly ? undefined : handleCancelBackgroundWork}
+              onManageProcessPermissions={
+                canManageProcessPermissions ? handleManageProcessPermissions : undefined
+              }
               modelSelectionView={modelSelectionView}
               modelProvider={provider}
               onSetRunningSubagentModel={readOnly ? undefined : handleSetRunningSubagentModel}
@@ -5048,25 +5080,23 @@ export function SessionPane({
               onReconnect={handleRetrySubscribe}
             />
           ) : (
-            <NativePluginSessionTargetsProvider
-              remoteSessionId={remoteSessionId ?? undefined}
+            <SessionPluginReferenceIconBoundary
+              enabled={pluginReferenceIconsEnabled}
+              remoteSessionId={remoteSessionId}
               sessionId={sessionId}
               workspaceIdentity={workspaceIdentity}
               workspacePath={workspacePath}
             >
-              <SessionPluginReferenceIconBoundary
-                enabled={pluginReferenceIconsEnabled}
-                remoteSessionId={remoteSessionId}
-                sessionId={sessionId}
-                workspaceIdentity={workspaceIdentity}
-                workspacePath={workspacePath}
-              >
                 <ConversationTimeline
                   scrollToBottomActionRef={timelineScrollToBottomRef}
                   scrollToQueryActionRef={timelineScrollToQueryRef}
                   selectionPanelLayoutContainerRef={conversationLayoutContainerRef}
-                  rows={timelineSnapshot?.rows.window ?? []}
-                  pendingGuides={timelineSnapshot ? pendingGuideProjection?.pendingGuides : []}
+                  rows={timelineSnapshot?.rows.window ?? EMPTY_TIMELINE_ROWS}
+                  pendingGuides={
+                    timelineSnapshot
+                      ? (pendingGuideProjection?.pendingGuides ?? EMPTY_PENDING_GUIDES)
+                      : EMPTY_PENDING_GUIDES
+                  }
                   onCancelPendingGuide={
                     !readOnly && !selectionSideChat && sessionId ? handleDeleteQueueItem : undefined
                   }
@@ -5173,7 +5203,6 @@ export function SessionPane({
                   }
                 />
               </SessionPluginReferenceIconBoundary>
-            </NativePluginSessionTargetsProvider>
           )}
         </div>
       </div>
