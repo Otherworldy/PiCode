@@ -208,7 +208,7 @@ PiCode 原生插件通过 **PiCode 统一 GUI Bridge（`nativePlugin/gui`）** �
 | --- | --- |
 | `text` | `text`（字面量 / `$i18n` / `$bind`）、`tone`（`default \| subtle \| subtlest \| mono`）、`size`（`sm \| base`）、`weight`（`normal \| medium`）、`clamp`（`1 \| 2 \| 3`）、`elapsedSince`（`$bind` 毫秒时间戳，客户端按秒实时渲染相对耗时） |
 | `status` / `badge` | `label`（字面量 / `$i18n` / `$bind`）、`tone`（支持 `$bind`：`neutral \| info \| warning \| danger \| success`） |
-| `icon` | `name`（支持 `$bind`，枚举：`terminal \| cpu \| activity \| stop \| play \| logs \| refresh \| trash \| clock \| check \| alert \| chevronRight`）、`tone`（`default \| subtle \| subtlest \| neutral \| info \| warning \| danger \| success`） |
+| `icon` | `name`（支持 `$bind`，枚举：`terminal \| cpu \| activity \| stop \| play \| logs \| refresh \| trash \| clock \| check \| alert \| chevronRight \| lightbulb \| layout \| target \| listChecks`）、`tone`（`default \| subtle \| subtlest \| neutral \| info \| warning \| danger \| success`） |
 | `row` / `column` | `gap`（`none \| xs \| sm \| md`）、`justify`（`start \| between \| end`）、`align`（`start \| center \| stretch`）、`density`（`default \| compact \| header \| item \| toolbar`）、`grow`；`row` 额外支持 `wrap` 与整行可点击交互（`action`、`params`、`openSurface`） |
 | `list` | 静态 `items` 或动态 `each` + `template`（迭代作用域通过 `$item` 读取），支持 `direction`（`column \| row`）、`wrap`、`gap`（`none \| xs \| sm`）、`emptyText` |
 | `table` | `columns`（静态或 `$i18n` 表头）、`rows`（二维字符串数组或 `$bind`） |
@@ -269,6 +269,16 @@ export default function registerExtension(pi: unknown) {
 ```
 
 > 提示：若需使用 `icon` 节点、`row.density`、`button.size` / `button.icon`、`text.elapsedSince` 或 `log.presentation: "panel"` 等进阶布局字段，可直接在 `.picode-plugin/plugin.json` 中声明，或对构造出的节点补充对应 JSON 字段后经 `validatePluginManifest` 校验。
+
+## 会话模式插件与动态工具策略（`kind: "mode"` / `toolPolicy` / `reviewHold`）
+
+插件可以在 `.picode-plugin/plugin.json` 中声明会话模式与按模式动态启停的只收紧工具策略，由宿主统一在 Composer 模式菜单中呈现并在双端（桌面 + 配对手机 Web）同步仲裁：
+
+- **声明式模式（`kind: "mode"`）**：支持 `modeId`、`title`/`titleI18n`、`description`/`descriptionI18n`、`icon`、`exclusive`（默认 `true`）、`exclusiveGroup`（默认 `"session-mode"`）、可选 `slashCommand`（如 `"plan"`）与可选静态 `promptSection`。新建任务草稿勾选的插件模式会随 `createSession.config.activePluginMode` 在首轮前原子生效；零启用模式插件时不渲染额外入口。
+- **动态工具策略（`kind: "toolPolicy"`）**：支持 `whenMode`（引用同插件内声明的 `modeId`，仅在该模式激活时生效）、`readOnly: true`（仅放行内置只读工具与 `tools` 白名单工具）、`denyShell` 与 `pathPatterns`；任意策略生效时宿主自动阻断 `codemode`、`node_repl`/`js` 与 `picode_subagent` 等嵌套入口，防止策略逃逸。
+- **同包扩展模式同步与非阻塞审查挂起（`pi.gui`）**：
+  - `gui.getActiveMode()` / `gui.onModeChange((active, modeId) => ...)` / `await gui.requestModeChange(modeId | null)`（插件只能请求切换自身模式或退出自身激活模式，禁止越权抢占他人模式）；
+  - `gui.beginReviewHold(holdId, { modeId? })` / `gui.settleReviewHold(holdId)`：打开审阅面板期间保持当前回合为运行中，退出模式、点击全局 Stop 或撤销插件时宿主自动结算并恢复输入路由。
 
 ## 统一挂载点矩阵（4 类容器 × 30 个挂载点）
 

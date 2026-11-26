@@ -37,7 +37,8 @@ export const manifest = definePluginManifest({
 });
 ```
 
-在同包 Pi Extension 中通过 `getPluginGui(pi)` 取得当前插件、工作区与会话隔离句柄（`publishState`、`pushStream`、`onCall`、`openSurface`、`requestInteraction`）。
+在同包 Pi Extension 中通过 `getPluginGui(pi)` 取得当前插件、工作区与会话隔离句柄（`publishState`、`pushStream`、`onCall`、`openSurface`、`requestInteraction`、`getActiveMode`、`onModeChange`、`requestModeChange`、`beginReviewHold`、`settleReviewHold`）。
+插件亦可声明 `kind: "mode"` 会话模式（支持多语言标题/描述、`icon`、`exclusiveGroup`、`slashCommand`）与按模式动态生效的 `kind: "toolPolicy"`（`whenMode`、`readOnly`、`denyShell`、`pathPatterns`）。
 
 ## 声明式节点（`PluginUiNode`）
 
