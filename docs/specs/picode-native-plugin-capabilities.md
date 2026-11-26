@@ -12,7 +12,8 @@
 - 不给运行时工具替换；`toolPolicy` 只收紧，不能替换实现或放宽审批。
 - 不给任意 TUI/worker/API 注入、通用 KV、原始模型请求/headers、密钥容器、包管理控制。
 - 不把能力授权描述成 OS 沙箱。插件进程以运行宿主的用户身份运行，拥有该用户已有的文件/进程/网络权限。
-- 不自动迁移任何现有 Pi 包；现有 UI 设计模式（`pi-host/src/ui-design-mode.ts`）与 `pi-processes` 专用桥（`pi-host/src/pi-process-bridge.ts`）并行保留。
+- 不再在宿主内为特定插件硬编码桥接或私有管道（如已废弃的 `pi-process-bridge` / `local-ipc-v1`）；同包 Pi Extension 通过 `.picode-plugin/plugin.json` 的 `piExtensions` 声明并由宿主注入隔离的本插件 GUI Bridge 句柄。
+- 现有 UI 设计模式（`pi-host/src/ui-design-mode.ts`）保留。
 
 ## 所有者与事件顺序
 
@@ -86,7 +87,10 @@ CLI 与既有协议调用保留原入口。Host 持有库存和授权，设置�
 - **同一 Host 上多工作区并存**：授权按 `(能力 ID, 目标工作区 key)` 保存，同一插件在同一 Host 的多个工作区身份可以各自获批，互不覆盖，也不会因为在新工作区批准而丢掉旧工作区的授权。`app` 作用域的能力（目录 `scope: "app"`，如 `app.client.read`）是 Host 级：只需在任一工作区批准一次即对该 Host 全部工作区生效，保存时记为空工作区 key。`workspace`/`session`/`resource` 作用域仍是工作区级。
 - **撤销按目标结算**：显式撤销一条能力只删除该目标工作区（以及 Host 级 `app` 项）的条目并记录逐目标的撤销标记，其他工作区的同 ID 授权继续有效。旧 kind 级撤销语义不变：只撤 kind 集合，不动成形状授权。
 - **管理边界**：成形状（v2 载荷：`uiCapabilities` 或 `uiCapabilityIds`）的授予与撤销只能由本机 Desktop Host 的附件提交。手机远控、Desktop 远端 workspace 和独立 Web Host 的管理面在服务端拒绝这类载荷并给出明确错误，界面对这些目标显示「不支持原生 UI 能力授权」，不展示授权／撤销按钮，也不把 v2 状态说成可用；legacy kind 级授权与安装管理在这些目标上保持原语义。本机桌面判断与页面沙箱一致：目标不是远端 workspace，且平台提供桌面专用端口。
-- 本期只发放授权与状态，不宣称执行可用：公开目录中每个 UI 能力 ID 的 `available` 仍为 `false`，宿主没有对应入口时不得跳过该字段或宣告可用。
+- 本期通过统一 `nativePlugin/gui` 协议、`PluginGuiHub` 与 22+ 标准挂载点打通双向通信与容器承载：
+  - `renderer: "native"` 与 `renderer: "page"` 均可用于面板（`app.mainView`、`workspace.sidePane.tab`、`workspace.bottomPane.tab`、`app.dialog`、`settings.tab`）及嵌入式区块/工具卡容器（`session.capsule.section`、`session.header`、`session.tool.renderer`、`session.inline`、`session.interaction`、`session.composer.above`、`workspace.git.actions`、`workspace.todos.actions`、`workspace.files.actions`、`settings.section`）；
+  - 轻量触发项、徽章、命令项与 `@` 上下文源（`app.sidebar.nav`、`app.commandPalette`、`workspace.header.actions`、`workspace.menu`、`session.menu`、`session.row.badge`、`workspace.files.menu`、`session.capsule.badge`、`session.tool.actions`、`session.message.actions`、`session.selection.actions`、`session.composer.toolbar`、`session.composer.actionMenu`、`session.composer.footer`、`session.composer.contextProvider`）仅支持 `native` 元数据描述，禁止实例化 `iframe`；
+  - `picode-process`（独立插件仓库 `D:\Study\Code\Github\PiCode_Plugins\picode-process`）已使用同包 `piExtensions` + 统一 GUI 挂载点完成纯插件化验收，PiCode 主仓已移除 `pi-process-bridge.ts`、`ProjectCatalogDialog` 与 `NativePluginSessionPanelMenuItem` 等冗余宿主入口。
 
 ## MCP 连接归属
 
@@ -100,3 +104,4 @@ CLI 与既有协议调用保留原入口。Host 持有库存和授权，设置�
 - 同内容重装（含同一毫秒内再次导入）后 v2 状态为 `review_required`，重新批准绑定新实例；读取旧安装记录、未重写的记录不会改变身份，也不会写盘。
 - 同一 Host 的两个工作区身份各自批准同一条能力后互不覆盖；在新工作区批准不会清掉旧工作区；`app` 作用域能力在一个工作区批准后另一个工作区即为 `granted`；撤销一个目标只让该目标变为 `revoked`，其他工作区仍为 `granted`。
 - 手机远控与独立 Web Host 提交 v2 载荷被服务端拒绝，界面不展示成形状授权入口；同一目标上的 legacy kind 级授权仍按原语义成功。
+- 统一 `nativePlugin/gui`（`picode-process-0.1.0.zip` 与多挂载点 `renderer: "page"` 样包）：本地 ZIP 安装、同包 `piExtensions` 加载与重载卸载、流式日志与 `stop` 调用不中断当前对话、窄屏抽屉自适应与零插件零空入口均通过单测与协议集成验证。

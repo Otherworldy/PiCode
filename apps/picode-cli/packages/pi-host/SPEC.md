@@ -164,6 +164,7 @@ sequenceDiagram
 - 本地会话不把 `read` / `bash` / `edit` / `write` / `grep` / `find` / `ls` / `powershell` 注册成 customTools，也不关 Pi 内置工具。Pi 默认只激活 `read` / `bash` / `edit` / `write`；Host 在本地会话里补上已注册的 `grep` / `find` / `ls`。扩展仍可按原名替换，例如 pi-fff。卸掉替换扩展后，内置实现还在。权限走 `tool_call`，不换工具实现。SSH 工作区仍用远端实现替换 `read` / `bash` / `edit` / `write`，不把本机的 `grep` / `find` / `ls` 打开，否则这些工具打到本机盘。
 - PiCode 不再注册 `TodoRead` / `TodoWrite`，也不再提醒模型去调用它们。消息流不再渲染这些历史工具卡。快照里的 plan 仍给状态面板；没有 plan 时，状态面板用 `plannotator-progress`。
 - 桌面和 CLI 同一份 `zcode.cjs` 把 Pi 打进 CJS。入口先设 `globalThis.PI_BUNDLED_NODE`，Pi 才用内嵌模块表加载 extension，而不是按 bundle 路径去找 `../dist/babel.cjs`。`import.meta.url` 不能改写成 `module.filename`：extension loader 同一个函数里有 `const module`，那个标识符在死区里，extension 会在 import 之前就失败。文件名改记在 `globalThis.__zcodeBundleFilename`。
+- 同包 `piExtensions`（`.picode-plugin/plugin.json`）在打包态（`zcode.cjs` / SEA）必须通过构建期注入的 `jiti/static` 与内存 `VIRTUAL_MODULES`（含 `typebox`、`@sinclair/typebox`、`@earendil-works/*`、`@picode/contracts`、`@picode/plugin-sdk`）加载，禁止调用 CJS 下为空对象的 `import.meta.resolve` 或退回原生 `import()` 直接读无依赖目录里的 `.ts`；加载或工厂初始化异常必须打警告日志，不得静默吞错。
 - 同一个标志让 codemode 去 bundle 旁边找 `codemode-worker.js` 和 `quickjs.wasm`。wasm 不能放进 `glm/node_modules`：electron-builder 复制 extraResources 时会丢掉源目录根上的 `node_modules`，安装包里沙箱会报找不到模块。bundle 启动时把 `quickjs-wasi/quickjs.wasm` 指到旁边这个文件。wasm 取 Pi 依赖的 `quickjs-wasi@3.6.2`；仓库里被 hoist 的 2.2.0 没有这个导出。没标成 `direct` 的 MCP（包括 tdx）只能从这个沙箱里调。
 - Pi 缩放内联图片读同目录的 `photon_rs_bg.wasm`（`@silvia-odwyer/photon-node`，与 Pi 依赖锁定的版本一致）。缺这个文件时缩放返回空，任意图片都会被换成 `[Image omitted: could not be resized below the inline image size limit.]`。不能放进 `glm/node_modules`，原因同上。
 - 插件后台任务打到已失效的 extension ctx 时，app-server 只记一行并继续。这个拒绝不能把进程打退出。
@@ -325,13 +326,11 @@ SSH 工作区不部署远端 zcode-server，也不从 PiCode CDN 下载或上传
 
 测试可仍传 `stream`/`delegate` 走隔离 `InMemoryCredentialStore` + `zcode-delegate`，不碰磅真实 Pi 凭证。
 
-## Pi 进程
+## Pi 进程与原生 GUI 扩展
 
-长驻命令的主人是 Pi 插件 `pi-processes`，不是旧的后台 bash。加载扩展的会话会挂一个隐藏 inline extension，只听 `processes:changed`，把仍在跑的进程写成 `backgroundWorks`：`kind` 仍是 `bash`，`workId` 前缀是 `pi-process:`。状态面板里已有的「终端」列表、日志侧栏和停止按钮因此能用，不必再打 `/ps` 或 `/ps:kill`。
+后台进程管理已迁移为标准 PiCode 原生插件 `picode-process`（同包携带 Pi Extension 与统一 `nativePlugin/gui` 界面贡献），不再在宿主内通过 `pi-process-bridge` 硬编码偷听私有事件总线或写死 `pi-process:` 特判。
 
-停止这个前缀只发插件的 `processes:command:kill`，不调用 `session.abort()`。日志走原来的 `readBackgroundBashOutput`，读插件的合并输出；侧栏仍按一秒轮询，跑着就继续读。进程结束就离开列表，不写入会话 jsonl。插件的 `combined_output` 按行返回 `text`，行尾换行不在文本里，桥接必须逐行拼回换行，否则多行输出会黏成一行。命令自身把输出重定向到文件时（`> log 2>&1`），插件日志本来就是空的，侧栏显示空不是读取失败。
-
-`/ps` 和 `ps:` 开头的命令是 Pi TUI 的。GUI 不展示，打出来也不发给模型。模型继续用插件的 `process` 工具。没装这个插件时列表为空，停止和读日志都当不存在。SSH 工作区里插件起的是本机进程，不是远端 shell；远端命令仍走现有的 ssh bash。
+`/ps` 和 `ps:` 开头的命令仍属于 Pi TUI，GUI 不展示，打出来也不发给模型。
 
 ## 明确不做
 
