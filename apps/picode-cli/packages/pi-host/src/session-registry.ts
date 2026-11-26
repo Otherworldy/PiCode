@@ -23,7 +23,6 @@ import {
 import {
   CommandBridge,
   piHostBlocksResidency,
-  suppressesExtensionNotice,
   type SubmissionModel,
 } from "./command-bridge.js";
 import { createHostExtensionUi } from "./extension-ui-bridge.js";
@@ -31,8 +30,8 @@ import {
   isAnnotationReviewDone,
   isAnnotationReviewNotice,
   isPlannotatorReviewDismissed,
-  textOfMessageContent,
 } from "./plan-review-signal.js";
+import type { PluginGuiHub } from "./plugin-gui-hub.js";
 import { ExtensionUiHost } from "./extension-ui-host.js";
 import { HostQueue } from "./host-queue.js";
 import { workspaceKey } from "./identity.js";
@@ -218,6 +217,10 @@ export interface HostedSession {
   /** UI 设计模式。只改宿主状态，不往会话里写消息。 */
   setUiDesignMode(enabled: boolean): void;
   isUiDesignMode(): boolean;
+  /** 宿主裁决的活跃插件会话模式（唯一事实源）。 */
+  getPluginSessionMode(): { pluginId: string; modeId: string } | null;
+  isPluginSessionModeExclusive?(): boolean;
+  setPluginSessionMode(mode: { pluginId: string; modeId: string } | null): Promise<void>;
   publishUi(): void;
   /**
    * 关掉扩展命令的回执弹窗。快照是这条回执的所有者，界面不自己记「已关」，
@@ -309,6 +312,8 @@ export interface RegistryOptions {
   createToolPermission?: (hosted: HostedSession) => ToolPermissionCheck;
   /** 原生插件能力绑定来源（宿主按安装记录 + 授权推导）。 */
   capabilities?: PiCapabilityPorts;
+  /** 统一原生插件 GUI 中枢，用于会话模式同步与审查挂起桥接。 */
+  pluginGuiHub?: PluginGuiHub;
   /** Pi 原生会话根目录，缺省 `~/.pi/agent/sessions`。测试可注入。 */
   nativeSessionsRoot?: string;
   /**
@@ -514,6 +519,7 @@ async function readFileHead(path: string, maxBytes: number): Promise<SessionFile
 export class HostSessionRegistry {
   private readonly sessions = new Map<string, HostedSession>();
   private readonly nativePluginScopeReleases = new WeakMap<HostedSession, () => void>();
+  private readonly pluginModeRevokers = new WeakMap<HostedSession, (pluginId: string) => void>();
   private readonly children = new Map<string, Set<string>>();
   private readonly toolChecks = new Map<string, ToolPermissionCheck>();
   private readonly nativeToolInvocations = new Map<AbortController, NativePluginToolBinding>();
@@ -761,16 +767,33 @@ export class HostSessionRegistry {
         invocation.abort(nativePluginRevoked());
       }
     }
-    for (const { capabilities: host } of this.sessions.values()) {
-      if (
-        host?.bindings.some(
-          (binding) =>
-            binding.pluginId === pluginId &&
-            binding.storageRoot === storageRoot &&
-            binding.epoch < epoch,
-        )
-      )
-        host.revoke(pluginId);
+    for (const hosted of this.sessions.values()) {
+      const host = hosted.capabilities;
+      const pluginBindings = host?.bindings.filter((binding) => binding.pluginId === pluginId) ?? [];
+      const matched = pluginBindings.some(
+        (binding) => binding.storageRoot === storageRoot && binding.epoch < epoch,
+      );
+      if (matched) {
+        host?.revoke(pluginId);
+        this.pluginModeRevokers.get(hosted)?.(pluginId);
+      } else if (pluginBindings.length === 0 && hosted.getPluginSessionMode()?.pluginId === pluginId) {
+        // 无 toolPolicy 绑定的纯模式插件在所属存储根撤销时也应清理活跃模式。
+        const expectedRoot = join(this.options.storageRoot, "cli", "plugins");
+        if (
+          sameLocalPath(storageRoot, expectedRoot) ||
+          sameLocalPath(storageRoot, this.options.storageRoot)
+        ) {
+          this.pluginModeRevokers.get(hosted)?.(pluginId);
+        }
+      }
+    }
+  }
+
+  /** 插件被停用或卸载时立即清理所有活会话中归属于该插件的模式与挂起。 */
+  revokePluginMode(pluginId: string): void {
+    for (const hosted of this.sessions.values()) {
+      hosted.capabilities?.revoke(pluginId);
+      this.pluginModeRevokers.get(hosted)?.(pluginId);
     }
   }
 
@@ -1567,9 +1590,7 @@ export class HostSessionRegistry {
       modeBlocked: () =>
         projector.getSnapshot().config.mode === "plan" ||
         Boolean(pi.isUiDesignMode?.()) ||
-        (projector.getSnapshot().extensionStatuses ?? []).some(
-          (status) => status.key === "plannotator",
-        ),
+        Boolean(activePluginMode && activePluginModeExclusive),
     });
     bridge.goal = {
       get busy() {
@@ -1603,6 +1624,124 @@ export class HostSessionRegistry {
         publishContext();
       }, 250);
     };
+    // 宿主唯一裁决的活跃插件模式状态与同步写入口。
+    let activePluginMode: { pluginId: string; modeId: string } | null = null;
+    let activePluginModeExclusive = false;
+
+    const clearPluginSessionModeSync = () => {
+      const prev = activePluginMode;
+      if (!prev) return;
+      activePluginMode = null;
+      activePluginModeExclusive = false;
+      hosted.capabilities?.setActiveMode(null);
+      pi.setPluginModePromptSection?.(undefined);
+      emit(projector.settleReviewHoldsForMode(prev.pluginId, prev.modeId));
+      emit(projector.setConfig({ activePluginMode: null }));
+      this.options.pluginGuiHub?.notifyModeChanged(meta.identity, meta.sessionId, prev, null);
+    };
+
+    const setPluginSessionMode = async (
+      nextMode: { pluginId: string; modeId: string } | null,
+    ): Promise<void> => {
+      if (nextMode === null) {
+        clearPluginSessionModeSync();
+        return;
+      }
+      const pluginId = nextMode.pluginId.trim();
+      const modeId = nextMode.modeId.trim();
+      if (!pluginId || !modeId) {
+        throw new Error("Invalid plugin mode reference");
+      }
+      const listed = this.options.capabilities?.listPluginModes
+        ? await this.options.capabilities.listPluginModes(meta.cwd)
+        : undefined;
+      const modeEntry = listed?.find(
+        (entry) => entry.pluginId === pluginId && entry.modeId === modeId,
+      );
+      if (listed && !modeEntry) {
+        throw new Error(`Plugin mode "${pluginId}/${modeId}" is unavailable`);
+      }
+      const exclusive = modeEntry?.exclusive !== false;
+      if (exclusive && goal.blocksModes) {
+        throw Object.assign(new Error("Unfinished Goal blocks mode"), {
+          reasonCode: "guard.goalModeActive",
+        });
+      }
+      if (exclusive && pi.isUiDesignMode?.()) {
+        applyUiDesignMode(false);
+      }
+      // 修复安全 fail-open：已有或预热会话创建后才启用插件时，需实时刷新 toolPolicy 绑定；
+      // 若模式声明了 whenMode toolPolicy 但刷新后仍未装入，拒绝激活模式。
+      const hasBoundPolicy = (host: NativePluginCapabilityHost | undefined) =>
+        Boolean(
+          host?.bindings.some(
+            (binding) =>
+              binding.pluginId === pluginId &&
+              binding.contributions.some(
+                (entry) => entry.kind === "toolPolicy" && entry.whenMode === modeId,
+              ),
+          ),
+        );
+      if (this.options.capabilities?.capabilityBindings && !hasBoundPolicy(hosted.capabilities)) {
+        const refreshed = await this.loadToolPolicies(hosted.workspacePath, hosted.cwd);
+        if (refreshed) {
+          hosted.capabilities?.dispose();
+          hosted.capabilities = refreshed;
+        }
+      }
+      if (modeEntry?.hasToolPolicy && !hasBoundPolicy(hosted.capabilities)) {
+        throw new Error(
+          `Plugin mode "${pluginId}/${modeId}" requires its tool policy before activation`,
+        );
+      }
+      const prev = activePluginMode;
+      if (prev && (prev.pluginId !== pluginId || prev.modeId !== modeId)) {
+        emit(projector.settleReviewHoldsForMode(prev.pluginId, prev.modeId));
+      }
+      activePluginMode = { pluginId, modeId };
+      activePluginModeExclusive = exclusive;
+      hosted.capabilities?.setActiveMode(activePluginMode);
+      pi.setPluginModePromptSection?.(modeEntry?.promptSection);
+      emit(projector.setConfig({ activePluginMode }));
+      this.options.pluginGuiHub?.notifyModeChanged(
+        meta.identity,
+        meta.sessionId,
+        prev,
+        activePluginMode,
+      );
+    };
+
+    const unbindGuiController = this.options.pluginGuiHub?.bindSessionController(
+      meta.identity,
+      meta.sessionId,
+      {
+        getActiveMode: () => (activePluginMode ? { ...activePluginMode } : null),
+        requestModeChange: async (pluginId, modeId) => {
+          if (modeId === null) {
+            if (!activePluginMode || activePluginMode.pluginId !== pluginId) return false;
+            clearPluginSessionModeSync();
+            return true;
+          }
+          // 隔离边界：插件无权抢占或间接清除其他插件正在激活的模式。
+          if (activePluginMode && activePluginMode.pluginId !== pluginId) {
+            return false;
+          }
+          try {
+            await setPluginSessionMode({ pluginId, modeId });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        beginReviewHold: (pluginId, holdId, options) => {
+          emit(projector.beginReviewHold(pluginId, holdId, options));
+        },
+        settleReviewHold: (pluginId, holdId) => {
+          emit(projector.settleReviewHold(pluginId, holdId));
+        },
+      },
+    );
+
     // UI 设计模式的唯一写入口：同时翻会话内存状态和 `ui-design` 状态键。
     // 勾选、约束提示词和关掉模式后的写入限制都读这一个键。
     const applyUiDesignMode = (enabled: boolean) => {
@@ -1610,6 +1749,9 @@ export class HostSessionRegistry {
         throw Object.assign(new Error("Unfinished Goal blocks UI mode"), {
           reasonCode: "guard.goalModeActive",
         });
+      if (enabled && activePluginMode && activePluginModeExclusive) {
+        clearPluginSessionModeSync();
+      }
       if (!pi.setUiDesignMode) return;
       pi.setUiDesignMode(enabled);
       handleUi({
@@ -1642,11 +1784,7 @@ export class HostSessionRegistry {
       emit(projector.replaceStatuses(next.statuses));
       for (const effect of next.sideEffects) {
         if (effect.kind === "notify") {
-          if (
-            extensionRuntime.depth > 0 &&
-            effect.message.trim() &&
-            !suppressesExtensionNotice(extensionRuntime.command, effect.notifyType)
-          ) {
+          if (extensionRuntime.depth > 0 && effect.message.trim()) {
             // 连续 notify 叠进同一个弹窗，不写进对话。
             extensionRuntime.noticeText = extensionRuntime.noticeText
               ? `${extensionRuntime.noticeText}\n${effect.message}`
@@ -1879,11 +2017,6 @@ export class HostSessionRegistry {
                   item.clientId === identity.clientId,
               );
             if (pending?.delivery.admitted === "guide") queue.consume(identity.sourceCommandId);
-          }
-          const text = textOfMessageContent(event.message.content);
-          // 审查决定是插件 sendUserMessage。对上原文才结束「工作中」，用户自己的消息不收口。
-          if (text && pi.takeMatchingPlanDecision?.(text)) {
-            emit(projector.finishOpenPlanReview(event.at));
           }
         }
         if (pi.consumeDesignReviewOpened?.()) emit(projector.holdDesignReview());
@@ -2233,6 +2366,23 @@ export class HostSessionRegistry {
             // 同一会话只在新策略已读取后切换；读取失败不撤掉旧门禁。
             hosted.capabilities?.dispose();
             hosted.capabilities = nextPolicies;
+            if (activePluginMode) {
+              const listedModes = this.options.capabilities?.listPluginModes
+                ? await this.options.capabilities.listPluginModes(hosted.cwd).catch(() => [])
+                : undefined;
+              const stillAvailable =
+                !listedModes ||
+                listedModes.some(
+                  (entry) =>
+                    entry.pluginId === activePluginMode!.pluginId &&
+                    entry.modeId === activePluginMode!.modeId,
+                );
+              if (!stillAvailable) {
+                clearPluginSessionModeSync();
+              } else {
+                nextPolicies?.setActiveMode(activePluginMode);
+              }
+            }
             meta.nativeTools.lifetime = new AbortController();
             // 重载可能换了插件集合或安装代次：会话作用域换代，代次按当前安装重装配。
             const previous = this.nativePluginScopeReleases.get(hosted);
@@ -2263,7 +2413,10 @@ export class HostSessionRegistry {
         }
         await goal.pause();
         // 审查等待时模型已经停了，abort 不会再来一轮 agent_end。停止键要自己收口。
-        if (pi.isIdle ?? !pi.isStreaming) emit(projector.finishOpenPlanReview());
+        if (pi.isIdle ?? !pi.isStreaming) {
+          emit(projector.finishOpenPlanReview());
+          emit(projector.settleAllReviewHolds());
+        }
       },
       continueAfterError: () => {
         if (!pi.continueAfterError) return Promise.reject(new Error("continue unsupported"));
@@ -2508,6 +2661,9 @@ export class HostSessionRegistry {
       setCollaborationMode,
       isUiDesignMode: () => pi.isUiDesignMode?.() ?? false,
       setUiDesignMode: applyUiDesignMode,
+      getPluginSessionMode: () => (activePluginMode ? { ...activePluginMode } : null),
+      isPluginSessionModeExclusive: () => Boolean(activePluginMode && activePluginModeExclusive),
+      setPluginSessionMode,
       requestConfirm: async (toolName, reason, args) => {
         if (sessionAllowed.has(toolName)) return true;
         const id = `perm:${randomUUID()}`;
@@ -2530,10 +2686,13 @@ export class HostSessionRegistry {
       dispose: () => {
         if (disposing) return disposing;
         meta.nativeTools.lifetime.abort();
+        unbindGuiController?.();
+        emit(projector.settleAllReviewHolds());
         hosted.capabilities?.dispose();
         // 会话真正关闭时才归还该会话的原生插件作用域租约（进程退出由 Host 统一收尾）。
         this.nativePluginScopeReleases.get(hosted)?.();
         this.nativePluginScopeReleases.delete(hosted);
+        this.pluginModeRevokers.delete(hosted);
         goal.dispose();
         memoryExtractionController?.abort();
         flushPendingTitleName();
@@ -2604,6 +2763,12 @@ export class HostSessionRegistry {
         };
       },
     };
+    this.pluginModeRevokers.set(hosted, (pluginId) => {
+      emit(projector.settleReviewHoldsForPlugin(pluginId));
+      if (activePluginMode?.pluginId === pluginId) {
+        clearPluginSessionModeSync();
+      }
+    });
     return hosted;
   }
 }

@@ -10,7 +10,6 @@ import type { AssistantPreviewCardsAutoOpenRequest } from "@/lib/assistantPrevie
 import type { OpenAutomationsMain } from "@/lib/taskNavigationHistory.js";
 import type { MessageFileLinkTarget } from "@/components/ai-elements/message.js";
 import type {
-  OpenScopedPlanDetailSideTabRequest,
   OpenScopedSubagentDirectorySideTabRequest,
   OpenScopedSubagentSideTabRequest,
   OpenBackgroundBashSideTabRequest,
@@ -54,7 +53,6 @@ interface V4ChatPaneProps {
   onOpenSubagentSession?: (request: OpenScopedSubagentSideTabRequest) => void;
   onOpenSubagentDirectory?: (request: OpenScopedSubagentDirectorySideTabRequest) => void;
   onSyncSubagentSessionTabs?: (request: SyncSubagentSessionTabsRequest) => void;
-  onOpenPlanDetail?: (request: OpenScopedPlanDetailSideTabRequest) => void;
   conversationFindQuery?: string;
   conversationFindActiveIndex?: number;
   conversationFindNavigationRequestId?: number;
@@ -94,7 +92,6 @@ export function V4ChatPane({
   onOpenBackgroundBash,
   onOpenSubagentDirectory,
   onSyncSubagentSessionTabs,
-  onOpenPlanDetail,
   conversationFindQuery = "",
   conversationFindActiveIndex = -1,
   conversationFindNavigationRequestId = 0,
@@ -132,7 +129,6 @@ export function V4ChatPane({
         onOpenBackgroundBash={onOpenBackgroundBash}
         onOpenSubagentDirectory={onOpenSubagentDirectory}
         onSyncSubagentSessionTabs={onSyncSubagentSessionTabs}
-        onOpenPlanDetail={onOpenPlanDetail}
         conversationFindQuery={conversationFindQuery}
         conversationFindActiveIndex={conversationFindActiveIndex}
         conversationFindNavigationRequestId={conversationFindNavigationRequestId}

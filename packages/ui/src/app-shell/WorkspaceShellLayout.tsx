@@ -323,7 +323,6 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
   handleOpenSubagentDirectory,
   handleSyncSubagentSessionTabs,
   handleOpenSelectionSideChat,
-  handleOpenPlanDetail,
   handleCloseCodeViewer,
   handleCloseGit,
   handleActivateSidePaneTab,
@@ -1833,7 +1832,6 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
                             onOpenSubagentDirectory={handleOpenSubagentDirectory}
                             onSyncSubagentSessionTabs={handleSyncSubagentSessionTabs}
                             onOpenSelectionSideChat={handleOpenSelectionSideChat}
-                            onOpenPlanDetail={handleOpenPlanDetail}
                             onOpenFileLink={handleOpenMarkdownFileLink}
                             conversationFindQuery={conversationFindQuery}
                             conversationFindActiveIndex={conversationFindActiveIndex}

@@ -136,7 +136,17 @@ import type { ConversationDropTargetController } from "@/v4/composer/conversatio
 import { shouldIgnoreEscapeForStopGeneration } from "@/v4/composer/escapeStop.js";
 import { ConversationDraftEmptyState } from "@/v4/ConversationDraftEmptyState.js";
 import { ConversationHeader, type PaneWorkspaceBadge } from "@/v4/ConversationHeader.js";
-import { PluginSectionHost, useHasVisibleGuiSection } from "@/native-plugin-gui/index.js";
+import {
+  PluginSectionHost,
+  useHasVisibleGuiSection,
+  usePluginGuiModes,
+} from "@/native-plugin-gui/index.js";
+import {
+  decodePluginModeSwitch,
+  encodePluginModeSwitch,
+  findPluginModeBySlashCommand,
+  samePluginMode,
+} from "@/v4/composer/pluginSessionMode.js";
 import { ConversationQueuePanel } from "@/v4/ConversationQueuePanel.js";
 import { projectPendingGuideQueue } from "@/v4/pendingGuideProjection.js";
 import { ConversationQuotaBanner } from "@/v4/ConversationQuotaBanner.js";
@@ -214,12 +224,9 @@ import { ExtensionCommandChrome } from "@/v4/ExtensionCommandChrome.js";
 import { V4InteractionDialogs } from "@/v4/V4InteractionDialogs.js";
 import {
   isExtensionSlashCommand,
-  isPlannotatorPlanModeCommand,
   isTerminalOnlySlashCommand,
   parseV4VisibleSlashCommand,
   parseSelectionSideSlashCommand,
-  plannotatorPlanActive,
-  plannotatorPlanAvailable,
   uiDesignModeActive,
   type V4VisibleSlashCommand,
 } from "@/v4/slashCommands.js";
@@ -240,8 +247,6 @@ import { useOptionalCodingPlanUpgradeDialog } from "@/settings/CodingPlanUpgrade
 import { setPendingSettingsSectionIntent } from "@/lib/settingsNavigation.js";
 import { useOptionalTabStore } from "@/store/TabStoreProvider.js";
 import type {
-  OpenPlanDetailSideTabRequest,
-  OpenScopedPlanDetailSideTabRequest,
   OpenScopedSubagentSideTabRequest,
   OpenBackgroundBashSideTabRequest,
   OpenScopedSubagentDirectorySideTabRequest,
@@ -331,7 +336,6 @@ export interface SessionPaneProps {
   onOpenSubagentDirectory?: (request: OpenScopedSubagentDirectorySideTabRequest) => void;
   onSyncSubagentSessionTabs?: (request: SyncSubagentSessionTabsRequest) => void;
   onOpenSelectionSideChat?: (request: OpenSelectionSideChatRequest) => void;
-  onOpenPlanDetail?: (request: OpenScopedPlanDetailSideTabRequest) => void;
   conversationFindQuery?: string;
   conversationFindActiveIndex?: number;
   conversationFindNavigationRequestId?: number;
@@ -469,7 +473,6 @@ export function SessionPane({
   onOpenSubagentDirectory,
   onSyncSubagentSessionTabs,
   onOpenSelectionSideChat,
-  onOpenPlanDetail,
   conversationFindQuery = "",
   conversationFindActiveIndex = -1,
   conversationFindNavigationRequestId = 0,
@@ -492,6 +495,7 @@ export function SessionPane({
     useServices();
   const { intl, locale } = useZCodeIntl();
   const slashCommands = useSlashCommands(workspacePath, workspaceIdentity);
+  const pluginModes = usePluginGuiModes();
   const baseWorkspaceServices = useBaseWorkspaceServices();
   const workspaceHomePath = useWorkspaceHomePath({
     workspacePath,
@@ -1529,17 +1533,6 @@ export function SessionPane({
     },
     [onOpenSubagentDirectory, remoteSessionId, rootSessionId, workspaceIdentity, workspacePath],
   );
-  const handleOpenPlanDetail = useCallback(
-    (request: OpenPlanDetailSideTabRequest) => {
-      onOpenPlanDetail?.({
-        ...request,
-        workspacePath,
-        ...(workspaceIdentity ? { workspaceIdentity } : {}),
-        ...(remoteSessionId ? { remoteSessionId } : {}),
-      });
-    },
-    [onOpenPlanDetail, remoteSessionId, workspaceIdentity, workspacePath],
-  );
   const handleAddSelectionToCurrentTask = useCallback(
     (reference: ConversationSelectionReference) => {
       if (!sessionId) return;
@@ -2027,7 +2020,6 @@ export function SessionPane({
       assistantPreviewPptxAutoOpenTarget,
       onOpenFileLink,
       onOpenSubagentSession: onOpenSubagentSession ? handleOpenSubagentSession : undefined,
-      onOpenPlanDetail: onOpenPlanDetail ? handleOpenPlanDetail : undefined,
       onCancelBackgroundWork: readOnly ? undefined : handleCancelBackgroundWork,
       fetchFileChanges: handleFetchFileChanges,
       previewFileRewind: workspaceFileRewindEnabled ? handlePreviewFileRewind : undefined,
@@ -2067,8 +2059,6 @@ export function SessionPane({
       onOpenFileLink,
       onOpenSubagentSession,
       handleOpenSubagentSession,
-      onOpenPlanDetail,
-      handleOpenPlanDetail,
       readOnly,
       handleCancelBackgroundWork,
       workspaceFileRewindEnabled,
@@ -2382,12 +2372,9 @@ export function SessionPane({
       let slashCommand = parseV4VisibleSlashCommand(text, readyAttachments, {
         contextAttachmentCount,
       });
-      if (
-        hasUnfinishedGoalMode(snapshotRef.current) &&
-        (slashCommand?.kind === "planShortcut" ||
-          slashCommand?.kind === "unsupportedPlanShortcut" ||
-          isPlannotatorPlanModeCommand(text))
-      ) {
+      const pluginModeSlash =
+        slashCommand === null ? findPluginModeBySlashCommand(pluginModes, text) : null;
+      if (hasUnfinishedGoalMode(snapshotRef.current) && pluginModeSlash?.mode.exclusive) {
         toast(intl.formatMessage({ id: "chat.goal.modeSwitchBlocked" }));
         return "blocked" as const;
       }
@@ -2396,11 +2383,12 @@ export function SessionPane({
         (options?.goalCommand ??
           (draftConfigRef.current.goalModeEnabled === true &&
             !hasUnfinishedGoalMode(snapshotRef.current))) &&
-        slashCommand === null;
-      // 切换失败后 Host 仍可能保留 Plan/UI，不能凭本地 Goal 选择绕过互斥边界。
+        slashCommand === null &&
+        pluginModeSlash === null;
+      // 切换失败后 Host 仍可能保留插件模式或 UI 设计模式，不能凭本地 Goal 选择绕过互斥边界。
       if (
         startGoalMode &&
-        (plannotatorPlanActive(snapshotRef.current?.extensionStatuses) ||
+        (Boolean(snapshotRef.current?.config.activePluginMode) ||
           uiDesignModeActive(snapshotRef.current?.extensionStatuses))
       ) {
         toast(intl.formatMessage({ id: "chat.goal.modeSwitchBlocked" }));
@@ -2413,41 +2401,36 @@ export function SessionPane({
         return "blocked" as const;
       }
 
-      // `/plan` 首版只消费纯文本。必须在 provider readiness 和任何 command admission 之前
-      // 拒绝附件/context，否则原始 `/plan ...` 会退化成普通 prompt，既绕过产品边界又清空草稿。
-      if (slashCommand?.kind === "unsupportedPlanShortcut") {
-        toast(intl.formatMessage({ id: "chat.plan.attachmentsBlocked" }));
-        return "blocked" as const;
-      }
-
-      // 计划模式是 Plannotator 的 /plannotator-plan-mode。没装或没启用插件就拒绝。
-      // 空 /plan 和新建任务上的勾选都不创建会话。
-      let enterPlannotatorPlan = false;
-      if (slashCommand?.kind === "planShortcut") {
-        if (!plannotatorPlanAvailable(slashCommands)) {
-          toast(intl.formatMessage({ id: "chat.plan.pluginRequired" }));
-          return "blocked" as const;
-        }
-        if (!slashCommand.task) {
-          handleDraftSwitchMode("plan");
+      // 通用插件模式斜杠触发词（如 `/plan` 或 `/plan 任务`）：无正文时仅切换模式。
+      let pendingPluginMode =
+        sessionId === null ? (draftConfigRef.current.activePluginMode ?? null) : null;
+      if (pluginModeSlash) {
+        const targetMode = {
+          pluginId: pluginModeSlash.mode.pluginId,
+          modeId: pluginModeSlash.mode.modeId,
+        };
+        if (!pluginModeSlash.rest) {
+          handleDraftSwitchMode(encodePluginModeSwitch(targetMode));
+          if (sessionId !== null) {
+            void configCommandBarrier.enqueue(() =>
+              dispatchConfigCas(
+                "setPluginSessionMode",
+                { mode: targetMode },
+                { targetSessionId: sessionId },
+              ),
+            );
+          }
           return "sent" as const;
         }
-        enterPlannotatorPlan = true;
-      }
-      if (sessionId === null && draftConfigRef.current.planEnabled) {
-        enterPlannotatorPlan = true;
+        pendingPluginMode = targetMode;
       }
 
       if (!(await ensureDraftModelReadyForSend())) {
         return "blocked" as const;
       }
 
-      let effectiveText = text;
-      if (slashCommand?.kind === "planShortcut") {
-        effectiveText = slashCommand.task;
-        slashCommand = null;
-      }
-      if (!slashCommand && isTerminalOnlySlashCommand(text, slashCommands ?? [])) {
+      let effectiveText = pluginModeSlash ? pluginModeSlash.rest : text;
+      if (!slashCommand && !pluginModeSlash && isTerminalOnlySlashCommand(text, slashCommands ?? [])) {
         toast(intl.formatMessage({ id: "chat.slash.terminalOnly" }));
         return "blocked" as const;
       }
@@ -2472,14 +2455,14 @@ export function SessionPane({
         return created ? ("sent" as const) : ("blocked" as const);
       }
       if (
-        plannotatorPlanActive(snapshotRef.current?.extensionStatuses) &&
+        Boolean(snapshotRef.current?.config.activePluginMode) &&
         slashCommand !== null &&
         (slashCommand.kind === "sendGoalCommand" ||
           slashCommand.kind === "resumeGoal" ||
           slashCommand.kind === "emptyGoal" ||
           slashCommand.kind === "unsupportedGoal")
       ) {
-        // Plan 模式不能创建、更新或恢复 goal。必须在 draft promotion / command dispatch
+        // 互斥插件模式激活时不能创建、更新或恢复 goal。必须在 draft promotion / command dispatch
         // 之前拒绝，否则即使 CLI 后续拒绝，composer 也会误以为发送成功并清空用户输入。
         toast(intl.formatMessage({ id: "chat.goal.planModeBlocked" }));
         return "blocked" as const;
@@ -2499,20 +2482,23 @@ export function SessionPane({
             ? { expectedHeldQueueItemIds: [...expectedHeldQueueItemIds] }
             : {}),
         });
-      const ensurePlannotatorPlan = async (targetSessionId: string) => {
+      const ensurePluginSessionMode = async (targetSessionId: string) => {
+        if (!pendingPluginMode) return;
+        // 仅当当前快照明确归属于 targetSessionId 且已激活同一模式时才跳过，防止跨会话旧快照误判。
         if (
-          !enterPlannotatorPlan ||
-          plannotatorPlanActive(snapshotRef.current?.extensionStatuses)
+          snapshotRef.current?.sessionId === targetSessionId &&
+          samePluginMode(snapshotRef.current?.config.activePluginMode, pendingPluginMode)
         ) {
           return;
         }
-        const ack = await dispatchSubmissionCommand(
-          "sendText",
-          { text: "/plannotator-plan-mode", ...submitted },
-          targetSessionId,
+        const ack = await dispatchConfigCas(
+          "setPluginSessionMode",
+          { mode: pendingPluginMode },
+          { targetSessionId },
         );
-        if (ack.status !== "accepted") {
-          throw new Error(ack.reasonCode ?? "sendText 被拒绝");
+        // fail-closed：传输异常导致 ack === null 时也必须阻断后续发送，防止无保护执行写操作。
+        if (!ack || (ack.status !== "accepted" && ack.status !== "noop")) {
+          throw new Error(ack?.reasonCode ?? "setPluginSessionMode 被拒绝");
         }
       };
       const ensureUiDesignMode = async (targetSessionId: string) => {
@@ -2683,7 +2669,7 @@ export function SessionPane({
         if (prewarm?.beginPromotion()) {
           try {
             await ensureUiDesignMode(prewarm.sessionId);
-            await ensurePlannotatorPlan(prewarm.sessionId);
+            await ensurePluginSessionMode(prewarm.sessionId);
             if (startGoalMode) {
               await dispatchGoalSubmission(prewarm.sessionId);
               handleDraftSwitchMode("goal-off");
@@ -2731,14 +2717,17 @@ export function SessionPane({
         // fallback 有 prewarm 投影时必须以 Agent 当前配置为 base；只有从未拿到投影
         // 才使用冻结的初始化元组。否则 provider fallback 后会把 localStorage 旧模型重新写回。
         const draftConfigPayload = buildDraftCreateConfigPayload(
-          { ...draftConfigRef.current, modelSelection: submission.modelSelection },
+          {
+            ...draftConfigRef.current,
+            ...(pendingPluginMode ? { activePluginMode: pendingPluginMode } : {}),
+            modelSelection: submission.modelSelection,
+          },
           appFollowupMode,
         );
         if (
           !startGoalMode &&
           readyAttachments.length === 0 &&
-          !sharedContextRefs?.length &&
-          !enterPlannotatorPlan
+          !sharedContextRefs?.length
         ) {
           const ack = await dispatchSubmissionCommand(
             "createSession",
@@ -2785,7 +2774,7 @@ export function SessionPane({
         }
         const newSessionId = createResult.sessionId;
         await ensureUiDesignMode(newSessionId);
-        await ensurePlannotatorPlan(newSessionId);
+        await ensurePluginSessionMode(newSessionId);
         const sendAck = startGoalMode
           ? await dispatchGoalSubmission(newSessionId)
           : await dispatchSubmissionCommand(
@@ -2813,7 +2802,7 @@ export function SessionPane({
         handleDraftSwitchMode("goal-off");
         return;
       }
-      await ensurePlannotatorPlan(sessionId);
+      await ensurePluginSessionMode(sessionId);
       const ack = await dispatchSubmissionCommand(
         "sendText",
         {
@@ -3647,7 +3636,7 @@ export function SessionPane({
       }
       if (mode === "goal") {
         if (goalActive) return;
-        const planWasActive = plannotatorPlanActive(snapshotRef.current?.extensionStatuses);
+        const pluginModeWasActive = Boolean(snapshotRef.current?.config.activePluginMode);
         const uiDesignWasActive = uiDesignModeActive(snapshotRef.current?.extensionStatuses);
         goalModeTransitionPendingRef.current = true;
         setGoalModeTransitionPending(true);
@@ -3673,22 +3662,21 @@ export function SessionPane({
                     }
                   : undefined,
               exitPlan:
-                planWasActive && sessionId != null
+                pluginModeWasActive && sessionId != null
                   ? async () => {
-                      if (!plannotatorPlanAvailable(slashCommands))
-                        throw new Error("Plannotator is unavailable");
-                      // 退出命令使用原派发路径；外部 Composer 提交仍由同步 ref 门禁阻止。
-                      const result = await configCommandBarrier.enqueue(() => {
+                      const ack = await configCommandBarrier.enqueue(() => {
                         if (!isCurrentScope()) throw new Error("Goal entry scope changed");
-                        return dispatchSendTextAfterConfig("/plannotator-plan-mode", {
-                          submission: createSubmissionFromComposer(),
-                        });
+                        return dispatchConfigCas(
+                          "setPluginSessionMode",
+                          { mode: null },
+                          { targetSessionId: sessionId },
+                        );
                       });
                       if (!isCurrentScope()) throw new Error("Goal entry scope changed");
-                      if (result === "blocked" || result === "confirmationRequired") {
-                        throw new Error("Plannotator mode exit was not accepted");
+                      if (!ack || (ack.status !== "accepted" && ack.status !== "noop")) {
+                        throw new Error(ack?.reasonCode ?? "setPluginSessionMode 被拒绝");
                       }
-                      handleDraftSwitchMode("plan-off");
+                      handleDraftSwitchMode(encodePluginModeSwitch(null));
                     }
                   : undefined,
               selectGoal: () => {
@@ -3714,33 +3702,23 @@ export function SessionPane({
         const enabled = mode === "ui-design";
         handleDraftSwitchMode(mode);
         if (sessionId == null) return;
-        if (enabled && plannotatorPlanActive(snapshotRef.current?.extensionStatuses)) {
-          void handleSendText("/plannotator-plan-mode").catch(() => undefined);
-        }
         void configCommandBarrier.enqueue(() =>
           dispatchConfigCas("setUiDesignMode", { enabled }, { targetSessionId: sessionId }),
         );
         return;
       }
-      if (mode === "plan" || mode === "plan-off") {
-        if (!plannotatorPlanAvailable(slashCommands)) return;
-        if (
-          mode === "plan" &&
-          sessionId != null &&
-          uiDesignModeActive(snapshotRef.current?.extensionStatuses)
-        ) {
-          handleDraftSwitchMode("ui-design-off");
-          void configCommandBarrier.enqueue(() =>
-            dispatchConfigCas(
-              "setUiDesignMode",
-              { enabled: false },
-              { targetSessionId: sessionId },
-            ),
-          );
-        }
+      const pluginSwitch = decodePluginModeSwitch(mode);
+      if (pluginSwitch) {
+        const nextMode = pluginSwitch.kind === "set" ? pluginSwitch.mode : null;
         handleDraftSwitchMode(mode);
         if (sessionId == null) return;
-        void handleSendText("/plannotator-plan-mode").catch(() => undefined);
+        void configCommandBarrier.enqueue(() =>
+          dispatchConfigCas(
+            "setPluginSessionMode",
+            { mode: nextMode },
+            { targetSessionId: sessionId },
+          ),
+        );
         return;
       }
       handleDraftSwitchMode(mode);
@@ -5033,7 +5011,6 @@ export function SessionPane({
                   ? handleResumeGoal
                   : undefined
               }
-              onOpenPlanDetail={onOpenPlanDetail ? handleOpenPlanDetail : undefined}
               onOpenBackgroundBash={
                 onOpenBackgroundBash && sessionId
                   ? (work) =>

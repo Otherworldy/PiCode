@@ -1,10 +1,6 @@
-import assert from "node:assert/strict";
-import test from "node:test";
+import { describe, expect, it } from "vitest";
 import type { GitRepositorySummary } from "@picode/shared";
-import {
-  buildConversationStatusPanelModel,
-  planFromPlannotatorProgress,
-} from "./conversationStatusPanelModel.js";
+import { buildConversationStatusPanelModel } from "./conversationStatusPanelModel.js";
 
 function repository(branchName: string): GitRepositorySummary {
   return {
@@ -23,60 +19,61 @@ function repository(branchName: string): GitRepositorySummary {
   };
 }
 
-test("plannotator progress widget fills the todo list when plan is empty", () => {
-  const widgets = [
-    {
-      key: "plannotator-progress",
-      lines: ["☑ 画背景", "☐ 画自行车", "☐ 画鹈鹕"],
-    },
-  ];
-  const parsed = planFromPlannotatorProgress(widgets);
-  assert.deepEqual(
-    parsed?.items.map((item) => [item.content, item.status]),
-    [
-      ["画背景", "completed"],
-      ["画自行车", "inProgress"],
-      ["画鹈鹕", "pending"],
-    ],
-  );
-  const model = buildConversationStatusPanelModel({ extensionWidgets: widgets });
-  assert.equal(model.plan?.completedCount, 1);
-  assert.equal(model.plan?.totalCount, 3);
-  const kept = buildConversationStatusPanelModel({
-    extensionWidgets: widgets,
-    plan: {
-      updatedAt: 1,
-      items: [{ id: "todo-1", content: "旧 TodoWrite", status: "pending" }],
-    },
-  });
-  assert.equal(kept.plan?.items[0]?.content, "旧 TodoWrite");
-});
+describe("buildConversationStatusPanelModel", () => {
+  it("ignores legacy extension widgets and only builds todo plan from explicit plan state", () => {
+    const widgets = [
+      {
+        key: "plannotator-progress",
+        lines: ["☑ 画背景", "☐ 画自行车", "☐ 画鹈鹕"],
+      },
+    ];
+    const fromWidgetsOnly = buildConversationStatusPanelModel({ extensionWidgets: widgets });
+    expect(fromWidgetsOnly.plan).toBeNull();
+    expect(fromWidgetsOnly.sessionPlans).toBeNull();
+    expect(fromWidgetsOnly.hasContent).toBe(false);
 
-test("git repositories keep the git tool even when the worktree is clean", () => {
-  const gitSummary = repository("todo-1");
-  const shown = buildConversationStatusPanelModel({
-    gitSummary,
-    gitWorktreeChangeSummary: { added: 0, removed: 0 },
+    const explicitPlan = buildConversationStatusPanelModel({
+      extensionWidgets: widgets,
+      plan: {
+        updatedAt: 1,
+        items: [
+          { id: "todo-1", content: "已完成步骤", status: "completed" },
+          { id: "todo-2", content: "待办步骤", status: "pending" },
+        ],
+      },
+    });
+    expect(explicitPlan.plan?.completedCount).toBe(1);
+    expect(explicitPlan.plan?.totalCount).toBe(2);
+    expect(explicitPlan.plan?.items[0]?.content).toBe("已完成步骤");
+    expect(explicitPlan.hasContent).toBe(true);
   });
-  assert.equal(shown.git?.branchName, "todo-1");
-  assert.equal(shown.git?.added, 0);
-  assert.equal(shown.hasContent, true);
-});
 
-test("dirty files with no line stats still show the git tool", () => {
-  const gitSummary = {
-    ...repository("main"),
-    workspacePath: "D:/repo",
-    repoRoot: "D:/repo",
-    isDirty: true,
-  };
-  const shown = buildConversationStatusPanelModel({
-    gitSummary,
-    gitDirtyFileCount: 2,
-    gitWorktreeChangeSummary: { added: 0, removed: 0 },
+  it("git repositories keep the git tool even when the worktree is clean", () => {
+    const gitSummary = repository("todo-1");
+    const shown = buildConversationStatusPanelModel({
+      gitSummary,
+      gitWorktreeChangeSummary: { added: 0, removed: 0 },
+    });
+    expect(shown.git?.branchName).toBe("todo-1");
+    expect(shown.git?.added).toBe(0);
+    expect(shown.hasContent).toBe(true);
   });
-  assert.equal(shown.git?.dirtyFileCount, 2);
-  assert.equal(shown.git?.added, 0);
-  assert.equal(shown.git?.isClean, false);
-  assert.equal(shown.hasContent, true);
+
+  it("dirty files with no line stats still show the git tool", () => {
+    const gitSummary = {
+      ...repository("main"),
+      workspacePath: "D:/repo",
+      repoRoot: "D:/repo",
+      isDirty: true,
+    };
+    const shown = buildConversationStatusPanelModel({
+      gitSummary,
+      gitDirtyFileCount: 2,
+      gitWorktreeChangeSummary: { added: 0, removed: 0 },
+    });
+    expect(shown.git?.dirtyFileCount).toBe(2);
+    expect(shown.git?.added).toBe(0);
+    expect(shown.git?.isClean).toBe(false);
+    expect(shown.hasContent).toBe(true);
+  });
 });

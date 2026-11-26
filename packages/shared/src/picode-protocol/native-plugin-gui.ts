@@ -1,6 +1,45 @@
 import { z } from "zod";
 import { zcodeWorkspaceRefSchema } from "../picode-protocol-legacy-types.js";
 import { NATIVE_PLUGIN_CLIENT_KINDS } from "./native-plugin-attachment.js";
+import {
+  isRelativePluginFilePath,
+  NATIVE_PLUGIN_GUI_CONTRIBUTION_ID_MAX_CHARS,
+  NATIVE_PLUGIN_GUI_HOLD_MS,
+  NATIVE_PLUGIN_GUI_ID_MAX_CHARS,
+  NATIVE_PLUGIN_GUI_MAX_CONTRIBUTIONS,
+  NATIVE_PLUGIN_GUI_MAX_FILE_PATH_CHARS,
+  NATIVE_PLUGIN_GUI_MAX_SELECTED_TEXT_CHARS,
+  NATIVE_PLUGIN_GUI_MAX_STREAM_BYTES,
+  zcodeNativePluginGuiContainerSchema,
+  zcodeNativePluginGuiParamsObjectSchema,
+  zcodeNativePluginGuiScopeKindSchema,
+  zcodeNativePluginGuiSlotSchema,
+} from "./native-plugin-gui-slots.js";
+
+export {
+  NATIVE_PLUGIN_GUI_ACTION_SLOTS,
+  NATIVE_PLUGIN_GUI_CONTRIBUTION_ID_MAX_CHARS,
+  NATIVE_PLUGIN_GUI_HOLD_MS,
+  NATIVE_PLUGIN_GUI_ID_MAX_CHARS,
+  NATIVE_PLUGIN_GUI_MAX_CONTRIBUTIONS,
+  NATIVE_PLUGIN_GUI_MAX_FILE_PATH_CHARS,
+  NATIVE_PLUGIN_GUI_MAX_PARAMS_BYTES,
+  NATIVE_PLUGIN_GUI_MAX_SELECTED_TEXT_CHARS,
+  NATIVE_PLUGIN_GUI_MAX_STATE_BYTES,
+  NATIVE_PLUGIN_GUI_MAX_STREAM_BYTES,
+  NATIVE_PLUGIN_GUI_MENTION_SLOTS,
+  NATIVE_PLUGIN_GUI_PANEL_SLOTS,
+  NATIVE_PLUGIN_GUI_RESERVED_INPUT_KEYS,
+  NATIVE_PLUGIN_GUI_SECTION_SLOTS,
+  NATIVE_PLUGIN_GUI_SLOTS,
+  zcodeNativePluginGuiContainerSchema,
+  zcodeNativePluginGuiParamsObjectSchema,
+  zcodeNativePluginGuiScopeKindSchema,
+  zcodeNativePluginGuiSlotSchema,
+  type ZCodeNativePluginGuiContainer,
+  type ZCodeNativePluginGuiScopeKind,
+  type ZCodeNativePluginGuiSlot,
+} from "./native-plugin-gui-slots.js";
 
 /**
  * 统一原生插件 GUI Bridge 协议（`nativePlugin/gui`）。
@@ -8,16 +47,6 @@ import { NATIVE_PLUGIN_CLIENT_KINDS } from "./native-plugin-attachment.js";
  * 收敛替代分散的 `nativePlugin/panel`、`Sections` 与 `nativePlugin/sessionMenu`，
  * 统一服务桌面 `desktop-continuous` 实时推送与配对手机 `web-remote-replayable` 水位重放。
  */
-
-export const NATIVE_PLUGIN_GUI_ID_MAX_CHARS = 256;
-export const NATIVE_PLUGIN_GUI_CONTRIBUTION_ID_MAX_CHARS = 64;
-export const NATIVE_PLUGIN_GUI_MAX_CONTRIBUTIONS = 128;
-export const NATIVE_PLUGIN_GUI_MAX_PARAMS_BYTES = 65_536;
-export const NATIVE_PLUGIN_GUI_MAX_STATE_BYTES = 131_072;
-export const NATIVE_PLUGIN_GUI_MAX_STREAM_BYTES = 65_536;
-export const NATIVE_PLUGIN_GUI_MAX_SELECTED_TEXT_CHARS = 16_000;
-export const NATIVE_PLUGIN_GUI_MAX_FILE_PATH_CHARS = 1024;
-export const NATIVE_PLUGIN_GUI_HOLD_MS = 10_000;
 
 const id = z.string().min(1).max(NATIVE_PLUGIN_GUI_ID_MAX_CHARS);
 const contributionId = z
@@ -32,146 +61,6 @@ const watermarkSchema = z
   .string()
   .regex(/^[A-Za-z0-9_-]{1,128}$/u)
   .max(128);
-
-export const NATIVE_PLUGIN_GUI_PANEL_SLOTS = [
-  "app.mainView",
-  "workspace.sidePane.tab",
-  "workspace.bottomPane.tab",
-  "app.dialog",
-  "settings.tab",
-] as const;
-
-export const NATIVE_PLUGIN_GUI_SECTION_SLOTS = [
-  "session.capsule.section",
-  "session.header",
-  "session.tool.renderer",
-  "session.inline",
-  "session.interaction",
-  "session.composer.above",
-  "workspace.git.actions",
-  "workspace.todos.actions",
-  "workspace.files.actions",
-  "settings.section",
-] as const;
-
-export const NATIVE_PLUGIN_GUI_ACTION_SLOTS = [
-  "app.sidebar.nav",
-  "app.commandPalette",
-  "workspace.header.actions",
-  "workspace.menu",
-  "session.menu",
-  "session.row.badge",
-  "workspace.files.menu",
-  "session.capsule.badge",
-  "session.tool.actions",
-  "session.message.actions",
-  "session.selection.actions",
-  "session.composer.toolbar",
-  "session.composer.actionMenu",
-  "session.composer.footer",
-] as const;
-
-export const NATIVE_PLUGIN_GUI_MENTION_SLOTS = ["session.composer.contextProvider"] as const;
-
-export const NATIVE_PLUGIN_GUI_SLOTS = [
-  ...NATIVE_PLUGIN_GUI_PANEL_SLOTS,
-  ...NATIVE_PLUGIN_GUI_SECTION_SLOTS,
-  ...NATIVE_PLUGIN_GUI_ACTION_SLOTS,
-  ...NATIVE_PLUGIN_GUI_MENTION_SLOTS,
-] as const;
-
-export const zcodeNativePluginGuiSlotSchema = z.enum(NATIVE_PLUGIN_GUI_SLOTS);
-export type ZCodeNativePluginGuiSlot = z.infer<typeof zcodeNativePluginGuiSlotSchema>;
-
-export const zcodeNativePluginGuiContainerSchema = z.enum([
-  "panel",
-  "section",
-  "action",
-  "mention",
-]);
-export type ZCodeNativePluginGuiContainer = z.infer<typeof zcodeNativePluginGuiContainerSchema>;
-
-export const zcodeNativePluginGuiScopeKindSchema = z.enum([
-  "app",
-  "workspace",
-  "session",
-  "resource",
-]);
-export type ZCodeNativePluginGuiScopeKind = z.infer<typeof zcodeNativePluginGuiScopeKindSchema>;
-
-/** 禁止插件参数与外部载荷伪造宿主持有字段（与旧 panel 保持同口径防冒充）。 */
-export const NATIVE_PLUGIN_GUI_RESERVED_INPUT_KEYS: readonly string[] = Object.freeze([
-  "attachmentId",
-  "bindingId",
-  "capabilities",
-  "capability",
-  "clientKind",
-  "commandId",
-  "connectionAttachmentId",
-  "connectionGeneration",
-  "contributionId",
-  "generation",
-  "hostId",
-  "installDigest",
-  "installGeneration",
-  "installIdentity",
-  "instanceId",
-  "memberId",
-  "pluginId",
-  "principal",
-  "profile",
-  "remoteSessionId",
-  "sessionId",
-  "token",
-  "workspaceIdentity",
-  "workspaceKey",
-  "workspacePath",
-]);
-const RESERVED_KEYS = new Set(NATIVE_PLUGIN_GUI_RESERVED_INPUT_KEYS);
-
-function encodedByteLength(value: unknown): number {
-  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
-}
-
-function findReservedKeyDeep(value: unknown, depth = 0): string | undefined {
-  if (depth > 8 || value === null || typeof value !== "object") return undefined;
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const hit = findReservedKeyDeep(item, depth + 1);
-      if (hit) return hit;
-    }
-    return undefined;
-  }
-  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (RESERVED_KEYS.has(key)) return key;
-    const hit = findReservedKeyDeep(entry, depth + 1);
-    if (hit) return hit;
-  }
-  return undefined;
-}
-
-function isRelativePluginFilePath(value: string): boolean {
-  if (value.startsWith("/") || value.startsWith("\\") || /^[A-Za-z]:/.test(value)) return false;
-  return !value.split(/[\\/]/).includes("..");
-}
-
-export const zcodeNativePluginGuiParamsObjectSchema = z
-  .record(z.string().min(1).max(64), z.json())
-  .superRefine((value, ctx) => {
-    const reserved = findReservedKeyDeep(value);
-    if (reserved) {
-      ctx.addIssue({
-        code: "custom",
-        message: `Plugin GUI params must not contain host-owned key "${reserved}"`,
-      });
-    }
-    if (encodedByteLength(value) > NATIVE_PLUGIN_GUI_MAX_PARAMS_BYTES) {
-      ctx.addIssue({
-        code: "custom",
-        message: `Plugin GUI params exceed ${NATIVE_PLUGIN_GUI_MAX_PARAMS_BYTES} bytes`,
-      });
-    }
-  });
 
 /** 由宿主 UI 在真实手势时刻捕获并冻结的目标上下文；Host 复核归属。 */
 export const zcodeNativePluginGuiFrozenContextSchema = z.strictObject({
@@ -281,6 +170,21 @@ export const zcodeNativePluginGuiToolLabelSchema = z.strictObject({
 });
 export type ZCodeNativePluginGuiToolLabel = z.infer<typeof zcodeNativePluginGuiToolLabelSchema>;
 
+export const zcodeNativePluginModeDescriptorSchema = z.strictObject({
+  pluginId: id,
+  contributionId,
+  modeId: contributionId,
+  title: z.string().min(1).max(200),
+  titleI18n: localizedMapSchema.optional(),
+  description: z.string().min(1).max(240).optional(),
+  descriptionI18n: localizedMapSchema.optional(),
+  icon: z.string().min(1).max(64).optional(),
+  exclusive: z.boolean(),
+  exclusiveGroup: z.string().min(1).max(64).optional(),
+  slashCommand: z.string().min(1).max(32).optional(),
+});
+export type ZCodeNativePluginModeDescriptor = z.infer<typeof zcodeNativePluginModeDescriptorSchema>;
+
 export const zcodeNativePluginGuiContributionDescriptorSchema = z.strictObject({
   pluginId: id,
   contributionId,
@@ -385,6 +289,7 @@ export const zcodeNativePluginGuiResultSchema = z.discriminatedUnion("status", [
       .array(zcodeNativePluginGuiContributionDescriptorSchema)
       .max(NATIVE_PLUGIN_GUI_MAX_CONTRIBUTIONS),
     toolLabels: z.record(z.string().min(1).max(128), zcodeNativePluginGuiToolLabelSchema).optional(),
+    modes: z.array(zcodeNativePluginModeDescriptorSchema).max(64).optional(),
   }),
   z.strictObject({
     status: z.literal("surfaceState"),

@@ -28,7 +28,6 @@ import {
   openSubagentSessionSidePane,
   openSubagentDirectorySidePane,
   openSelectionSideChatPane,
-  openPlanDetailSidePane,
   activateDeveloperToolsSidePane,
   openBrowserSidePane,
   openOrActivateBrowserSidePaneByUrl,
@@ -59,7 +58,6 @@ import {
   openBackgroundBashSidePane,
   type OpenScopedSubagentDirectorySideTabRequest,
   type OpenSelectionSideChatRequest,
-  type OpenScopedPlanDetailSideTabRequest,
   type WorkspaceSidePaneState,
   type WorkspaceSidePaneTab,
 } from "@/lib/workspaceSidePane.js";
@@ -897,25 +895,6 @@ export function useAppPanels(options: {
     [commitOpenedSidePaneState, revealSidePaneForCurrentOwner],
   );
 
-  const handleOpenPlanDetail = useCallback(
-    (request: OpenScopedPlanDetailSideTabRequest) => {
-      const workspaceKey = request.workspaceIdentity?.trim() || request.workspacePath;
-      revealSidePaneForCurrentOwner();
-      commitOpenedSidePaneState((current) =>
-        openPlanDetailSidePane(current, {
-          ...request,
-          workspaceKey,
-        }),
-      );
-      logger.debug("[App] 打开计划详情右侧 tab", {
-        parentSessionId: request.parentSessionId,
-        toolCallId: request.toolCallId,
-        workspaceKey,
-      });
-    },
-    [commitOpenedSidePaneState, revealSidePaneForCurrentOwner],
-  );
-
   const handleOpenPluginUi = useCallback(
     (request: OpenPluginUiSideTabRequest) => {
       const workspaceKey = request.workspaceIdentity?.trim() || request.workspacePath;
@@ -1404,7 +1383,6 @@ export function useAppPanels(options: {
     handleOpenSubagentDirectory,
     handleSyncSubagentSessionTabs,
     handleOpenSelectionSideChat,
-    handleOpenPlanDetail,
     handleOpenPluginUi,
     handleOpenPluginGuiSidePane,
     handleToggleTerminal,

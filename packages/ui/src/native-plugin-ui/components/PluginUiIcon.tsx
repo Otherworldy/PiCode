@@ -6,11 +6,15 @@ import {
   ClockIcon,
   CpuIcon,
   FileTextIcon,
+  LayoutTemplateIcon,
+  LightbulbIcon,
+  ListChecksIcon,
   PlayIcon,
   PuzzleIcon,
   RefreshCwIcon,
   SquareIcon,
   SquareTerminalIcon,
+  TargetIcon,
   Trash2Icon,
   type LucideIcon,
 } from "lucide-react";
@@ -24,12 +28,22 @@ const ICON_MAP: Record<PluginUiIconName, LucideIcon> = {
   chevronRight: ChevronRightIcon,
   clock: ClockIcon,
   cpu: CpuIcon,
+  layout: LayoutTemplateIcon,
+  lightbulb: LightbulbIcon,
+  listChecks: ListChecksIcon,
   logs: FileTextIcon,
   play: PlayIcon,
   refresh: RefreshCwIcon,
   stop: SquareIcon,
+  target: TargetIcon,
   terminal: SquareTerminalIcon,
   trash: Trash2Icon,
+};
+
+const ICON_ALIASES: Record<string, PluginUiIconName> = {
+  "layout-template": "layout",
+  "list-checks": "listChecks",
+  "chevron-right": "chevronRight",
 };
 
 export function PluginUiIcon({
@@ -41,9 +55,10 @@ export function PluginUiIcon({
   fallback?: "puzzle" | "terminal";
   className?: string;
 }) {
+  const canonical = name ? (ICON_ALIASES[name] ?? name) : undefined;
   const Icon =
-    (name && Object.prototype.hasOwnProperty.call(ICON_MAP, name)
-      ? ICON_MAP[name as PluginUiIconName]
+    (canonical && Object.prototype.hasOwnProperty.call(ICON_MAP, canonical)
+      ? ICON_MAP[canonical as PluginUiIconName]
       : undefined) ?? (fallback === "terminal" ? SquareTerminalIcon : PuzzleIcon);
-  return <Icon aria-hidden className={cn("size-4 shrink-0", name === "stop" && "fill-current", className)} />;
+  return <Icon aria-hidden className={cn("size-4 shrink-0", canonical === "stop" && "fill-current", className)} />;
 }

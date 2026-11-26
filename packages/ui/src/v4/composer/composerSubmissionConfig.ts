@@ -35,7 +35,7 @@ export function createComposerSubmissionConfig(
     if (!selection || !model || !validateModelSelectionOptions(model, selection).ok) return null;
     return Object.freeze({
       mode: mode.data === "plan" ? "build" : mode.data,
-      // 计划模式由 Plannotator 命令切换，不再把旧 planEnabled 发给 Host。
+      // 计划模式由通用插件会话模式（activePluginMode）承载，不再把旧 planEnabled 发给 Host。
       planEnabled: false,
       modelSelection: Object.freeze({
         providerId: selection.providerId,

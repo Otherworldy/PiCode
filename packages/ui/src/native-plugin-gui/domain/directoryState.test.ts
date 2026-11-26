@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildOpenSurfaceRequestFromEvent } from "./localizeContribution.js";
 import {
   guiSurfaceKeyOf,
   reduceGuiDirectoryEvent,
@@ -85,5 +86,50 @@ describe("PluginGuiDirectory state reducer", () => {
       subscribed,
     );
     expect(state.surfaces[key]!.pendingInteractions).toHaveLength(0);
+  });
+
+  it("buildOpenSurfaceRequestFromEvent prefers panel/section target over earlier action triggers", () => {
+    const req = buildOpenSurfaceRequestFromEvent(
+      [
+        {
+          pluginId: "picode-plan@picode-local",
+          contributionId: "plan-review-trigger",
+          surfaceId: "plan-review",
+          slot: "session.composer.toolbar",
+          container: "action",
+          scope: "session",
+          renderer: "native",
+          title: "Plan",
+          targetSurfaceId: "plan-review",
+          actionIds: [],
+          hasBackend: true,
+        },
+        {
+          pluginId: "picode-plan@picode-local",
+          contributionId: "plan-review",
+          surfaceId: "plan-review",
+          slot: "workspace.sidePane.tab",
+          container: "panel",
+          scope: "session",
+          renderer: "page",
+          title: "Plan Review",
+          titleI18n: { "en-US": "Plan Review", "zh-CN": "计划审阅" },
+          icon: "lightbulb",
+          pageEntry: "ui/index.html",
+          actionIds: ["approve"],
+          hasBackend: true,
+        },
+      ],
+      {
+        pluginId: "picode-plan@picode-local",
+        surfaceId: "plan-review",
+        sessionId: "sess-1",
+      },
+    );
+    expect(req.slot).toBe("workspace.sidePane.tab");
+    expect(req.title).toBe("Plan Review");
+    expect(req.titleI18n?.["zh-CN"]).toBe("计划审阅");
+    expect(req.icon).toBe("lightbulb");
+    expect(req.sessionId).toBe("sess-1");
   });
 });

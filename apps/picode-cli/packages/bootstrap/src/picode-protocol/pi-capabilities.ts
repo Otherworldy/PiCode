@@ -18,6 +18,8 @@ import {
 import {
   isCapabilitySourceEligible,
   isNativePluginToolContribution,
+  isPluginModeContribution,
+  isPluginToolPolicyContribution,
   isValidPluginPiExtensionEntry,
   ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
   type NativePluginToolBinding,
@@ -29,6 +31,8 @@ import { type Logger, type McpServerConfig } from "@picode/contracts";
 import type { PluginCapabilityGrantRecord } from "@picode/contracts";
 import {
   toZcodeSubagentProfile,
+  type NativePluginCapabilityBinding,
+  type NativePluginModeEntry,
   type NativePluginPiExtensionEntry,
   type PiCapabilityPorts,
 } from "@picode/pi-host";
@@ -557,6 +561,20 @@ export function createPiCapabilityPorts(
       return !!after && sameNativeToolAuthority(before, after);
     },
     verifyCapabilityBinding(binding) {
+      // 模式级只收紧策略（modeBound）面向已启用且受信来源的插件，核验安装记录与摘要未篡改。
+      if (binding.modeBound) {
+        if (!binding.storageRoot) return true;
+        const record = listInstalledPluginRecords(binding.storageRoot).find(
+          (installed) => installed.id === binding.pluginId,
+        );
+        if (!record) return false;
+        if (record.marketplace === PICODE_LOCAL_PLUGIN_MARKETPLACE) {
+          return readLocalPluginInstallDigest(record.source) === binding.installDigest;
+        }
+        return isCapabilitySourceEligible(
+          resolveCapabilitySourceKind(record, ZCODE_OFFICIAL_PLUGIN_MARKETPLACE),
+        );
+      }
       // 只核对授权代次与能力集合：安装树摘要已在会话装配时核验，避免每个请求重算全树哈希。
       if (!binding.storageRoot) return false;
       const grant = readPluginCapabilityGrants(binding.storageRoot).plugins[binding.pluginId];
@@ -573,12 +591,70 @@ export function createPiCapabilityPorts(
         readLocalPluginInstallDigest(record.source) === binding.installDigest
       );
     },
+    async listPluginModes(cwd) {
+      const context = getContext();
+      const configResult = createConfig({ env: context.deps.env, workingDirectory: cwd });
+      const storageRoot = getPluginStorageRoot(
+        getCliStorageRoot(resolvePath(configResult.config.storage.dir)),
+      );
+      const outcome = resolveZCodePlugins({
+        configResult,
+        logger: context.logger,
+        workingDirectory: cwd,
+      });
+      const records = new Map(
+        listInstalledPluginRecords(storageRoot).map((record) => [record.id, record]),
+      );
+      const modes: NativePluginModeEntry[] = [];
+      for (const plugin of outcome.plugins) {
+        if (!plugin.enabled) continue;
+        const modeEntries = (plugin.contributions ?? []).filter(isPluginModeContribution);
+        if (modeEntries.length === 0) continue;
+        const record = records.get(plugin.id);
+        let eligible = plugin.source === "inline";
+        if (!eligible && record) {
+          eligible = isCapabilitySourceEligible(
+            resolveCapabilitySourceKind(record, ZCODE_OFFICIAL_PLUGIN_MARKETPLACE),
+          );
+          // 本地导入插件与 capabilityBindings 保持同一安装树摘要校验，杜绝模式可用而 toolPolicy 静默缺失。
+          if (eligible && record.marketplace === PICODE_LOCAL_PLUGIN_MARKETPLACE) {
+            const rootPath = plugin.rootPath || record.installPath;
+            try {
+              const digest = computePluginInstallDigest(rootPath);
+              if (readLocalPluginInstallDigest(record.source) !== digest) {
+                eligible = false;
+              }
+            } catch {
+              eligible = false;
+            }
+          }
+        }
+        if (!eligible) continue;
+        const modePolicySet = new Set(
+          (plugin.contributions ?? [])
+            .filter((c) => isPluginToolPolicyContribution(c) && Boolean(c.whenMode))
+            .map((c) => (c as Extract<typeof c, { kind: "toolPolicy" }>).whenMode!),
+        );
+        for (const entry of modeEntries) {
+          modes.push({
+            pluginId: plugin.id,
+            modeId: entry.modeId,
+            exclusive: entry.exclusive,
+            ...(entry.exclusiveGroup ? { exclusiveGroup: entry.exclusiveGroup } : {}),
+            ...(entry.promptSection ? { promptSection: entry.promptSection } : {}),
+            ...(modePolicySet.has(entry.modeId) ? { hasToolPolicy: true } : {}),
+          });
+        }
+      }
+      return modes;
+    },
     async capabilityBindings(cwd) {
-      const { entries, storageRoot } = grantedPlugins(getContext(), cwd);
-      return entries.flatMap(({ plugin, grant, installDigest }) => {
+      const context = getContext();
+      const { entries, storageRoot } = grantedPlugins(context, cwd);
+      const results: NativePluginCapabilityBinding[] = entries.flatMap(({ plugin, grant, installDigest }) => {
         if (!grant.capabilities.includes("toolPolicy")) return [];
         const contributions = (plugin.contributions ?? []).filter(
-          ({ kind }) => kind === "toolPolicy",
+          (c) => isPluginToolPolicyContribution(c) && !c.whenMode,
         );
         if (!contributions.length) return [];
         return [
@@ -592,6 +668,66 @@ export function createPiCapabilityPorts(
           },
         ];
       });
+      // 模式绑定（whenMode）的只收紧 toolPolicy 随已启用且受信来源的插件加载，避免本地导入模式插件 fail-open。
+      const configResult = createConfig({ env: context.deps.env, workingDirectory: cwd });
+      const outcome = resolveZCodePlugins({
+        configResult,
+        logger: context.logger,
+        workingDirectory: cwd,
+      });
+      const records = new Map(
+        listInstalledPluginRecords(storageRoot).map((record) => [record.id, record]),
+      );
+      for (const plugin of outcome.plugins) {
+        if (!plugin.enabled) continue;
+        const modePolicies = (plugin.contributions ?? []).filter(
+          (c) => isPluginToolPolicyContribution(c) && Boolean(c.whenMode),
+        );
+        if (modePolicies.length === 0) continue;
+        const record = records.get(plugin.id);
+        if (plugin.source === "inline") {
+          results.push({
+            capabilities: ["toolPolicy"],
+            contributions: modePolicies,
+            epoch: 1,
+            installDigest: "",
+            modeBound: true,
+            pluginId: plugin.id,
+          });
+          continue;
+        }
+        if (
+          !record ||
+          !isCapabilitySourceEligible(
+            resolveCapabilitySourceKind(record, ZCODE_OFFICIAL_PLUGIN_MARKETPLACE),
+          )
+        ) {
+          continue;
+        }
+        const rootPath = plugin.rootPath || record.installPath;
+        let digest = "";
+        try {
+          digest = computePluginInstallDigest(rootPath);
+        } catch {
+          continue;
+        }
+        if (
+          record.marketplace === PICODE_LOCAL_PLUGIN_MARKETPLACE &&
+          readLocalPluginInstallDigest(record.source) !== digest
+        ) {
+          continue;
+        }
+        results.push({
+          capabilities: ["toolPolicy"],
+          contributions: modePolicies,
+          epoch: 1,
+          installDigest: digest,
+          modeBound: true,
+          pluginId: plugin.id,
+          storageRoot,
+        });
+      }
+      return results;
     },
   };
 }

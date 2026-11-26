@@ -232,6 +232,34 @@ async function setUiDesignMode(
   return Promise.resolve(undefined);
 }
 
+/** 切换通用插件会话模式；宿主单点校验互斥、策略与同包扩展同步，不产生用户消息。 */
+async function setPluginSessionMode(
+  host: V4CommandCoreHost,
+  envelope: CommandEnvelope,
+): Promise<CommandResult | undefined> {
+  const payload = envelope.payload as CommandPayloadMap["setPluginSessionMode"];
+  const record = requireRecord(host, envelope.sessionId);
+  const hosted = record.hosted;
+  if (!hosted?.setPluginSessionMode) {
+    throw new Error("Plugin session mode is unavailable");
+  }
+  const current = hosted.getPluginSessionMode?.() ?? null;
+  const same =
+    current === null && payload.mode === null
+      ? true
+      : current !== null &&
+        payload.mode !== null &&
+        current.pluginId === payload.mode.pluginId &&
+        current.modeId === payload.mode.modeId;
+  if (same) {
+    throw new V4CommandNoopError(CONFIG_UNCHANGED);
+  }
+  // 互斥判定由 hosted.setPluginSessionMode 按模式声明的 exclusive 与 goal.blocksModes 统一裁决，
+  // 避免在此把 exclusive: false 的模式误判为与 Goal 冲突。
+  await hosted.setPluginSessionMode(payload.mode);
+  return undefined;
+}
+
 /**
  * createSession.config 消费共用件（「createSession.config 必须被消费」）：
  * 以「请求 config 覆盖 runtime 缺省」归并，只对与 runtime 当前值不同的部分生效，
@@ -340,4 +368,21 @@ export async function applyRequestedSessionConfig(
   }
 }
 
-export const modelConfigHandlers = { switchModelConfig, switchCollaborationMode, setUiDesignMode };
+/** 独立应用新建会话请求的插件模式（fail-closed，与非关键模型配置解耦，防止被前面异常跳过）。 */
+export async function applyRequestedPluginSessionMode(
+  record: V4SessionRecordView,
+  config: NonNullable<CommandPayloadMap["createSession"]["config"]>,
+): Promise<void> {
+  if (!config.activePluginMode) return;
+  if (!record.hosted?.setPluginSessionMode) {
+    throw new Error("Plugin session mode is unavailable");
+  }
+  await record.hosted.setPluginSessionMode(config.activePluginMode);
+}
+
+export const modelConfigHandlers = {
+  switchModelConfig,
+  switchCollaborationMode,
+  setUiDesignMode,
+  setPluginSessionMode,
+};

@@ -19,7 +19,7 @@ export function initializeNewTaskDraft(
     ...draft,
     initializeFromNewTask: undefined,
     mode: recent?.mode === "plan" ? "build" : (recent?.mode ?? "build"),
-    planEnabled: false,
+    activePluginMode: null,
     modelSelection:
       recent?.modelSelection ??
       resolveDraftInitialModelSelection(view, null).selection ??
@@ -47,7 +47,7 @@ export function seedImportedSessionDraft(result: {
       ? {
           text: "",
           mode: root.mode,
-          planEnabled: root.planEnabled ?? false,
+          ...(root.activePluginMode ? { activePluginMode: root.activePluginMode } : {}),
           ...(root.uiDesignEnabled ? { uiDesignEnabled: true } : {}),
           modelSelection: root.modelSelection,
         }

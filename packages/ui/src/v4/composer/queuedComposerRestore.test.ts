@@ -394,7 +394,6 @@ test("withdrawal and explicit resend preserve all five old context kinds exactly
       context_refs: h.content?.restoredGoalInput?.sharedContextRefs,
       mode: request.config?.mode,
       modelSelection: request.config?.modelSelection,
-      planEnabled: request.config?.planEnabled,
     },
   );
   assert.equal(calls, 1);

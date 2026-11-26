@@ -74,7 +74,6 @@ export { listPiSlashCommands, listSessionSlashCommands } from "./pi-slash-comman
 export {
   checkPiPluginUpdates,
   installPiPlugin,
-  isPlannotatorPiExtension,
   listPiPlugins,
   removePiPlugin,
   searchPiPackageCatalog,
@@ -101,6 +100,7 @@ export {
 } from "./pi-plugin-update-cache.js";
 export {
   toZcodeSubagentProfile,
+  type NativePluginModeEntry,
   type NativePluginPiExtensionEntry,
   type NativePluginPiExtensionPlan,
   type NativePluginRuntimeOwnerPort,
@@ -108,6 +108,7 @@ export {
   type ZcodeSubagentProfile,
 } from "./host-capabilities.js";
 export { PluginGuiHub } from "./plugin-gui-hub.js";
+export type { PluginGuiSessionController } from "./plugin-gui-handles.js";
 export type { PiMcpCompat, PiMcpRuntimeServer } from "./pi-mcp.js";
 export type { PiDiscoveredModel, PiModelConfigView, PiProviderDraft } from "./model-config-file.js";
 export { gateTool, type ToolPermissionCheck } from "./permission-gate.js";

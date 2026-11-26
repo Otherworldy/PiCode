@@ -74,12 +74,34 @@ export interface PluginGuiBaseHandle {
   closeSurface(surfaceId: string): void;
 }
 
+export interface PluginSessionModeRef {
+  readonly pluginId: string;
+  readonly modeId: string;
+}
+
+export type PluginModeChangeListener = (active: boolean, modeId: string | null) => void;
+
+export interface PluginReviewHoldOptions {
+  /** 绑定到当前插件的某个 modeId；当该模式退出时宿主自动结算此 hold。 */
+  modeId?: string;
+}
+
 export interface PluginGuiSessionHandle extends PluginGuiBaseHandle {
   readonly sessionId: string;
   requestInteraction(
     request: PluginGuiInteractionRequest,
     signal?: AbortSignal,
   ): Promise<PluginGuiInteractionResponse>;
+  /** 读取当前会话的宿主权威插件模式（可能属于自身、其他插件或 null）。 */
+  getActiveMode(): PluginSessionModeRef | null;
+  /** 订阅本插件模式的激活/退出变化；仅本插件模式激活时 `active === true`。 */
+  onModeChange(listener: PluginModeChangeListener): () => void;
+  /** 受控请求切换自身声明的模式，或传 null 退出自身当前激活的模式。 */
+  requestModeChange(modeId: string | null): Promise<boolean>;
+  /** 申请非阻塞审查挂起：模型本轮结束后 turnHeader 保持 running，直至显式结算或中断。 */
+  beginReviewHold(holdId: string, options?: PluginReviewHoldOptions): void;
+  /** 结算指定审查挂起；重复调用为幂等 noop。 */
+  settleReviewHold(holdId: string): void;
 }
 
 export interface PluginGuiWorkspaceHandle extends PluginGuiBaseHandle {

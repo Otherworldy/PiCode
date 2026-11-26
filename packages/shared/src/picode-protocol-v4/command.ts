@@ -12,6 +12,7 @@ import { v4ConversationFileRewindPreviewResultSchema } from "./transport.js";
 import { modelSelectionSchema } from "../model-selection.js";
 import { modelExecutionSchema } from "../model-execution.js";
 import { submissionModeSchema } from "./submission.js";
+import { activePluginModeSchema } from "./session-config.js";
 import {
   workspaceHookReviewCommandTargetSchema,
   workspaceHookReviewDecisionSchema,
@@ -38,6 +39,7 @@ const createSessionRequestedConfigSchema = z.object({
   // sessionConfigStateSchema.partial()；snapshot 为兼容旧快照给 mode 设了 default("build")，
   // 会把“没传 mode”误变成“请求切回 build”，覆盖 workspace 默认 yolo。
   mode: z.string().optional(),
+  activePluginMode: activePluginModeSchema.nullable().optional(),
   planEnabled: z.boolean().optional(),
 });
 
@@ -272,6 +274,10 @@ export const commandPayloadSchemas = {
   setUiDesignMode: z.object({
     enabled: z.boolean(),
   }),
+  // 通用插件会话模式切换：宿主统一校验插件已启用、互斥并同步同包 piExtensions 与 toolPolicy。
+  setPluginSessionMode: z.object({
+    mode: activePluginModeSchema.nullable(),
+  }),
   setFollowupMode: z.object({ mode: z.enum(["queue", "guide"]) }),
   pauseGoal: z.object({}),
   resumeGoal: z.object({}),
@@ -328,6 +334,7 @@ export const COMMANDS_REQUIRING_BASE_REVISION: ReadonlySet<CommandType> = new Se
   "setAutoDrain",
   "switchCollaborationMode",
   "setUiDesignMode",
+  "setPluginSessionMode",
   "setFollowupMode",
   "pauseGoal",
   "resumeGoal",

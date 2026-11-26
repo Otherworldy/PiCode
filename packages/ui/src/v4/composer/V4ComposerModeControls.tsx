@@ -2,7 +2,6 @@ import { memo, useCallback, useMemo } from "react";
 import {
   ChevronDownIcon,
   LayoutTemplateIcon,
-  LightbulbIcon,
   TargetIcon,
   XIcon,
 } from "lucide-react";
@@ -33,8 +32,18 @@ import {
 } from "@/chat-input-toolbar/display.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { isCoarseTouchDevice } from "@/lib/pickerFocus.js";
+import {
+  resolvePluginModeDescription,
+  resolvePluginModeTitle,
+  usePluginGuiModes,
+} from "@/native-plugin-gui/index.js";
+import { PluginUiIcon } from "@/native-plugin-ui/index.js";
 import { useShortcutCommandLabel } from "@/shortcuts/useShortcutBindings.js";
 import { ControlHintTooltip } from "@/ControlHintTooltip.js";
+import {
+  encodePluginModeSwitch,
+  samePluginMode,
+} from "@/v4/composer/pluginSessionMode.js";
 import {
   getNextConfigSelectValue,
   useToolbarShortcutBindings,
@@ -43,7 +52,7 @@ import type { V4ComposerToolbarProps } from "@/v4/composer/V4ComposerToolbar.js"
 
 function noop(): void {}
 
-/** 权限是单选。计划开关只在 Plannotator 已启用时出现，点击交给插件命令。 */
+/** 权限为单选；会话模式列表由已启用的模式插件动态投影（零启用插件即零入口）。 */
 function V4ComposerModeSwitchImpl({
   provider,
   draftConfig,
@@ -51,8 +60,7 @@ function V4ComposerModeSwitchImpl({
   activeConfigPicker,
   onConfigPickerOpenChange,
   onSwitchMode,
-  planAvailable = false,
-  planActive = false,
+  activePluginMode = null,
   goalSelected = false,
   uiDesignActive = false,
 }: Pick<
@@ -65,25 +73,26 @@ function V4ComposerModeSwitchImpl({
   | "activeConfigPicker"
   | "onConfigPickerOpenChange"
   | "onSwitchMode"
-  | "planAvailable"
-  | "planActive"
+  | "activePluginMode"
   | "goalActive"
   | "goalSelected"
 > & { uiDesignActive?: boolean }) {
-  const { intl } = useZCodeIntl();
+  const { intl, locale } = useZCodeIntl();
   const displayProvider = provider ?? ZCODE_AGENT_PROVIDER;
   const modeShortcutLabel = useShortcutCommandLabel("cycleSessionMode");
+  const pluginModes = usePluginGuiModes();
   const modes = getZCodeAgentAvailableModes();
   const permissions = modes.filter((mode) => mode.id !== "plan");
   const selected = permissions.find((mode) => mode.id === draftConfig?.mode);
   const label = (mode: (typeof modes)[number]) =>
     getModeOptionDisplayLabel(intl, displayProvider, { value: mode.id, name: mode.name });
-  const plan = modes.find((mode) => mode.id === "plan");
-  const planLabel = plan ? label(plan) : "";
-  const planDescriptionId = plan
-    ? getModeOptionDescriptionMessageId(displayProvider, { value: plan.id })
-    : undefined;
-  const showPlan = planAvailable && plan !== undefined;
+  const activePluginModeMeta = useMemo(
+    () =>
+      activePluginMode
+        ? pluginModes.find((item) => samePluginMode(activePluginMode, item)) ?? null
+        : null,
+    [activePluginMode, pluginModes],
+  );
   const modeOption = useMemo<ZCodeConfigOption>(
     () => ({
       id: "mode",
@@ -171,25 +180,41 @@ function V4ComposerModeSwitchImpl({
               </span>
             </span>
           </DropdownMenuCheckboxItem>
-          {showPlan ? (
-            <DropdownMenuCheckboxItem
-              checked={planActive}
-              disabled={disabled}
-              onCheckedChange={(checked) => onSwitchMode(checked ? "plan" : "plan-off")}
-              data-testid={testId(TID_CHAT_MODE_SELECT_ITEM, "plan")}
-              className="min-h-13 items-start gap-3 py-2"
-            >
-              <LightbulbIcon className="mt-0.5 size-4.5 shrink-0" />
-              <span className="flex min-w-0 flex-col gap-0.5">
-                <span>{planLabel}</span>
-                {planDescriptionId && (
-                  <span className="text-ui-sm text-foreground-subtle">
-                    {intl.formatMessage({ id: planDescriptionId })}
-                  </span>
-                )}
-              </span>
-            </DropdownMenuCheckboxItem>
-          ) : null}
+          {pluginModes.map((pluginMode) => {
+            const checked = samePluginMode(activePluginMode, pluginMode);
+            const title = resolvePluginModeTitle(pluginMode, locale);
+            const description = resolvePluginModeDescription(pluginMode, locale);
+            return (
+              <DropdownMenuCheckboxItem
+                key={`${pluginMode.pluginId}:${pluginMode.modeId}`}
+                checked={checked}
+                disabled={disabled}
+                onCheckedChange={(nextChecked) =>
+                  onSwitchMode(
+                    nextChecked
+                      ? encodePluginModeSwitch({
+                          pluginId: pluginMode.pluginId,
+                          modeId: pluginMode.modeId,
+                        })
+                      : encodePluginModeSwitch(null),
+                  )
+                }
+                data-testid={testId(TID_CHAT_MODE_SELECT_ITEM, `plugin-${pluginMode.modeId}`)}
+                className="min-h-13 items-start gap-3 py-2"
+              >
+                <PluginUiIcon
+                  name={pluginMode.icon}
+                  className="mt-0.5 size-4.5 shrink-0"
+                />
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span>{title}</span>
+                  {description && (
+                    <span className="text-ui-sm text-foreground-subtle">{description}</span>
+                  )}
+                </span>
+              </DropdownMenuCheckboxItem>
+            );
+          })}
           <DropdownMenuCheckboxItem
             checked={uiDesignActive}
             disabled={disabled}
@@ -288,28 +313,42 @@ function V4ComposerModeSwitchImpl({
           </ControlHintTooltip>
         </span>
       )}
-      {showPlan && planActive && (
-        <span data-testid="v4-composer-plan-marker" className="flex items-center gap-1">
+      {activePluginModeMeta && (
+        <span
+          data-testid={`v4-composer-plugin-mode-marker-${activePluginModeMeta.modeId}`}
+          className="flex items-center gap-1"
+        >
           <span
             role="separator"
             aria-orientation="vertical"
             className="h-3 w-px shrink-0 bg-border"
           />
-          <ControlHintTooltip title={intl.formatMessage({ id: "chat.plan.removeMarker" })}>
+          <ControlHintTooltip
+            title={intl.formatMessage(
+              { id: "chat.pluginMode.removeMarker" },
+              { mode: resolvePluginModeTitle(activePluginModeMeta, locale) },
+            )}
+          >
             <Button
               type="button"
               variant="ghost"
               size="sm"
               disabled={disabled}
               data-composer-collapse-priority="2"
-              onClick={() => onSwitchMode("plan-off")}
-              aria-label={intl.formatMessage({ id: "chat.plan.removeMarker" })}
-              className="group/plan h-7 gap-1 rounded-lg px-2 text-ui-base text-foreground-subtle hover:text-foreground-subtle data-[composer-compact=true]:w-7 data-[composer-compact=true]:px-0"
+              onClick={() => onSwitchMode(encodePluginModeSwitch(null))}
+              aria-label={intl.formatMessage(
+                { id: "chat.pluginMode.removeMarker" },
+                { mode: resolvePluginModeTitle(activePluginModeMeta, locale) },
+              )}
+              className="group/plugin-mode h-7 gap-1 rounded-lg px-2 text-ui-base text-foreground-subtle hover:text-foreground-subtle data-[composer-compact=true]:w-7 data-[composer-compact=true]:px-0"
             >
-              <LightbulbIcon className="size-4 group-hover/plan:hidden group-focus-visible/plan:hidden" />
-              <XIcon className="hidden size-4 group-hover/plan:block group-focus-visible/plan:block" />
-              <span className="inline group-data-[composer-compact=true]/plan:hidden">
-                {intl.formatMessage({ id: "mode.plan" })}
+              <PluginUiIcon
+                name={activePluginModeMeta.icon}
+                className="size-4 group-hover/plugin-mode:hidden group-focus-visible/plugin-mode:hidden"
+              />
+              <XIcon className="hidden size-4 group-hover/plugin-mode:block group-focus-visible/plugin-mode:block" />
+              <span className="inline group-data-[composer-compact=true]/plugin-mode:hidden">
+                {resolvePluginModeTitle(activePluginModeMeta, locale)}
               </span>
             </Button>
           </ControlHintTooltip>

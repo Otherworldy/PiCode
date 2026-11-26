@@ -15,7 +15,6 @@ import type {
   OpenBackgroundBashSideTabRequest,
   OpenScopedSubagentDirectorySideTabRequest,
   OpenSelectionSideChatRequest,
-  OpenScopedPlanDetailSideTabRequest,
   SyncSubagentSessionTabsRequest,
 } from "@/lib/workspaceSidePane.js";
 import { logger } from "@/logger.js";
@@ -107,7 +106,6 @@ interface V4WorkspaceChatAreaProps {
   onOpenSubagentDirectory?: (request: OpenScopedSubagentDirectorySideTabRequest) => void;
   onSyncSubagentSessionTabs?: (request: SyncSubagentSessionTabsRequest) => void;
   onOpenSelectionSideChat?: (request: OpenSelectionSideChatRequest) => void;
-  onOpenPlanDetail?: (request: OpenScopedPlanDetailSideTabRequest) => void;
   conversationFindQuery?: string;
   conversationFindActiveIndex?: number;
   conversationFindNavigationRequestId?: number;
@@ -163,7 +161,6 @@ export function V4WorkspaceChatArea({
   onOpenSubagentDirectory,
   onSyncSubagentSessionTabs,
   onOpenSelectionSideChat,
-  onOpenPlanDetail,
   conversationFindQuery = "",
   conversationFindActiveIndex = -1,
   conversationFindNavigationRequestId = 0,
@@ -283,7 +280,6 @@ export function V4WorkspaceChatArea({
       onOpenSubagentDirectory,
       onSyncSubagentSessionTabs,
       onOpenSelectionSideChat,
-      onOpenPlanDetail,
       conversationFindQuery,
       conversationFindActiveIndex,
       conversationFindNavigationRequestId,
@@ -323,7 +319,6 @@ export function V4WorkspaceChatArea({
       onOpenSubagentDirectory,
       onSyncSubagentSessionTabs,
       onOpenSelectionSideChat,
-      onOpenPlanDetail,
       conversationFindQuery,
       conversationFindActiveIndex,
       conversationFindNavigationRequestId,

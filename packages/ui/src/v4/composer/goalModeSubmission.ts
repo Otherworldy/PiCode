@@ -3,6 +3,7 @@ import type {
   CommandPayloadMap,
   ConversationSnapshot,
 } from "@picode/shared/picode-protocol-v4";
+import { decodePluginModeSwitch } from "./pluginSessionMode.js";
 
 export function hasUnfinishedGoalMode(
   snapshot: Pick<ConversationSnapshot, "goal" | "queue"> | null | undefined,
@@ -87,5 +88,8 @@ export function goalModeSwitchBlocked(
   snapshot: Pick<ConversationSnapshot, "goal" | "queue"> | null | undefined,
   mode: string,
 ): boolean {
-  return hasUnfinishedGoalMode(snapshot) && (mode === "plan" || mode === "ui-design");
+  return (
+    hasUnfinishedGoalMode(snapshot) &&
+    (mode === "plan" || mode === "ui-design" || decodePluginModeSwitch(mode)?.kind === "set")
+  );
 }

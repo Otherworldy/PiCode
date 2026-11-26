@@ -11,6 +11,7 @@ import type {
   PluginGuiContribution,
   PluginGuiFrozenContext,
   PluginGuiHostWorkspace,
+  PluginGuiModeDescriptor,
   PluginGuiMountSlot,
   PluginGuiOpenSurfaceRequest,
   PluginGuiSurfaceSnapshot,
@@ -18,6 +19,7 @@ import type {
 } from "../contract.js";
 import {
   EMPTY_GUI_CONTRIBUTIONS,
+  EMPTY_GUI_MODES,
   EMPTY_GUI_SURFACE,
   guiSurfaceKeyOf,
 } from "../domain/directoryState.js";
@@ -33,6 +35,7 @@ export interface PluginGuiDirectoryValue {
   workspaceKey: string;
   activeSessionId?: string;
   contributions: readonly PluginGuiContribution[];
+  modes?: readonly PluginGuiModeDescriptor[];
   toolLabels?: Readonly<Record<string, PluginGuiToolLabel>>;
   loading: boolean;
   surfaces: Readonly<Record<string, PluginGuiSurfaceSnapshot>>;
@@ -68,6 +71,12 @@ export const surfaceKeyOf = guiSurfaceKeyOf;
 
 export function useOptionalPluginGuiDirectory(): PluginGuiDirectoryValue | null {
   return useContext(PluginGuiDirectoryContext);
+}
+
+/** 读取当前工作区已启用插件声明的会话模式列表（零贡献返回稳定空数组）。 */
+export function usePluginGuiModes(): readonly PluginGuiModeDescriptor[] {
+  const dir = useOptionalPluginGuiDirectory();
+  return dir?.modes ?? EMPTY_GUI_MODES;
 }
 
 export function usePluginGuiPageBudget(): readonly string[] {

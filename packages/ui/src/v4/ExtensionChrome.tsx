@@ -4,9 +4,6 @@ import { Button } from "@/components/ui/button.js";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 
-const PLAN_STATUS_KEY = "plannotator";
-const PLAN_WIDGET_KEY = "plannotator-progress";
-
 export function ExtensionChrome({
   snapshot,
   placement,
@@ -15,15 +12,14 @@ export function ExtensionChrome({
   placement: "aboveEditor" | "belowEditor" | "status";
 }) {
   if (placement === "status") {
-    // 计划插件的状态由状态面板的 Todo 段负责，不进这堆文本。
     const statuses = (snapshot?.extensionStatuses ?? []).filter(
-      (status) => status.key !== PLAN_STATUS_KEY && status.text.trim().length > 0,
+      (status) => status.text.trim().length > 0,
     );
     if (statuses.length === 0) return null;
     return <ExtensionStatusPopup statuses={statuses} />;
   }
   const widgets = (snapshot?.extensionWidgets ?? []).filter(
-    (widget) => widget.placement === placement && widget.key !== PLAN_WIDGET_KEY,
+    (widget) => widget.placement === placement,
   );
   if (widgets.length === 0) return null;
   return (

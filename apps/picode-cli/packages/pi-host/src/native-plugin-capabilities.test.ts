@@ -114,6 +114,64 @@ describe("native plugin capability host", () => {
     );
     host.dispose();
   });
+
+  it("activates whenMode readOnly toolPolicy dynamically and blocks write, shell, and picode_subagent", async () => {
+    const host = new NativePluginCapabilityHost({
+      workspacePath: WORKSPACE,
+      bindings: [
+        createBinding({
+          capabilities: ["toolPolicy"],
+          contributions: [
+            {
+              denyShell: true,
+              id: "plan-readonly",
+              kind: "toolPolicy",
+              pathPatterns: [],
+              readOnly: true,
+              required: true,
+              tools: ["plan_submit", "plan_progress"],
+              version: 1,
+              whenMode: "plan",
+            },
+          ],
+        }),
+      ],
+    });
+    // 模式未激活时不拦截任何工具。
+    await host.checkToolPolicy("write", { file_path: `${WORKSPACE}/src/app.ts` });
+    await host.checkToolPolicy("bash", { command: "echo ok" });
+    await host.checkToolPolicy("picode_subagent", { agent: "scout", task: "inspect" });
+
+    // 激活其他插件同名模式时不生效。
+    host.setActiveMode({ pluginId: "other@remote", modeId: "plan" });
+    await host.checkToolPolicy("write", { file_path: `${WORKSPACE}/src/app.ts` });
+
+    // 激活所属插件的 plan 模式后，仅放行只读工具与白名单工具，拦截写/壳/子代理/嵌套入口。
+    host.setActiveMode({ pluginId: "sample@remote", modeId: "plan" });
+    await host.checkToolPolicy("read", { path: `${WORKSPACE}/src/app.ts` });
+    await host.checkToolPolicy("grep", { pattern: "foo" });
+    await host.checkToolPolicy("plan_submit", { markdown: "# Plan" });
+    await assert.rejects(
+      () => host.checkToolPolicy("write", { file_path: `${WORKSPACE}/src/app.ts` }),
+      /read-only mode blocks tool write/,
+    );
+    await assert.rejects(
+      () => host.checkToolPolicy("edit", { path: `${WORKSPACE}/src/app.ts` }),
+      /read-only mode blocks tool edit/,
+    );
+    await assert.rejects(() => host.checkToolPolicy("bash", { command: "rm -rf ." }), /denies shell/);
+    await assert.rejects(
+      () => host.checkToolPolicy("picode_subagent", { agent: "worker", task: "edit files" }),
+      /Nested tool/,
+    );
+    await assert.rejects(() => host.checkToolPolicy("codemode", { code: "x" }), /Nested tool/);
+
+    // 退出模式后恢复正常。
+    host.setActiveMode(null);
+    await host.checkToolPolicy("write", { file_path: `${WORKSPACE}/src/app.ts` });
+    await host.checkToolPolicy("picode_subagent", { agent: "scout", task: "inspect" });
+    host.dispose();
+  });
 });
 
 describe("capability path patterns", () => {

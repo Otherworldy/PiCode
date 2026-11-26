@@ -91,7 +91,6 @@ function ToolCallBlockComponent({
   onOpenFileLink,
   onOpenBrowserUrl,
   onOpenAutomationsMain,
-  onOpenPlanDetail,
   pluginUi: providedPluginUi,
   onLoadFullToolCallFields,
   suppressSourceLabel = false,
@@ -121,7 +120,6 @@ function ToolCallBlockComponent({
   onOpenFileLink?: (target: MessageFileLinkTarget) => void;
   onOpenBrowserUrl?: (url: string) => void;
   onOpenAutomationsMain?: (automationId?: string) => void;
-  onOpenPlanDetail?: ToolCallBlockRenderContext["onOpenPlanDetail"];
   pluginUi?: ToolCallBlockRenderContext["pluginUi"];
   onLoadFullToolCallFields?: (toolId: string) => Promise<boolean | void> | boolean | void;
   suppressSourceLabel?: boolean;
@@ -245,7 +243,6 @@ function ToolCallBlockComponent({
               onOpenFileLink={onOpenFileLink}
               onOpenBrowserUrl={onOpenBrowserUrl}
               onOpenAutomationsMain={onOpenAutomationsMain}
-              onOpenPlanDetail={onOpenPlanDetail}
               onLoadFullToolCallFields={onLoadFullToolCallFields}
               suppressSourceLabel={suppressSourceLabel}
               disableSummaryContentAnimation={disableSummaryContentAnimation}
@@ -263,7 +260,6 @@ function ToolCallBlockComponent({
       onLoadFullToolCallFields,
       onOpenAutomationsMain,
       onOpenBrowserUrl,
-      onOpenPlanDetail,
       onOpenFileLink,
       showIcon,
       streamingEntranceActive,
@@ -300,7 +296,6 @@ function ToolCallBlockComponent({
       onOpenFileLink,
       onOpenBrowserUrl,
       onOpenAutomationsMain,
-      onOpenPlanDetail,
       pluginUi,
       onLoadFullToolCallFields,
       resumeMenuForToolId,
@@ -319,7 +314,6 @@ function ToolCallBlockComponent({
       onLoadFullToolCallFields,
       onOpenAutomationsMain,
       onOpenBrowserUrl,
-      onOpenPlanDetail,
       pluginUi,
       onOpenFileLink,
       rawFileSummaries,

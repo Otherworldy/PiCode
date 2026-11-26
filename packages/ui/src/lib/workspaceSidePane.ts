@@ -170,34 +170,6 @@ export interface SelectionSideChatPaneTab {
   ordinal: number;
 }
 
-export interface PlanDetailSidePaneTab {
-  id: string;
-  type: "plan-detail";
-  ownerTaskId?: string | null;
-  openedAt?: number;
-  workspaceKey: string;
-  workspacePath: string;
-  workspaceIdentity?: string;
-  remoteSessionId?: string;
-  parentSessionId: string;
-  toolCallId: string;
-  markdown: string;
-  planFilePath?: string;
-}
-
-export interface OpenPlanDetailSideTabRequest {
-  parentSessionId: string;
-  toolCallId: string;
-  markdown: string;
-  planFilePath?: string;
-}
-
-export interface OpenScopedPlanDetailSideTabRequest extends OpenPlanDetailSideTabRequest {
-  workspacePath: string;
-  workspaceIdentity?: string;
-  remoteSessionId?: string;
-}
-
 export interface OpenSelectionSideChatRequest {
   workspacePath: string;
   workspaceIdentity?: string;
@@ -270,7 +242,6 @@ export type WorkspaceSidePaneTab =
   | SubagentSessionSidePaneTab
   | SubagentDirectorySidePaneTab
   | SelectionSideChatPaneTab
-  | PlanDetailSidePaneTab
   | PluginUiSidePaneTab
   | PluginGuiSidePaneTab;
 
@@ -308,11 +279,12 @@ export function normalizeWorkspaceSidePaneState(
     return null;
   }
 
-  // Treemapping 仍从侧栏隐藏；调用轨迹侧栏已删。旧记忆里的这两类 tab 在这里丢掉，
+  // Treemapping 仍从侧栏隐藏；调用轨迹与旧计划详情侧栏已删。旧记忆里的这些 tab 在这里丢掉，
   // 否则恢复后没有对应面板。
-  const filteredTabs = current.tabs.filter(
-    (tab) => tab.type !== "treemapping" && (tab as { type: string }).type !== "model-trajectory",
-  );
+  const filteredTabs = current.tabs.filter((tab) => {
+    const type = (tab as { type: string }).type;
+    return type !== "treemapping" && type !== "model-trajectory" && type !== "plan-detail";
+  });
   if (filteredTabs.length === 0) {
     return null;
   }
@@ -501,29 +473,6 @@ function createSelectionSideChatPaneTab(
     parentSessionId: options.parentSessionId,
     childSessionId: options.childSessionId,
     ordinal: options.ordinal,
-  };
-}
-
-function createPlanDetailSidePaneTab(
-  options: OpenScopedPlanDetailSideTabRequest & { workspaceKey: string },
-): PlanDetailSidePaneTab {
-  return {
-    id: [
-      "plan-detail",
-      encodeSidePaneTabIdPart(options.workspaceKey),
-      encodeSidePaneTabIdPart(options.parentSessionId),
-      encodeSidePaneTabIdPart(options.toolCallId),
-    ].join(":"),
-    type: "plan-detail",
-    openedAt: Date.now(),
-    workspaceKey: options.workspaceKey,
-    workspacePath: options.workspacePath,
-    ...(options.workspaceIdentity ? { workspaceIdentity: options.workspaceIdentity } : {}),
-    ...(options.remoteSessionId ? { remoteSessionId: options.remoteSessionId } : {}),
-    parentSessionId: options.parentSessionId,
-    toolCallId: options.toolCallId,
-    markdown: options.markdown,
-    ...(options.planFilePath ? { planFilePath: options.planFilePath } : {}),
   };
 }
 
@@ -718,11 +667,7 @@ function getVisibleSidePaneTabsByScope(
     ) {
       return tab.rootSessionId === scope.ownerTaskId;
     }
-    if (
-      tab.type === "selection-side-chat" ||
-      tab.type === "plan-detail" ||
-      tab.type === "plugin-ui"
-    ) {
+    if (tab.type === "selection-side-chat" || tab.type === "plugin-ui") {
       return tab.parentSessionId === scope.ownerTaskId;
     }
     if (tab.type === "plugin-gui") {
@@ -1321,19 +1266,6 @@ export function getActiveSelectionSideChatTab(
     : null;
 }
 
-export function openPlanDetailSidePane(
-  current: WorkspaceSidePaneState | null,
-  options: OpenScopedPlanDetailSideTabRequest & { workspaceKey: string },
-): WorkspaceSidePaneState {
-  const nextTab = createPlanDetailSidePaneTab(options);
-  const existing = current?.tabs.find(
-    (tab): tab is PlanDetailSidePaneTab => tab.type === "plan-detail" && tab.id === nextTab.id,
-  );
-  // 同一个 toolCall 只保留一个 tab；再次点击用卡片当前正文刷新 fallback，
-  // 详情组件的实时正文仍以父 conversation projection 为权威。
-  return activateSidePaneTab(current, existing ? { ...existing, ...nextTab } : nextTab);
-}
-
 export function isSidePaneTabVisibleForParent(
   tab: WorkspaceSidePaneTab,
   parentSessionId: string | null,
@@ -1342,11 +1274,7 @@ export function isSidePaneTabVisibleForParent(
     return tab.sessionId === parentSessionId;
   }
   // 归属于某条对话（而非 workspace 全局）的 tab 按 parentSessionId 收窄。
-  if (
-    tab.type === "selection-side-chat" ||
-    tab.type === "plan-detail" ||
-    tab.type === "plugin-ui"
-  ) {
+  if (tab.type === "selection-side-chat" || tab.type === "plugin-ui") {
     return tab.parentSessionId === parentSessionId;
   }
   if (tab.type === "plugin-gui") {
@@ -1402,8 +1330,7 @@ function selectSidePaneTabsForParent(
       (tab) =>
         tab.type === "subagent-session" ||
         tab.type === "subagent-directory" ||
-        tab.type === "selection-side-chat" ||
-        tab.type === "plan-detail",
+        tab.type === "selection-side-chat",
     ) ??
     visibleTabs.at(-1);
   return nextActive && nextActive.id !== current.activeTabId

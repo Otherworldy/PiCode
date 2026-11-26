@@ -1,12 +1,14 @@
 import type { ZCodeNativePluginGuiEvent, ZCodeNativePluginGuiResult } from "@picode/shared";
 import type {
   PluginGuiContribution,
+  PluginGuiModeDescriptor,
   PluginGuiSurfaceSnapshot,
   PluginGuiToolLabel,
 } from "../contract.js";
 import { mergeStreamText } from "./filterContributions.js";
 
 export const EMPTY_GUI_CONTRIBUTIONS: readonly PluginGuiContribution[] = [];
+export const EMPTY_GUI_MODES: readonly PluginGuiModeDescriptor[] = [];
 export const EMPTY_GUI_TOOL_LABELS: Readonly<Record<string, PluginGuiToolLabel>> = {};
 
 export const EMPTY_GUI_SURFACE: PluginGuiSurfaceSnapshot = {
@@ -57,6 +59,34 @@ function arePendingInteractionsEqual(
       itemA.interactionId !== itemB.interactionId ||
       itemA.title !== itemB.title ||
       itemA.description !== itemB.description
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function areGuiModesEqual(
+  a: readonly PluginGuiModeDescriptor[],
+  b: readonly PluginGuiModeDescriptor[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]!;
+    const right = b[i]!;
+    if (
+      left.pluginId !== right.pluginId ||
+      left.contributionId !== right.contributionId ||
+      left.modeId !== right.modeId ||
+      left.title !== right.title ||
+      left.description !== right.description ||
+      left.icon !== right.icon ||
+      left.exclusive !== right.exclusive ||
+      left.exclusiveGroup !== right.exclusiveGroup ||
+      left.slashCommand !== right.slashCommand ||
+      !shallowEqualRecord(left.titleI18n ?? {}, right.titleI18n ?? {}) ||
+      !shallowEqualRecord(left.descriptionI18n ?? {}, right.descriptionI18n ?? {})
     ) {
       return false;
     }

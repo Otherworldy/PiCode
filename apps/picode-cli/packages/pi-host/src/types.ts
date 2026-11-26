@@ -291,10 +291,10 @@ export interface PiSessionPort {
   /** 同步撤回仍在 SDK 队列中的精确输入；已被 SDK 取走时返回 false。 */
   cancelSteering?(input: Pick<PiInputIdentity, "sourceCommandId" | "clientId">): boolean;
   abort(): Promise<void>;
-  /** 插件 sendUserMessage 的原文。对上才结束计划审查的「工作中」。 */
-  takeMatchingPlanDecision?(text: string): boolean;
   /** UI 设计标注页刚打开。消费一次，让当前轮保持工作中。 */
   consumeDesignReviewOpened?(): boolean;
+  /** 宿主激活纯声明式插件模式时同步静态 `promptSection`（关闭传 undefined）。 */
+  setPluginModePromptSection?(section: string | undefined): void;
   /** 模型失败后从当前上下文接着跑。命令在 agent_start 后返回。 */
   continueAfterError?(): Promise<void>;
   compact(): Promise<void>;

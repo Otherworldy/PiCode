@@ -128,14 +128,14 @@ export function PluginSurfaceBody({
 
     return (
       <div
-        className={cn("min-h-0 w-full", pageClassName)}
+        className={cn("flex min-h-0 w-full flex-col", pageClassName)}
         data-plugin-id={contribution.pluginId}
         data-slot={contribution.slot}
         ref={containerRef}
       >
         {shouldMountFrame ? (
           <NativePluginEmbeddedPage
-            className="h-full min-h-36 w-full"
+            className="min-h-36 flex-1 w-full"
             contributionId={contribution.contributionId}
             guiBridge={guiBridge}
             onClose={onClose}

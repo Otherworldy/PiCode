@@ -273,10 +273,22 @@ function resolveDefaultModel<TModel>(input: {
   return model ? { model, thought } : { error: `model ${spec} is not available` };
 }
 
+export interface NativePluginModeEntry {
+  pluginId: string;
+  modeId: string;
+  exclusive: boolean;
+  exclusiveGroup?: string;
+  promptSection?: string;
+  /** 该模式是否声明了绑定 `whenMode` 的 `toolPolicy`；为 true 时宿主激活前必须确认策略已装入。 */
+  hasToolPolicy?: boolean;
+}
+
 export interface PiCapabilityPorts {
   listSubagents(cwd: string): Promise<ZcodeSubagentProfile[]>;
-  /** 声明式工具策略的已授权绑定；不依赖 MCP，也不装配原生执行端口。 */
+  /** 声明式工具策略的已授权/模式绑定；不依赖 MCP，也不装配原生执行端口。 */
   capabilityBindings?(cwd: string): Promise<NativePluginCapabilityBinding[]>;
+  /** 当前工作区已启用且来源受信的插件模式声明。 */
+  listPluginModes?(cwd: string): Promise<NativePluginModeEntry[]>;
   /** 原生执行仅接通 ask/status；其余动态能力没有生产端口。 */
   nativePluginTools?(
     cwd: string,

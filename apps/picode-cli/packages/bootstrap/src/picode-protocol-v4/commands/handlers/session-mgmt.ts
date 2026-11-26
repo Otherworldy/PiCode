@@ -13,7 +13,10 @@ import { commandAdmissionOf } from "../executor.js";
 import { startPromptTurn } from "../prompt-turn.js";
 import { requireRecord } from "../record-access.js";
 import type { V4CommandCoreHost } from "../types.js";
-import { applyRequestedSessionConfig } from "./model-config.js";
+import {
+  applyRequestedPluginSessionMode,
+  applyRequestedSessionConfig,
+} from "./model-config.js";
 import {
   hasPromptInput,
   V4InputAdmissionRejectedError,
@@ -68,6 +71,21 @@ async function createSession(
         error: error instanceof Error ? error.message : String(error),
         sessionId,
       });
+    }
+    // 安全 fail-closed：草稿显式请求了受保护的插件模式时，必须在执行 firstInput 前成功激活；
+    // 若激活失败（如插件刚停用或 toolPolicy 缺失）且带 firstInput，必须拒绝执行首条消息，防止无保护写代码。
+    if (payload.config.activePluginMode) {
+      try {
+        await applyRequestedPluginSessionMode(record, payload.config);
+      } catch (error) {
+        if (payload.firstInput) {
+          throw error;
+        }
+        host.logger?.warn?.("v4 createSession plugin mode apply failed", {
+          error: error instanceof Error ? error.message : String(error),
+          sessionId,
+        });
+      }
     }
   }
   let firstInput:

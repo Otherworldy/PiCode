@@ -36,6 +36,30 @@ describe("workspace side pane memory", () => {
       activeTabId: own.id,
     });
   });
+
+  it("drops legacy persisted plan-detail tabs cleanly without crashing", () => {
+    const workspace = "workspace-memory-legacy-plan-detail";
+    const own = { id: "browser:own", type: "browser" as const, workspaceKey: workspace };
+    const legacyPlanTab = {
+      id: "plan-detail:ws:sess:tc-1",
+      type: "plan-detail",
+      workspaceKey: workspace,
+      workspacePath: "/project",
+      parentSessionId: "sess",
+      toolCallId: "tc-1",
+      markdown: "# Legacy Plan",
+    };
+    saveTaskSidePaneMemoryState(workspace, {
+      sidePaneState: {
+        tabs: [own, legacyPlanTab as never],
+        activeTabId: legacyPlanTab.id,
+      },
+    });
+    expect(readTaskSidePaneMemoryState(workspace).sidePaneState).toEqual({
+      tabs: [own],
+      activeTabId: own.id,
+    });
+  });
 });
 
 describe("MCP App automatic sidebar opening", () => {

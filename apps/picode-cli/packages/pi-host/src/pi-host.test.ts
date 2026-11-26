@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { conversationDeltaSchema } from "@picode/shared/picode-protocol-v4";
-import { CommandBridge, sendDelivery, suppressesExtensionNotice } from "./command-bridge.js";
+import { CommandBridge, sendDelivery } from "./command-bridge.js";
 import { createHostExtensionUi } from "./extension-ui-bridge.js";
 import { ExtensionUiHost } from "./extension-ui-host.js";
 import { FakePiSession } from "./fake-session.js";
 import { HostQueue } from "./host-queue.js";
+import { PluginGuiHub } from "./plugin-gui-hub.js";
 import { PluginViewRegistry } from "./plugin-adapters/registry.js";
 import { mapPiToolName } from "./presentation.js";
 import { PiToV4Projector } from "./projector.js";
@@ -16,7 +17,6 @@ import {
   isAnnotationReviewDone,
   isAnnotationReviewNotice,
   isPlannotatorReviewDismissed,
-  takePlanDecision,
 } from "./plan-review-signal.js";
 import { gateTool } from "./permission-gate.js";
 import { HostSessionRegistry } from "./session-registry.js";
@@ -469,23 +469,10 @@ test("stop during retry stays aborted when the next attempt starts", () => {
   assert.equal(projector.wantsStop(), false);
 });
 
-test("open plan review stays working until the decision or plan mode ends", () => {
+test("generic plugin review hold keeps turn working until settled, mode exits, or aborted", () => {
   const projector = new PiToV4Projector("s1", "e1");
   projector.apply({ type: "agent_start", at: 1_000 });
-  projector.apply({
-    type: "tool_execution_start",
-    at: 1_100,
-    toolCallId: "c1",
-    toolName: "plannotator_submit_plan",
-    args: { filePath: "PLAN.md" },
-  });
-  projector.apply({
-    type: "tool_execution_end",
-    at: 1_500,
-    toolCallId: "c1",
-    toolName: "plannotator_submit_plan",
-    result: { details: { pending: true, approved: false } },
-  });
+  projector.beginReviewHold("picode-plan@picode-local", "plan-review", { modeId: "plan" });
   projector.apply({ type: "agent_end", at: 1_600 });
   const waiting = projector.getSnapshot();
   const waitingHeader = waiting.rows.window.find((row) => row.kind === "turnHeader");
@@ -496,56 +483,31 @@ test("open plan review stays working until the decision or plan mode ends", () =
   );
   assert.equal(waiting.control.phase, "completedSuccess");
   assert.equal(waiting.control.canStop, true);
+  assert.equal(waiting.inputRouting.mode, "enqueue");
 
-  projector.replaceStatuses([{ key: "plannotator", text: "plan" }]);
-  const stillPlanning = projector.getSnapshot().rows.window.find((row) => row.kind === "turnHeader");
-  assert.equal(stillPlanning && stillPlanning.kind === "turnHeader" ? stillPlanning.state : "", "running");
-
-  projector.apply({ type: "agent_start", at: 3_000 });
-  projector.apply({
-    type: "tool_execution_end",
-    at: 3_200,
-    toolCallId: "c2",
-    toolName: "plannotator_submit_plan",
-    result: { details: { pending: true, revised: true } },
-  });
-  const revised = projector.getSnapshot().rows.window.filter((row) => row.kind === "turnHeader");
-  assert.equal(revised[0] && revised[0].kind === "turnHeader" ? revised[0].state : "", "completedSuccess");
-  projector.apply({ type: "agent_end", at: 3_300 });
-  const stillOpen = projector.getSnapshot().rows.window.filter((row) => row.kind === "turnHeader");
-  assert.equal(stillOpen[1] && stillOpen[1].kind === "turnHeader" ? stillOpen[1].state : "", "running");
-  assert.equal(projector.getSnapshot().control.phase, "completedSuccess");
-
-  projector.finishOpenPlanReview(4_000);
-  const decided = projector.getSnapshot().rows.window.filter((row) => row.kind === "turnHeader");
-  assert.equal(decided[1] && decided[1].kind === "turnHeader" ? decided[1].state : "", "completedSuccess");
-  assert.equal(decided[1] && decided[1].kind === "turnHeader" ? decided[1].activeMs : 0, 1_000);
+  projector.settleReviewHold("picode-plan@picode-local", "plan-review", 2_600);
+  const decided = projector.getSnapshot();
+  const header = decided.rows.window.find((row) => row.kind === "turnHeader");
+  assert.equal(header && header.kind === "turnHeader" ? header.state : "", "completedSuccess");
+  assert.equal(header && header.kind === "turnHeader" ? header.activeMs : 0, 1_600);
+  assert.equal(decided.control.canStop, false);
+  assert.equal(decided.inputRouting.mode, "startNow");
 });
 
-test("leaving plan mode ends the working plan review", () => {
+test("exiting plugin mode settles review holds bound to that mode", () => {
   const projector = new PiToV4Projector("s1", "e1");
   projector.apply({ type: "agent_start", at: 1_000 });
-  projector.apply({
-    type: "tool_execution_end",
-    toolCallId: "c1",
-    toolName: "plannotator_submit_plan",
-    result: { details: { pending: true } },
-  });
-  projector.apply({ type: "agent_end" });
-  projector.replaceStatuses([]);
+  projector.beginReviewHold("picode-plan@picode-local", "plan-review", { modeId: "plan" });
+  projector.apply({ type: "agent_end", at: 1_500 });
+  projector.settleReviewHoldsForMode("picode-plan@picode-local", "plan", 2_000);
   const header = projector.getSnapshot().rows.window.find((row) => row.kind === "turnHeader");
   assert.equal(header && header.kind === "turnHeader" ? header.state : "", "completedSuccess");
 });
 
-test("a stopped plan submit does not stay working", () => {
+test("an aborted turn clears pending plugin review holds", () => {
   const projector = new PiToV4Projector("s1", "e1");
   projector.apply({ type: "agent_start", at: 1_000 });
-  projector.apply({
-    type: "tool_execution_end",
-    toolCallId: "c1",
-    toolName: "plannotator_submit_plan",
-    result: { details: { pending: true } },
-  });
+  projector.beginReviewHold("picode-plan@picode-local", "plan-review", { modeId: "plan" });
   projector.markAborted();
   projector.apply({ type: "agent_end" });
   const header = projector.getSnapshot().rows.window.find((row) => row.kind === "turnHeader");
@@ -555,12 +517,219 @@ test("a stopped plan submit does not stay working", () => {
   );
 });
 
-test("plan decisions match extension text and ignore the user's own messages", () => {
-  const pending = ["Plan approved. Execute it."];
-  assert.equal(takePlanDecision(pending, "继续改一下范围"), false);
-  assert.deepEqual(pending, ["Plan approved. Execute it."]);
-  assert.equal(takePlanDecision(pending, "Plan approved. Execute it."), true);
-  assert.deepEqual(pending, []);
+test("session registry synchronizes plugin mode, tool policy, gui handle, and review hold", async () => {
+  const root = await mkdtemp(join(tmpdir(), "picode-mode-registry-"));
+  const hub = new PluginGuiHub();
+  const fakes = new Map<string, FakePiSession>();
+  const promptSections: Array<string | undefined> = [];
+  const registry = new HostSessionRegistry({
+    storageRoot: root,
+    pluginGuiHub: hub,
+    capabilities: {
+      listSubagents: async () => [],
+      listPluginModes: async () => [
+        {
+          pluginId: "picode-plan@picode-local",
+          modeId: "plan",
+          exclusive: true,
+          exclusiveGroup: "session-mode",
+          promptSection: "Plan before editing",
+        },
+      ],
+      capabilityBindings: async () => [
+        {
+          pluginId: "picode-plan@picode-local",
+          epoch: 1,
+          installDigest: "d".repeat(64),
+          modeBound: true,
+          capabilities: ["toolPolicy"],
+          contributions: [
+            {
+              id: "plan-readonly",
+              kind: "toolPolicy",
+              version: 1,
+              required: true,
+              whenMode: "plan",
+              readOnly: true,
+              denyShell: true,
+              tools: ["plan_submit"],
+              pathPatterns: [],
+            },
+          ],
+        },
+      ],
+    },
+    createSession: async (input) => {
+      const fake = new FakePiSession(input.sessionId);
+      fake.setPluginModePromptSection = (section) => {
+        promptSections.push(section);
+      };
+      fakes.set(input.sessionId, fake);
+      return fake;
+    },
+  });
+  try {
+    const hosted = await registry.create({ workspacePath: root });
+    const minted = hub.mintSessionHandle({
+      pluginId: "picode-plan@picode-local",
+      workspaceKey: hosted.identity,
+      sessionId: hosted.sessionId,
+    });
+    const otherMinted = hub.mintSessionHandle({
+      pluginId: "other@picode-local",
+      workspaceKey: hosted.identity,
+      sessionId: hosted.sessionId,
+    });
+    const seen: Array<[boolean, string | null]> = [];
+    minted.handle.onModeChange((active, modeId) => seen.push([active, modeId]));
+
+    await hosted.setPluginSessionMode({ pluginId: "picode-plan@picode-local", modeId: "plan" });
+    assert.deepEqual(hosted.getPluginSessionMode(), {
+      pluginId: "picode-plan@picode-local",
+      modeId: "plan",
+    });
+    assert.deepEqual(minted.handle.getActiveMode(), {
+      pluginId: "picode-plan@picode-local",
+      modeId: "plan",
+    });
+    assert.deepEqual(seen, [[true, "plan"]]);
+    assert.equal(promptSections.at(-1), "Plan before editing");
+    assert.deepEqual(hosted.projector.getSnapshot().config.activePluginMode, {
+      pluginId: "picode-plan@picode-local",
+      modeId: "plan",
+    });
+    // 模式激活时工具策略立即生效
+    await assert.rejects(
+      () => hosted.capabilities!.checkToolPolicy("write", { path: "a.ts" }),
+      /read-only mode blocks tool write/,
+    );
+    // 其他插件既无权关闭也无权抢占当前插件模式
+    assert.equal(await otherMinted.handle.requestModeChange(null), false);
+    assert.equal(await otherMinted.handle.requestModeChange("other-mode"), false);
+    assert.deepEqual(hosted.getPluginSessionMode(), {
+      pluginId: "picode-plan@picode-local",
+      modeId: "plan",
+    });
+    // 已销毁句柄调用 settleReviewHold 不得误结算新活跃 hold
+    const staleMinted = hub.mintSessionHandle({
+      pluginId: "picode-plan@picode-local",
+      workspaceKey: hosted.identity,
+      sessionId: hosted.sessionId,
+    });
+    staleMinted.dispose();
+    // 发起 reviewHold 并在自身请求退出模式时自动结算
+    const fake = fakes.get(hosted.sessionId)!;
+    fake.emit({ type: "agent_start", at: 1_000 });
+    minted.handle.beginReviewHold("plan-review", { modeId: "plan" });
+    fake.emit({ type: "agent_end", at: 1_200 });
+    staleMinted.handle.settleReviewHold("plan-review");
+    const heldHeader = hosted.projector
+      .getSnapshot()
+      .rows.window.find((row) => row.kind === "turnHeader");
+    assert.equal(heldHeader && heldHeader.kind === "turnHeader" ? heldHeader.state : "", "running");
+
+    assert.equal(await minted.handle.requestModeChange(null), true);
+    assert.equal(hosted.getPluginSessionMode(), null);
+    assert.deepEqual(seen, [
+      [true, "plan"],
+      [false, null],
+    ]);
+    assert.equal(promptSections.at(-1), undefined);
+    const settledHeader = hosted.projector
+      .getSnapshot()
+      .rows.window.find((row) => row.kind === "turnHeader");
+    assert.equal(
+      settledHeader && settledHeader.kind === "turnHeader" ? settledHeader.state : "",
+      "completedSuccess",
+    );
+    // 模式退出后写工具恢复
+    await hosted.capabilities!.checkToolPolicy("write", { path: "a.ts" });
+
+    minted.dispose();
+    otherMinted.dispose();
+    await hosted.dispose();
+  } finally {
+    hub.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("late-enabled mode plugin refreshes toolPolicy on activation and fails closed if missing", async () => {
+  const root = await mkdtemp(join(tmpdir(), "picode-late-mode-"));
+  let pluginEnabled = false;
+  let providePolicy = true;
+  const registry = new HostSessionRegistry({
+    storageRoot: root,
+    capabilities: {
+      listSubagents: async () => [],
+      listPluginModes: async () =>
+        pluginEnabled
+          ? [
+              {
+                pluginId: "picode-plan@picode-local",
+                modeId: "plan",
+                exclusive: true,
+                hasToolPolicy: true,
+              },
+            ]
+          : [],
+      capabilityBindings: async () =>
+        pluginEnabled && providePolicy
+          ? [
+              {
+                pluginId: "picode-plan@picode-local",
+                epoch: 1,
+                installDigest: "e".repeat(64),
+                modeBound: true,
+                capabilities: ["toolPolicy"],
+                contributions: [
+                  {
+                    id: "plan-readonly",
+                    kind: "toolPolicy",
+                    version: 1,
+                    required: true,
+                    whenMode: "plan",
+                    readOnly: true,
+                    denyShell: true,
+                    tools: ["plan_submit"],
+                    pathPatterns: [],
+                  },
+                ],
+              },
+            ]
+          : [],
+    },
+    createSession: async (input) => new FakePiSession(input.sessionId),
+  });
+  try {
+    // 建会话时插件尚未启用（模拟已有会话或预热会话）。
+    const hosted = await registry.create({ workspacePath: root });
+    assert.equal(hosted.capabilities, undefined);
+
+    // 插件稍后启用但缺少 toolPolicy：fail-closed 拒绝激活。
+    pluginEnabled = true;
+    providePolicy = false;
+    await assert.rejects(
+      () => hosted.setPluginSessionMode({ pluginId: "picode-plan@picode-local", modeId: "plan" }),
+      /requires its tool policy/,
+    );
+    assert.equal(hosted.getPluginSessionMode(), null);
+
+    // 策略就绪后再激活：动态刷新并立即拦截写工具与大小写混写壳工具。
+    providePolicy = true;
+    await hosted.setPluginSessionMode({ pluginId: "picode-plan@picode-local", modeId: "plan" });
+    await assert.rejects(
+      () => hosted.capabilities!.checkToolPolicy("write", { path: "a.ts" }),
+      /read-only mode blocks tool write/,
+    );
+    await assert.rejects(
+      () => hosted.capabilities!.checkToolPolicy("Bash", { command: "ls" }),
+      /denies shell/,
+    );
+    await hosted.dispose();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("plannotator feedback stays a user message", () => {
@@ -687,17 +856,6 @@ test("ui design review stays working until the mode ends", () => {
   projector.replaceStatuses([]);
   const finished = projector.getSnapshot().rows.window.find((row) => row.kind === "turnHeader");
   assert.equal(finished && finished.kind === "turnHeader" ? finished.state : "", "completedSuccess");
-});
-
-test("plan mode toggles do not pile up an extension notice", () => {
-  // 状态已经在输入框的计划开关上。回执再弹一个模态框只是噪音。
-  assert.equal(suppressesExtensionNotice("plannotator-plan-mode", "info"), true);
-  assert.equal(suppressesExtensionNotice("/plannotator-plan-mode", "info"), true);
-  // 插件报的问题不能吞。
-  assert.equal(suppressesExtensionNotice("plannotator-plan-mode", "warning"), false);
-  assert.equal(suppressesExtensionNotice("plannotator-plan-mode", "error"), false);
-  // 其他扩展命令照旧把输出弹出来。
-  assert.equal(suppressesExtensionNotice("plannotator-review", "info"), false);
 });
 
 test("message_end + agent_end flushes assistant text", () => {

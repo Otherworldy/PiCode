@@ -6,16 +6,6 @@ export type V4VisibleSlashCommand =
       displayText: string;
     }
   | {
-      kind: "planShortcut";
-      task: string;
-      displayText: string;
-    }
-  | {
-      kind: "unsupportedPlanShortcut";
-      task: string;
-      displayText: string;
-    }
-  | {
       kind: "sendGoalCommand";
       objective: string;
       displayText: string;
@@ -51,28 +41,7 @@ interface SelectionSideSlashCommandParseOptions {
 }
 
 const GOAL_COMMAND_RE = /^\/(?:goal|target)(?:\s|$)/i;
-const TERMINAL_ONLY_SLASH_EXEMPT = new Set(["compact", "plan"]);
-const PLANNOTATOR_PLAN_COMMAND = "plannotator-plan-mode";
-
-/** 斜杠目录里有插件命令时，输入框才显示计划开关。 */
-export function plannotatorPlanAvailable(
-  commands: readonly { name: string }[] | null | undefined,
-): boolean {
-  return (commands ?? []).some(
-    (command) => command.name.trim().replace(/^\/+/, "") === PLANNOTATOR_PLAN_COMMAND,
-  );
-}
-
-export function isPlannotatorPlanModeCommand(content: string): boolean {
-  return /^\/plannotator-plan-mode(?:\s|$)/i.test(content.trim());
-}
-
-/** 插件 setStatus("plannotator") 表示正在计划或执行。 */
-export function plannotatorPlanActive(
-  statuses: readonly { key: string }[] | null | undefined,
-): boolean {
-  return (statuses ?? []).some((status) => status.key === "plannotator");
-}
+const TERMINAL_ONLY_SLASH_EXEMPT = new Set(["compact"]);
 
 /** 宿主 setStatus("ui-design") 表示 UI 设计模式开着。 */
 export function uiDesignModeActive(
@@ -81,7 +50,6 @@ export function uiDesignModeActive(
   return (statuses ?? []).some((status) => status.key === "ui-design");
 }
 
-/** Pi 终端菜单里的命令。compact / plan 已有 GUI 行为，其余提交不能变成用户消息。 */
 /** 当前目录里的扩展命令。新建任务上跑它不能提升成新会话。 */
 export function isExtensionSlashCommand(
   content: string,
@@ -122,16 +90,6 @@ export function parseV4VisibleSlashCommand(
   if (!match) return null;
   const commandName = match[1]?.toLowerCase() ?? "";
   const args = match[2]?.trim() ?? "";
-
-  if (commandName === "plan") {
-    const hasUnsupportedPayload =
-      attachments.length > 0 || (options.contextAttachmentCount ?? 0) > 0;
-    return {
-      kind: hasUnsupportedPayload ? "unsupportedPlanShortcut" : "planShortcut",
-      task: args,
-      displayText,
-    };
-  }
 
   if (attachments.length > 0 || (options.contextAttachmentCount ?? 0) > 0) {
     return null;

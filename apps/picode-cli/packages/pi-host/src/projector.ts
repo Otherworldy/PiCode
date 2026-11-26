@@ -27,7 +27,6 @@ import {
 } from "./presentation.js";
 import { createEmptySnapshot, emptyAvailability, emptyCumulativeUsage } from "./snapshot.js";
 import { isControlCommandTitle, toolCallsOf, visibleUserText } from "./jsonl-history.js";
-import { isOpenPlanReviewResult } from "./plan-review-signal.js";
 import type { PiAssistantDelta, PiHostEvent, PiInputIdentity, PiMessageUsage } from "./types.js";
 
 function messageText(content: unknown): string {
@@ -184,9 +183,14 @@ export class PiToV4Projector {
   /** jsonl 重放中。历史 tool end 不能清掉当前还在等的问卷。 */
   private replaying = false;
   private branchSummaryRowId: number | null = null;
-  /** plannotator_submit_plan 或 UI 设计标注已打开审查。这一轮的 header 保持 running，直到决定或退出。 */
+  /** 暂留给 M2 前内置 UI 设计标注审查。 */
   private openPlanReviewTurnId: string | null = null;
-  private openReviewKind: "plan" | "design" | null = null;
+  private openReviewKind: "design" | null = null;
+  /** 通用插件非阻塞审查挂起：键为 `${pluginId}\u0000${holdId}`。 */
+  private readonly activeReviewHolds = new Map<
+    string,
+    { pluginId: string; modeId?: string; turnId: string }
+  >();
   private seq = 0;
   private assistantMessageId?: string;
   private pendingError?: string;
@@ -293,6 +297,7 @@ export class PiToV4Projector {
     this.branchSummaryRowId = null;
     this.openPlanReviewTurnId = null;
     this.openReviewKind = null;
+    this.activeReviewHolds.clear();
     // 累计量不属于行，replay 不会清它。先归零再重放，否则同一份 jsonl 会被
     // 再累加一遍：切分支、编辑重发、子代理 historyWatch 重画都会让统计翻倍。
     const resetUsage = this.applyState({
@@ -505,13 +510,8 @@ export class PiToV4Projector {
     statuses: NonNullable<ConversationSnapshot["extensionStatuses"]>,
   ): ConversationDelta[] {
     const deltas = this.applyState({ extensionStatuses: statuses });
-    const planOn = statuses.some((status) => status.key === "plannotator");
     const designOn = statuses.some((status) => status.key === "ui-design");
-    // 计划审查跟着 plannotator。UI 设计跟着 ui-design，不能因为没有计划状态就把标注轮收口。
-    if (
-      (this.openReviewKind === "plan" && !planOn) ||
-      (this.openReviewKind === "design" && !designOn)
-    ) {
+    if (this.openReviewKind === "design" && !designOn) {
       return deltas.concat(this.finishOpenPlanReview());
     }
     return deltas;
@@ -520,6 +520,58 @@ export class PiToV4Projector {
   /** 批准、拒绝，或对应模式被关掉。审查轮从「工作中」收成完成。 */
   finishOpenPlanReview(at?: number): ConversationDelta[] {
     return this.commit(this.finishOpenPlanReviewDeltas(at));
+  }
+
+  /** 通用插件审查挂起：当前轮在模型输出结束后仍保持 running，直至显式结算或中断。 */
+  beginReviewHold(
+    pluginId: string,
+    holdId: string,
+    options?: { modeId?: string },
+  ): ConversationDelta[] {
+    if (!this.turnId) return [];
+    this.activeReviewHolds.set(`${pluginId}\u0000${holdId}`, {
+      pluginId,
+      ...(options?.modeId ? { modeId: options.modeId } : {}),
+      turnId: this.turnId,
+    });
+    return [];
+  }
+
+  settleReviewHold(pluginId: string, holdId: string, at?: number): ConversationDelta[] {
+    const key = `${pluginId}\u0000${holdId}`;
+    const entry = this.activeReviewHolds.get(key);
+    if (!entry) return [];
+    this.activeReviewHolds.delete(key);
+    return this.commit(this.settleHeldTurnsIfClear([entry.turnId], at));
+  }
+
+  settleReviewHoldsForMode(pluginId: string, modeId: string, at?: number): ConversationDelta[] {
+    const affected: string[] = [];
+    for (const [key, entry] of [...this.activeReviewHolds.entries()]) {
+      if (entry.pluginId === pluginId && entry.modeId === modeId) {
+        this.activeReviewHolds.delete(key);
+        affected.push(entry.turnId);
+      }
+    }
+    return affected.length > 0 ? this.commit(this.settleHeldTurnsIfClear(affected, at)) : [];
+  }
+
+  settleReviewHoldsForPlugin(pluginId: string, at?: number): ConversationDelta[] {
+    const affected: string[] = [];
+    for (const [key, entry] of [...this.activeReviewHolds.entries()]) {
+      if (entry.pluginId === pluginId) {
+        this.activeReviewHolds.delete(key);
+        affected.push(entry.turnId);
+      }
+    }
+    return affected.length > 0 ? this.commit(this.settleHeldTurnsIfClear(affected, at)) : [];
+  }
+
+  settleAllReviewHolds(at?: number): ConversationDelta[] {
+    if (this.activeReviewHolds.size === 0) return [];
+    const affected = [...this.activeReviewHolds.values()].map((entry) => entry.turnId);
+    this.activeReviewHolds.clear();
+    return this.commit(this.settleHeldTurnsIfClear(affected, at));
   }
 
   /** HTML 标注页已经打开。这一轮像计划审查一样继续显示工作中。 */
@@ -1601,16 +1653,14 @@ export class PiToV4Projector {
     const id = row?.toolCallId ?? resolvedId;
     const isCurrentResponse = rowId === undefined || this.toolRowId.get(id) === rowId;
     const inputText = (isCurrentResponse ? this.toolArgs.get(id) : undefined) || row?.inputText || "";
-    const reviewDeltas = this.noteOpenPlanReview(event.toolName, event.result, event.isError);
     const settled = this.settledInteractionDeltas(id, event.toolCallId, event.toolName);
     if (rowId == null) {
       return [
-        ...reviewDeltas,
         ...this.ensureToolRow(id, event.toolName, event.isError ? "error" : "success", inputText),
         ...settled,
       ];
     }
-    if (!row) return [...reviewDeltas, ...settled];
+    if (!row) return settled;
     const text = toolResultText(event.result);
     const details = event.result?.details;
     const mapped = mapPiToolName(event.toolName, this.viaRegistry);
@@ -1646,7 +1696,6 @@ export class PiToV4Projector {
     const toolMs =
       row.startedAt === undefined ? 0 : Math.max(0, (this.stamp ?? Date.now()) - row.startedAt);
     return [
-      ...reviewDeltas,
       { op: "row.upserted", row: next },
       ...settled,
       ...(toolMs === 0 ? [] : this.addCumulativeUsage({ toolMs })),
@@ -1685,40 +1734,41 @@ export class PiToV4Projector {
     return [{ op: "state.updated", patch: { pendingInteractions: remaining } }];
   }
 
-  private noteOpenPlanReview(
-    toolName: string,
-    result: { details?: unknown } | undefined,
-    isError: boolean | undefined,
-  ): ConversationDelta[] {
-    if (!isOpenPlanReviewResult(toolName, result, isError)) return [];
-    if (!this.turnId || this.openPlanReviewTurnId === this.turnId) return [];
-    const finished = this.finishOpenPlanReviewDeltas();
-    this.openPlanReviewTurnId = this.turnId;
-    this.openReviewKind = "plan";
-    return finished;
+  private hasReviewHoldForTurn(turnId: string): boolean {
+    for (const entry of this.activeReviewHolds.values()) {
+      if (entry.turnId === turnId) return true;
+    }
+    return false;
   }
 
-  private finishOpenPlanReviewDeltas(at?: number): ConversationDelta[] {
-    const turnId = this.openPlanReviewTurnId;
-    if (!turnId) return [];
-    this.openPlanReviewTurnId = null;
-    this.openReviewKind = null;
+  private hasAnyActiveReviewHold(): boolean {
+    return this.openPlanReviewTurnId !== null || this.activeReviewHolds.size > 0;
+  }
+
+  private settleHeldTurnsIfClear(turnIds: readonly string[], at?: number): ConversationDelta[] {
+    const uniqueTurns = new Set(turnIds);
     const endedAt = at ?? this.stamp ?? Date.now();
     const deltas: ConversationDelta[] = [];
-    for (const row of this.snapshot.rows.window) {
-      if (row.kind !== "turnHeader" || row.turnId !== turnId || row.state !== "running") continue;
-      deltas.push({
-        op: "row.upserted",
-        row: {
-          ...row,
-          state: "completedSuccess",
-          endedAt,
-          activeMs: Math.max(0, endedAt - row.startedAt),
-        },
-      });
+    for (const turnId of uniqueTurns) {
+      if (this.openPlanReviewTurnId === turnId || this.hasReviewHoldForTurn(turnId)) continue;
+      for (const row of this.snapshot.rows.window) {
+        if (row.kind !== "turnHeader" || row.turnId !== turnId || row.state !== "running") continue;
+        deltas.push({
+          op: "row.upserted",
+          row: {
+            ...row,
+            state: "completedSuccess",
+            endedAt,
+            activeMs: Math.max(0, endedAt - row.startedAt),
+          },
+        });
+      }
     }
-    // 审查等待把停止键留着。收口时模型已经闲了，停止键要一起拿掉。
-    if (this.snapshot.control.phase !== "running" && this.snapshot.control.canStop) {
+    if (
+      !this.hasAnyActiveReviewHold() &&
+      this.snapshot.control.phase !== "running" &&
+      this.snapshot.control.canStop
+    ) {
       deltas.push({
         op: "state.updated",
         patch: {
@@ -1729,21 +1779,34 @@ export class PiToV4Projector {
             stopTargetKind: "unknown",
             activeWorks: [],
           },
+          // 审查挂起结束后必须同步恢复空闲 inputRouting，否则 dismiss/Stop 后仍卡在 enqueue/guide。
+          inputRouting: this.routing(this.snapshot.queue, false),
         },
       });
     }
     return deltas;
   }
 
-  private dropPlanReviewIfGone(): void {
+  private finishOpenPlanReviewDeltas(at?: number): ConversationDelta[] {
     const turnId = this.openPlanReviewTurnId;
-    if (!turnId) return;
-    const kept = this.snapshot.rows.window.some(
-      (row) => row.kind === "turnHeader" && row.turnId === turnId,
+    if (!turnId) return [];
+    this.openPlanReviewTurnId = null;
+    this.openReviewKind = null;
+    return this.settleHeldTurnsIfClear([turnId], at);
+  }
+
+  private dropPlanReviewIfGone(): void {
+    const windowTurnIds = new Set(
+      this.snapshot.rows.window
+        .filter((row) => row.kind === "turnHeader")
+        .map((row) => row.turnId),
     );
-    if (!kept) {
+    if (this.openPlanReviewTurnId && !windowTurnIds.has(this.openPlanReviewTurnId)) {
       this.openPlanReviewTurnId = null;
       this.openReviewKind = null;
+    }
+    for (const [key, entry] of [...this.activeReviewHolds.entries()]) {
+      if (!windowTurnIds.has(entry.turnId)) this.activeReviewHolds.delete(key);
     }
   }
 
@@ -2049,10 +2112,17 @@ export class PiToV4Projector {
       );
     }
     // 审查还开着。header 继续 running。停止键也留着，避免时间线在工作中、输入框却是发送。
-    const holdPlanReview = this.openPlanReviewTurnId === this.turnId && !this.aborted;
-    if (this.aborted && this.openPlanReviewTurnId === this.turnId) {
-      this.openPlanReviewTurnId = null;
-      this.openReviewKind = null;
+    const holdPlanReview =
+      (this.openPlanReviewTurnId === this.turnId || this.hasReviewHoldForTurn(this.turnId)) &&
+      !this.aborted;
+    if (this.aborted) {
+      if (this.openPlanReviewTurnId === this.turnId) {
+        this.openPlanReviewTurnId = null;
+        this.openReviewKind = null;
+      }
+      for (const [key, entry] of [...this.activeReviewHolds.entries()]) {
+        if (entry.turnId === this.turnId) this.activeReviewHolds.delete(key);
+      }
     }
     // 模型报错不能收成 completedSuccess。通知和任务列表只看 phase，
     // 收成成功会让失败也走完成提醒。用户中断仍算 interrupted。

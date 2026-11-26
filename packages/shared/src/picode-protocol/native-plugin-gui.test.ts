@@ -164,5 +164,26 @@ describe("nativePlugin/gui protocol schemas", () => {
         pendingInteractions: [],
       }),
     ).toBe(true);
+    expect(
+      accepts(zcodeNativePluginGuiResultSchema, {
+        status: "contributions",
+        contributions: [],
+        modes: [
+          {
+            pluginId: "picode-plan@picode-local",
+            contributionId: "plan-mode",
+            modeId: "plan",
+            title: "Plan",
+            titleI18n: { "en-US": "Plan", "zh-CN": "计划" },
+            description: "Plan before changing code",
+            descriptionI18n: { "en-US": "Plan before changing code", "zh-CN": "先规划再改代码" },
+            icon: "lightbulb",
+            exclusive: true,
+            exclusiveGroup: "session-mode",
+            slashCommand: "plan",
+          },
+        ],
+      }),
+    ).toBe(true);
   });
 });
