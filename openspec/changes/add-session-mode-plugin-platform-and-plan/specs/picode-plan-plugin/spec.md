@@ -9,15 +9,17 @@
 - **AND** `plan_submit` 持久化计划内容，申请 `reviewHold`，并打开 `plan-review` 面板
 
 #### Scenario: 双端 Markdown 批注、修订与批准自动实施
-- **WHEN** 用户在桌面端侧栏 Tab 或配对手机 Web 端全屏 Sheet 的 `plan-review` 页面内使用 `@plannotator/ui` `Viewer` 进行划词/块级批注
-- **THEN** 页面在严格 `native-plugin-page` CSP 下无报错运行（无内联脚本、无外网请求、无 YouTube help iframe）
+- **WHEN** 用户在桌面端侧栏 Tab 或配对手机 Web 端全屏 Sheet 的 `plan-review` 页面内打开计划审阅
+- **THEN** 页面 1:1 参考 Plannotator 原版布局与交互设计：包含单行透明磨砂顶栏、右上角 `DecisionControl` 联合分裂决策药丸（0 批注默认绿色 `Approve` + 下拉「附注批准 / 要求修改 / 暂不决策关闭」；有批注自动切换紫色 `Send Feedback` + 下拉「附带总评发送 / 携带批注批准 / 忽略批注批准确认弹窗」）、左侧目录 `TableOfContents`、居中对称纸张 `Viewer` + `StickyHeaderLane` + `AnnotationToolstrip`（`showHelpLink={false}`）+ 修订对比 `PlanDiffViewer`、以及右侧原版 `AnnotationPanel` 批注面板
+- **AND** 页面自动同步宿主 `hostAppearance`（亮/暗主题与语言），并在严格 `native-plugin-page` CSP 下无报错运行（无内联脚本、无内联样式注入、无外网请求、无 YouTube help iframe）
 - **AND** 点击「发送修改意见」结算 reviewHold、保持计划模式并将结构化批注发回模型修订计划
 - **AND** 点击「批准并实施」结算 reviewHold、退出计划模式并触发模型按批准计划开始实施
 - **AND** 点击「关闭」仅结算 reviewHold，保持计划模式不误判批准
 
-#### Scenario: 计划步骤进度与零数据静默
+#### Scenario: 会话内计划进度待办清单（从主仓提取至 `picode-plan`）
 - **WHEN** 模型调用 `plan_progress` 上报步骤完成状态
-- **THEN** `session.capsule.section` 展示步骤进度列表；在无计划数据时，胶囊区块与输入框工具栏入口均保持静默不渲染
+- **THEN** `picode-plan` 使用通用原生插件 UI 原语（`collapsible` + `stepGlyph` + `text.strikethrough`）在 `session.capsule.section` 渲染可折叠胶囊计划进度，并在存在未完成步骤时于 `session.composer.above` 渲染输入框上方可折叠进度抽屉；无计划步骤或全部完成后抽屉静默隐藏
+- **AND** PiCode 主仓不再承载会话内旧待办清单 UI（`ComposerTodoDrawer`、`messageStreamTodoModel`、`ConversationStatusPanel` 的 `PlanStatusSection`），保留独立的工作区待办看板（`TodoListPane`）与旧历史会话只读不崩溃兼容
 
 ### Requirement: 清除主仓内置 Plan 与 Plannotator Plan 特判
 PiCode 主仓 SHALL 移除内置 Plan 开关、Plannotator Plan 专用补丁与 `PlanDetailSidePane`，且禁止宿主代码硬编码引用 `picode-plan` 的插件 ID、工具名或表面 ID。

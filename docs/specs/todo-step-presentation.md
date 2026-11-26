@@ -1,3 +1,5 @@
+> **架构更新注记**：会话内计划/待办清单（原 `ConversationStatusPanel` 的 `PlanStatusSection` 与 `ComposerTodoDrawer`）已提取迁出至独立原生插件（如 `picode-plan` 的 `session.capsule.section` 与 `session.composer.above`）。本规范定义的 `TodoStepGlyph` 现作为共享基础图形组件保留，并通过原生插件 UI 原语 `stepGlyph` 与 `collapsible` 复用于所有原生插件进度清单。
+
 # 待办步骤的统一状态图形与文本
 
 ## 背景

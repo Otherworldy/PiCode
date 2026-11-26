@@ -202,14 +202,16 @@ PiCode 原生插件通过 **PiCode 统一 GUI Bridge（`nativePlugin/gui`）** �
 
 ## 声明式原生组件目录（`PluginUiNode`）
 
-客户端渲染器只接受以下 11 种受批节点类型；所有节点均支持 `when: { "$bind": string, "fallback"?: boolean }` 条件显隐（禁止 `__proto__`/`constructor`/`prototype` 等原型链路径）：
+客户端渲染器只接受以下 13 种受批节点类型；所有节点均支持 `when: { "$bind": string, "fallback"?: boolean }` 条件显隐（禁止 `__proto__`/`constructor`/`prototype` 等原型链路径）：
 
 | 节点 `type` | 关键属性与能力 |
 | --- | --- |
-| `text` | `text`（字面量 / `$i18n` / `$bind`）、`tone`（`default \| subtle \| subtlest \| mono`）、`size`（`sm \| base`）、`weight`（`normal \| medium`）、`clamp`（`1 \| 2 \| 3`）、`elapsedSince`（`$bind` 毫秒时间戳，客户端按秒实时渲染相对耗时） |
+| `text` | `text`（字面量 / `$i18n` / `$bind`）、`tone`（`default \| subtle \| subtlest \| mono`）、`size`（`sm \| base`）、`weight`（`normal \| medium`）、`clamp`（`1 \| 2 \| 3`）、`strikethrough`（布尔或 `$bind`）、`elapsedSince`（`$bind` 毫秒时间戳，客户端按秒实时渲染相对耗时） |
 | `status` / `badge` | `label`（字面量 / `$i18n` / `$bind`）、`tone`（支持 `$bind`：`neutral \| info \| warning \| danger \| success`） |
 | `icon` | `name`（支持 `$bind`，枚举：`terminal \| cpu \| activity \| stop \| play \| logs \| refresh \| trash \| clock \| check \| alert \| chevronRight \| lightbulb \| layout \| target \| listChecks`）、`tone`（`default \| subtle \| subtlest \| neutral \| info \| warning \| danger \| success`） |
+| `stepGlyph` | `status`（支持 `$bind`，枚举：`pending \| in_progress \| inProgress \| completed`，复用宿主 14px 步骤圆点图形：空心环 / 旋转弧 / 实心绿勾） |
 | `row` / `column` | `gap`（`none \| xs \| sm \| md`）、`justify`（`start \| between \| end`）、`align`（`start \| center \| stretch`）、`density`（`default \| compact \| header \| item \| toolbar`）、`grow`；`row` 额外支持 `wrap` 与整行可点击交互（`action`、`params`、`openSurface`） |
+| `collapsible` | `header`（`PluginUiNode`）、`body`（`PluginUiNode`）、`variant`（`section \| composerDrawer`，分别对齐状态胶囊折叠分区与输入框上方圆角贴合抽屉）、`defaultOpen`（布尔） |
 | `list` | 静态 `items` 或动态 `each` + `template`（迭代作用域通过 `$item` 读取），支持 `direction`（`column \| row`）、`wrap`、`gap`（`none \| xs \| sm`）、`emptyText` |
 | `table` | `columns`（静态或 `$i18n` 表头）、`rows`（二维字符串数组或 `$bind`） |
 | `log` | `streamId`（流通道 ID 或 `$bind`）或静态 `lines`、`maxLines`（1..5000）、`presentation`（`card \| panel`，`panel` 用于侧栏/底栏无外框满高流式终端）、`running`（布尔或 `$bind`，展示运行中指示器） |
