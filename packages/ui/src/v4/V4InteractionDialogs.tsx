@@ -27,6 +27,7 @@ import {
 } from "@/v4/pendingInteractionAdapter.js";
 import { V4UserInputDialog } from "@/v4/V4UserInputDialog.js";
 import { useV4Conversation } from "@/v4/V4ConversationContext.js";
+import { PluginSectionHost } from "@/native-plugin-gui/index.js";
 
 interface V4InteractionDialogsProps {
   sessionId: string;
@@ -310,7 +311,7 @@ export function V4InteractionDialogs({
   }, [pending?.autoResolution, pending?.interactionId, sendSnoozeOnce]);
 
   if (!pending) {
-    return null;
+    return <PluginSectionHost sessionId={sessionId} slot="session.interaction" />;
   }
 
   // workspaceHookReview 只能由 Settings/Hooks 行内 Trust 处理；绝不降级成通用 Dialog。
@@ -439,13 +440,16 @@ export function V4InteractionDialogs({
     payload: pending.payload,
   });
   return asPopup(
-    <V4UserInputDialog
-      model={model}
-      flush={extensionPrompt}
-      onDismiss={extensionPrompt ? dismissExtensionPrompt : undefined}
-      onSubmit={(answer) => {
-        void resolveInteraction(pending.interactionId, answer);
-      }}
-    />,
+    <>
+      <PluginSectionHost sessionId={sessionId} slot="session.interaction" />
+      <V4UserInputDialog
+        model={model}
+        flush={extensionPrompt}
+        onDismiss={extensionPrompt ? dismissExtensionPrompt : undefined}
+        onSubmit={(answer) => {
+          void resolveInteraction(pending.interactionId, answer);
+        }}
+      />
+    </>,
   );
 }

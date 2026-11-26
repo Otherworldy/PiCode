@@ -4,7 +4,7 @@ const OPEN_PLUGIN_STORE_EVENT = "zcode:open-plugin-store";
 
 export interface PluginStoreOpenTarget {
   pluginId?: string;
-  intent?: "add-marketplace";
+  intent?: "add-marketplace" | "installed";
   returnScopeKey?: string;
   /** One-shot details for an attested installed generation. */
   installIdentity?: string;
@@ -32,7 +32,9 @@ export function normalizePluginStoreTarget(
     ...(pluginId && workspacePath && value.installIdentity
       ? { installIdentity: value.installIdentity }
       : {}),
-    ...(value.intent === "add-marketplace" ? { intent: "add-marketplace" as const } : {}),
+    ...(value.intent === "add-marketplace" || value.intent === "installed"
+      ? { intent: value.intent }
+      : {}),
     ...(value.returnScopeKey ? { returnScopeKey: value.returnScopeKey } : {}),
     ...(workspacePath ? { workspacePath } : {}),
     ...(workspaceIdentity ? { workspaceIdentity } : {}),

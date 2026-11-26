@@ -21,6 +21,7 @@ function fakeClient(
   }),
 ) {
   const closed = new Emitter<void>();
+  const notified = new Emitter<{ method: string; params: unknown }>();
   const request = vi.fn(async (method: string, params: { action: string; attachmentId: string }) =>
     respond(params, method),
   );
@@ -28,6 +29,7 @@ function fakeClient(
   const client = {
     request,
     onClose: closed.event,
+    onNotification: notified.event,
     get isDisposed() {
       return disposed;
     },
@@ -35,6 +37,9 @@ function fakeClient(
   return {
     client,
     request,
+    notify(method: string, params: unknown) {
+      notified.fire({ method, params });
+    },
     close() {
       disposed = true;
       closed.fire();
@@ -102,40 +107,153 @@ it("uses the real attachment identity for page controls and never registers for 
   expect(client.request).toHaveBeenCalledTimes(4);
 });
 
-it("attaches the listed workspace through its existing owner and forwards the selector", async () => {
-  const client = fakeClient((_frame, method) =>
-    method === zcodeProtocolMethods.nativePluginSessionMenu ? [] : { status: "ok" },
+it("isolates nativePlugin/gui requests and live event streams by workspaceIdentity on the same path", async () => {
+  const clientA = fakeClient((_frame, method) =>
+    method === zcodeProtocolMethods.nativePluginGui
+      ? { status: "called", commandId: "cmd-1", outcome: "ok", data: { workspace: "A" } }
+      : { status: "ok" },
+  );
+  const clientB = fakeClient((_frame, method) =>
+    method === zcodeProtocolMethods.nativePluginGui
+      ? { status: "called", commandId: "cmd-2", outcome: "ok", data: { workspace: "B" } }
+      : { status: "ok" },
   );
   const base = {} as IZCodeAgentService;
-  const open = vi.fn(async () => client.client);
-  nativePluginAttachmentClients.set(base, open);
+  nativePluginAttachmentClients.set(base, async (ws) =>
+    ws.workspaceIdentity === "id-a" ? clientA.client : clientB.client,
+  );
   const facade = createNativePluginAttachment({
     base,
-    clientKind: "mobile",
-    attachmentId: "mobile-current",
+    clientKind: "desktop",
+    attachmentId: "desktop-current",
     connectionGeneration: 7,
   });
-  const target = { workspacePath: workspace.workspacePath };
-  const selector = { pluginId: "sample@picode-local", contributionId: "details" };
-  await expect(facade.readSessionMenu(target, selector)).resolves.toEqual([]);
-  expect(client.request.mock.calls.map(([method]) => method)).toEqual([
-    zcodeProtocolMethods.nativePluginAttachment,
-    zcodeProtocolMethods.nativePluginSessionMenu,
-  ]);
-  expect(client.request.mock.calls[1]?.[1]).toEqual({
-    version: 1,
-    workspace: target,
-    selector,
-    connectionAttachmentId: "mobile-current",
-    connectionGeneration: 7,
+
+  const targetA = { workspacePath: workspace.workspacePath, workspaceIdentity: "id-a" };
+  const targetB = { workspacePath: workspace.workspacePath, workspaceIdentity: "id-b" };
+  const eventsA: unknown[] = [];
+  const eventsB: unknown[] = [];
+  const subA = facade.onGuiEvent("id-a")((p) => eventsA.push(p));
+  const subB = facade.onGuiEvent("id-b")((p) => eventsB.push(p));
+
+  const resA = await facade.requestGui({
+    kind: "call",
+    workspace: targetA,
+    pluginId: "picode-process@local",
+    method: "getLogs",
+    commandId: "cmd-1",
+    frozenContext: { filePath: "src/main.ts", selectedText: "hello" },
   });
-  // 没有既有 owner 时只得到空投影，不启动新的运行时。
-  open.mockRejectedValueOnce(new Error("runtime unavailable"));
-  await expect(facade.readSessionMenu({ ...target, workspaceIdentity: "other" })).resolves.toEqual(
-    [],
-  );
-  expect(client.request).toHaveBeenCalledTimes(2);
+  expect(resA).toEqual({ status: "called", commandId: "cmd-1", outcome: "ok", data: { workspace: "A" } });
+
+  const resB = await facade.requestGui({
+    kind: "call",
+    workspace: targetB,
+    pluginId: "picode-process@local",
+    method: "getLogs",
+    commandId: "cmd-2",
+  });
+  expect(resB).toEqual({ status: "called", commandId: "cmd-2", outcome: "ok", data: { workspace: "B" } });
+
+  // 来自 clientA 的伪造 id-b 事件不得投递到 B；各自工作区只接收自己 owner 的事件
+  clientA.notify(zcodeProtocolMethods.nativePluginGui, {
+    sequence: 1,
+    workspaceKey: "id-a",
+    event: { type: "state", pluginId: "picode-process@local", surfaceId: "s", stateRevision: 1, state: { ok: 1 } },
+  });
+  clientA.notify(zcodeProtocolMethods.nativePluginGui, {
+    sequence: 2,
+    workspaceKey: "id-b",
+    event: { type: "state", pluginId: "picode-process@local", surfaceId: "s", stateRevision: 1, state: { spoofed: true } },
+  });
+  expect(eventsA).toHaveLength(1);
+  expect(eventsB).toHaveLength(0);
+
+  // 远端工作区严格拒绝
+  await expect(
+    facade.requestGui({
+      kind: "listContributions",
+      workspace: { workspacePath: "/remote", remoteSessionId: "rem-1" },
+    }),
+  ).rejects.toThrow("Plugin GUI bridge is unavailable");
+
+  subA.dispose();
+  subB.dispose();
   facade.dispose();
+});
+
+it("supports web-remote-replayable pollEvents replay and snapshot fallback on reconnect", async () => {
+  const client = fakeClient((frame, method) => {
+    if (method === zcodeProtocolMethods.nativePluginAttachment) return { status: "ok" };
+    if (method !== zcodeProtocolMethods.nativePluginGui) return { status: "ok" };
+    const { operation } = frame as unknown as { operation: { kind: string; sinceSequence?: number } };
+    if (operation.kind === "pollEvents") {
+      return operation.sinceSequence === 10
+        ? {
+            status: "events",
+            sequence: 12,
+            events: [
+              {
+                type: "stream",
+                pluginId: "picode-process@local",
+                streamId: "proc-1",
+                watermark: "12",
+                reset: false,
+                chunk: "line-2\n",
+              },
+            ],
+          }
+        : { status: "events", sequence: 20, reset: true, events: [] };
+    }
+    if (operation.kind === "subscribeSurface") {
+      return {
+        status: "surfaceState",
+        pluginId: "picode-process@local",
+        surfaceId: "bottom-logs",
+        stateRevision: 4,
+        state: { running: 1 },
+        streams: [{ streamId: "proc-1", watermark: "20", reset: true, text: "line-1\nline-2\n" }],
+        pendingInteractions: [],
+      };
+    }
+    return { status: "ok" };
+  });
+  const base = {} as IZCodeAgentService;
+  nativePluginAttachmentClients.set(base, async () => client.client);
+
+  // 首次手机附件连接获取水位 sequence=10；断线重连后换新 generation=2 用 pollEvents 增量重放
+  const mobileConn2 = createNativePluginAttachment({
+    base,
+    clientKind: "mobile",
+    attachmentId: "mobile-conn-2",
+    connectionGeneration: 2,
+  });
+  const replay = await mobileConn2.requestGui({
+    kind: "pollEvents",
+    workspace: { workspacePath: workspace.workspacePath },
+    sinceSequence: 10,
+  });
+  expect(replay).toMatchObject({ status: "events", sequence: 12 });
+
+  // 当 CLI 事件环已淘汰旧序号返回 reset:true 时，客户端回退 subscribeSurface 拿完整快照
+  const gap = await mobileConn2.requestGui({
+    kind: "pollEvents",
+    workspace: { workspacePath: workspace.workspacePath },
+    sinceSequence: 1,
+  });
+  expect(gap).toEqual({ status: "events", sequence: 20, reset: true, events: [] });
+  const fallback = await mobileConn2.requestGui({
+    kind: "subscribeSurface",
+    workspace: { workspacePath: workspace.workspacePath },
+    pluginId: "picode-process@local",
+    surfaceId: "bottom-logs",
+  });
+  expect(fallback).toMatchObject({
+    status: "surfaceState",
+    stateRevision: 4,
+    streams: [{ streamId: "proc-1", watermark: "20", reset: true, text: "line-1\nline-2\n" }],
+  });
+  mobileConn2.dispose();
 });
 
 it("rechecks copy-text as a read-only page control on the same attachment", async () => {
@@ -467,10 +585,9 @@ it.each(["in flight", "timed out"])(
       connectionGeneration: 2,
     });
     const panel = expect(
-      facade.requestPanel({
-        workspacePath: workspace.workspacePath,
-        sessionId: "session-1",
-        operation: { kind: "list" },
+      facade.requestGui({
+        kind: "listContributions",
+        workspace: { workspacePath: workspace.workspacePath },
       }),
     ).rejects.toThrow();
     await sent.promise;

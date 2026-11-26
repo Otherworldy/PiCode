@@ -43,7 +43,10 @@ import { scanSkillFilesUnderRootSync } from "../skills/scan.js";
 import { loadPluginMcpServerDefinitions, resolvePluginMcpServers } from "./mcp.js";
 import { claimMcpNamespaces } from "./mcp-namespace.js";
 import { parsePluginUiSurfaces } from "./ui-surfaces.js";
-import { parsePluginContributionsForPlugin } from "./contributions.js";
+import {
+  parsePluginContributionsForPlugin,
+  parsePluginPiExtensionsForPlugin,
+} from "./contributions.js";
 import {
   applyCommandMetadataFrontmatter,
   createContributionCommandGrantReader,
@@ -269,6 +272,10 @@ export class NodePluginAdapter implements PluginPort {
         diagnostics,
         loaded,
       });
+      const piExtensions = parsePluginPiExtensionsForPlugin({
+        diagnostics,
+        loaded,
+      });
       const hooksRunnable = canRunPluginHooks(loaded);
       const hookInspection = inspectPluginHooks({
         dataPath,
@@ -329,6 +336,7 @@ export class NodePluginAdapter implements PluginPort {
             ownedServerNames: new Set(claimed),
           }),
           contributions,
+          piExtensions,
         ),
       );
     }
@@ -417,6 +425,15 @@ export function discoverNodePluginsSync(
   );
 }
 
+function readManifestLocalizedMap(raw: unknown): Record<string, string> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "string" && v.trim()) out[k] = v.trim();
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function createPluginMetadata(
   loaded: LoadedPlugin,
   component: PluginComponents,
@@ -426,6 +443,7 @@ function createPluginMetadata(
   configuredOptions: Record<string, string | number | boolean>,
   uiSurfaces: PluginUiSurfaceDefinition[],
   contributions: PluginMetadata["contributions"],
+  piExtensions: string[],
 ): PluginMetadata {
   // manifest 的 author/homepage 作为详情页信息区的回退来源（商店 listing 优先）。
   const author = normalizeAuthorValue(loaded.manifest.author);
@@ -433,10 +451,23 @@ function createPluginMetadata(
     typeof loaded.manifest.homepage === "string" && loaded.manifest.homepage.trim().length > 0
       ? loaded.manifest.homepage
       : undefined;
+  const displayName =
+    typeof loaded.manifest.displayName === "string" && loaded.manifest.displayName.trim().length > 0
+      ? loaded.manifest.displayName.trim()
+      : undefined;
+  const displayNameI18n = readManifestLocalizedMap(
+    loaded.manifest.displayNameI18n ?? loaded.manifest.displayName_i18n,
+  );
+  const descriptionI18n = readManifestLocalizedMap(
+    loaded.manifest.descriptionI18n ?? loaded.manifest.description_i18n,
+  );
   return {
     ...(author?.name ? { author: author.name } : {}),
     ...(author?.url ? { authorUrl: author.url } : {}),
     ...(homepage ? { homepage } : {}),
+    ...(displayName ? { displayName } : {}),
+    ...(displayNameI18n ? { displayNameI18n } : {}),
+    ...(descriptionI18n ? { descriptionI18n } : {}),
     commandRootCount: component.commandRoots.length,
     // 详情 UI 过去靠 plugin.skillCount（权威计数）+ 一条 UI 侧 join（按 pluginName 过滤
     // skillsService 结果）拿名称，二者数据源分离。停用插件走 emptyComponents() 使 skillCount=0、
@@ -461,6 +492,7 @@ function createPluginMetadata(
     source: loaded.source,
     ...(uiSurfaces.length > 0 ? { uiSurfaces } : {}),
     ...(contributions && contributions.length > 0 ? { contributions } : {}),
+    ...(piExtensions.length > 0 ? { piExtensions } : {}),
     userConfig: loaded.manifest.userConfig,
     version: loaded.manifest.version,
   };

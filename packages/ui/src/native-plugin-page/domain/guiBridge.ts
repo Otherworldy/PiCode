@@ -1,0 +1,220 @@
+import type { IDisposable } from "@picode/rpc";
+import {
+  NATIVE_PLUGIN_PAGE_PROTOCOL,
+  NATIVE_PLUGIN_PAGE_PROTOCOL_VERSION,
+  type NativePluginPageBinding,
+  type NativePluginPageChannel,
+  type NativePluginPageGuiBridgeConfig,
+  type NativePluginPageHostSettingsPort,
+} from "../contract.js";
+
+export interface NativePluginPageGuiBridge {
+  adoptPort(port: NativePluginPageHostSettingsPort): void;
+  dispose(): void;
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/**
+ * 隔离页面 `MessagePort` → 统一 `nativePlugin/gui` Bridge 通道适配器。
+ * 强制校验信封、频道令牌与实例 ID，并由宿主注入绑定身份（插件、工作区、会话、冻结上下文），
+ * 页面不可篡改任何宿主身份字段。
+ */
+export function createNativePluginPageGuiBridge(input: {
+  channel: NativePluginPageChannel;
+  binding: NativePluginPageBinding;
+  config: NativePluginPageGuiBridgeConfig;
+}): NativePluginPageGuiBridge {
+  const { binding, channel, config } = input;
+  let port: NativePluginPageHostSettingsPort | null = null;
+  let eventSub: IDisposable | null = null;
+  let disposed = false;
+  let subscribedSurfaceId: string | null = null;
+
+  const post = (frame: Record<string, unknown>) => {
+    if (disposed || !port) return;
+    try {
+      port.postMessage({
+        protocol: NATIVE_PLUGIN_PAGE_PROTOCOL,
+        version: NATIVE_PLUGIN_PAGE_PROTOCOL_VERSION,
+        channel: channel.token,
+        instanceId: binding.instanceId,
+        ...frame,
+      });
+    } catch {
+      dispose();
+    }
+  };
+
+  const subscribeSurface = async (surfaceId: string, sinceStateRevision?: number, sinceStreamWatermark?: string) => {
+    subscribedSurfaceId = surfaceId;
+    try {
+      const res = await config.service.request({
+        kind: "subscribeSurface",
+        workspace: config.workspace,
+        pluginId: binding.pluginId,
+        surfaceId,
+        ...(config.sessionId ? { sessionId: config.sessionId } : {}),
+        ...(sinceStateRevision !== undefined ? { sinceStateRevision } : {}),
+        ...(sinceStreamWatermark ? { sinceStreamWatermark } : {}),
+      });
+      if (disposed || res.status !== "surfaceState") return;
+      post({
+        type: "guiState",
+        surfaceId: res.surfaceId,
+        stateRevision: res.stateRevision,
+        state: res.state,
+        streams: res.streams,
+      });
+    } catch {
+      // 忽略瞬时订阅失败
+    }
+  };
+
+  const handleMessage = (event: { data: unknown }) => {
+    if (disposed || channel.state !== "ready" || !channel.guiBridge) return;
+    const data = event.data;
+    if (!isRecord(data)) return;
+    if (
+      data.protocol !== NATIVE_PLUGIN_PAGE_PROTOCOL ||
+      data.version !== NATIVE_PLUGIN_PAGE_PROTOCOL_VERSION ||
+      data.channel !== channel.token ||
+      data.instanceId !== binding.instanceId
+    ) {
+      return;
+    }
+    if (data.type === "guiSubscribe") {
+      const surfaceId = typeof data.surfaceId === "string" && data.surfaceId.trim() ? data.surfaceId.trim() : config.surfaceId;
+      const sinceStateRevision = typeof data.sinceStateRevision === "number" ? data.sinceStateRevision : undefined;
+      const sinceStreamWatermark = typeof data.sinceStreamWatermark === "string" ? data.sinceStreamWatermark : undefined;
+      void subscribeSurface(surfaceId, sinceStateRevision, sinceStreamWatermark);
+      return;
+    }
+    if (data.type === "guiCall") {
+      const requestId = typeof data.requestId === "string" ? data.requestId.trim() : "";
+      const method = typeof data.method === "string" ? data.method.trim() : "";
+      if (!requestId || !method) return;
+      const params = isRecord(data.params) ? data.params : undefined;
+      void config.service
+        .request({
+          kind: "call",
+          workspace: config.workspace,
+          pluginId: binding.pluginId,
+          method,
+          ...(config.sessionId ? { sessionId: config.sessionId } : {}),
+          commandId: requestId,
+          ...(params ? { params: params as Record<string, never> } : {}),
+          ...(config.frozenContext ? { frozenContext: config.frozenContext } : {}),
+        })
+        .then(
+          (result) => {
+            post({ type: "guiCallResult", requestId, result });
+          },
+          () => {
+            post({
+              type: "guiCallResult",
+              requestId,
+              result: {
+                status: "called",
+                commandId: requestId,
+                outcome: "error",
+                code: "call_failed",
+                message: "Plugin call failed",
+              },
+            });
+          },
+        );
+      return;
+    }
+    if (data.type === "guiOpenSurface") {
+      const surfaceId = typeof data.surfaceId === "string" ? data.surfaceId.trim() : "";
+      if (!surfaceId) return;
+      const params = isRecord(data.params) ? data.params : undefined;
+      config.onOpenSurface?.(surfaceId, params);
+      void config.service
+        .request({
+          kind: "openSurface",
+          workspace: config.workspace,
+          pluginId: binding.pluginId,
+          surfaceId,
+          ...(config.sessionId ? { sessionId: config.sessionId } : {}),
+          ...(params ? { params: params as Record<string, never> } : {}),
+          ...(config.frozenContext ? { frozenContext: config.frozenContext } : {}),
+        })
+        .catch(() => undefined);
+    }
+  };
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    const p = port;
+    port = null;
+    if (p) {
+      try {
+        p.onmessage = null;
+        p.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+    eventSub?.dispose();
+    eventSub = null;
+    if (subscribedSurfaceId) {
+      void config.service
+        .request({
+          kind: "unsubscribeSurface",
+          workspace: config.workspace,
+          pluginId: binding.pluginId,
+          surfaceId: subscribedSurfaceId,
+          ...(config.sessionId ? { sessionId: config.sessionId } : {}),
+        })
+        .catch(() => undefined);
+      subscribedSurfaceId = null;
+    }
+  }
+
+  return {
+    adoptPort(next) {
+      if (disposed || port !== null || channel.state !== "ready" || !channel.guiBridge) {
+        try {
+          next.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      port = next;
+      next.onmessage = handleMessage;
+      next.start?.();
+      if (config.service.onGuiEvent) {
+        eventSub = config.service.onGuiEvent(binding.scopeKey)((packet) => {
+          if (disposed) return;
+          const ev = packet.event;
+          if (ev.type === "state" && ev.pluginId === binding.pluginId) {
+            if (ev.sessionId && config.sessionId && ev.sessionId !== config.sessionId) return;
+            if (subscribedSurfaceId && ev.surfaceId !== subscribedSurfaceId) return;
+            post({
+              type: "guiState",
+              surfaceId: ev.surfaceId,
+              stateRevision: ev.stateRevision,
+              state: ev.state,
+            });
+          } else if (ev.type === "stream" && ev.pluginId === binding.pluginId) {
+            if (ev.sessionId && config.sessionId && ev.sessionId !== config.sessionId) return;
+            post({
+              type: "guiStream",
+              streamId: ev.streamId,
+              watermark: ev.watermark,
+              reset: ev.reset,
+              chunk: ev.chunk,
+            });
+          }
+        });
+      }
+    },
+    dispose,
+  };
+}

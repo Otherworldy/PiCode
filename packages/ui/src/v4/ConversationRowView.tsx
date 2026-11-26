@@ -131,11 +131,7 @@ import { ConversationFileRewindDialog } from "@/v4/ConversationFileRewindDialog.
 import { ConversationUserInputBody } from "@/v4/ConversationUserInputBody.js";
 import { ConversationUserInputContent } from "@/v4/ConversationUserInputContent.js";
 import { ConversationHookDetailsAction } from "@/v4/ConversationHookDetailsAction.js";
-import {
-  NativePluginMessageActionItems,
-  NativePluginToolDetailItems,
-  useNativePluginToolDetailEntries,
-} from "@/native-plugin-panel/index.js";
+import { PluginActionItems, usePluginGuiSlot } from "@/native-plugin-gui/index.js";
 import { ConversationTurnUsagePill } from "@/v4/ConversationTurnUsagePill.js";
 import { formatModelChangeLabel } from "@/v4/composer/modelTriggerDisplay.js";
 import { formatMessageTimeLabel } from "@/v4/messageTimeLabel.js";
@@ -1734,14 +1730,11 @@ const UserInputRowView = memo(function UserInputRowView({
             }
           />
         ) : null}
-        {/* 会话消息操作栏（`session.message.actions`）：插件入口跟在既有操作按钮之后，
-            桌面沿行 hover／focus 揭示、无 hover 的窄屏常显，不新增第二套可见性规则。 */}
-        <NativePluginMessageActionItems
-          messageId={row.entityId}
-          remoteSessionId={context.workspaceRemoteSessionId}
-          sessionId={context.sessionId ?? null}
-          workspaceIdentity={context.workspaceIdentity}
-          workspacePath={context.workspacePath}
+        <PluginActionItems
+          frozenContext={row.entityId ? { messageId: row.entityId } : undefined}
+          mode="buttons"
+          sessionId={context.sessionId ?? undefined}
+          slot="session.message.actions"
         />
       </MessageActions>
       <SummaryInstructionsDialog
@@ -1790,8 +1783,8 @@ export const ConversationAssistantTextActions = memo(function ConversationAssist
   onFork,
   onFeedbackChange,
   workspacePath,
-  workspaceIdentity,
-  workspaceRemoteSessionId,
+  workspaceIdentity: _workspaceIdentity,
+  workspaceRemoteSessionId: _workspaceRemoteSessionId,
   sessionId,
   className,
 }: {
@@ -1923,12 +1916,11 @@ export const ConversationAssistantTextActions = memo(function ConversationAssist
         </MessageAction>
       ) : null}
       {entityId && workspacePath ? (
-        <NativePluginMessageActionItems
-          messageId={entityId}
-          remoteSessionId={workspaceRemoteSessionId}
-          sessionId={sessionId ?? null}
-          workspaceIdentity={workspaceIdentity}
-          workspacePath={workspacePath}
+        <PluginActionItems
+          frozenContext={{ messageId: entityId }}
+          mode="buttons"
+          sessionId={sessionId ?? undefined}
+          slot="session.message.actions"
         />
       ) : null}
       {turnId && hookInvocations ? (
@@ -2530,11 +2522,12 @@ const ToolCallRowView = memo(function ToolCallRowView({
             ...choice,
           })
       : undefined;
-  // 实时响应键可能是临时值。附页只用确认写入转录的助手消息归属。
-  const toolDetailEntries = useNativePluginToolDetailEntries();
+  const { contributions: toolActionEntries } = usePluginGuiSlot("session.tool.actions", {
+    sessionId: context.sessionId ?? undefined,
+    toolName: row.toolName ?? undefined,
+  });
   const hasToolDetail =
-    Boolean(context.sessionId && row.assistantTranscriptMessageId && row.toolCallId) &&
-    (toolDetailEntries?.length ?? 0) > 0;
+    Boolean(context.sessionId && row.toolCallId) && toolActionEntries.length > 0;
   const hasStepDuration = hasVisibleOwnedConversationStepDuration(
     row,
     context.assistantResponseDurationOwnerRowIds,
@@ -2558,13 +2551,17 @@ const ToolCallRowView = memo(function ToolCallRowView({
               <>
                 {onResume ? <ResumeHereButton onPick={onResume} rowId={row.rowId} /> : null}
                 {hasToolDetail ? (
-                  <NativePluginToolDetailItems
-                    messageId={row.assistantTranscriptMessageId}
-                    remoteSessionId={context.workspaceRemoteSessionId}
-                    sessionId={context.sessionId ?? null}
-                    toolCallId={row.toolCallId}
-                    workspaceIdentity={context.workspaceIdentity}
-                    workspacePath={context.workspacePath}
+                  <PluginActionItems
+                    frozenContext={{
+                      ...(row.assistantTranscriptMessageId
+                        ? { messageId: row.assistantTranscriptMessageId }
+                        : {}),
+                      toolCallId: row.toolCallId,
+                    }}
+                    mode="buttons"
+                    sessionId={context.sessionId ?? undefined}
+                    slot="session.tool.actions"
+                    toolName={row.toolName ?? undefined}
                   />
                 ) : null}
               </>

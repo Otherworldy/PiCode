@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input.js";
 import { Label } from "@/components/ui/label.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import type { NativePluginUiNode } from "../contract.js";
+import { resolveBindableString } from "../domain/binding.js";
 import {
   normalizeFormValues,
   readInitialFormDraft,
@@ -27,7 +28,7 @@ export function NativePluginUiForm({
   node: FormNode;
   runtime: NativePluginUiRuntime;
 }) {
-  const { intl } = useZCodeIntl();
+  const { intl, locale } = useZCodeIntl();
   const [draft, setDraft] = useState(() => readInitialFormDraft(node.fields));
   const idPrefix = useId();
   const availability = runtime.resolve(node.submitAction);
@@ -40,6 +41,10 @@ export function NativePluginUiForm({
     >
       {node.fields.map((field) => {
         const fieldId = `${idPrefix}-${field.id}`;
+        const fieldTitle = resolveBindableString(field.title, {}, locale);
+        const fieldPlaceholder = field.placeholder
+          ? resolveBindableString(field.placeholder, {}, locale)
+          : undefined;
         if (field.type === "boolean") {
           return (
             <div className="flex min-w-0 items-center gap-2" key={field.id}>
@@ -52,7 +57,7 @@ export function NativePluginUiForm({
                 }}
               />
               <Label className="text-ui-base font-medium text-foreground-subtle" htmlFor={fieldId}>
-                {field.title}
+                {fieldTitle}
               </Label>
             </div>
           );
@@ -61,7 +66,7 @@ export function NativePluginUiForm({
         return (
           <div className="flex min-w-0 flex-col gap-1" key={field.id}>
             <Label className="text-ui-base font-medium text-foreground-subtle" htmlFor={fieldId}>
-              {field.title}
+              {fieldTitle}
             </Label>
             <Input
               disabled={!availability.available}
@@ -72,6 +77,7 @@ export function NativePluginUiForm({
                 const value = event.currentTarget.value;
                 setDraft((current) => setFormDraftValue(current, field.id, value));
               }}
+              placeholder={fieldPlaceholder}
               size="lg"
               type="text"
               value={typeof raw === "string" ? raw : ""}
@@ -94,7 +100,9 @@ export function NativePluginUiForm({
           size="lg"
           type="submit"
         >
-          {intl.formatMessage({ id: "pluginUi.native.submit" })}
+          {node.submitTitle
+            ? resolveBindableString(node.submitTitle, {}, locale)
+            : intl.formatMessage({ id: "pluginUi.native.submit" })}
         </Button>
         {blockedMessageId ? (
           <span

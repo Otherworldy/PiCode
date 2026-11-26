@@ -59,7 +59,7 @@ import type {
   IProjectCatalogReadService,
 } from "./project-catalog/contract.js";
 import type { IConversationShareService } from "./conversation-share/conversationShare.js";
-import type { INativePluginSessionMenuService } from "./native-plugin-session-menu.js";
+import type { INativePluginGuiService } from "./native-plugin-gui.js";
 
 /** UI 层消费的统一服务接口 */
 export interface IServiceAccessor {
@@ -73,7 +73,7 @@ export interface IServiceAccessor {
   /** Shared project catalog on a trusted local window attachment. */
   readonly projectCatalogReadService?: IProjectCatalogReadService;
   readonly projectCatalogActionsService?: IProjectCatalogActionsService;
-  readonly nativePluginSessionMenuService?: INativePluginSessionMenuService;
+  readonly nativePluginGuiService?: INativePluginGuiService;
   readonly nativePluginPageService?: {
     control(target: ZCodeNativePluginPageTarget): Promise<ZCodeNativePluginPageControlResult>;
     requestSettings?(target: ZCodeNativePluginPageSettingsTarget): Promise<void>;

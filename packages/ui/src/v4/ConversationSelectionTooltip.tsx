@@ -1,4 +1,5 @@
 import { SelectionActionMenu } from "@/v4/SelectionActionMenu.js";
+import { PluginActionItems } from "@/native-plugin-gui/index.js";
 import { useTextSelection } from "@/hooks/useTextSelection.js";
 import { useCallback, useRef, type RefObject } from "react";
 import type { ConversationRow } from "@picode/shared/picode-protocol-v4";
@@ -131,6 +132,17 @@ export function ConversationSelectionTooltip({
       singleLimit={Boolean(state.error)}
       sideActionDisabled={sideActionDisabled}
       sideDisabledTitle={intl.formatMessage({ id: "chat.selections.sideBlocked" })}
+      extraActions={
+        state.reference ? (
+          <PluginActionItems
+            frozenContext={{ selectedText: state.reference.text }}
+            mode="selectionMenuButtons"
+            onAfterTrigger={close}
+            sessionId={sourceSessionId}
+            slot="session.selection.actions"
+          />
+        ) : null
+      }
       onAddToCurrentTask={() => {
         if (state.reference) onAddToCurrentTask(state.reference);
         close();

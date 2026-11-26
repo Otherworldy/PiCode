@@ -45,9 +45,10 @@ import { BackgroundBashOutputSidePane } from "@/app-shell/BackgroundBashOutputSi
 import { PlanDetailSidePane } from "@/app-shell/PlanDetailSidePane.js";
 import { PluginUiLauncherItems, PluginUiSidePane, useOpenPluginUi } from "@/plugin-ui/index.js";
 import {
-  NativePluginPanelLauncherItems,
-  NativePluginPanelPane,
-} from "@/native-plugin-panel/index.js";
+  PluginPaneHost,
+  PluginSidePaneLauncherItems,
+  useOptionalPluginGuiDirectory,
+} from "@/native-plugin-gui/index.js";
 import {
   getSidePaneTabTitle,
   SidePaneTabDragOverlay,
@@ -388,8 +389,28 @@ export function AnimatedSidePanePanel({
   onBrowserPageMetadataChange: (tabId: string, metadata: BrowserSidePaneMetadata) => void;
   onSelectGitSource: (value: GitChangeSourceId) => void;
 }) {
+  const pluginGuiDir = useOptionalPluginGuiDirectory();
+  const handleOpenPluginGuiSideTab = (target: {
+    pluginId: string;
+    contributionId: string;
+    surfaceId: string;
+    title: string;
+    titleI18n?: Record<string, string>;
+    icon?: string;
+    sessionId?: string;
+  }) => {
+    pluginGuiDir?.openSurface({
+      pluginId: target.pluginId,
+      surfaceId: target.surfaceId,
+      title: target.title,
+      ...(target.titleI18n ? { titleI18n: target.titleI18n } : {}),
+      ...(target.icon ? { icon: target.icon } : {}),
+      slot: "workspace.sidePane.tab",
+      ...(target.sessionId ? { sessionId: target.sessionId } : {}),
+    });
+  };
   const onOpenPluginUi = useOpenPluginUi();
-  const { intl } = useZCodeIntl();
+  const { intl, locale } = useZCodeIntl();
   const developerToolsEnabled = useDeveloperToolsVisibility();
   const isDragCollapsible = !isVisible;
   const isResizeDisabled = !isVisible;
@@ -742,6 +763,11 @@ export function AnimatedSidePanePanel({
             <span>{intl.formatMessage({ id: "developerTools.title" })}</span>
           </DropdownMenuItem>
         ) : null}
+        <PluginSidePaneLauncherItems
+          mode="dropdown"
+          onOpenTab={handleOpenPluginGuiSideTab}
+          sessionId={activeTaskId ?? undefined}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -845,13 +871,11 @@ export function AnimatedSidePanePanel({
                 itemClassName={OPEN_TAB_LAUNCHER_BUTTON_CLASS}
               />
             ) : null}
-            {/* 原生组件会话面板：与插件页面入口同列表，按会话各自开合。 */}
-            <NativePluginPanelLauncherItems
-              workspacePath={workspaceAbsPath}
-              workspaceIdentity={workspaceIdentity}
-              remoteSessionId={workspaceRemoteSessionId}
-              sessionId={activeTaskId}
+            <PluginSidePaneLauncherItems
               itemClassName={OPEN_TAB_LAUNCHER_BUTTON_CLASS}
+              mode="launcher"
+              onOpenTab={handleOpenPluginGuiSideTab}
+              sessionId={activeTaskId ?? undefined}
             />
           </div>
         </div>
@@ -864,6 +888,7 @@ export function AnimatedSidePanePanel({
       activeTabId={visibleActiveTabId}
       recentClosedTabs={recentClosedSidePaneTabs}
       labels={{
+        locale,
         title: intl.formatMessage({ id: "sidePane.tabOverview" }),
         searchPlaceholder: intl.formatMessage({
           id: "sidePane.searchTabs",
@@ -987,7 +1012,21 @@ export function AnimatedSidePanePanel({
                             strategy={horizontalListSortingStrategy}
                           >
                             {visibleTabs.map((tab) => {
-                              const title = getSidePaneTabTitle(tab, intl.formatMessage);
+                              const resolvedTab =
+                                tab.type === "plugin-gui" && !tab.titleI18n
+                                  ? (() => {
+                                      const contrib = pluginGuiDir?.contributions.find(
+                                        (entry) =>
+                                          entry.pluginId === tab.pluginId &&
+                                          (entry.surfaceId === tab.surfaceId ||
+                                            entry.contributionId === tab.contributionId),
+                                      );
+                                      return contrib?.titleI18n
+                                        ? { ...tab, titleI18n: contrib.titleI18n }
+                                        : tab;
+                                    })()
+                                  : tab;
+                              const title = getSidePaneTabTitle(resolvedTab, intl.formatMessage, locale);
                               return (
                                 <SortableSidePaneTabTrigger
                                   key={tab.id}
@@ -1026,7 +1065,7 @@ export function AnimatedSidePanePanel({
                         {draggingTab ? (
                           <SidePaneTabDragOverlay
                             tab={draggingTab}
-                            title={getSidePaneTabTitle(draggingTab, intl.formatMessage)}
+                            title={getSidePaneTabTitle(draggingTab, intl.formatMessage, locale)}
                             diffBadgeLabel={intl.formatMessage({
                               id: "diff.title",
                             })}
@@ -1132,8 +1171,16 @@ export function AnimatedSidePanePanel({
                             onOpenBrowserUrl={onOpenBrowserUrl}
                             onCloseTab={onCloseTab}
                           />
-                        ) : tab.type === "native-plugin-panel" ? (
-                          <NativePluginPanelPane tab={tab} />
+                        ) : tab.type === "plugin-gui" ? (
+                          <PluginPaneHost
+                            onClose={() => onCloseTab(tab.id)}
+                            pluginId={tab.pluginId}
+                            presentation="auto"
+                            sessionId={tab.parentSessionId ?? undefined}
+                            surfaceId={tab.surfaceId}
+                            title={tab.title}
+                            titleI18n={tab.titleI18n}
+                          />
                         ) : tab.type === "plan-detail" ? (
                           <PlanDetailSidePane
                             tab={tab}

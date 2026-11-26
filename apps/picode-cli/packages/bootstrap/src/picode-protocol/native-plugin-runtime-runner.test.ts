@@ -175,7 +175,7 @@ async function writeManifest(
             renderer: "page",
             runner: WORKER_ENTRY,
             scope: CAPABILITY.scope,
-            slot: "settings.page",
+            slot: "settings.tab",
             version: 1,
           },
           {
@@ -185,7 +185,7 @@ async function writeManifest(
             page: { entry: "ui/index.html" },
             renderer: "page",
             scope: SIBLING_CAPABILITY.scope,
-            slot: "settings.page",
+            slot: "settings.tab",
             version: 1,
           },
           ...extraEntries,
@@ -606,7 +606,7 @@ function appSettingsContribution() {
     renderer: "page",
     runner: WORKER_ENTRY,
     scope: APP_SETTINGS_CAPABILITY.scope,
-    slot: "app.page",
+    slot: "app.mainView",
     version: 1,
   };
 }
@@ -629,7 +629,7 @@ function historyContribution() {
     renderer: "page",
     runner: WORKER_ENTRY,
     scope: HISTORY_CAPABILITY.scope,
-    slot: "session.panel",
+    slot: "workspace.sidePane.tab",
     version: 1,
   };
 }
@@ -975,7 +975,7 @@ test("runner keeps session.read dispatch when Host preferences are injected", as
  * `<storageRoot>/data/<pluginId>/settings-private/workspace-<hash>`；作用域来自 Host 绑定，
  * 另一个工作区读不到；帧里带插件/工作区字段按协议错误拒绝，不落到任何命名空间。
  */
-const PRIVATE_STORAGE_SLOT = "settings.page";
+const PRIVATE_STORAGE_SLOT = "settings.tab";
 
 function privateStorageContribution() {
   return {
@@ -1142,7 +1142,7 @@ async function preparePrivateStorageRunner(
   const runtime = await createNativePluginRuntimeUiRunner({
     bindings,
     ...(input.productionCatalog
-      ? {}
+      ? { capabilitySupported: () => false }
       : {
           capabilitySupported: (id: string) => id === CAPABILITY.id || id === WRITE_CAPABILITY.id,
         }),

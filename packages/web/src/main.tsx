@@ -447,6 +447,7 @@ async function renderMobileRemoteApp(): Promise<void> {
       connectViaWebSocketConnection(wsUrl, {
         onClose,
         projectCatalog: true,
+        nativePluginGui: true,
         nativePluginPages: true,
         nativePluginPlatformSelection: true,
       }),

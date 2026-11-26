@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- pinned 列表现在同时承载本地查询、远端主动注入结果和任务操作分发，先集中保持交互一致。 */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import type { WorkspacePurpose, ZCodeTaskMeta } from "@picode/shared";
+import type { ZCodeTaskMeta } from "@picode/shared";
 import { toast } from "@/components/ui/toast.js";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu.js";
 import { useGlobalTaskList } from "@/hooks/useGlobalTaskList.js";
@@ -12,8 +12,6 @@ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { buildTaskWorkspaceKey } from "@/lib/taskQueryCache.js";
 import { compareZCodeTaskListItems } from "@/lib/taskListOrdering.js";
 import { resolveTaskFileTreeTargetFromTabs } from "@/lib/taskFileTreeTarget.js";
-import { SessionRowNativePluginSections } from "@/native-plugin-sections/SessionRowNativePluginSections.js";
-import { findSessionRowItemKey } from "@/native-plugin-sections/sessionRow.js";
 import { MemoTaskItem, TaskListItemContextMenuContent } from "@/TaskListItem.js";
 import { TaskRenameDialog } from "@/TaskRenameDialog.js";
 import { useZCodeSessionStore } from "@/store/picodeSessionStore.js";
@@ -159,28 +157,6 @@ export function WorkspacePinnedTasksSection({
   const canToggleExpanded = total > collapsedLimit;
   const sectionTitle = intl.formatMessage({ id: "taskList.pinnedSection" });
   const activeWorkspaceKey = buildTaskWorkspaceKey(activeWorkspacePath, activeWorkspaceIdentity);
-  const workspacePurposeByKey = useMemo(() => {
-    const map = new Map<string, WorkspacePurpose | undefined>();
-    for (const tab of workspaceTabs) {
-      map.set(
-        buildTaskWorkspaceKey(tab.workspacePath, tab.workspaceIdentity),
-        tab.workspacePurpose,
-      );
-    }
-    return map;
-  }, [workspaceTabs]);
-  // 置顶任务不会同时出现在 timeline/purpose 列表里，这里再按第一个 active 行保证只挂一次。
-  const sessionRowItemKey = useMemo(
-    () =>
-      findSessionRowItemKey({
-        items,
-        activeWorkspaceKey,
-        activeTaskId,
-        itemKey: (item) =>
-          buildPinnedItemKey(item.workspacePath, item.taskId, item.workspaceIdentity),
-      }),
-    [activeTaskId, activeWorkspaceKey, items],
-  );
   const itemByKey = useMemo(() => {
     const nextItemByKey = new Map<string, ZCodeTaskMeta>();
     for (const item of items) {
@@ -607,21 +583,6 @@ export function WorkspacePinnedTasksSection({
                     onOpenFileTree={onOpenFileTree ? handlers.onOpenFileTree : undefined}
                     intl={intl}
                   />
-                  {itemKey === sessionRowItemKey ? (
-                    <SessionRowNativePluginSections
-                      activeTask={{
-                        taskId: item.taskId,
-                        workspacePath: item.workspacePath,
-                        workspaceIdentity: item.workspaceIdentity,
-                        remoteSessionId: item.workspaceIdentity
-                          ? remoteSessionIdByWorkspaceIdentity[item.workspaceIdentity]
-                          : undefined,
-                      }}
-                      workspacePurpose={workspacePurposeByKey.get(
-                        buildTaskWorkspaceKey(item.workspacePath, item.workspaceIdentity),
-                      )}
-                    />
-                  ) : null}
                 </Fragment>
               );
             })}

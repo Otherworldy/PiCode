@@ -121,6 +121,7 @@ import { WorkspaceTimelineTasksSection } from "@/WorkspaceTimelineTasksSection.j
 import { WorkspaceGroupedTasksSection } from "@/WorkspaceGroupedTasksSection.js";
 import { StickyGroupHeaderSlot } from "@/workspace-grouped-tasks/sticky-group-header-slot.js";
 import type { CreateTaskRequest } from "@/app-shell/types.js";
+import { PluginAppSidebarNavItems, type PluginGuiOpenSurfaceRequest } from "@/native-plugin-gui/index.js";
 import {
   SortableWorkspaceSidebarItem,
   restrictVerticalDragWithinContainer,
@@ -131,8 +132,6 @@ import {
 } from "@/WorkspaceSidebar/taskGroupTogglePresentation.js";
 import { WorkspacePurposeSection } from "@/WorkspaceSidebar/WorkspacePurposeSection.js";
 import { cn } from "@/components/lib/utils.js";
-import { useProjectCatalog } from "@/hooks/useProjectCatalog.js";
-import { ProjectCatalogDialog } from "@/WorkspaceSidebar/ProjectCatalogDialog.js";
 import { useCodingPlanUpgradeDialog } from "@/settings/CodingPlanUpgradeDialogProvider.js";
 import {
   resolveWorkspaceDragGlobalIndices,
@@ -270,6 +269,8 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
   onOpenPluginStore,
   automationsActive = false,
   pluginStoreActive = false,
+  activePluginMainView = null,
+  onSelectPluginMainView,
   onFileTreeOpenChange,
 }: {
   workspacePath: string;
@@ -325,6 +326,8 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
   onOpenPluginStore?: () => void;
   automationsActive?: boolean;
   pluginStoreActive?: boolean;
+  activePluginMainView?: { pluginId: string; surfaceId: string } | null;
+  onSelectPluginMainView?: (request: PluginGuiOpenSurfaceRequest) => void;
   onFileTreeOpenChange?: (open: boolean) => void;
 }) {
   const { intl, localePreference, setLocalePreference } = useZCodeIntl();
@@ -381,9 +384,6 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
   const expandAllWorkspaceTabs = useTabStore((state) => state.expandAllWorkspaceTabs);
   const collapseAllWorkspaceTabs = useTabStore((state) => state.collapseAllWorkspaceTabs);
 
-  const catalog = useProjectCatalog();
-  const [catalogOpenFor, setCatalogOpenFor] = useState<typeof catalog.actions>();
-  const catalogMenuRef = useRef<HTMLButtonElement>(null);
   const workspaceTabs = useMemo(() => tabs.filter(isWorkspaceTab), [tabs]);
   const { conversationWorkspaceTabs, projectWorkspaceTabs } = useMemo(
     () => partitionWorkspaceTabsByPurpose(workspaceTabs),
@@ -1344,6 +1344,10 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
                 </span>
               </button>
             ) : null}
+            <PluginAppSidebarNavItems
+              activeMainView={activePluginMainView}
+              onSelectMainView={(req) => onSelectPluginMainView?.(req)}
+            />
             <Button
               variant="ghost"
               onClick={onOpenCommandCenter}
@@ -1494,22 +1498,12 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
                                           id: "workspaceSidebar.addProject",
                                         })}
                                         data-testid={TID_PROJECT_ADD}
-                                        ref={catalogMenuRef}
                                       >
                                         <Plus className="size-3.5" />
                                       </Button>
                                     </DropdownMenuTrigger>
                                   </ControlHintTooltip>
                                   <DropdownMenuContent align="end" className="min-w-44">
-                                    {catalog.canRead && catalog.actions && (
-                                      <DropdownMenuItem
-                                        onSelect={() => setCatalogOpenFor(catalog.actions)}
-                                        data-testid="project-catalog-launcher"
-                                      >
-                                        <FolderOpen className="size-4" />
-                                        {intl.formatMessage({ id: "projectCatalog.title" })}
-                                      </DropdownMenuItem>
-                                    )}
                                     <DropdownMenuItem onSelect={onOpenFolderFromWorkspaceMenu}>
                                       <FolderOpen className="size-4" />
                                       {intl.formatMessage({
@@ -1734,19 +1728,6 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
           ) : null}
         </div>
       </div>
-      {catalog.actions && catalogOpenFor === catalog.actions && (
-        <ProjectCatalogDialog
-          actions={catalog.actions}
-          snapshot={catalog.snapshot}
-          readFailed={catalog.readFailed}
-          tabs={projectWorkspaceTabs}
-          activateTab={activateTab}
-          openLocal={onOpenCatalogLocalWorkspace}
-          refresh={catalog.refresh}
-          close={() => setCatalogOpenFor(undefined)}
-          restoreFocus={() => catalogMenuRef.current?.focus()}
-        />
-      )}
     </aside>
   );
 });

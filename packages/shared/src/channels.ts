@@ -86,6 +86,8 @@ export const ServiceChannels = {
   ProjectCatalog: "project-catalog",
   ProjectCatalogActions: "project-catalog-actions",
   NativePluginPages: "native-plugin-pages",
+  /** 统一原生插件 GUI Bridge：跨端状态、流、调用与交互通道。 */
+  NativePluginGui: "native-plugin-gui",
   /** 每条已认证附件的原生插件文件选择（票据 + 交接）；只有 local 附件登记。 */
   NativePluginPlatformSelection: "native-plugin-platform-selection",
   /** PiCode Protocol agent 服务 */

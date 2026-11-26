@@ -55,6 +55,7 @@ import {
   type CommandCenterSearchHistoryEntry,
   type CommandCenterSearchScope,
 } from "@/command-center/commandCenterSearchHistory.js";
+import { PluginActionItems, usePluginGuiSlot } from "@/native-plugin-gui/index.js";
 
 const EMPTY_QUICK_PICK_COMMANDS: QuickPickCommand[] = [];
 const EMPTY_COMMAND_CENTER_WORKSPACE_TABS: WorkspaceTabState[] = [];
@@ -950,8 +951,23 @@ export const CommandCenterDialog = memo(function CommandCenterDialogComponent({
     );
   };
 
+  const { contributions: pluginPaletteContributions } = usePluginGuiSlot("app.commandPalette", {
+    sessionId: activeTaskId ?? undefined,
+  });
+  const hasPluginCommands =
+    shouldShowCommandSection &&
+    pluginPaletteContributions.some((entry) => {
+      if (!hasSearchQuery) return true;
+      const needle = searchQuery.trim().toLocaleLowerCase();
+      return (
+        entry.title.toLocaleLowerCase().includes(needle) ||
+        entry.pluginId.toLocaleLowerCase().includes(needle)
+      );
+    });
+
   const hasAnySearchResults =
     (shouldShowCommandSection && commandOptions.length > 0) ||
+    hasPluginCommands ||
     (shouldShowConversationSection && conversationRows.length > 0) ||
     (shouldShowFileSection && fileRows.length > 0);
   const hasSearchStatus =
@@ -1034,10 +1050,32 @@ export const CommandCenterDialog = memo(function CommandCenterDialogComponent({
         </div>
         <CommandList className={commandCenterListClassName}>
           {!hasSearchQuery ? (
-            renderDefaultSections()
+            <>
+              {renderDefaultSections()}
+              {hasPluginCommands ? (
+                <CommandGroup heading={intl.formatMessage({ id: "settings.plugins" })}>
+                  <PluginActionItems
+                    mode="paletteItems"
+                    onAfterTrigger={closeDialog}
+                    sessionId={activeTaskId ?? undefined}
+                    slot="app.commandPalette"
+                  />
+                </CommandGroup>
+              ) : null}
+            </>
           ) : hasAnySearchResults || hasSearchStatus ? (
             <>
               {renderCommandSections()}
+              {hasPluginCommands ? (
+                <CommandGroup heading={intl.formatMessage({ id: "settings.plugins" })}>
+                  <PluginActionItems
+                    mode="paletteItems"
+                    onAfterTrigger={closeDialog}
+                    sessionId={activeTaskId ?? undefined}
+                    slot="app.commandPalette"
+                  />
+                </CommandGroup>
+              ) : null}
               {renderConversationSection()}
               {renderFileSection()}
             </>

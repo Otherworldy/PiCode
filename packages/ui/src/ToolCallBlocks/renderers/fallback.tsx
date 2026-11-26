@@ -2,6 +2,7 @@ import { ChevronRightIcon, WrenchIcon } from "lucide-react";
 import { useCallback, type ReactNode } from "react";
 import { Button } from "@/components/ui/button.js";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible.js";
+import { resolvePluginToolLabel, useOptionalPluginGuiDirectory } from "@/native-plugin-gui/index.js";
 import { ToolCallBody } from "@/ToolCallBlocks/ToolCallBody.js";
 import { ToolSnapshotFieldNotice } from "@/ToolCallBlocks/ToolSnapshotFieldNotice.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
@@ -22,8 +23,15 @@ interface FallbackToolCallBlockProps extends ToolCallBlockRenderContext {
   primaryTextOverride?: ReactNode;
 }
 
+function formatFallbackKindLabel(kind: string): string {
+  const words = kind.trim().replace(/[_-]+/gu, " ").replace(/\s+/gu, " ");
+  if (!words) return kind;
+  return words[0]!.toUpperCase() + words.slice(1);
+}
+
 export function FallbackToolCallBlock(context: FallbackToolCallBlockProps) {
-  const { intl } = useZCodeIntl();
+  const { intl, locale } = useZCodeIntl();
+  const pluginGuiDir = useOptionalPluginGuiDirectory();
   const {
     toolCallNode,
     isRunning,
@@ -39,10 +47,12 @@ export function FallbackToolCallBlock(context: FallbackToolCallBlockProps) {
     onOpenBrowserUrl,
   } = context;
   const { toolCall } = toolCallNode;
-  const kindLabel =
-    toolCall.kind.length > 0
-      ? toolCall.kind[0]!.toUpperCase() + toolCall.kind.slice(1)
-      : toolCall.kind;
+  const localizedToolLabel = resolvePluginToolLabel(
+    pluginGuiDir?.toolLabels,
+    toolCall.toolName ?? toolCall.kind,
+    locale,
+  );
+  const kindLabel = localizedToolLabel ?? formatFallbackKindLabel(toolCall.kind);
   const hasInlinePreview = displayModel.inlinePreview.type !== "none";
   const summary = summarizeUnknownToolInput(toolCall.input);
   const resultText = hasInlinePreview ? undefined : readUnknownToolResult(toolCall.output);
@@ -67,11 +77,11 @@ export function FallbackToolCallBlock(context: FallbackToolCallBlockProps) {
           />
         ) : null}
         {visibleError ? (
-          <p className="whitespace-pre-wrap break-words rounded-xl bg-destructive/10 px-3 py-2 text-ui-base text-destructive">
+          <p className="whitespace-pre-wrap break-words rounded-xl bg-destructive/10 px-4 py-3 text-ui-base text-destructive">
             {visibleError}
           </p>
         ) : resultText ? (
-          <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border bg-card px-3 py-2 font-mono text-ui-xs text-foreground-subtle">
+          <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border bg-panel px-4 py-3 font-mono text-ui-base leading-5 text-foreground-subtle">
             {resultText}
           </pre>
         ) : null}
@@ -89,7 +99,7 @@ export function FallbackToolCallBlock(context: FallbackToolCallBlockProps) {
               </Button>
             </CollapsibleTrigger>
             <CollapsibleContent>
-              <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border bg-card px-3 py-2 font-mono text-ui-xs text-foreground-subtle">
+              <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border bg-panel px-4 py-3 font-mono text-ui-sm text-foreground-subtle">
                 {JSON.stringify(toolCall.input, null, 2)}
               </pre>
             </CollapsibleContent>
@@ -124,10 +134,14 @@ export function FallbackToolCallBlock(context: FallbackToolCallBlockProps) {
   );
 
   const titled = typeof toolCall.title === "string" ? toolCall.title.trim() : "";
-  const primary =
-    summary ??
-    (titled || intl.formatMessage({ id: "chat.toolCall.toolCall" }));
-  const primaryTextOverride = context.primaryTextOverride;
+  const primary = summary ?? titled;
+  const fallbackPrimary = primary || intl.formatMessage({ id: "chat.toolCall.toolCall" });
+  const primaryTextOverride =
+    context.primaryTextOverride !== undefined
+      ? context.primaryTextOverride
+      : localizedToolLabel && !primary
+        ? null
+        : undefined;
 
   return (
     <ToolLayout
@@ -145,7 +159,7 @@ export function FallbackToolCallBlock(context: FallbackToolCallBlockProps) {
         ) : primaryTextOverride !== undefined ? (
           primaryTextOverride
         ) : (
-          <span className="truncate">{primary}</span>
+          <span className="truncate">{fallbackPrimary}</span>
         )
       }
       secondaryText={context.summaryOnly || toolCall.status === "failed" ? undefined : statusLabel}
@@ -157,10 +171,10 @@ export function FallbackToolCallBlock(context: FallbackToolCallBlockProps) {
         primaryTextOverride !== undefined
           ? typeof primaryTextOverride === "string"
             ? primaryTextOverride
-            : undefined
+            : kindLabel
           : context.summaryOnly && typeof context.summaryTextOverride === "string"
             ? context.summaryTextOverride
-            : primary
+            : fallbackPrimary
       }
       renderContent={renderContent}
     />

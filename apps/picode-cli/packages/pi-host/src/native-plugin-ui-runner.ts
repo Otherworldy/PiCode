@@ -247,6 +247,7 @@ export class NativePluginUiRunner {
       verifyAuthority: () => this.verifyAuthority(),
     });
     this.calls = new NativePluginUiRunnerCalls({
+      sessionContext: options.sessionContext,
       callTimeoutMs: options.callTimeoutMs ?? NATIVE_PLUGIN_UI_RUNNER_DEFAULTS.callTimeoutMs,
       maxPendingCalls: options.maxPendingCalls ?? PLUGIN_UI_RUNNER_LIMITS.maxPendingCalls,
       onIdle: () => this.maybeIdleStop(),

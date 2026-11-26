@@ -8,10 +8,13 @@ import {
 import {
   isCapabilitySourceEligible,
   parsePluginContributions,
+  parsePluginManifestPiExtensions,
+  parsePluginManifestToolLabels,
   projectDeclaredUiCapabilities,
   ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
   type PluginCapabilityGrantRecord,
   type PluginContribution,
+  type PluginToolLabelEntry,
 } from "@picode/contracts";
 import type { NativePluginAuthorityDescriptor, NativePluginAuthorityQuery } from "@picode/pi-host";
 import { PLUGIN_MANIFEST_PATHS } from "@picode/shared";
@@ -33,6 +36,24 @@ export async function readNativePluginManifestContributions(input: {
 }): Promise<PluginContribution[]> {
   const manifest = await readManagedManifest(input);
   return parsePluginContributions({ raw: manifest.contributions }).contributions;
+}
+
+export async function readNativePluginManifestPiExtensions(input: {
+  name: string;
+  pluginId: string;
+  view: Pick<PluginInstallView, "readAsset">;
+}): Promise<string[]> {
+  const manifest = await readManagedManifest(input);
+  return parsePluginManifestPiExtensions(manifest.piExtensions).piExtensions;
+}
+
+export async function readNativePluginManifestToolLabels(input: {
+  name: string;
+  pluginId: string;
+  view: Pick<PluginInstallView, "readAsset">;
+}): Promise<Record<string, PluginToolLabelEntry>> {
+  const manifest = await readManagedManifest(input);
+  return parsePluginManifestToolLabels(manifest.toolLabels).toolLabels;
 }
 
 /** 按既有清单优先级读副本：首选清单存在时不再回退旧清单。 */
@@ -126,6 +147,13 @@ export function readNativePluginDescriptor(input: {
   const eligible = isCapabilitySourceEligible(
     resolveCapabilitySourceKind(record, ZCODE_OFFICIAL_PLUGIN_MARKETPLACE),
   );
+  if (target.family === "self") {
+    return {
+      ...base,
+      epoch: 0,
+      granted: true,
+    };
+  }
   if (target.family === "legacy") {
     return {
       ...base,

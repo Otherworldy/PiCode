@@ -53,27 +53,18 @@ export function createProtocolNativePluginPage(
       instances ??= new NativePluginPageInstances({ runtime, ...ports });
       const { kind, ...input } = parsed.data;
       switch (kind) {
-        case "list":
-        case "listWithNavigation": {
-          const result = await instances[kind](input);
+        case "list": {
+          const result = await instances.list(input);
           return disconnected ? unavailable : result;
         }
-        case "listSettingsPages": {
-          const result = await instances.listSettingsPages(parsed.data);
-          return disconnected ? unavailable : result;
-        }
+        case "listSettingsPages":
+          return instances.listSettingsPages(parsed.data);
         case "openSettingsPage":
           return instances.openSettingsPage(parsed.data);
         case "configureSettingsPage":
           return instances.configureSettingsPage(parsed.data);
         case "open":
           return instances.open(input);
-        case "listSections":
-          return instances.listSections(parsed.data);
-        case "openSection":
-          return instances.openSection(parsed.data);
-        case "invokeSection":
-          return instances.invokeSection(parsed.data);
         case "close":
           return instances.close(input);
         case "recheckCopyText":
@@ -88,9 +79,7 @@ export function createProtocolNativePluginPage(
             const { bytes, contentLength, contentType } = result.asset;
             return {
               status: "resource",
-              base64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(
-                "base64",
-              ),
+              base64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
               contentLength,
               contentType,
             } satisfies ZCodeNativePluginPageResult;
@@ -100,10 +89,6 @@ export function createProtocolNativePluginPage(
         }
       }
     },
-    /**
-     * 与 `request` 共用同一个页面实例注册表：设置租约挂在页面上，不能另起一份实例状态。
-     * 同步返回：订阅、投递、ACK 与释放都要在这一次调用里完成复核与排队决策。
-     */
     settings(raw: unknown): ZCodeNativePluginPageSettingsResult | typeof invalidSettings {
       const parsed = zcodeNativePluginPageSettingsParamsSchema.safeParse(raw);
       if (!parsed.success) return invalidSettings;
@@ -112,10 +97,6 @@ export function createProtocolNativePluginPage(
       instances ??= new NativePluginPageInstances({ runtime, ...ports });
       return instances.settings(parsed.data);
     },
-    /**
-     * 选择票据的实例读取口：与页面控制共用同一个注册表，不为票据另开一份实例状态。
-     * 没打开过任何页面（注册表还没建立）时同样读不到。
-     */
     readSelectionInstance(
       input: NativePluginPageSelectionInstanceInput,
     ): NativePluginPageSelectionInstance | undefined {

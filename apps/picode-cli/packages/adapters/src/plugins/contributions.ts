@@ -1,5 +1,9 @@
-import { parsePluginContributions, type PluginContribution } from "@picode/contracts";
-import type { PluginDiagnostic } from "@picode/contracts";
+import {
+  parsePluginContributions,
+  parsePluginManifestPiExtensions,
+  type PluginContribution,
+  type PluginDiagnostic,
+} from "@picode/contracts";
 import type { LoadedPlugin } from "./types.js";
 
 /**
@@ -23,4 +27,22 @@ export function parsePluginContributionsForPlugin(input: {
     });
   }
   return parsed.contributions;
+}
+
+/** 清单 `piExtensions` 解析：校验包内相对 `.ts`/`.mts`/`.mjs`/`.js` 入口并将错误投影到诊断。 */
+export function parsePluginPiExtensionsForPlugin(input: {
+  loaded: LoadedPlugin;
+  diagnostics: PluginDiagnostic[];
+}): string[] {
+  const parsed = parsePluginManifestPiExtensions(input.loaded.manifest.piExtensions);
+  for (const issue of parsed.issues) {
+    input.diagnostics.push({
+      code: issue.code,
+      message: `Plugin piExtensions: ${issue.message}`,
+      path: input.loaded.manifestPath,
+      pluginId: input.loaded.id,
+      severity: issue.severity,
+    });
+  }
+  return parsed.piExtensions;
 }

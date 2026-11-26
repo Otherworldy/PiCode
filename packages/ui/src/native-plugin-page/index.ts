@@ -1,6 +1,10 @@
 export * from "./contract.js";
 export { createNativePluginPageRelease } from "./components/nativePluginPageRelease.js";
 export {
+  NativePluginEmbeddedPage,
+  type NativePluginEmbeddedPageProps,
+} from "./components/NativePluginEmbeddedPage.js";
+export {
   NativePluginPageFrame,
   type NativePluginPageFrameProps,
 } from "./components/NativePluginPageFrame.js";
@@ -38,6 +42,10 @@ export {
   createNativePluginPageChannel,
   createNativePluginPageChannelToken,
 } from "./domain/channel.js";
+export {
+  createNativePluginPageGuiBridge,
+  type NativePluginPageGuiBridge,
+} from "./domain/guiBridge.js";
 export {
   createNativePluginPageHostSettingsBridge,
   readNativePluginPageHostSettingsService,

@@ -99,6 +99,7 @@ import {
 import { useConversationTimelineFind } from "@/v4/useConversationTimelineFind.js";
 import { useConversationFirstFrameTiming } from "@/v4/useConversationFirstFrameTiming.js";
 import { ConversationSelectionTooltip } from "@/v4/ConversationSelectionTooltip.js";
+import { PluginSectionHost } from "@/native-plugin-gui/index.js";
 import type { ConversationSelectionReference } from "@/lib/conversationSelectionReference.js";
 
 // memo 组件参数中的 `pendingGuides = []` 会在每次调用时创建新引用，
@@ -1832,6 +1833,16 @@ function ConversationTimelineImpl({
                   />
                 </div>
               ) : null}
+              <div
+                data-v4-timeline-content-column="true"
+                className={cn(
+                  "relative mx-auto w-full shrink-0 empty:hidden",
+                  contentWidthClassName,
+                  summaryPanelInlineOffsetClassName,
+                )}
+              >
+                <PluginSectionHost sessionId={rowContext.sessionId ?? undefined} slot="session.inline" />
+              </div>
             </div>
           )}
           {bottomDock ? (

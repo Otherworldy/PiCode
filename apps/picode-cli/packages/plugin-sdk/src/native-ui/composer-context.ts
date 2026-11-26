@@ -11,7 +11,17 @@ export function collectPluginUiComposerContextActions(view: PluginUiNode): {
 
   function visit(node: PluginUiNode): void {
     if (node.type === "list") {
-      for (const item of node.items) visit(item);
+      if (node.items) {
+        for (const item of node.items) visit(item);
+      }
+      if (node.template) visit(node.template);
+    } else if (node.type === "row" || node.type === "column") {
+      if (node.type === "row") {
+        visitRowAction(node, localActions, hostActions, (id) => {
+          conflictingActionId ??= id;
+        });
+      }
+      for (const child of node.children) visit(child);
     } else if (node.type === "button" && node.adds === "composer-context") {
       const text = node.text ?? "";
       const previousText = localActions.get(node.action);
@@ -28,4 +38,15 @@ export function collectPluginUiComposerContextActions(view: PluginUiNode): {
 
   visit(view);
   return { localActions, conflictingActionId };
+}
+
+function visitRowAction(
+  node: Extract<PluginUiNode, { type: "row" }>,
+  localActions: Map<string, string>,
+  hostActions: Set<string>,
+  onConflict: (actionId: string) => void,
+): void {
+  if (!node.action) return;
+  if (localActions.has(node.action)) onConflict(node.action);
+  hostActions.add(node.action);
 }

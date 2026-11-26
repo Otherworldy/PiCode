@@ -49,6 +49,7 @@ function isQuestionnaire(questions: unknown): questions is HostAskQuestion[] {
 export async function runHostNativePluginTool(input: {
   binding: NativePluginToolBinding;
   args: unknown;
+  sessionContext?: Parameters<typeof invokeNativePluginTool>[0]["sessionContext"];
   toolCallId?: string;
   ui: Pick<ExtensionUiHost, "wait" | "handle" | "cancel">;
   publish: () => void;
@@ -102,6 +103,7 @@ export async function runHostNativePluginTool(input: {
       entryPath: input.binding.entryPath,
       rootPath: input.binding.rootPath,
       args: input.args,
+      ...(input.sessionContext ? { sessionContext: input.sessionContext } : {}),
       kind,
       signal,
       status: status

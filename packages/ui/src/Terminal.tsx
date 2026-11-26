@@ -6,6 +6,11 @@ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { logger } from "@/logger.js";
 import { Button } from "@/components/ui/button.js";
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs.js";
+import {
+  PluginBottomPaneTabContents,
+  PluginBottomPaneTabTriggers,
+  useBottomPanePluginTabs,
+} from "@/native-plugin-gui/index.js";
 import { getPathLeaf } from "@/lib/path.js";
 import { TerminalTabTrigger } from "@/terminal/TerminalTabTrigger.js";
 import { TerminalSession } from "@/terminal/TerminalSession.js";
@@ -32,6 +37,8 @@ export function Terminal({
   isVisible,
   isPanelResizing = false,
   isWindowsDesktop = false,
+  requestedPluginTab = null,
+  onRequestedPluginTabHandled,
   onClose,
   onOpenBrowserUrl,
 }: {
@@ -44,10 +51,19 @@ export function Terminal({
   isVisible: boolean;
   isPanelResizing?: boolean;
   isWindowsDesktop?: boolean;
+  requestedPluginTab?: { pluginId: string; surfaceId: string } | null;
+  onRequestedPluginTabHandled?: () => void;
   onClose: () => void;
   onOpenBrowserUrl: (url: string) => void;
 }) {
   const { intl } = useZCodeIntl();
+  const { tabs: bottomPluginTabs } = useBottomPanePluginTabs();
+  const [activePluginTabValue, setActivePluginTabValue] = useState<string | null>(null);
+  useEffect(() => {
+    if (!requestedPluginTab) return;
+    setActivePluginTabValue(`plugin:${requestedPluginTab.pluginId}:${requestedPluginTab.surfaceId}`);
+    onRequestedPluginTabHandled?.();
+  }, [onRequestedPluginTabHandled, requestedPluginTab]);
   const workspaceKey = workspaceIdentity?.trim() || cwd || "__default__";
   const [panelState, setPanelState] = useState<TerminalPanelState>(() => {
     const { session, workspace } = createWorkspaceTerminalState({
@@ -286,6 +302,11 @@ export function Terminal({
     null;
   const allSessions = Object.values(panelState.sessions);
 
+  const activePluginTab = bottomPluginTabs.find(
+    (entry) => `plugin:${entry.pluginId}:${entry.surfaceId}` === activePluginTabValue,
+  );
+  const effectiveTabValue = activePluginTab ? activePluginTabValue! : (activeSession?.id ?? "");
+
   // 修复说明：关闭面板只收起 UI，不 dispose tab。真正关闭某个终端由 tab 上的关闭按钮负责，
   // 这样 workspace/task 切换或面板收起都不会中断正在运行的命令。
   return (
@@ -294,8 +315,15 @@ export function Terminal({
       className="flex h-full min-h-0 flex-col gap-2 overflow-hidden bg-background p-3 pb-2"
     >
       <Tabs
-        value={activeSession?.id ?? ""}
-        onValueChange={handleActivateSession}
+        value={effectiveTabValue}
+        onValueChange={(value) => {
+          if (value.startsWith("plugin:")) {
+            setActivePluginTabValue(value);
+            return;
+          }
+          setActivePluginTabValue(null);
+          handleActivateSession(value);
+        }}
         className="h-full min-h-0 gap-2"
       >
         <div className="flex shrink-0 items-center gap-2">
@@ -333,11 +361,12 @@ export function Terminal({
                     session={session}
                     title={title}
                     closeLabel={intl.formatMessage({ id: "terminal.closeTab" }, { title })}
-                    isActive={session.id === activeSession?.id}
+                    isActive={session.id === activeSession?.id && !activePluginTab}
                     onClose={handleCloseSession}
                   />
                 );
               })}
+              <PluginBottomPaneTabTriggers />
             </TabsList>
           </div>
 
@@ -380,6 +409,7 @@ export function Terminal({
                 cwd={session.cwd}
                 isVisible={
                   isVisible &&
+                  !activePluginTab &&
                   session.workspaceKey === workspaceKey &&
                   session.id === activeSession?.id
                 }
@@ -391,6 +421,7 @@ export function Terminal({
               />
             </TabsContent>
           ))}
+          <PluginBottomPaneTabContents />
         </div>
       </Tabs>
     </section>

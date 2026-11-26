@@ -86,6 +86,50 @@ export function createCjsImportMetaUrlPlugin() {
   };
 }
 
+/**
+ * 为单文件 CJS 产物（zcode.cjs / SEA）向 `@picode/pi-host` 注入随包内置的 `jiti/static` 与
+ * `VIRTUAL_MODULES`，使插件包内 `piExtensions` 在无外置 `node_modules` 且无 `import.meta.resolve`
+ * 的环境下仍可正常编译加载 `.ts` 扩展并解析 `@sinclair/typebox`、`@picode/plugin-sdk` 等宿主模块。
+ */
+export function createBundledPiExtensionPlugin({ cliDirectory = cliRoot } = {}) {
+  const piEntry = fileURLToPath(
+    import.meta.resolve(
+      "@earendil-works/pi-coding-agent",
+      pathToFileURL(resolve(cliDirectory, "../pi-host/package.json")).href,
+    ),
+  );
+  const piExtDir = resolve(dirname(piEntry), "core/extensions");
+  const jitiStaticLoaderPath = resolve(piExtDir, "jiti-static-loader.js");
+  const virtualModulesPath = resolve(piExtDir, "virtual-modules.js");
+  const filter = /[/\\]pi-host[/\\](?:src|dist)[/\\]bundled-extension-support\.(?:ts|js)$/;
+  return {
+    name: "zcode-bundled-pi-extension-support",
+    setup(builder) {
+      builder.onLoad({ filter }, () => ({
+        contents: `
+          import * as contracts from "@picode/contracts";
+          let cached;
+          export function loadBundledExtensionSupport() {
+            cached ??= Promise.all([
+              import(${JSON.stringify(jitiStaticLoaderPath)}),
+              import(${JSON.stringify(virtualModulesPath)}),
+            ]).then(([{ createJiti }, { VIRTUAL_MODULES }]) => ({
+              createJiti,
+              virtualModules: {
+                ...VIRTUAL_MODULES,
+                "@picode/contracts": contracts,
+                "@picode/plugin-sdk": contracts,
+              },
+            }));
+            return cached;
+          }
+        `,
+        loader: "js",
+      }));
+    },
+  };
+}
+
 export const readZodBuildVersion = async () => {
   const sharedPackage = JSON.parse(
     await readFile(resolve(projectRoot, "../../packages/shared/package.json"), "utf8"),
@@ -341,6 +385,7 @@ export const buildCli = async ({
     metafile: true,
     plugins: [
       createCjsImportMetaUrlPlugin(),
+      createBundledPiExtensionPlugin({ cliDirectory }),
       createZodDedupePlugin({ expectedV4Version: await readZodBuildVersion() }),
     ],
     outfile,

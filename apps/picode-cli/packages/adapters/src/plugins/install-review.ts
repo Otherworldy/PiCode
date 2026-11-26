@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import {
   legacyCapabilityKinds,
   parsePluginContributions,
+  parsePluginManifestPiExtensions,
   PLUGIN_CONTRIBUTION_HOST_READY,
   projectDeclaredUiCapabilities,
   type PluginLegacyCapabilityKind,
@@ -41,6 +42,8 @@ export interface PluginInstallReview {
   uiCapabilities?: PluginUiCapabilityReview[];
   /** 来源是否允许申请宿主能力；不可授权时仍可「仅安装」。 */
   canAuthorize: boolean;
+  /** 同包是否携带在会话进程内运行的 Pi Agent 扩展。 */
+  hasPiExtensions?: boolean;
 }
 
 export const PLUGIN_INSTALL_REVIEW_MISMATCH_CODE = "plugin_install_review_mismatch";
@@ -65,7 +68,7 @@ export async function reviewPluginInstallTree(input: {
   rootPath: string;
 }): Promise<PluginInstallReview> {
   const installDigest = await computePluginInstallDigestAsync(input.rootPath);
-  const { capabilities, uiCapabilities } = await readDeclaredCapabilities(input.rootPath);
+  const { capabilities, uiCapabilities, hasPiExtensions } = await readDeclaredCapabilities(input.rootPath);
   const unsupportedCapabilities = capabilities.filter(
     (kind) => !PLUGIN_CONTRIBUTION_HOST_READY.has(kind),
   );
@@ -75,6 +78,7 @@ export async function reviewPluginInstallTree(input: {
     capabilities,
     ...(unsupportedCapabilities.length ? { unsupportedCapabilities } : {}),
     ...(uiCapabilities.length ? { uiCapabilities } : {}),
+    ...(hasPiExtensions ? { hasPiExtensions: true } : {}),
     canAuthorize: input.canAuthorize,
   };
 }
@@ -82,22 +86,25 @@ export async function reviewPluginInstallTree(input: {
 async function readDeclaredCapabilities(rootPath: string): Promise<{
   capabilities: PluginLegacyCapabilityKind[];
   uiCapabilities: PluginUiCapabilityReview[];
+  hasPiExtensions: boolean;
 }> {
   const manifestPath = findPluginManifestPath(rootPath);
-  if (!manifestPath) return { capabilities: [], uiCapabilities: [] };
+  if (!manifestPath) return { capabilities: [], uiCapabilities: [], hasPiExtensions: false };
   let parsed: unknown;
   try {
     parsed = JSON.parse(await readFile(manifestPath, "utf8")) as unknown;
   } catch {
     // 预览不承担清单校验失败的报告职责：读不出来就按没有能力声明处理。
-    return { capabilities: [], uiCapabilities: [] };
+    return { capabilities: [], uiCapabilities: [], hasPiExtensions: false };
   }
-  if (!isRecord(parsed)) return { capabilities: [], uiCapabilities: [] };
+  if (!isRecord(parsed)) return { capabilities: [], uiCapabilities: [], hasPiExtensions: false };
   const contributions = parsePluginContributions({
     raw: parsed.contributions,
   }).contributions;
+  const piExtensions = parsePluginManifestPiExtensions(parsed.piExtensions).piExtensions;
   return {
     capabilities: legacyCapabilityKinds(contributions),
+    hasPiExtensions: piExtensions.length > 0,
     // 显式投影：审查只要能力身份与可用性，不把宿主内部字段（如读写等级）带进预览。
     uiCapabilities: projectDeclaredUiCapabilities(contributions).declarations.map(
       ({ available, contributionIds, id, required, scope, version }) => ({

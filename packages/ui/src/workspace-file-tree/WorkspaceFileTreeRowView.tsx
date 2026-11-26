@@ -20,6 +20,7 @@ import { useFileContextActions } from "@/hooks/useFileContextActions.js";
 import { usePlatform } from "@/hooks/usePlatform.js";
 import { FileDisplayIcon, resolveFileDisplayDescriptor } from "@/lib/fileDisplay.js";
 import { logger } from "@/logger.js";
+import { PluginActionItems } from "@/native-plugin-gui/index.js";
 import { resolveWorkspaceFileManagerEditor } from "@/lib/workspaceEditorSelection.js";
 import { buildFileMentionMarkdown } from "@/mentions/mentionMarkdown.js";
 import {
@@ -391,6 +392,11 @@ export function WorkspaceFileTreeRowView({
           <ContextMenuItem onSelect={() => dispatchWorkspaceFileAddToChat(workspaceFilePayload)}>
             {contextMenuLabels.addToChat}
           </ContextMenuItem>
+          <PluginActionItems
+            frozenContext={{ filePath: relativePath }}
+            mode="contextItems"
+            slot="workspace.files.menu"
+          />
         </ContextMenuContent>
       </ContextMenu>
     </div>

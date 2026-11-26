@@ -9,7 +9,7 @@ export const backgroundBashOutputSchema = z.strictObject({
   status: z.enum(["running", "completed", "failed", "timed_out", "cancelled", "spawn_error"]),
   output: z.string().max(BACKGROUND_BASH_OUTPUT_MAX_BYTES),
   truncated: z.boolean(),
-  outputPath: z.string().min(1),
+  outputPath: z.string().min(1).optional(),
 });
 
 export const backgroundBashOutputResultSchema = z.union([

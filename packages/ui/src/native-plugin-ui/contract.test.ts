@@ -17,6 +17,10 @@ describe("native plugin ui contract", () => {
     expect([...NATIVE_PLUGIN_UI_NODE_TYPES]).toEqual([
       "text",
       "status",
+      "badge",
+      "icon",
+      "row",
+      "column",
       "list",
       "table",
       "log",
@@ -28,7 +32,7 @@ describe("native plugin ui contract", () => {
   it("示例视图覆盖全部获批组件，并只引用自己的动作", () => {
     const view: NativePluginUiNode = exampleNativePluginView;
     expect(collectViewActions(view).sort()).toEqual(["refresh", "save"]);
-    const form = view.type === "list" ? view.items.find((item) => item.type === "form") : undefined;
+    const form = view.type === "list" ? view.items?.find((item) => item.type === "form") : undefined;
     if (!form || form.type !== "form") throw new Error("示例视图缺少表单节点");
     const values = normalizeFormValues(form.fields, readInitialFormDraft(form.fields));
     expect(values).toEqual({ enabled: false, name: "" });

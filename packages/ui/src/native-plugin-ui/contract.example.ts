@@ -4,6 +4,7 @@ import type { NativePluginUiInvocation, NativePluginUiNode } from "./contract.js
 export const exampleNativePluginView: NativePluginUiNode = {
   type: "list",
   items: [
+    { type: "icon", name: "terminal", tone: "subtle" },
     { type: "text", text: "Build finished" },
     { type: "status", label: "healthy", tone: "info" },
     {

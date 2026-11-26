@@ -3,7 +3,6 @@ import {
   getPluginInstallView,
   invalidatePluginInstallView,
   listInstalledPluginRecords,
-  readPluginCapabilityGrants,
   resolveCapabilitySourceKind,
   type InstalledPluginRecord,
 } from "@picode/adapters/plugins";
@@ -13,10 +12,15 @@ import {
   ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
   type Logger,
   type PluginContribution,
+  type PluginToolLabelEntry,
 } from "@picode/contracts";
 import type { NativePluginBinding } from "@picode/pi-host";
 import { resolveZCodePlugins } from "../plugins.js";
-import { readNativePluginManifestContributions } from "./native-plugin-runtime-descriptor.js";
+import {
+  readNativePluginManifestContributions,
+  readNativePluginManifestPiExtensions,
+  readNativePluginManifestToolLabels,
+} from "./native-plugin-runtime-descriptor.js";
 import {
   resolveHostPluginStorageRoot,
   type NativePluginRuntimeGeneration,
@@ -34,6 +38,8 @@ export interface PreparedNativePluginGeneration extends NativePluginRuntimeGener
   assemblyId: string;
   pluginId: string;
   workspaceKey: string;
+  piExtensions: readonly string[];
+  toolLabels?: Readonly<Record<string, PluginToolLabelEntry>>;
 }
 
 export interface NativePluginRuntimeGenerationStoreOptions {
@@ -203,24 +209,16 @@ export class NativePluginRuntimeGenerations {
     const records = new Map<string, InstalledPluginRecord>(
       listInstalledPluginRecords(this.options.storageRoot).map((record) => [record.id, record]),
     );
-    const grants = readPluginCapabilityGrants(this.options.storageRoot).plugins;
     // 发现结果只回答「这个工作区启用哪些插件、来源是否受信」；贡献快照后面从不可变副本读。
+    // 自通信原生 GUI 与同包 piExtensions 不要求预先拥有宿主业务能力授权。
     const assembled = new Map<string, InstalledPluginRecord>();
     for (const plugin of outcome.plugins) {
       if (!plugin.enabled) continue;
       const contributions = (plugin.contributions ?? []).filter(isPluginUiContribution);
-      if (contributions.length === 0) continue;
+      const hasPiExt = (plugin.piExtensions?.length ?? 0) > 0;
+      if (contributions.length === 0 && !hasPiExt) continue;
       const record = records.get(plugin.id);
       if (!record) continue;
-      // 活会话可能晚于装配才获首次授权。静态面板提前准备私有声明，不加载代码，也不签发权限。
-      const declaresStaticPanel = contributions.some(
-        (entry) =>
-          entry.slot === "session.panel" &&
-          entry.scope === "session" &&
-          entry.runner === undefined &&
-          entry.capabilities.includes("session.panel.view"),
-      );
-      if (!grants[plugin.id] && !declaresStaticPanel) continue;
       if (
         !isCapabilitySourceEligible(
           resolveCapabilitySourceKind(record, ZCODE_OFFICIAL_PLUGIN_MARKETPLACE),
@@ -281,14 +279,27 @@ export class NativePluginRuntimeGenerations {
         pluginId: input.pluginId,
         view,
       });
-      // 副本清单没有 UI 贡献：这一份安装不建代次（发现结果不当作声明来源）。
-      if (this.options.isDisposed() || !contributions.some(isPluginUiContribution)) return;
+      const piExtensions = await readNativePluginManifestPiExtensions({
+        name: input.record.name,
+        pluginId: input.pluginId,
+        view,
+      });
+      const toolLabels = await readNativePluginManifestToolLabels({
+        name: input.record.name,
+        pluginId: input.pluginId,
+        view,
+      });
+      if (this.options.isDisposed() || (!contributions.some(isPluginUiContribution) && piExtensions.length === 0)) {
+        return;
+      }
       this.generations.set(key, {
         assemblyId: randomUUID(),
         contributions,
         copyId: view.copyId,
         installDigest: view.installDigest,
         installIdentity: view.installIdentity,
+        piExtensions,
+        ...(Object.keys(toolLabels).length > 0 ? { toolLabels } : {}),
         pluginId: input.pluginId,
         view,
         viewId: view.viewId,
@@ -313,12 +324,18 @@ export class NativePluginRuntimeGenerations {
   listContributions(workspaceKey: string): Array<{
     pluginId: string;
     contributions: readonly PluginContribution[];
+    piExtensions: readonly string[];
+    toolLabels?: Readonly<Record<string, PluginToolLabelEntry>>;
     viewId: string;
   }> {
-    return this.listCurrent(workspaceKey).map(({ contributions, pluginId, viewId }) => ({
-      contributions,
-      pluginId,
-      viewId,
-    }));
+    return this.listCurrent(workspaceKey).map(
+      ({ contributions, piExtensions, pluginId, toolLabels, viewId }) => ({
+        contributions,
+        piExtensions,
+        pluginId,
+        ...(toolLabels ? { toolLabels } : {}),
+        viewId,
+      }),
+    );
   }
 }

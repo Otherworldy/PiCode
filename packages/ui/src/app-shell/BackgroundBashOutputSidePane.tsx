@@ -20,6 +20,7 @@ export const BackgroundBashOutputSidePane = memo(function BackgroundBashOutputSi
   const { intl } = useZCodeIntl();
   const preview = useBackgroundBashOutput(tab, visible);
   const { latest, display, following } = preview;
+  const outputPath = latest?.outputPath;
   const scroll = useRef<HTMLDivElement>(null);
   const previousTop = useRef(0);
   useLayoutEffect(() => {
@@ -58,18 +59,18 @@ export const BackgroundBashOutputSidePane = memo(function BackgroundBashOutputSi
             {intl.formatMessage({ id: "bashOutput.status.running" })}
           </span>
         ) : null}
-        {latest && onOpenCodeViewer ? (
+        {outputPath && onOpenCodeViewer ? (
           <Button
             variant="link"
             size="xs"
             className="ml-auto h-auto px-0 text-ui-sm text-foreground-subtle"
-            title={latest.outputPath}
+            title={outputPath}
             data-testid="background-bash-file"
             onClick={() =>
               onOpenCodeViewer({
                 type: "file",
-                path: latest.outputPath,
-                title: latest.outputPath.split(/[\\/]/).pop() ?? latest.outputPath,
+                path: outputPath,
+                title: outputPath.split(/[\\/]/).pop() ?? outputPath,
                 workspacePath: tab.workspacePath,
                 workspaceIdentity: tab.workspaceIdentity,
                 workspaceRemoteSessionId: tab.remoteSessionId,

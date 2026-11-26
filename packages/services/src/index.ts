@@ -145,8 +145,10 @@ export type {
   NativePluginAttachmentFacade,
   NativePluginAttachmentOutcome,
 } from "./picode-agent/nativePluginAttachment.js";
-// 静态原生会话面板（`session.panel`）：端口 facade 身份由 Host 闭包注入，帧只走私有方法。
-export { withNativePluginSessionPanelRequest } from "./picode-agent/nativePluginPanel.js";
+export type {
+  INativePluginGuiService,
+  NativePluginGuiEventPacket,
+} from "./native-plugin-gui.js";
 // 受管文件引用（OpenSpec task 4.6 Host 半段）：select-file 交接后的引用所有者。
 export { createPluginFileReferenceOwner } from "./picode-agent/nativePluginFileReferences.js";
 export {

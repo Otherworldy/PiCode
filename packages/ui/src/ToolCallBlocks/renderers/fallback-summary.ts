@@ -10,6 +10,7 @@ const SUMMARY_KEYS = [
   "prompt",
   "name",
   "title",
+  "id",
 ] as const;
 
 function clip(value: string): string {

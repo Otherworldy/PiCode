@@ -165,28 +165,11 @@ test("stop control is only the live child, and bash works stay put", () => {
   assert.equal(works[0]?.childSessionId, "live");
 
   const projector = new PiToV4Projector("s1", "e1");
-  projector.replaceManagedProcesses([
-    {
-      workId: "pi-process:proc_1",
-      kind: "bash",
-      title: "sleep",
-      status: "running",
-      startedAt: 1,
-      cancellable: true,
-      anchorRowId: null,
-    },
-  ]);
   projector.replaceSubagentWorks(works);
   assert.deepEqual(
     projector.getSnapshot().backgroundWorks.map((work) => work.workId),
-    ["pi-process:proc_1", "live"],
+    ["live"],
   );
   projector.replaceSubagentWorks([]);
-  assert.deepEqual(
-    projector.getSnapshot().backgroundWorks.map((work) => work.workId),
-    ["pi-process:proc_1"],
-  );
-  assert.equal(projector.replaceSubagentWorks([]).length, 0);
-  projector.replaceManagedProcesses([]);
   assert.deepEqual(projector.getSnapshot().backgroundWorks, []);
 });

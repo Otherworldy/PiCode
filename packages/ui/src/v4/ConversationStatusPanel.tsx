@@ -28,6 +28,7 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CircleCheckBigIcon,
+  CpuIcon,
   EllipsisIcon,
   FileDiffIcon,
   GitBranchIcon,
@@ -83,14 +84,11 @@ import { formatBackgroundTaskElapsedLabel } from "@/BackgroundTaskElapsedLabel.j
 import { GitActionMenu } from "@/GitActionMenu.js";
 import { GitBranchSwitcher } from "@/GitBranchSwitcher.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
-import type { NativePluginCapsuleRef } from "@/native-plugin-panel/contract.js";
 import {
-  buildNativePluginCapsuleEntryId,
-  NativePluginCapsuleBody,
-  NativePluginCapsuleEntryItems,
-  NativePluginCapsuleSections,
-  resolveNativePluginCapsuleBodyRef,
-} from "@/native-plugin-panel/index.js";
+  PluginActionItems,
+  PluginSectionHost,
+  useHasVisibleGuiSection,
+} from "@/native-plugin-gui/index.js";
 import type {
   OpenPlanDetailSideTabRequest,
   OpenSubagentDirectorySideTabRequest,
@@ -107,6 +105,7 @@ import {
   type ConversationStatusPanelModel,
   type ConversationStatusPanelSessionPlanItem,
 } from "@/v4/conversationStatusPanelModel.js";
+import { getNativeProcessWorkCount, isNativeProcessWork } from "@/v4/nativeProcessWork.js";
 import { subagentDisplayName } from "@/lib/subagentDisplayName.js";
 import {
   buildConversationGoalIterationSummaries,
@@ -129,6 +128,7 @@ interface ConversationStatusPanelProps {
   sessionPlans?: readonly ToolCallRow[];
   plan?: PlanState | null;
   extensionWidgets?: ReadonlyArray<{ key: string; lines: readonly string[] }> | null;
+  /** 原生插件进程由宿主投影成 backgroundWorks 行（`native-process:` workId）。 */
   backgroundWorks?: readonly BackgroundWorkSummary[];
   runningSubagents?: readonly RunningSubagentSummary[];
   endedSubagentCount?: number;
@@ -142,6 +142,8 @@ interface ConversationStatusPanelProps {
   onVariantChange?: (variant: ChatViewSummaryPanelVariant | null) => void;
   terminalSectionOpen?: boolean;
   onTerminalSectionOpenChange?: (open: boolean) => void;
+  processSectionOpen?: boolean;
+  onProcessSectionOpenChange?: (open: boolean) => void;
   agentSectionOpen?: boolean;
   onAgentSectionOpenChange?: (open: boolean) => void;
   onRefreshGit?: () => void;
@@ -151,6 +153,7 @@ interface ConversationStatusPanelProps {
   onOpenPlanDetail?: (request: OpenPlanDetailSideTabRequest) => void;
   onOpenBackgroundBash?: (work: BackgroundWorkSummary) => void;
   onCancelBackgroundWork?: (workId: string) => void;
+  onManageProcessPermissions?: () => void;
   modelSelectionView?: ModelSelectionView | null;
   modelProvider?: ZCodeProvider;
   onSetRunningSubagentModel?: (
@@ -229,6 +232,21 @@ function formatRunningCount(
   );
 }
 
+function formatRunningProcessCount(
+  formatMessage: ReturnType<typeof useZCodeIntl>["intl"]["formatMessage"],
+  count: number,
+) {
+  return formatMessage(
+    {
+      id:
+        count === 1
+          ? "chat.statusPanel.runningProcessesValue"
+          : "chat.statusPanel.runningProcessesValuePlural",
+    },
+    { count: String(count) },
+  );
+}
+
 function formatRunningSubagentCount(
   formatMessage: ReturnType<typeof useZCodeIntl>["intl"]["formatMessage"],
   count: number,
@@ -247,7 +265,14 @@ function formatRunningSubagentCount(
   );
 }
 
-type StatusSectionKind = "environment" | "goal" | "sessionPlans" | "plan" | "terminal" | "agent";
+type StatusSectionKind =
+  | "environment"
+  | "goal"
+  | "sessionPlans"
+  | "plan"
+  | "terminal"
+  | "process"
+  | "agent";
 
 const STATUS_SECTION_SCROLL_POLICY = {
   environment: null,
@@ -256,6 +281,7 @@ const STATUS_SECTION_SCROLL_POLICY = {
   // 六个双行 Todo（6 × 52px）需要约 20rem；超过后只滚动进程区块。
   plan: "max-h-80",
   terminal: "max-h-48",
+  process: "max-h-48",
   agent: "max-h-48",
 } as const satisfies Record<StatusSectionKind, string | null>;
 
@@ -1051,6 +1077,12 @@ function RunningStatusItem({
   work: BackgroundWorkSummary;
 }) {
   const { intl } = useZCodeIntl();
+  const isNativeProcess = isNativeProcessWork(work);
+  const canStop = isNativeProcess ? work.cancellable === true : work.cancellable !== false;
+  const openOutput =
+    onOpenBackgroundBash && (!isNativeProcess || work.outputAvailable)
+      ? () => onOpenBackgroundBash(work)
+      : undefined;
 
   return (
     <li
@@ -1058,19 +1090,27 @@ function RunningStatusItem({
       data-background-task-kind={work.kind}
       data-work-id={work.workId}
       data-work-status={work.status}
+      data-native-process={isNativeProcess ? "true" : undefined}
       className="group relative flex min-w-0 items-start gap-2 rounded-lg px-2 py-2 hover:bg-[var(--color-hover)]"
     >
-      {onOpenBackgroundBash ? (
+      {!isNativeProcess && openOutput ? (
         <button
           type="button"
           className="absolute inset-0 rounded-lg focus-visible:outline-ring"
           aria-label={intl.formatMessage({ id: "bashOutput.open" }, { title: work.title })}
           data-testid="background-bash-open"
-          onClick={() => onOpenBackgroundBash(work)}
+          onClick={openOutput}
         />
       ) : null}
-      <SquareTerminalIcon className="pointer-events-none relative z-[1] mt-0.5 size-4 shrink-0 text-[var(--color-foreground-subtle)]" />
-      <div className="pointer-events-none relative z-[1] flex min-w-0 flex-1 flex-col gap-1.5">
+      {isNativeProcess ? (
+        <CpuIcon className="pointer-events-none relative z-[1] mt-0.5 size-4 shrink-0 text-[var(--color-foreground-subtle)]" />
+      ) : (
+        <SquareTerminalIcon className="pointer-events-none relative z-[1] mt-0.5 size-4 shrink-0 text-[var(--color-foreground-subtle)]" />
+      )}
+      <div className={cn(
+        "pointer-events-none flex min-w-0 flex-1 flex-col gap-1.5",
+        !isNativeProcess && "relative z-[1]",
+      )}>
         <p className="line-clamp-2 text-ui-base leading-5 text-[var(--color-foreground)]">
           {work.title}
         </p>
@@ -1081,7 +1121,18 @@ function RunningStatusItem({
               intl.formatMessage,
             )}
           </span>
-          {work.cancellable !== false ? (
+          {isNativeProcess && openOutput ? (
+            <button
+              type="button"
+              className="pointer-events-auto text-[var(--color-foreground-subtle)] hover:text-foreground focus-visible:outline-ring after:absolute after:inset-0 after:cursor-pointer"
+              aria-label={intl.formatMessage({ id: "bashOutput.openProcessLogsFor" }, { title: work.title })}
+              data-testid="background-process-logs-open"
+              onClick={openOutput}
+            >
+              {intl.formatMessage({ id: "bashOutput.openProcessLogs" })}
+            </button>
+          ) : null}
+          {canStop ? (
             <RunningWorkCancelButton workId={work.workId} onCancel={onCancelBackgroundWork} />
           ) : null}
         </div>
@@ -1091,8 +1142,10 @@ function RunningStatusItem({
 }
 
 function BackgroundWorkStatusSection({
+  count,
   onOpenBackgroundBash,
   onCancelBackgroundWork,
+  onManageProcessPermissions,
   onOpenChange,
   open,
   separated,
@@ -1100,12 +1153,18 @@ function BackgroundWorkStatusSection({
   title,
   works,
 }: {
+  /**
+   * 文案里的总数。进程快照被截断时行数小于真实运行数，溢出量由宿主放在首行；
+   * 列表仍只渲染宿主给的行。
+   */
+  count?: number;
   onOpenBackgroundBash?: (work: BackgroundWorkSummary) => void;
   onCancelBackgroundWork?: (workId: string) => void;
+  onManageProcessPermissions?: () => void;
   onOpenChange?: (open: boolean) => void;
   open?: boolean;
   separated: boolean;
-  section: "terminal" | "agent";
+  section: "terminal" | "process" | "agent";
   title: string;
   works: readonly BackgroundWorkSummary[];
 }) {
@@ -1128,10 +1187,17 @@ function BackgroundWorkStatusSection({
 
   if (works.length === 0) return null;
 
+  const totalCount = count ?? works.length;
   const collapsedElapsedLabel = formatDurationUnits(
     Math.max(1, Math.floor(getLongestRunningWorkElapsedMs(works, now) / 1000)),
     intl.formatMessage,
   );
+  const logsUnavailable =
+    onManageProcessPermissions &&
+    (!onOpenBackgroundBash || works.some((work) => !work.outputAvailable));
+  const stopUnavailable =
+    onManageProcessPermissions &&
+    (!onCancelBackgroundWork || works.some((work) => work.stopAuthorized !== true && work.cancellable !== true));
 
   return (
     <StatusSection
@@ -1141,27 +1207,45 @@ function BackgroundWorkStatusSection({
       onOpenChange={onOpenChange}
       separated={separated}
       title={title}
-      trailing={(isOpen) =>
-        isOpen ? (
-          <span>
-            {intl.formatMessage(
-              {
+      trailing={(isOpen) => (
+        <>
+          {isOpen ? (
+            <span className="min-w-0 truncate">
+              {intl.formatMessage(
+                {
+                  id:
+                    totalCount === 1
+                      ? "chat.statusPanel.runningStatusValue"
+                      : "chat.statusPanel.runningStatusValuePlural",
+                },
+                { count: String(totalCount) },
+              )}
+            </span>
+          ) : (
+            <>
+              <span className="min-w-0 truncate">{collapsedElapsedLabel}</span>
+              <span className="shrink-0">·</span>
+              <span className="shrink-0">{formatRunningCount(intl.formatMessage, totalCount)}</span>
+            </>
+          )}
+          {onManageProcessPermissions && (logsUnavailable || stopUnavailable) ? (
+            <ControlHintTooltip
+              title={intl.formatMessage({
                 id:
-                  works.length === 1
-                    ? "chat.statusPanel.runningStatusValue"
-                    : "chat.statusPanel.runningStatusValuePlural",
-              },
-              { count: String(works.length) },
-            )}
-          </span>
-        ) : (
-          <>
-            <span className="min-w-0 truncate">{collapsedElapsedLabel}</span>
-            <span className="shrink-0">·</span>
-            <span className="shrink-0">{formatRunningCount(intl.formatMessage, works.length)}</span>
-          </>
-        )
-      }
+                  logsUnavailable && stopUnavailable
+                    ? "chat.statusPanel.processLogsAndStopUnavailable"
+                    : logsUnavailable
+                      ? "chat.statusPanel.processLogsUnavailable"
+                      : "chat.statusPanel.processStopUnavailable",
+              })}
+            >
+              <Button type="button" variant="ghost" size="xs" onClick={onManageProcessPermissions}>
+                {intl.formatMessage({ id: "chat.statusPanel.manageProcessPermissions" })}
+              </Button>
+            </ControlHintTooltip>
+          ) : null}
+        </>
+      )}
     >
       <ul className="space-y-0">
         {orderedRunningWorks.map((work) => (
@@ -1505,12 +1589,14 @@ function getCompletedPlanItem(plan: ConversationStatusPanelModel["plan"]) {
 function StatusSummaryRow({
   endedSubagentCount,
   gitWorktreeChangeSummary,
+  hasVisibleCapsulePlugin = false,
   model,
   onVariantChange,
 }: {
   /** 已结束子代理计数；宿主给 0 表示目录入口不可渲染。 */
   endedSubagentCount: number;
   gitWorktreeChangeSummary?: { added: number; removed: number } | null;
+  hasVisibleCapsulePlugin?: boolean;
   model: ConversationStatusPanelModel;
   onVariantChange?: (variant: ChatViewSummaryPanelVariant | null) => void;
 }) {
@@ -1540,11 +1626,25 @@ function StatusSummaryRow({
   // 胶囊摘要过去把所有后台任务都写死成 Activity，纯 Subagent 因而没有复用
   // Running 明细的 Bot 语义。规则现在是两类的：**恰好一类**沿用该类图标，混合才是 Activity。
   const hasRunningBash = model.runningBashWorks.length > 0;
+  const hasRunningProcess = model.runningNativeProcessWorks.length > 0;
   const hasRunningSubagent = model.runningSubagentWorks.length > 0;
-  const runningCount = model.runningBashWorks.length + model.runningSubagentWorks.length;
-  const runningKindCount = [hasRunningBash, hasRunningSubagent].filter(Boolean).length;
+  // 进程行也属于实时活动：只有进程在跑时胶囊必须仍有内容，否则模型 hasContent 为真
+  // 而摘要行返回 null，收起态会剩一个空壳。进程数要报宿主给的真实运行总数（含截断溢出），
+  // 不能只数能列出来的行。
+  const runningProcessCount = getNativeProcessWorkCount(model.runningNativeProcessWorks);
+  const runningCount =
+    model.runningBashWorks.length + runningProcessCount + model.runningSubagentWorks.length;
+  const runningKindCount = [hasRunningBash, hasRunningProcess, hasRunningSubagent].filter(
+    Boolean,
+  ).length;
   const RunningSummaryIcon =
-    runningKindCount > 1 ? ActivityIcon : hasRunningBash ? SquareTerminalIcon : BotIcon;
+    runningKindCount > 1
+      ? ActivityIcon
+      : hasRunningBash
+        ? SquareTerminalIcon
+        : hasRunningProcess
+          ? CpuIcon
+          : BotIcon;
   const summaryMetric = currentPlanItem ? (
     <StatusSummaryMetric
       icon={<TodoStepGlyph status={currentPlanItem.status} className="size-4" />}
@@ -1605,7 +1705,9 @@ function StatusSummaryRow({
       <span className="shrink-0">
         {hasRunningSubagent
           ? formatRunningSubagentCount(intl.formatMessage, runningCount)
-          : formatRunningCount(intl.formatMessage, runningCount)}
+          : hasRunningProcess
+            ? formatRunningProcessCount(intl.formatMessage, runningCount)
+            : formatRunningCount(intl.formatMessage, runningCount)}
       </span>
     </StatusSummaryMetric>
   ) : endedSubagentCount > 0 ? (
@@ -1622,6 +1724,13 @@ function StatusSummaryRow({
     <StatusSummaryMetric icon={<GitBranchIcon className="size-4 text-[var(--color-foreground)]" />}>
       <span className="min-w-0 truncate">
         {cleanGitBranchLabel ?? intl.formatMessage({ id: "chat.statusPanel.environment" })}
+      </span>
+    </StatusSummaryMetric>
+  ) : hasVisibleCapsulePlugin ? (
+    // 无 Git/Todo/Goal 时若仅插件胶囊区块可见，保留简洁展开触发，避免收起态胶囊为空壳。
+    <StatusSummaryMetric icon={<ActivityIcon className="size-4 text-[var(--color-foreground)]" />}>
+      <span className="min-w-0 truncate">
+        {intl.formatMessage({ id: "chat.summaryPanel.title" })}
       </span>
     </StatusSummaryMetric>
   ) : null;
@@ -1669,6 +1778,8 @@ function ConversationStatusPanelImpl({
   onVariantChange,
   terminalSectionOpen,
   onTerminalSectionOpenChange,
+  processSectionOpen,
+  onProcessSectionOpenChange,
   agentSectionOpen,
   onAgentSectionOpenChange,
   onRefreshGit,
@@ -1678,6 +1789,7 @@ function ConversationStatusPanelImpl({
   onOpenPlanDetail,
   onOpenBackgroundBash,
   onCancelBackgroundWork,
+  onManageProcessPermissions,
   modelSelectionView,
   modelProvider,
   onSetRunningSubagentModel,
@@ -1740,6 +1852,8 @@ function ConversationStatusPanelImpl({
   const canRenderSessionPlans = Boolean(model.sessionPlans);
   const canRenderPlan = Boolean(model.plan);
   const canRenderTerminals = model.runningBashWorks.length > 0;
+  const canRenderProcesses = model.runningNativeProcessWorks.length > 0;
+  const runningProcessCount = getNativeProcessWorkCount(model.runningNativeProcessWorks);
   const canRenderEndedAgents = Boolean(
     endedSubagentCount > 0 && parentSessionId && onOpenSubagentDirectory,
   );
@@ -1761,30 +1875,12 @@ function ConversationStatusPanelImpl({
   const handleCollapseToMini = useCallback(() => {
     onVariantChange?.("mini");
   }, [onVariantChange]);
-  // 胶囊插件区域的开合与选中属于本客户端：选中记录当时的会话，切换会话后不再生效，
-  // 因此不会为新会话读取上一个会话的贡献，也不写回宿主。
+  // 胶囊插件区域的开合与选中属于本客户端：切换会话后自动跟随新会话。
   const capsuleSessionId = parentSessionId ?? null;
-  const [capsuleSelection, setCapsuleSelection] = useState<{
-    sessionId: string | null;
-    contribution: NativePluginCapsuleRef;
-  } | null>(null);
-  const capsuleContribution =
-    capsuleSelection && capsuleSelection.sessionId === capsuleSessionId
-      ? capsuleSelection.contribution
-      : null;
-  // 展开体只能用入口回执里的 `bodyContributionId`：入口与正文是两个不同贡献 ID，
-  // 拿入口自己的 ID 去开 `session.capsule.body` 永远解析不到。
-  const capsuleBody = resolveNativePluginCapsuleBodyRef(capsuleContribution);
-  // 插件入口与自动区块只在胶囊真的渲染成展开态时列举、打开与观察：窄屏 `auto` 下拉宽的
-  // 面板被 CSS 隐藏，若仍按展开态挂载，就会在用户看不见的地方占住 runner 实例与观察。
+  const hasVisibleCapsulePlugin = useHasVisibleGuiSection("session.capsule.section", {
+    sessionId: capsuleSessionId ?? undefined,
+  });
   const isExpanded = isConversationStatusPanelExpanded({ autoExpandedWidth, variant });
-  const handleCapsuleSelect = useCallback(
-    (contribution: NativePluginCapsuleRef) => {
-      setCapsuleSelection({ contribution, sessionId: capsuleSessionId });
-      onVariantChange?.("panel");
-    },
-    [capsuleSessionId, onVariantChange],
-  );
 
   // 展开区一旦被容器查询隐藏就不再参与布局，测量只回答「此刻真的能看到展开内容吗」。
   useEffect(() => {
@@ -1840,8 +1936,8 @@ function ConversationStatusPanelImpl({
 
   // `model.hasContent` 只认**活的**内容（模型手上的投影都是活状态），所以「只剩历史」的
   // 会话会连整个胶囊一起消失——而那正是重启后打开一条旧对话的样子。已结束的子代理同样不能靠
-  // hasContent 留住面板：picode_subagent 跑完后只剩目录计数。
-  if (!model.hasContent && !canRenderEndedAgents) {
+  // hasContent 留住面板：picode_subagent 跑完后只剩目录计数；原生插件在有可见胶囊分区时同理。
+  if (!model.hasContent && !canRenderEndedAgents && !hasVisibleCapsulePlugin) {
     return null;
   }
 
@@ -1869,9 +1965,10 @@ function ConversationStatusPanelImpl({
         data-goal-status={model.goal?.status}
         data-goal-objective={model.goal?.objective}
         data-running-background-count={
-          model.runningBashWorks.length + model.runningSubagentWorks.length
+          model.runningBashWorks.length + runningProcessCount + model.runningSubagentWorks.length
         }
         data-running-terminal-count={model.runningBashWorks.length}
+        data-running-process-count={runningProcessCount}
         data-running-agent-count={model.runningSubagentWorks.length}
         style={shellStyle}
         className={cn(
@@ -1996,6 +2093,26 @@ function ConversationStatusPanelImpl({
                 onCancelBackgroundWork={onCancelBackgroundWork}
               />
             ) : null}
+            {canRenderProcesses ? (
+              <BackgroundWorkStatusSection
+                section="process"
+                title={intl.formatMessage({ id: "chat.statusPanel.processes" })}
+                works={model.runningNativeProcessWorks}
+                count={runningProcessCount}
+                open={processSectionOpen}
+                onOpenChange={onProcessSectionOpenChange}
+                onOpenBackgroundBash={onOpenBackgroundBash}
+                onCancelBackgroundWork={onCancelBackgroundWork}
+                onManageProcessPermissions={onManageProcessPermissions}
+                separated={
+                  canRenderGit ||
+                  canRenderGoal ||
+                  canRenderSessionPlans ||
+                  canRenderPlan ||
+                  canRenderTerminals
+                }
+              />
+            ) : null}
             {canRenderAgents ? (
               <SubagentStatusSection
                 title={intl.formatMessage({ id: "chat.statusPanel.agents" })}
@@ -2012,7 +2129,8 @@ function ConversationStatusPanelImpl({
                   canRenderGoal ||
                   canRenderSessionPlans ||
                   canRenderPlan ||
-                  canRenderTerminals
+                  canRenderTerminals ||
+                  canRenderProcesses
                 }
                 parentSessionId={parentSessionId}
                 rootSessionId={rootSessionId}
@@ -2020,24 +2138,21 @@ function ConversationStatusPanelImpl({
                 onOpenSubagentDirectory={onOpenSubagentDirectory}
               />
             ) : null}
-            {/* 胶囊展开区块：随展开自动挂载，不需要先选中入口；窄屏隐藏时不挂载。 */}
-            <NativePluginCapsuleSections
-              enabled={isExpanded}
-              workspacePath={workspacePath}
-              workspaceIdentity={workspaceIdentity}
-              remoteSessionId={remoteSessionId}
-              sessionId={capsuleSessionId}
-            />
-            {/* 胶囊正文：只在真的展开时挂载，卸载或隐藏即交还快照与 runner 实例。 */}
-            {capsuleBody ? (
-              <NativePluginCapsuleBody
-                contributionId={capsuleBody.contributionId}
-                pluginId={capsuleBody.pluginId}
-                enabled={isExpanded}
-                workspacePath={workspacePath}
-                workspaceIdentity={workspaceIdentity}
-                remoteSessionId={remoteSessionId}
-                sessionId={capsuleSessionId}
+            {/* 胶囊展开区块（`session.capsule.section`）：随展开挂载，零贡献静默。 */}
+            {isExpanded ? (
+              <PluginSectionHost
+                appearance="inline"
+                separated={
+                  canRenderGit ||
+                  canRenderGoal ||
+                  canRenderSessionPlans ||
+                  canRenderPlan ||
+                  canRenderTerminals ||
+                  canRenderProcesses ||
+                  canRenderAgents
+                }
+                sessionId={capsuleSessionId ?? undefined}
+                slot="session.capsule.section"
               />
             ) : null}
           </div>
@@ -2059,20 +2174,14 @@ function ConversationStatusPanelImpl({
               model={model}
               endedSubagentCount={canRenderEndedAgents ? endedSubagentCount : 0}
               gitWorktreeChangeSummary={gitWorktreeChangeSummary}
+              hasVisibleCapsulePlugin={hasVisibleCapsulePlugin}
               onVariantChange={onVariantChange}
             />
-            {/* 胶囊入口：与宿主摘要行并排，点击只展开本端的胶囊正文。 */}
-            <NativePluginCapsuleEntryItems
-              workspacePath={workspacePath}
-              workspaceIdentity={workspaceIdentity}
-              remoteSessionId={remoteSessionId}
-              sessionId={capsuleSessionId}
-              selectedId={
-                capsuleContribution
-                  ? buildNativePluginCapsuleEntryId(capsuleContribution)
-                  : undefined
-              }
-              onSelect={handleCapsuleSelect}
+            {/* 胶囊徽章（`session.capsule.badge`）：实时状态摘要，零贡献静默。 */}
+            <PluginActionItems
+              mode="badges"
+              sessionId={capsuleSessionId ?? undefined}
+              slot="session.capsule.badge"
             />
           </div>
         </div>

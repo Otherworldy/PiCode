@@ -1,0 +1,484 @@
+import {
+  getPluginUiSlot,
+  isPluginUiContribution,
+  PLUGIN_UI_KIND_VERSION,
+  resolvePluginUiContribution,
+  type PluginGuiFrozenContext,
+  type PluginUiContribution,
+  type PluginUiScalar,
+} from "@picode/contracts";
+import { PluginGuiHub, workspaceKey } from "@picode/pi-host";
+import {
+  zcodeNativePluginGuiParamsSchema,
+  type ZCodeNativePluginGuiContributionDescriptor,
+  type ZCodeNativePluginGuiEvent,
+  type ZCodeNativePluginGuiParams,
+  type ZCodeNativePluginGuiResult,
+} from "@picode/shared";
+import { attachmentIdFor, isUnsupportedNativePluginScope } from "./native-plugin-attachment.js";
+import {
+  ensureGuiWorkspaceRunner,
+  type NativePluginGuiRunnerPorts,
+  type WorkspaceRunnerHandle,
+} from "./native-plugin-gui-runners.js";
+import type { NativePluginRuntimeAuthority } from "./native-plugin-runtime-authority.js";
+
+const MAX_COMMAND_CACHE = 256;
+const MAX_WAITERS = 64;
+
+export interface NativePluginGuiProtocolOptions {
+  getRuntime: () => NativePluginRuntimeAuthority | undefined;
+  getHub: () => PluginGuiHub | undefined;
+  runnerPorts?: NativePluginGuiRunnerPorts;
+}
+
+/**
+ * CLI 侧统一原生插件 GUI Bridge 协议入口（`nativePlugin/gui`）。
+ */
+export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOptions) {
+  const commandCache = new Map<string, Extract<ZCodeNativePluginGuiResult, { status: "called" }>>();
+  const runners = new Map<string, WorkspaceRunnerHandle>();
+  const waiters = new Set<() => void>();
+  let disposed = false;
+
+  let unsubscribeHub: (() => void) | undefined;
+  let unsubscribeRuntime: (() => void) | undefined;
+
+  function ensureHubSubscribed() {
+    if (disposed || unsubscribeHub) return;
+    const hub = options.getHub();
+    if (hub) unsubscribeHub = hub.onEvent(() => wakeWaiters());
+  }
+
+  function ensureRuntimeCloseSubscribed(runtime: NativePluginRuntimeAuthority) {
+    if (disposed || unsubscribeRuntime) return;
+    unsubscribeRuntime = runtime.onClose(async (event) => {
+      if (event.kind === "dispose") {
+        const closing = [...runners.values()].map((h) => h.runner.dispose());
+        runners.clear();
+        await Promise.allSettled(closing);
+        return;
+      }
+      if (event.kind === "grantsRevoked") {
+        const closing: Array<Promise<void>> = [];
+        for (const [k, handle] of [...runners.entries()]) {
+          if (handle.pluginId !== event.pluginId) continue;
+          runners.delete(k);
+          closing.push(handle.runner.dispose());
+        }
+        await Promise.allSettled(closing);
+      }
+    });
+  }
+
+  function wakeWaiters() {
+    for (const wake of waiters) wake();
+  }
+
+  function verifyAttachment(params: ZCodeNativePluginGuiParams) {
+    const runtime = options.getRuntime();
+    if (disposed || !runtime) return { ok: false as const, code: "plugin_gui_unavailable" };
+    if (isUnsupportedNativePluginScope(params.workspace)) {
+      return { ok: false as const, code: "plugin_gui_unsupported" };
+    }
+    const key = workspaceKey(params.workspace.workspaceIdentity, params.workspace.workspacePath);
+    const attId = attachmentIdFor(params.attachmentId, params.workspace);
+    if (runtime.clientAttachments.readConnectionGeneration(attId) !== params.connectionGeneration) {
+      return { ok: false as const, code: "plugin_gui_detached" };
+    }
+    const attachment = runtime.authority.readAttachment(attId);
+    if (!attachment || attachment.hostId !== runtime.hostId || attachment.workspaceKey !== key) {
+      return { ok: false as const, code: "plugin_gui_detached" };
+    }
+    ensureRuntimeCloseSubscribed(runtime);
+    return { ok: true as const, runtime, workspaceKey: key, attachmentId: attId };
+  }
+
+  async function waitForChange(holdMs: number, predicate: () => boolean): Promise<void> {
+    if (holdMs <= 0 || predicate() || waiters.size >= MAX_WAITERS) return;
+    ensureHubSubscribed();
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        waiters.delete(onWake);
+        resolve();
+      };
+      const onWake = () => {
+        if (disposed || predicate()) finish();
+      };
+      const timer = setTimeout(finish, holdMs);
+      timer.unref();
+      waiters.add(onWake);
+    });
+  }
+
+  return {
+    async request(raw: unknown): Promise<
+      | { status: "ok"; result: ZCodeNativePluginGuiResult }
+      | { status: "error"; code: string; message: string }
+    > {
+      const parsed = zcodeNativePluginGuiParamsSchema.safeParse(raw);
+      if (!parsed.success) {
+        return { status: "error", code: "plugin_gui_invalid", message: "Invalid nativePlugin/gui request" };
+      }
+      const params = parsed.data;
+      const auth = verifyAttachment(params);
+      if (!auth.ok) {
+        return { status: "error", code: auth.code, message: "Native plugin GUI attachment is unavailable" };
+      }
+      const hub = options.getHub();
+      if (!hub) {
+        return { status: "error", code: "plugin_gui_unavailable", message: "Plugin GUI hub unavailable" };
+      }
+      const { runtime, workspaceKey: wKey, attachmentId } = auth;
+      const op = params.operation;
+
+      switch (op.kind) {
+        case "listContributions": {
+          await runtime.prepare({ workspaceKey: wKey, workspacePath: op.workspace.workspacePath });
+          const assembled = runtime.listAssembledContributions(wKey);
+          const descriptors: ZCodeNativePluginGuiContributionDescriptor[] = [];
+          const toolLabels: NonNullable<
+            Extract<ZCodeNativePluginGuiResult, { status: "contributions" }>["toolLabels"]
+          > = {};
+          for (const gen of assembled) {
+            if (gen.toolLabels) {
+              for (const [toolName, labelEntry] of Object.entries(gen.toolLabels)) {
+                if (!Object.hasOwn(toolLabels, toolName)) {
+                  toolLabels[toolName] = labelEntry;
+                }
+              }
+            }
+            for (const entry of gen.contributions) {
+              if (!isPluginUiContribution(entry)) continue;
+              if (op.slot && entry.slot !== op.slot) continue;
+              const slotDesc = getPluginUiSlot(entry.slot);
+              if (!slotDesc) continue;
+              const resolution = resolvePluginUiContribution({
+                contribution: entry,
+                host: { kindVersion: PLUGIN_UI_KIND_VERSION, renderers: slotDesc.renderers },
+              });
+              if (resolution.status === "unsupported") continue;
+              const hasSessionBackend = Boolean(
+                op.sessionId && hub.hasSessionBackend(gen.pluginId, wKey, op.sessionId),
+              );
+              descriptors.push({
+                pluginId: gen.pluginId,
+                contributionId: entry.id,
+                surfaceId: entry.surfaceId ?? entry.id,
+                slot: entry.slot as ZCodeNativePluginGuiContributionDescriptor["slot"],
+                container: slotDesc.container,
+                scope: entry.scope,
+                renderer: resolution.declaration.renderer,
+                title: entry.title ?? entry.id,
+                ...(entry.titleI18n ? { titleI18n: entry.titleI18n } : {}),
+                ...(entry.icon ? { icon: entry.icon } : {}),
+                ...(entry.badge !== undefined ? { badge: entry.badge } : {}),
+                ...(entry.shortcut ? { shortcut: entry.shortcut } : {}),
+                ...(entry.targetSurfaceId ? { targetSurfaceId: entry.targetSurfaceId } : {}),
+                ...(entry.toolNames ? { toolNames: entry.toolNames } : {}),
+                ...(resolution.declaration.renderer === "native"
+                  ? { view: resolution.declaration.view as never }
+                  : { pageEntry: resolution.declaration.page.entry }),
+                actionIds: entry.actions.map((a) => a.id),
+                hasBackend:
+                  hasSessionBackend || entry.runner !== undefined || gen.piExtensions.length > 0,
+                viewId: gen.viewId,
+              });
+            }
+          }
+          return {
+            status: "ok",
+            result: {
+              status: "contributions",
+              contributions: descriptors,
+              ...(Object.keys(toolLabels).length > 0 ? { toolLabels } : {}),
+            },
+          };
+        }
+
+        case "subscribeSurface": {
+          await runtime.waitForAssembly();
+          const snapRead = () =>
+            hub.readSurfaceSnapshot({
+              pluginId: op.pluginId,
+              surfaceId: op.surfaceId,
+              workspaceKey: wKey,
+              sessionId: op.sessionId,
+              sinceStreamWatermark: op.sinceStreamWatermark,
+            });
+          let snap = snapRead();
+          if (
+            op.holdMs &&
+            op.sinceStateRevision !== undefined &&
+            snap.stateRevision === op.sinceStateRevision &&
+            snap.streams.every((s) => !s.reset && s.text.length === 0)
+          ) {
+            await waitForChange(op.holdMs, () => {
+              const cur = snapRead();
+              return (
+                cur.stateRevision !== op.sinceStateRevision ||
+                cur.streams.some((s) => s.reset || s.text.length > 0)
+              );
+            });
+            snap = snapRead();
+          }
+          return {
+            status: "ok",
+            result: {
+              status: "surfaceState",
+              pluginId: op.pluginId,
+              surfaceId: op.surfaceId,
+              ...(op.sessionId ? { sessionId: op.sessionId } : {}),
+              stateRevision: snap.stateRevision,
+              state: snap.state as never,
+              streams: snap.streams,
+              pendingInteractions: snap.pendingInteractions,
+            },
+          };
+        }
+
+        case "unsubscribeSurface":
+          return { status: "ok", result: { status: "unsubscribed" } };
+
+        case "call": {
+          const cacheKey = `${attachmentId}\u0000${op.commandId}`;
+          const cached = commandCache.get(cacheKey);
+          if (cached) return { status: "ok", result: cached };
+
+          await runtime.waitForAssembly();
+          const assembled = runtime.listAssembledContributions(wKey).find((g) => g.pluginId === op.pluginId);
+          if (!assembled) {
+            return {
+              status: "ok",
+              result: {
+                status: "called",
+                commandId: op.commandId,
+                outcome: "rejected",
+                code: "plugin_unavailable",
+                message: "Plugin is not active in this workspace",
+              },
+            };
+          }
+          const frozen: PluginGuiFrozenContext = {
+            workspacePath: op.workspace.workspacePath,
+            ...(op.workspace.workspaceIdentity ? { workspaceIdentity: op.workspace.workspaceIdentity } : {}),
+            ...(op.sessionId ? { sessionId: op.sessionId } : {}),
+            ...op.frozenContext,
+          };
+
+          const hubResult = await hub.dispatchCall({
+            pluginId: op.pluginId,
+            method: op.method,
+            workspaceKey: wKey,
+            sessionId: op.sessionId,
+            params: op.params,
+            frozenContext: frozen,
+          });
+          if (hubResult) {
+            const reply: Extract<ZCodeNativePluginGuiResult, { status: "called" }> = {
+              status: "called",
+              commandId: op.commandId,
+              outcome: hubResult.outcome,
+              ...(hubResult.outcome === "ok" && hubResult.data !== undefined ? { data: hubResult.data as never } : {}),
+              ...(hubResult.outcome !== "ok" ? { code: hubResult.code, message: hubResult.message } : {}),
+            };
+            rememberCommand(commandCache, cacheKey, reply);
+            return { status: "ok", result: reply };
+          }
+
+          const targetContrib = assembled.contributions.find(
+            (entry): entry is PluginUiContribution =>
+              isPluginUiContribution(entry) &&
+              Boolean(entry.runner) &&
+              (entry.id === op.frozenContext?.surfaceId || entry.actions.some((a) => a.id === op.method)),
+          );
+          const snapGen = runtime.generationSnapshot(op.pluginId, wKey);
+          if (!targetContrib || !snapGen) {
+            return {
+              status: "ok",
+              result: {
+                status: "called",
+                commandId: op.commandId,
+                outcome: "rejected",
+                code: "method_not_found",
+                message: `No handler registered for method "${op.method}"`,
+              },
+            };
+          }
+          const runnerHandle = await ensureGuiWorkspaceRunner({
+            runners,
+            runtime,
+            runnerPorts: options.runnerPorts,
+            attachmentId,
+            workspaceKey: wKey,
+            workspace: op.workspace,
+            pluginId: op.pluginId,
+            contribution: targetContrib,
+            viewId: snapGen.viewId,
+            copyId: snapGen.copyId,
+          });
+          if (!runnerHandle) {
+            return {
+              status: "ok",
+              result: {
+                status: "called",
+                commandId: op.commandId,
+                outcome: "error",
+                code: "runner_unavailable",
+                message: "Plugin runner unavailable",
+              },
+            };
+          }
+          const actionDecl = targetContrib.actions.find((a) => a.id === op.method);
+          if (actionDecl && actionDecl.requires.length > 0) {
+            const missingOrStale = actionDecl.requires.some((capId) => {
+              const b = runnerHandle.bindings.find(
+                (item) => item.target.family === "capability" && item.target.id === capId,
+              );
+              if (!b) return true;
+              try {
+                runtime.authority.verifyBinding(b);
+                return false;
+              } catch {
+                return true;
+              }
+            });
+            if (missingOrStale) {
+              return {
+                status: "ok",
+                result: {
+                  status: "called",
+                  commandId: op.commandId,
+                  outcome: "rejected",
+                  code: "capability_not_granted",
+                  message: "Required host capability is not granted",
+                },
+              };
+            }
+          }
+          try {
+            const output = await runnerHandle.runner.call({
+              action: op.method,
+              commandId: op.commandId,
+              input: { params: op.params ?? {}, frozenContext: frozen },
+              sessionId: op.sessionId,
+            });
+            const reply: Extract<ZCodeNativePluginGuiResult, { status: "called" }> = {
+              status: "called",
+              commandId: op.commandId,
+              outcome: "ok",
+              ...(output !== undefined ? { data: output as never } : {}),
+            };
+            rememberCommand(commandCache, cacheKey, reply);
+            return { status: "ok", result: reply };
+          } catch (error) {
+            return {
+              status: "ok",
+              result: {
+                status: "called",
+                commandId: op.commandId,
+                outcome: "error",
+                code: "runner_call_failed",
+                message: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+              },
+            };
+          }
+        }
+
+        case "openSurface": {
+          await runtime.waitForAssembly();
+          const assembled = runtime.listAssembledContributions(wKey).find((g) => g.pluginId === op.pluginId);
+          const exists = assembled?.contributions.some(
+            (entry) => isPluginUiContribution(entry) && (entry.id === op.surfaceId || entry.surfaceId === op.surfaceId),
+          );
+          if (!exists) {
+            return { status: "error", code: "plugin_gui_unknown_surface", message: "Unknown plugin surface" };
+          }
+          return {
+            status: "ok",
+            result: {
+              status: "surfaceOpened",
+              pluginId: op.pluginId,
+              surfaceId: op.surfaceId,
+              ...(op.params ? { params: op.params as never } : {}),
+            },
+          };
+        }
+
+        case "resolveInteraction": {
+          const settled = hub.resolveInteraction({
+            pluginId: op.pluginId,
+            sessionId: op.sessionId,
+            interactionId: op.interactionId,
+            outcome: op.outcome,
+            values: op.values as Record<string, PluginUiScalar> | undefined,
+          });
+          if (!settled) {
+            return { status: "error", code: "plugin_gui_unknown_interaction", message: "Interaction is no longer pending" };
+          }
+          return { status: "ok", result: { status: "interactionResolved", interactionId: op.interactionId } };
+        }
+
+        case "pollEvents": {
+          let batch = hub.readEventsSince({
+            workspaceKey: wKey,
+            sessionId: op.sessionId,
+            sinceSequence: op.sinceSequence,
+          });
+          if (op.holdMs && batch.events.length === 0 && !batch.reset) {
+            await waitForChange(op.holdMs, () => {
+              const cur = hub.readEventsSince({
+                workspaceKey: wKey,
+                sessionId: op.sessionId,
+                sinceSequence: op.sinceSequence,
+              });
+              return cur.events.length > 0 || cur.reset;
+            });
+            batch = hub.readEventsSince({
+              workspaceKey: wKey,
+              sessionId: op.sessionId,
+              sinceSequence: op.sinceSequence,
+            });
+          }
+          return {
+            status: "ok",
+            result: {
+              status: "events",
+              sequence: batch.sequence,
+              ...(batch.reset ? { reset: true } : {}),
+              events: batch.events as ZCodeNativePluginGuiEvent[],
+            },
+          };
+        }
+      }
+    },
+
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      unsubscribeHub?.();
+      unsubscribeRuntime?.();
+      wakeWaiters();
+      for (const handle of runners.values()) {
+        void handle.runner.dispose();
+      }
+      runners.clear();
+    },
+  };
+}
+
+function rememberCommand(
+  cache: Map<string, Extract<ZCodeNativePluginGuiResult, { status: "called" }>>,
+  key: string,
+  reply: Extract<ZCodeNativePluginGuiResult, { status: "called" }>,
+): void {
+  cache.set(key, reply);
+  if (cache.size > MAX_COMMAND_CACHE) {
+    const first = cache.keys().next().value;
+    if (first) cache.delete(first);
+  }
+}

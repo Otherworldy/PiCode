@@ -156,4 +156,212 @@ describe("native plugin ui view", () => {
     expect(markup).toContain('role="status"');
     expect(markup).toContain(enUS["pluginUi.native.pending"]);
   });
+
+  it("支持动态 $bind 绑定、each 列表迭代、when 条件与流式日志视图", () => {
+    const dynamicView: NativePluginUiNode = {
+      type: "column",
+      gap: "sm",
+      children: [
+        {
+          type: "row",
+          children: [
+            { type: "badge", label: { $bind: "summary.label", fallback: "0" }, tone: "success" },
+            { type: "text", text: { $bind: "missing", fallback: "hidden-when-false" }, when: { $bind: "visible" } },
+          ],
+        },
+        {
+          type: "list",
+          each: { $bind: "processes" },
+          emptyText: "No running processes",
+          template: {
+            type: "row",
+            children: [
+              { type: "text", text: { $bind: "$item.name" } },
+              {
+                type: "button",
+                title: "Stop",
+                action: "stop",
+                params: { id: { $bind: "$item.id" } },
+              },
+            ],
+          },
+        },
+        { type: "log", streamId: { $bind: "activeStream" }, maxLines: 2 },
+      ],
+    };
+    const markup = render(
+      <NativePluginUiView
+        allowedActions={["stop"]}
+        onInvoke={vi.fn()}
+        state={{
+          summary: { label: "2 running" },
+          visible: false,
+          processes: [{ id: "p-1", name: "vite dev" }],
+          activeStream: "proc-p-1",
+        }}
+        streams={{ "proc-p-1": "booting\nready\nlistening\n" }}
+        view={dynamicView}
+      />,
+    );
+    expect(markup).toContain("2 running");
+    expect(markup).not.toContain("hidden-when-false");
+    expect(markup).toContain("vite dev");
+    expect(markup).toContain("Stop");
+    expect(markup).toContain("ready");
+    expect(markup).toContain("listening");
+    expect(markup).not.toContain("booting");
+    // 严格遵守 text-ui-* 规范，不使用内置 text-xs/text-sm/text-base
+    expect(markup).not.toMatch(/\btext-(?:xs|sm|base)\b/);
+  });
+
+  it("支持 icon、compact row/button、elapsedSince 与 panel 满高日志模式", () => {
+    const nowView: NativePluginUiNode = {
+      type: "column",
+      gap: "xs",
+      children: [
+        {
+          type: "row",
+          density: "item",
+          align: "start",
+          action: "selectProcess",
+          openSurface: { surfaceId: "process-logs", params: { id: { $bind: "$item.id" } } },
+          children: [
+            { type: "icon", name: "terminal", tone: "subtle" },
+            {
+              type: "column",
+              gap: "xs",
+              grow: true,
+              children: [
+                { type: "text", text: "tick-clock", clamp: 2 },
+                {
+                  type: "row",
+                  justify: "between",
+                  children: [
+                    { type: "text", elapsedSince: { $bind: "startedAt" }, tone: "subtle" },
+                    {
+                      type: "button",
+                      title: "Stop",
+                      action: "stop",
+                      tone: "ghost",
+                      size: "xs",
+                      icon: "stop",
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          type: "log",
+          presentation: "panel",
+          running: true,
+          lines: ["2026-11-26 09:22:08"],
+        },
+      ],
+    };
+    const markup = render(
+      <NativePluginUiView
+        allowedActions={["selectProcess", "stop"]}
+        onInvoke={vi.fn()}
+        state={{ startedAt: Date.now() - 14_000 }}
+        view={nowView}
+      />,
+    );
+    expect(markup).toContain("tick-clock");
+    expect(markup).toContain("lucide-square-terminal");
+    expect(markup).toContain("lucide-square");
+    expect(markup).toContain("2026-11-26 09:22:08");
+    expect(markup).toContain("Running");
+    expect(markup).not.toContain(`>${enUS["pluginUi.native.log"]}<`);
+    expect(markup).not.toMatch(/\btext-(?:xs|sm|base)\b/);
+  });
+
+  it("按界面语言解析 $i18n 模板插值、动态绑定 $i18n 状态及表单字段", () => {
+    const i18nView: NativePluginUiNode = {
+      type: "column",
+      children: [
+        {
+          type: "text",
+          text: {
+            $i18n: { "en-US": "{count} running", "zh-CN": "{count} 个运行中" },
+            params: { count: { $bind: "runningCount", fallback: 0 } },
+          },
+        },
+        {
+          type: "text",
+          text: {
+            $bind: "activeTitle",
+            fallback: { $i18n: { "en-US": "No processes", "zh-CN": "暂无进程" } },
+          },
+        },
+        {
+          type: "button",
+          title: { $bind: "chipSummary" },
+          action: "stop",
+        },
+        {
+          type: "button",
+          title: { $i18n: { "en-US": "Stop", "zh-CN": "停止" } },
+          action: "stop",
+        },
+      ],
+    };
+    const state = {
+      runningCount: 2,
+      chipSummary: { $i18n: { "en-US": "clock (failed)", "zh-CN": "clock (已失败)" } },
+    };
+    const zhHtml = renderToStaticMarkup(
+      <ZCodeIntlProvider initialLocale="zh-CN">
+        <NativePluginUiView allowedActions={["stop"]} onInvoke={vi.fn()} state={state} view={i18nView} />
+      </ZCodeIntlProvider>,
+    );
+    expect(zhHtml).toContain("2 个运行中");
+    expect(zhHtml).toContain("暂无进程");
+    expect(zhHtml).toContain("clock (已失败)");
+    expect(zhHtml).toContain("停止");
+
+    const enHtml = renderToStaticMarkup(
+      <ZCodeIntlProvider initialLocale="en-US">
+        <NativePluginUiView allowedActions={["stop"]} onInvoke={vi.fn()} state={state} view={i18nView} />
+      </ZCodeIntlProvider>,
+    );
+    expect(enHtml).toContain("2 running");
+    expect(enHtml).toContain("No processes");
+    expect(enHtml).toContain("clock (failed)");
+    expect(enHtml).toContain("Stop");
+  });
+
+  it("支持按钮 active 动态选中态绑定以高亮当前切换项", () => {
+    const view: NativePluginUiNode = {
+      type: "list",
+      direction: "row",
+      each: { $bind: "processes" },
+      template: {
+        type: "button",
+        title: { $bind: "$item.name" },
+        action: "selectProcess",
+        tone: "ghost",
+        size: "xs",
+        active: { $bind: "$item.selected" },
+      },
+    };
+    const html = render(
+      <NativePluginUiView
+        allowedActions={["selectProcess"]}
+        onInvoke={vi.fn()}
+        state={{
+          processes: [
+            { name: "proc-1", selected: false },
+            { name: "proc-2", selected: true },
+          ],
+        }}
+        view={view}
+      />,
+    );
+    expect(html).toContain('aria-pressed="false"');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('data-active="true"');
+    expect(html).toContain("bg-selected");
+  });
 });

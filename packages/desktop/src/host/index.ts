@@ -68,7 +68,6 @@ import {
   projectPluginHostPreferencesEvent,
   nativePluginAttachmentClients,
   withNativePluginAttachment,
-  withNativePluginSessionPanelRequest,
   type ZCodeAgentV4ClientMode,
   type ObservableSettingService,
   collectServiceMemoryDiagnostics,
@@ -177,7 +176,6 @@ import {
   materializeRemotePromptAttachments,
 } from "./remotePromptAttachments.js";
 import { createWindowHostAttachmentRegistry } from "./windowHostAttachmentRegistry.js";
-import { createNativePluginSessionMenuRoute } from "./nativePluginSessionMenuRoute.js";
 import { createNativePluginPageRoutes } from "./nativePluginPageRoutes.js";
 import { createNativePluginPlatformSelectionForAttachment } from "./nativePluginPlatformSelection.js";
 import { createNativePluginPlatformSelectionService } from "./nativePluginPlatformSelectionService.js";
@@ -2184,20 +2182,24 @@ function exposeServicesOnMessagePort(
       },
     });
   }
-  const taskService = services.getOptional(IZCodeTaskService);
-  const nativePluginSessionMenu = nativePluginAttachment && taskService
-    ? createNativePluginSessionMenuRoute({
-        getTaskMeta: (target) => taskService.getTaskMeta(target),
-        read: ({ sessionId: _row, ...workspace }, selector) =>
-          nativePluginAttachment.readSessionMenu(workspace, selector),
-      })
-    : undefined;
+  if (nativePluginAttachment) {
+    const attachment = nativePluginAttachment;
+    server.registerChannel(ServiceChannels.NativePluginGui, {
+      call: async <T>(_context: string, command: string, target?: unknown): Promise<T> => {
+        if (command !== "request") throw new Error("Unknown native plugin GUI command");
+        return (await attachment.requestGui(target as never)) as T;
+      },
+      listen: <T>(_context: string, event: string, target?: unknown) => {
+        if (event !== "events" || typeof target !== "string" || !target) {
+          throw new Error("Unknown native plugin GUI event");
+        }
+        return attachment.onGuiEvent(target) as import("@picode/rpc").Event<T>;
+      },
+    });
+  }
   if (nativePluginPages) {
     server.registerChannel(ServiceChannels.NativePluginPages, {
       call: async <T>(_context: string, command: string, target?: unknown): Promise<T> => {
-        if (command === "sessionMenu" && nativePluginSessionMenu) {
-          return (await nativePluginSessionMenu.call(target)) as T;
-        }
         if (command === "settings") return (await nativePluginPages.settings(target)) as T;
         if (command !== "control") throw new Error("Unknown native plugin page command");
         return (await nativePluginPages.control(target)) as T;
@@ -2275,6 +2277,7 @@ function exposeServicesOnMessagePort(
   if (remoteMediaPreviewProxy) {
     overrides.set(IMediaPreviewService.channelName, remoteMediaPreviewProxy.service);
   }
+  const taskService = services.getOptional(IZCodeTaskService);
   if (taskService) {
     overrides.set(
       IZCodeTaskService.channelName,
@@ -2282,16 +2285,7 @@ function exposeServicesOnMessagePort(
     );
   }
   if (connectionScope) {
-    // 静态原生会话面板（`session.panel`）：只有本机端口有 facade 身份。闭包把该端口的
-    // attachmentId 与 registry 的实际连接代次注入私有帧，Renderer 只能提交严格 target。
-    overrides.set(
-      IZCodeAgentService.channelName,
-      nativePluginAttachment
-        ? withNativePluginSessionPanelRequest(connectionScope.service, (params) =>
-            nativePluginAttachment.requestPanel(params),
-          )
-        : connectionScope.service,
-    );
+    overrides.set(IZCodeAgentService.channelName, connectionScope.service);
   }
   const conversationShareService = services.getOptional(IConversationShareService);
   if (conversationShareService) {
@@ -2343,7 +2337,6 @@ function exposeServicesOnMessagePort(
       controllerAttachment.dispose();
       // 先按同一实际连接代次断开本端口的原生插件附件，再释放服务端口：
       // 旧端口迟到的 detach 在 CLI 侧按代次被拒，不会撤销新连接的附件与绑定。
-      nativePluginSessionMenu?.dispose();
       nativePluginPages?.dispose();
       nativePluginAttachment?.dispose();
       // 选择服务与组合器是同一份状态：服务 dispose 就回收本端口的票据与引用。

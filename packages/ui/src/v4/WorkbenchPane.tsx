@@ -537,6 +537,7 @@ export function WorkbenchLeafPane({
         ) : null}
         <SessionPane
           paneId={paneId}
+          isDesktop={shell.isDesktop}
           readOnly={readOnly}
           sessionId={sessionId}
           activeSelectionSideChatSessionId={resolvePaneActiveSelectionSideChatSessionId(

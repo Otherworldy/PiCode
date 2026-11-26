@@ -25,7 +25,7 @@ const UI_ENTRY = {
   kind: "ui",
   renderer: "native",
   scope: "session",
-  slot: "session.capsule.body",
+  slot: "session.capsule.section",
   view: { text: "Ready", type: "text" },
   version: 1,
 } as const;

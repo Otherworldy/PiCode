@@ -10,8 +10,7 @@ import {
 import { toast } from "@/components/ui/toast.js";
 import { useZCodeTaskService } from "@/hooks/usePiCodeTaskService.js";
 import { requestSessionTitleSummary } from "@/sessionTitleSummaryPending.js";
-import { NativePluginSessionPanelMenuItem } from "@/native-plugin-panel/index.js";
-import { NativePluginSessionMenuItems } from "@/native-plugin-sections/NativePluginSessionMenuItems.js";
+import { PluginActionItems } from "@/native-plugin-gui/index.js";
 import { TaskGroupColorDot } from "@/workspace-grouped-tasks/colors.js";
 import type { TaskGroupMenuItem } from "@/workspace-grouped-tasks/types.js";
 
@@ -70,16 +69,16 @@ export function GroupedTaskContextMenuContent({
       },
     });
   };
-  const rowTarget = {
-    sessionId: task.taskId,
-    workspacePath: task.workspacePath,
-    ...(task.workspaceIdentity ? { workspaceIdentity: task.workspaceIdentity } : {}),
-    ...(remoteSessionId ? { remoteSessionId } : {}),
-  };
   return (
     <ContextMenuContent className="max-h-(--radix-context-menu-content-available-height) w-56 overflow-y-auto">
-      {!disabledReason ? <NativePluginSessionMenuItems target={rowTarget} /> : null}
-      <NativePluginSessionPanelMenuItem target={{ ...rowTarget, ...(task.title ? { title: task.title } : {}) }} />
+      {!disabledReason ? (
+        <PluginActionItems
+          frozenContext={{ taskId: task.taskId }}
+          mode="contextItems"
+          sessionId={task.taskId}
+          slot="session.menu"
+        />
+      ) : null}
       <ContextMenuSub>
         <ContextMenuSubTrigger disabled={Boolean(disabledReason)} title={disabledReason}>
           {intl.formatMessage({ id: "taskGroup.moveToGroup" })}

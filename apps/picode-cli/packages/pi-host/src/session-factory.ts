@@ -13,7 +13,11 @@ import { refreshPiModelAvailability } from "./pi-model-availability.js";
 import { createPiOAuthCredentialStore } from "./pi-oauth-credential-store.js";
 import { createPiProviderAuthAdapter } from "./pi-provider-auth.js";
 import { ensurePiSdk, piCoding } from "./pi-sdk.js";
-import { createPiProcessBridge } from "./pi-process-bridge.js";
+import {
+  invokePackagePiExtension,
+  loadPackagePiExtensionFactory,
+  type LoadedPackagePiExtension,
+} from "./package-pi-extensions.js";
 import { zcodePluginLoaderExtras } from "./pi-plugins.js";
 import { createSessionResourceLoader } from "./session-resource-loader.js";
 import {
@@ -491,7 +495,6 @@ export function createSdkSessionFactory(
       ? piCoding().SettingsManager.inMemory({ retry: { enabled: false } })
       : piCoding().SettingsManager.create(input.cwd, agentDir);
     const ssh = readProcessSshRemoteSpec(input.cwd);
-    const processes = !isolated && input.loadExtensions ? createPiProcessBridge() : undefined;
     // 分叉会带 parentSessionId，用来记父会话。以前用它关掉 codemode / tool_search / MCP，
     // 分支请求里就没有 codemode 和 mcp__node_repl__js。只有子会话显式省略这些扩展。
     const usePiMcp = mountPiHostExtensions({
@@ -501,6 +504,8 @@ export function createSdkSessionFactory(
     });
     let mcpRuntime: ReturnType<typeof registerableMcpServers> = [];
     let nativeTools: NativePluginToolBinding[] = [];
+    let activePackageExtensions: LoadedPackagePiExtension[] = [];
+    let disposePackageExtensions: (() => void) | undefined;
     const runNativePluginTool = ssh ? undefined : input.runNativePluginTool;
     // 会话级 tap：宿主在 Pi 已建立的连接上复用同一个 MCP 客户端，不另起服务。
     const taps = new McpTapRegistry();
@@ -532,6 +537,24 @@ export function createSdkSessionFactory(
         settingsManager,
         extensionFactories: [
           createPermissionExtension(input.checkPermission),
+          {
+            name: "picode-package-pi-extensions",
+            hidden: true,
+            factory: async (pi: ExtensionAPI) => {
+              for (const ext of activePackageExtensions) {
+                try {
+                  await invokePackagePiExtension(pi, ext);
+                } catch (error) {
+                  // 单个同包扩展加载失败不阻塞其余插件与内置扩展，但记录警告以免静默丢失工具或钩子。
+                  console.warn("pi-host failed to invoke package piExtension", {
+                    pluginId: ext.pluginId,
+                    entryPath: ext.entryPath,
+                    error: error instanceof Error ? error.message : String(error),
+                  });
+                }
+              }
+            },
+          },
           ...(runNativePluginTool
             ? [{
                 name: "picode-native-plugin-tools",
@@ -586,7 +609,6 @@ export function createSdkSessionFactory(
                 }),
               ]
             : []),
-          ...(processes?.factories ?? []),
           createImageIngestionExtension({
             autoResize: () => settingsManager.getImageAutoResize(),
             parentSessionId: input.parentSessionId,
@@ -625,6 +647,35 @@ export function createSdkSessionFactory(
       async () => {
         if (runNativePluginTool) {
           nativeTools = await options.capabilities?.nativePluginTools?.(input.cwd) ?? [];
+        }
+        const prevDispose = disposePackageExtensions;
+        disposePackageExtensions = undefined;
+        activePackageExtensions = [];
+        prevDispose?.();
+        if (!isolated && input.loadExtensions && !input.omitHostExtensions && !ssh) {
+          const plan = await options.capabilities?.nativePluginPiExtensions?.({
+            cwd: input.workspacePath ?? input.cwd,
+            workspaceIdentity: input.workspaceIdentity,
+            sessionId: input.sessionId,
+          });
+          if (plan) {
+            disposePackageExtensions = plan.dispose;
+            const loaded: LoadedPackagePiExtension[] = [];
+            for (const entry of plan.entries) {
+              try {
+                const factory = await loadPackagePiExtensionFactory(entry.entryPath);
+                loaded.push({ ...entry, factory });
+              } catch (error) {
+                // 无效扩展入口跳过，不影响同一会话其它已校验扩展；同时记录原因便于定位缺失工具。
+                console.warn("pi-host failed to load package piExtension", {
+                  pluginId: entry.pluginId,
+                  entryPath: entry.entryPath,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              }
+            }
+            activePackageExtensions = loaded;
+          }
         }
         // 创建时捕获的 MCP 快照不会随 SDK reload 更新；资源加载前重读，避免旧 server 和懒启动参数复活。
         if (usePiMcp) {
@@ -996,10 +1047,6 @@ export function createSdkSessionFactory(
           );
         });
       },
-      subscribeManagedProcesses: (listener) => processes?.subscribe(listener) ?? (() => undefined),
-      killManagedProcess: (id: string) => processes?.kill(id) ?? Promise.resolve(false),
-      readManagedProcessOutput: (workId: string) =>
-        processes?.output(workId) ?? Promise.resolve({ kind: "unavailable" as const, workId }),
       compact: async () => {
         assertResourcesReady();
         subagentResults?.hold();
@@ -1159,6 +1206,9 @@ export function createSdkSessionFactory(
         };
       },
       dispose: () => {
+        disposePackageExtensions?.();
+        disposePackageExtensions = undefined;
+        activePackageExtensions = [];
         taps.closeAll();
         subagentResults?.dispose();
         compactionModel.dispose();

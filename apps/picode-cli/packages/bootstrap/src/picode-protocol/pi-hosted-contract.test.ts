@@ -493,6 +493,32 @@ test("protocol shutdown waits for hosted resources after the client disconnects"
   }
 });
 
+test("a restored local Pi session keeps its persisted workspace binding", async () => {
+  const f = await fixture();
+  const sessionId = "stored-local-session";
+  const workspacePath = join(f.root, "saved-workspace");
+  const cwd = join(workspacePath, "worktree");
+  const sessionFile = join(f.root, "stored-session.jsonl");
+  try {
+    await mkdir(cwd, { recursive: true });
+    await writeFile(sessionFile, `${JSON.stringify({
+      type: "session", version: 3, id: sessionId, cwd, timestamp: new Date().toISOString(),
+    })}\n`);
+    const record = await createPiSessionRecord(f.context, {
+      sessionId,
+      workspace: buildWorkspaceRef({ workspacePath: join(f.root, "other-workspace") }),
+      storedSession: { sessionId, sessionFile, identity: workspacePath, workspacePath: cwd },
+    });
+    assert.equal(record.workspace.workspacePath, workspacePath);
+    assert.equal(record.hosted?.workspacePath, workspacePath);
+    assert.equal(record.hosted?.cwd, cwd);
+  } finally {
+    f.finishDisposing.resolve();
+    await f.registry.get(sessionId)?.dispose();
+    await f.close();
+  }
+});
+
 test("a Pi session that finishes creating after shutdown is disposed instead of registered", async () => {
   const f = await fixture();
   const entered = Promise.withResolvers<void>();

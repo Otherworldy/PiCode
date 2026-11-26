@@ -124,7 +124,7 @@ async function writeInstallTree(input: {
           page: { entry: PAGE_ENTRY },
           renderer: "page",
           scope: capability.scope,
-          slot: input.slot ?? "settings.page",
+          slot: input.slot ?? "settings.tab",
           version: 1,
         },
       ],
@@ -162,7 +162,7 @@ async function writeDiscoveryTree(root: string): Promise<void> {
     page: { entry: "index.html" },
     renderer: "page",
     scope: CAPABILITY.scope,
-    slot: "settings.page",
+    slot: "settings.tab",
     version: 1,
   }));
   await mkdir(join(root, ".picode-plugin"), { recursive: true });
@@ -837,7 +837,7 @@ test("a host-wide app grant stays scoped to the contribution prepared for the at
         true,
       );
     },
-    { capability: APP_CAPABILITY, slot: "app.page" },
+    { capability: APP_CAPABILITY, slot: "app.mainView" },
   );
 });
 
@@ -1076,7 +1076,7 @@ test("a session reload leaves an in-flight read, a prepared write and a late fra
       );
       await harness.authority.waitForAssembly();
     },
-    { capability: SESSION_CAPABILITY, slot: "session.panel" },
+    { capability: SESSION_CAPABILITY, slot: "workspace.sidePane.tab" },
   );
 });
 

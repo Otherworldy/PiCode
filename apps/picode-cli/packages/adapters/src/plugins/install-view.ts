@@ -81,6 +81,8 @@ export interface PluginInstallView {
   readAsset(relativePath: string, options?: { signal?: AbortSignal; maxBytes?: number }): Promise<Uint8Array>;
   /** 解析可执行入口：必须是快照里的常规 `.mjs`，返回副本内的绝对路径。 */
   resolveEntry(relativePath: string): Promise<string>;
+  /** 解析同包 Pi Extension 入口：必须是快照里的常规 `.ts`/`.mts`/`.mjs`/`.js` 文件。 */
+  resolveExtensionEntry(relativePath: string): Promise<string>;
   /** 只核对持久安装代次与本视图身份（同步、不读副本）。 */
   assertCurrent(): void;
   /** 释放本次取得；最后一个租约释放后，已失效的副本才会被删除。 */
@@ -453,6 +455,21 @@ function createView(state: InstallCopyState): PluginInstallView {
       }
       if (!normalized.toLowerCase().endsWith(".mjs")) {
         throw viewError("plugin_install_unsafe_entry", `Plugin entry must be .mjs: ${normalized}`);
+      }
+      const read = await readCopyFile(normalized, entry);
+      assertCurrent();
+      return read.path;
+    },
+    async resolveExtensionEntry(relativePath) {
+      const { entry, normalized } = lookup(relativePath);
+      if (!normalized || !entry) {
+        throw viewError("plugin_install_unknown_asset", `Unknown plugin Pi extension: ${relativePath}`);
+      }
+      if (!/\.(?:ts|mts|mjs|js)$/i.test(normalized)) {
+        throw viewError(
+          "plugin_install_unsafe_entry",
+          `Plugin Pi extension must be .ts/.mts/.mjs/.js: ${normalized}`,
+        );
       }
       const read = await readCopyFile(normalized, entry);
       assertCurrent();

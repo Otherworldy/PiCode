@@ -1,5 +1,10 @@
 import { PluginUiWorkspaceProvider } from "@/plugin-ui/index.js";
-import { NativePluginPanelProvider } from "@/native-plugin-panel/index.js";
+import {
+  isNarrowPluginViewport,
+  PluginGlobalDialogHost,
+  PluginGuiDirectoryProvider,
+  type PluginGuiOpenSurfaceRequest,
+} from "@/native-plugin-gui/index.js";
 /* eslint-disable max-lines -- App 当前集中编排 workspace 级状态、导航、Git 派生数据和 shell wiring；已将新增 side pane memory 桥接抽出，剩余拆分需要按 shell 边界单独重构。 */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -275,7 +280,7 @@ export function App({
     handleOpenSelectionSideChat,
     handleOpenPlanDetail,
     handleOpenPluginUi,
-    handleOpenNativePluginPanel,
+    handleOpenPluginGuiSidePane,
     handleToggleTerminal,
     handleToggleSidebar,
     handleToggleSidePaneCollapse,
@@ -869,6 +874,19 @@ export function App({
   );
   useTestActions(testActions);
   const [workspaceMainView, setWorkspaceMainView] = useState<WorkspaceMainView>("chat");
+  const [activePluginMainView, setActivePluginMainView] = useState<{
+    pluginId: string;
+    surfaceId: string;
+    title: string;
+    titleI18n?: Record<string, string>;
+    sessionId?: string;
+  } | null>(null);
+  const [pluginDialogRequest, setPluginDialogRequest] =
+    useState<PluginGuiOpenSurfaceRequest | null>(null);
+  const [requestedBottomPluginTab, setRequestedBottomPluginTab] = useState<{
+    pluginId: string;
+    surfaceId: string;
+  } | null>(null);
   const [openAutomationId, setOpenAutomationId] = useState<string | null>(null);
   const [openAutomationTab, setOpenAutomationTab] = useState<NonNullable<
     AutomationsNavigationTarget["automationTab"]
@@ -1140,8 +1158,69 @@ export function App({
     ],
   );
 
+  const handleOpenPluginGuiSurface = useCallback(
+    (request: PluginGuiOpenSurfaceRequest) => {
+      const narrow = isNarrowPluginViewport();
+      if (request.slot === "app.mainView") {
+        setActivePluginMainView({
+          pluginId: request.pluginId,
+          surfaceId: request.surfaceId,
+          title: request.title,
+          ...(request.titleI18n ? { titleI18n: request.titleI18n } : {}),
+          ...(request.sessionId ? { sessionId: request.sessionId } : {}),
+        });
+        setWorkspaceMainView("plugin-main");
+        return;
+      }
+      if (request.slot === "settings.tab") {
+        openSettingsTab();
+        return;
+      }
+      if (request.slot === "workspace.bottomPane.tab") {
+        if (narrow) {
+          setPluginDialogRequest(request);
+          return;
+        }
+        setIsTerminalOpen(true);
+        setRequestedBottomPluginTab({ pluginId: request.pluginId, surfaceId: request.surfaceId });
+        return;
+      }
+      if (request.slot === "workspace.sidePane.tab") {
+        if (narrow) {
+          setPluginDialogRequest(request);
+          return;
+        }
+        handleOpenPluginGuiSidePane({
+          pluginId: request.pluginId,
+          contributionId: request.surfaceId,
+          surfaceId: request.surfaceId,
+          title: request.title,
+          ...(request.titleI18n ? { titleI18n: request.titleI18n } : {}),
+          ...(request.icon ? { icon: request.icon } : {}),
+          ...(request.sessionId ? { parentSessionId: request.sessionId } : {}),
+        });
+        return;
+      }
+      setPluginDialogRequest(request);
+    },
+    [handleOpenPluginGuiSidePane, openSettingsTab, setIsTerminalOpen],
+  );
+
+  const pluginDirectoryWorkspace = useMemo(
+    () => ({
+      workspacePath: workspaceAbsPath,
+      ...(workspaceIdentity ? { workspaceIdentity } : {}),
+      ...(workspaceRemoteSessionId ? { remoteSessionId: workspaceRemoteSessionId } : {}),
+    }),
+    [workspaceAbsPath, workspaceIdentity, workspaceRemoteSessionId],
+  );
+
   return (
-    <>
+    <PluginGuiDirectoryProvider
+      activeSessionId={activeTaskId ?? undefined}
+      onOpenSurface={handleOpenPluginGuiSurface}
+      workspace={pluginDirectoryWorkspace}
+    >
       <CommandCenterDialog
         open={isQuickPickOpen}
         commands={quickPickCommands}
@@ -1155,15 +1234,25 @@ export function App({
         onSearchResultHighlightRequest={handleSearchResultHighlightRequest}
         onOpenCodeViewer={handleOpenCodeViewerIfWritable}
       />
+      <PluginGlobalDialogHost
+        onClose={() => setPluginDialogRequest(null)}
+        request={pluginDialogRequest}
+      />
       {/* 反馈是应用级能力，必须固定走本机 base host；SSH session 连接中或断开时，
           workspace-scoped services 会切成断连代理，不能让反馈提交跟随远程 session 失效。 */}
       <FeedbackHost feedbackService={baseFeedbackService} platform={platform} />
-      <NativePluginPanelProvider onOpenSidePane={handleOpenNativePluginPanel}>
-        <PluginUiWorkspaceProvider onOpenSidePane={handleOpenPluginUi}>
+      <PluginUiWorkspaceProvider onOpenSidePane={handleOpenPluginUi}>
           <WorkspaceShellLayout
             services={services}
             workspaceReadOnlyReason={workspaceReadOnlyReason}
             workspaceMainView={workspaceMainView}
+            activePluginMainView={activePluginMainView}
+            onSelectPluginMainView={(target) => {
+              setActivePluginMainView(target);
+              setWorkspaceMainView("plugin-main");
+            }}
+            requestedBottomPluginTab={requestedBottomPluginTab}
+            onRequestedBottomPluginTabHandled={() => setRequestedBottomPluginTab(null)}
             pluginStoreOpenVersion={pluginStoreOpenVersion}
             openAutomationId={openAutomationId}
             openAutomationTab={openAutomationTab}
@@ -1307,8 +1396,7 @@ export function App({
             // taskFindDialogProps 是对象 prop，内联创建会让 shell 在流式刷新中每轮都看到新引用。
             taskFindDialogProps={taskFindDialogProps}
           />
-        </PluginUiWorkspaceProvider>
-      </NativePluginPanelProvider>
-    </>
+      </PluginUiWorkspaceProvider>
+    </PluginGuiDirectoryProvider>
   );
 }

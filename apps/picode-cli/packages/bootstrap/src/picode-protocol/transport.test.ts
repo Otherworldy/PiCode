@@ -142,16 +142,16 @@ describe("MCP App NDJSON admission", () => {
   });
 });
 
-describe("native plugin panel runner admission", () => {
-  it("lets attachment detach and panel close through while a panel invoke is still pending", async () => {
+describe("native plugin gui bridge admission", () => {
+  it("lets attachment detach and surface unsubscribe through while a gui call is pending", async () => {
     const input = new PassThrough();
     const output = new PassThrough();
     const entered = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     const detachReceived = Promise.withResolvers<void>();
-    const closeReceived = Promise.withResolvers<void>();
+    const unsubReceived = Promise.withResolvers<void>();
     const order: string[] = [];
-    const panel = "nativePlugin/panel";
+    const gui = "nativePlugin/gui";
     const attachment = "nativePlugin/attachment";
     const transport = new ZCodeProtocolNdjsonConnection({
       input,
@@ -167,29 +167,28 @@ describe("native plugin panel runner admission", () => {
             ? (message.params as { action?: string }).action
             : undefined;
         order.push([message.method, kind ?? action ?? ""].join(":"));
-        if (message.method === panel && kind === "invoke") {
+        if (message.method === gui && kind === "call") {
           entered.resolve();
           await finish.promise;
         }
         if (message.method === attachment && action === "detach") detachReceived.resolve();
-        if (message.method === panel && kind === "close") closeReceived.resolve();
+        if (message.method === gui && kind === "unsubscribeSurface") unsubReceived.resolve();
         return { id: message.id, result: {} };
       },
     });
     transport.start();
     try {
-      // 长活 runner 调用不能占住串行队列：否则用户关面板或换连接时停不下子进程。
-      input.write(JSON.stringify({ id: 1, method: panel, params: { operation: { kind: "invoke" } } }) + "\n");
+      input.write(JSON.stringify({ id: 1, method: gui, params: { operation: { kind: "call" } } }) + "\n");
       await entered.promise;
       input.write(
         JSON.stringify({ id: 2, method: attachment, params: { action: "detach" } }) + "\n",
       );
-      input.write(JSON.stringify({ id: 3, method: panel, params: { operation: { kind: "close" } } }) + "\n");
-      await Promise.all([detachReceived.promise, closeReceived.promise]);
+      input.write(JSON.stringify({ id: 3, method: gui, params: { operation: { kind: "unsubscribeSurface" } } }) + "\n");
+      await Promise.all([detachReceived.promise, unsubReceived.promise]);
       expect(order).toEqual([
-        `${panel}:invoke`,
+        `${gui}:call`,
         `${attachment}:detach`,
-        `${panel}:close`,
+        `${gui}:unsubscribeSurface`,
       ]);
     } finally {
       finish.resolve();
@@ -198,13 +197,13 @@ describe("native plugin panel runner admission", () => {
     }
   });
 
-  it("keeps panel list and open in the ordinary queue", async () => {
+  it("keeps gui openSurface in the ordinary queue", async () => {
     const input = new PassThrough();
     const output = new PassThrough();
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     const order: string[] = [];
-    const panel = "nativePlugin/panel";
+    const gui = "nativePlugin/gui";
     const transport = new ZCodeProtocolNdjsonConnection({
       input,
       output,
@@ -227,19 +226,18 @@ describe("native plugin panel runner admission", () => {
       input.write(
         [
           JSON.stringify({ id: 1, method: "session/read" }),
-          JSON.stringify({ id: 2, method: panel, params: { operation: { kind: "list" } } }),
-          JSON.stringify({ id: 3, method: panel, params: { operation: { kind: "open" } } }),
+          JSON.stringify({ id: 2, method: gui, params: { operation: { kind: "openSurface" } } }),
+          JSON.stringify({ id: 3, method: gui, params: { operation: { kind: "unsubscribeSurface" } } }),
         ].join("\n") + "\n",
       );
       await started.promise;
-      // 发现与打开仍按到达顺序排队，不与在途会话命令交叉。
       expect(order).toEqual(["session/read:"]);
     } finally {
       finish.resolve();
       input.end();
       await transport.waitForClose();
     }
-    expect(order).toEqual([`session/read:`, `${panel}:list`, `${panel}:open`]);
+    expect(order).toEqual([`session/read:`, `${gui}:openSurface`, `${gui}:unsubscribeSurface`]);
   });
 });
 
@@ -482,7 +480,7 @@ describe("native plugin page settings admission", () => {
 });
 
 describe("native plugin panel observation admission", () => {
-  it("does not let a parked panel wait hold detach, session close or connection close", async () => {
+  it("does not let a parked pollEvents hold detach or session close", async () => {
     const input = new PassThrough();
     const output = new PassThrough();
     const entered = Promise.withResolvers<void>();
@@ -490,7 +488,7 @@ describe("native plugin panel observation admission", () => {
     const detachReceived = Promise.withResolvers<void>();
     const closeReceived = Promise.withResolvers<void>();
     const order: string[] = [];
-    const panel = "nativePlugin/panel";
+    const gui = "nativePlugin/gui";
     const attachment = "nativePlugin/attachment";
     const transport = new ZCodeProtocolNdjsonConnection({
       input,
@@ -502,20 +500,19 @@ describe("native plugin panel observation admission", () => {
             ? (message.params as { operation?: { kind?: string }; action?: string })
             : undefined;
         order.push([message.method, params?.operation?.kind ?? params?.action ?? ""].join(":"));
-        // 停等请求：在有界窗口内挂起，期间同一条 stdin 上仍有 detach / close 要处理。
-        if (message.method === panel && params?.operation?.kind === "await") {
+        if (message.method === gui && params?.operation?.kind === "pollEvents") {
           entered.resolve();
           await finish.promise;
         }
         if (message.method === attachment && params?.action === "detach") detachReceived.resolve();
         if (message.method === "session/close") closeReceived.resolve();
-        return { id: message.id, result: { status: "idle", watermark: "npw-1" } };
+        return { id: message.id, result: { status: "events", sequence: 0, events: [] } };
       },
     });
     transport.start();
     try {
       input.write(
-        JSON.stringify({ id: 1, method: panel, params: { operation: { kind: "await" } } }) + "\n",
+        JSON.stringify({ id: 1, method: gui, params: { operation: { kind: "pollEvents" } } }) + "\n",
       );
       await entered.promise;
       input.write(
@@ -523,60 +520,12 @@ describe("native plugin panel observation admission", () => {
       );
       input.write(JSON.stringify({ id: 3, method: "session/close" }) + "\n");
       await Promise.all([detachReceived.promise, closeReceived.promise]);
-      expect(order).toEqual([`${panel}:await`, `${attachment}:detach`, "session/close:"]);
-      // 挂起的停等也不参与 EOF 排空：连接关闭不等窗口到期，迟到的回执直接丢弃。
+      expect(order).toEqual([`${gui}:pollEvents`, `${attachment}:detach`, "session/close:"]);
       input.end();
       await transport.waitForClose();
     } finally {
       finish.resolve();
       input.end();
-    }
-  });
-
-  it("keeps the observe baseline and the release in the ordinary queue", async () => {
-    const input = new PassThrough();
-    const output = new PassThrough();
-    const started = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<void>();
-    const order: string[] = [];
-    const panel = "nativePlugin/panel";
-    const transport = new ZCodeProtocolNdjsonConnection({
-      input,
-      output,
-      async handleMessage(message) {
-        if (!("method" in message) || !("id" in message)) return;
-        const operation = (
-          message as { params?: { operation?: { kind?: string } } }
-        ).params?.operation;
-        order.push(`${message.method}:${operation?.kind ?? ""}`);
-        if (message.method === "session/read") {
-          started.resolve();
-          await finish.promise;
-        }
-        return { id: message.id, result: {} };
-      },
-    });
-    transport.start();
-    try {
-      input.write(
-        [
-          JSON.stringify({ id: 1, method: "session/read" }),
-          JSON.stringify({ id: 2, method: panel, params: { operation: { kind: "observe" } } }),
-          JSON.stringify({
-            id: 3,
-            method: panel,
-            params: { operation: { kind: "release", watermark: "npw-1" } },
-          }),
-        ].join("\n") + "\n",
-      );
-      await started.promise;
-      // 两者都短：进串行队列，不会被当作停等旁路。
-      expect(order).toEqual(["session/read:"]);
-      finish.resolve();
-      input.end();
-      await transport.waitForClose();
-    } finally {
-      finish.resolve();
     }
   });
 });

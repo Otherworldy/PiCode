@@ -72,9 +72,9 @@ interface Harness {
     { error: { code: number; message: string; data?: { code?: string } } } | { result: never }
   >;
   closes(): Promise<number>;
-  invoke(instanceId: string, actionId: string): Promise<string>;
+  invoke(pluginId: string, actionId: string): Promise<string>;
   install(): Promise<string>;
-  openSection(): Promise<{ status: string; instance?: { instanceId: string } }>;
+  listContributionIds(): Promise<string[]>;
   root: string;
 }
 
@@ -155,16 +155,20 @@ async function withHarness(run: (harness: Harness) => Promise<void>): Promise<vo
   };
   const call = (method: string, params: Record<string, unknown>) =>
     send(method, { ...params, workspace: { workspaceKey: workspacePath, workspacePath } });
-  // 页面私有帧的 workspace 是严格形状：只带路径，不带静态插件方法使用的 workspaceKey。
-  const page = async (params: Record<string, unknown>) => {
-    const response = (await send(zcodeProtocolMethods.nativePluginPage, {
-      connectionAttachmentId: "host-port-1",
+  const gui = async (operation: Record<string, unknown>) => {
+    const response = (await send(zcodeProtocolMethods.nativePluginGui, {
+      attachmentId: "host-port-1",
+      clientKind: "desktop",
       connectionGeneration: 1,
-      workspace: { workspacePath },
-      ...params,
+      workspace: { workspacePath, workspaceKey: workspacePath },
+      operation: { workspace: { workspacePath }, ...operation },
     })) as { result?: unknown; error?: unknown };
     assert.ok(response && "result" in response, JSON.stringify(response));
-    return response.result as { sections?: unknown[]; status: string; instance?: { instanceId: string } };
+    return response.result as {
+      contributions?: Array<{ contributionId: string }>;
+      outcome?: string;
+      status: string;
+    };
   };
 
   try {
@@ -194,25 +198,19 @@ async function withHarness(run: (harness: Harness) => Promise<void>): Promise<vo
         assert.equal(installed.result.installedPlugins[0]?.id, pluginId);
         return pluginId;
       },
-      async invoke(instanceId, actionId) {
-        const result = (await page({
-          actionId,
+      async invoke(targetPluginId, actionId) {
+        const result = await gui({
           commandId: (nextId++).toString(16).padStart(32, "0"),
-          instanceId,
-          kind: "invokeSection",
-        })) as { outcome?: string };
-        return result.outcome ?? (result as { status: string }).status;
+          frozenContext: { surfaceId: CONTRIBUTION_ID },
+          kind: "call",
+          method: actionId,
+          pluginId: targetPluginId,
+        });
+        return result.outcome ?? result.status;
       },
-      async openSection() {
-        // 与设置页一致：先列举（顺带完成当前工作区装配）再打开。`settings.section` 是缺省槽位。
-        const listed = await page({ kind: "listSections", pluginId });
-        assert.ok(
-          (listed.sections as Array<{ contributionId: string }> | undefined)?.some(
-            ({ contributionId }) => contributionId === CONTRIBUTION_ID,
-          ),
-          JSON.stringify(listed),
-        );
-        return page({ contributionId: CONTRIBUTION_ID, kind: "openSection", pluginId });
+      async listContributionIds() {
+        const listed = await gui({ kind: "listContributions", slot: "settings.section" });
+        return (listed.contributions ?? []).map((c) => c.contributionId);
       },
       root,
     });
@@ -263,14 +261,10 @@ test(
       const pluginId = await harness.install();
       await grant(harness, pluginId);
 
-      const opened = await harness.openSection();
-      assert.equal(opened.status, "openedSection", JSON.stringify(opened));
-      const instanceId = opened.instance?.instanceId;
-      assert.ok(instanceId);
-      // 首次动作真正启动了子进程；区块声明了 `app.settings.changed`，宿主设置租约让它保持存活，
-      // 所以此后没有「一次动作一次关闭」的噪声。
-      assert.equal(await harness.invoke(instanceId, "ping"), "ok");
-      assert.equal(await harness.invoke(instanceId, "ping"), "ok");
+      assert.ok((await harness.listContributionIds()).includes(CONTRIBUTION_ID));
+      // 首次动作真正启动了子进程；宿主设置租约让它保持存活。
+      assert.equal(await harness.invoke(pluginId, "ping"), "ok");
+      assert.equal(await harness.invoke(pluginId, "ping"), "ok");
       assert.equal(await harness.closes(), 0);
 
       // 预览没有提交：不结算仍然有效的租约。
@@ -281,7 +275,7 @@ test(
       assert.equal(preview.result.installedPlugins.length, 0);
       assert.ok((preview.result.reviewedPlugins?.length ?? 0) > 0);
       assert.equal(await harness.closes(), 0);
-      assert.equal(await harness.invoke(instanceId, "ping"), "ok");
+      assert.equal(await harness.invoke(pluginId, "ping"), "ok");
 
       // 失败提交同样没有可结算的提交：诊断如实返回，租约与子进程都不动。
       const failed = (await harness.call(zcodeProtocolMethods.pluginsInstallLocal, {
@@ -290,7 +284,7 @@ test(
       assert.equal(failed.result.installedPlugins.length, 0);
       assert.ok(failed.result.diagnostics.some(({ severity }) => severity === "error"));
       assert.equal(await harness.closes(), 0);
-      assert.equal(await harness.invoke(instanceId, "ping"), "ok");
+      assert.equal(await harness.invoke(pluginId, "ping"), "ok");
 
       // 没有安装记录的卸载不是本次提交：别的插件的租约不被牵连。
       const missing = (await harness.call(zcodeProtocolMethods.pluginsUninstall, {
@@ -298,22 +292,18 @@ test(
       })) as { result: { diagnostics: Array<{ code: string }> } };
       assert.equal(missing.result.diagnostics[0]?.code, "plugin_not_installed");
       assert.equal(await harness.closes(), 0);
-      assert.equal(await harness.invoke(instanceId, "ping"), "ok");
+      assert.equal(await harness.invoke(pluginId, "ping"), "ok");
 
       // 成功提交（同内容重装也写入新安装代次）：回执返回时旧子进程与其租约已经结算。
       await harness.install();
       assert.equal(await harness.closes(), 1);
-      // 旧实例不再接受动作：它的代次已经被结算，而不是等下一次读帧才发现。
-      assert.notEqual(await harness.invoke(instanceId, "ping"), "ok");
+      assert.notEqual(await harness.invoke(pluginId, "ping"), "ok");
       assert.equal(await harness.closes(), 1);
 
       // 新一代安装重新授权后仍可打开并执行：清理只关旧租约，不把插件变成不可用。
       await grant(harness, pluginId);
-      const reopened = await harness.openSection();
-      assert.equal(reopened.status, "openedSection", JSON.stringify(reopened));
-      const fresh = reopened.instance?.instanceId;
-      assert.ok(fresh);
-      assert.equal(await harness.invoke(fresh, "ping"), "ok");
+      assert.ok((await harness.listContributionIds()).includes(CONTRIBUTION_ID));
+      assert.equal(await harness.invoke(pluginId, "ping"), "ok");
       assert.equal(await harness.closes(), 1);
 
       // 成功卸载：同样在回执返回前结算。
@@ -322,7 +312,7 @@ test(
       })) as { result: { removedPlugin?: { id: string } } };
       assert.equal(removed.result.removedPlugin?.id, pluginId);
       assert.equal(await harness.closes(), 2);
-      assert.notEqual(await harness.invoke(fresh, "ping"), "ok");
+      assert.notEqual(await harness.invoke(pluginId, "ping"), "ok");
     });
   },
 );
@@ -336,10 +326,8 @@ test(
     await withHarness(async (harness) => {
       const pluginId = await harness.install();
       await grant(harness, pluginId);
-      const opened = await harness.openSection();
-      const instanceId = opened.instance?.instanceId;
-      assert.ok(instanceId);
-      assert.equal(await harness.invoke(instanceId, "ping"), "ok");
+      assert.ok((await harness.listContributionIds()).includes(CONTRIBUTION_ID));
+      assert.equal(await harness.invoke(pluginId, "ping"), "ok");
       assert.equal(await harness.closes(), 0);
 
       const storageRoot = join(harness.root, "store", "cli", "plugins");
@@ -369,7 +357,7 @@ test(
         await rm(configPath, { recursive: true, force: true });
         await rename(backupPath, configPath);
       }
-      assert.notEqual(await harness.invoke(instanceId, "ping"), "ok");
+      assert.notEqual(await harness.invoke(pluginId, "ping"), "ok");
     });
   },
 );

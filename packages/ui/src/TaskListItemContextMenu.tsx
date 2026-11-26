@@ -4,8 +4,7 @@ import {
   ContextMenuSeparator,
 } from "@/components/ui/context-menu.js";
 import { TaskActionMenuContent } from "@/TaskActionMenuContent.js";
-import { NativePluginSessionMenuItems } from "@/native-plugin-sections/NativePluginSessionMenuItems.js";
-import type { NativePluginSessionPanelTarget } from "@/native-plugin-panel/contract.js";
+import { PluginActionItems } from "@/native-plugin-gui/index.js";
 
 export function TaskListItemContextMenu({
   intl,
@@ -14,7 +13,6 @@ export function TaskListItemContextMenu({
   taskSessionFile,
   activeSessionId,
   taskNativeSessionLogFile,
-  nativePluginTarget,
   onTogglePinTask,
   onStartRenameTask,
   onSummarizeTitle,
@@ -39,7 +37,6 @@ export function TaskListItemContextMenu({
   fileManagerLabel: string;
   taskSessionFile: { loading: boolean; path: string | null; exists: boolean };
   activeSessionId?: string | null;
-  nativePluginTarget?: NativePluginSessionPanelTarget;
   taskNativeSessionLogFile: {
     loading: boolean;
     path: string | null;
@@ -66,11 +63,15 @@ export function TaskListItemContextMenu({
 }) {
   return (
     <ContextMenuContent className="max-h-(--radix-context-menu-content-available-height) w-52 overflow-y-auto">
-      {nativePluginTarget && !disableTaskActions ? (
-        <NativePluginSessionMenuItems target={nativePluginTarget} />
+      {!disableTaskActions && activeSessionId ? (
+        <PluginActionItems
+          frozenContext={{ taskId: activeSessionId }}
+          mode="contextItems"
+          sessionId={activeSessionId}
+          slot="session.menu"
+        />
       ) : null}
       <TaskActionMenuContent
-        sessionPanelTarget={nativePluginTarget}
         intl={intl}
         isPinned={isPinned}
         fileManagerLabel={fileManagerLabel}

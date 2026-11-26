@@ -1,6 +1,5 @@
 import { TID_V4_TASK_OPEN_IN_SPLIT } from "@picode/shared";
-import { NativePluginSessionPanelMenuItem } from "@/native-plugin-panel/index.js";
-import type { NativePluginSessionPanelTarget } from "@/native-plugin-panel/contract.js";
+import { PluginActionItems } from "@/native-plugin-gui/index.js";
 
 interface TaskActionMenuItemProps {
   children: React.ReactNode;
@@ -22,7 +21,6 @@ export function TaskActionMenuContent({
   taskSessionFile,
   activeSessionId,
   taskNativeSessionLogFile,
-  sessionPanelTarget,
   disableTaskActions = false,
   disableTaskTargetActions = false,
   disablePinTaskAction = false,
@@ -52,7 +50,6 @@ export function TaskActionMenuContent({
   fileManagerLabel: string;
   taskSessionFile: { loading: boolean; path: string | null; exists: boolean };
   activeSessionId?: string | null;
-  sessionPanelTarget?: NativePluginSessionPanelTarget | undefined;
   taskNativeSessionLogFile: {
     loading: boolean;
     path: string | null;
@@ -86,7 +83,15 @@ export function TaskActionMenuContent({
 
   return (
     <>
-      {sessionPanelTarget ? <NativePluginSessionPanelMenuItem Item={Item} target={sessionPanelTarget} /> : null}
+      {!disableTaskActions && activeSessionId ? (
+        <PluginActionItems
+          MenuItemComponent={Item}
+          frozenContext={{ taskId: activeSessionId }}
+          mode="customMenuItems"
+          sessionId={activeSessionId}
+          slot="session.menu"
+        />
+      ) : null}
       <Item
         disabled={taskTargetActionsDisabled || disablePinTaskAction}
         title={taskTargetActionsDisabled ? disabledReason : undefined}

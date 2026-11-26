@@ -1,4 +1,6 @@
+import type { PluginUiScalar } from "@picode/plugin-sdk";
 import { useCallback, useMemo, useReducer, useRef } from "react";
+import { cn } from "@/components/lib/utils.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import type {
   NativePluginUiInvokeHandler,
@@ -16,32 +18,45 @@ export interface NativePluginUiViewProps {
   allowedActions: readonly string[];
   /** 显式类型化调用回调；只在真实用户手势后调用一次。 */
   onInvoke: NativePluginUiInvokeHandler;
+  /** 打开目标 Surface 的宿主回调（如按钮声明 openSurface）。 */
+  onOpenSurface?: (surfaceId: string, params?: Record<string, PluginUiScalar>) => void;
   /** 插件展示名，仅用于无障碍标注来源。 */
   pluginLabel?: string;
+  /** 插件发布的当前状态对象（供 `$bind` 表达式绑定）。 */
+  state?: Record<string, unknown>;
+  /** 插件推送的流式日志缓冲（key 为 `streamId`）。 */
+  streams?: Readonly<Record<string, string>>;
   /** 宿主已按 SDK 校验的声明树。 */
   view: NativePluginUiNode;
 }
 
+function hasPanelLogDescendant(node: NativePluginUiNode): boolean {
+  if (node.type === "log") return node.presentation === "panel";
+  if (node.type === "row" || node.type === "column") return node.children.some(hasPanelLogDescendant);
+  return false;
+}
+
 /**
- * 插件声明的宿主组件视图。视图是派生数据：本组件只持有在途/失败交互状态，
- * 不缓存快照、不订阅、不拉取数据，也不写任何领域状态。
+ * 插件声明的宿主组件视图。支持动态 `$bind` 状态绑定与有界日志流。
  */
 export function NativePluginUiView({
   allowedActions,
   onInvoke,
+  onOpenSurface,
   pluginLabel,
+  state,
+  streams,
   view,
 }: NativePluginUiViewProps) {
   const { intl } = useZCodeIntl();
   const [interaction, dispatch] = useReducer(reduceInteraction, INITIAL_INTERACTION);
-  // 同一 tick 内的重复点击也要被挡住；可见状态仍由 interaction 单点持有。
   const pendingLockRef = useRef<string | null>(null);
+  const fillHeight = useMemo(() => hasPanelLogDescendant(view), [view]);
 
   const invoke = useCallback(
     (actionId: string, gesture: NativePluginUiGesture) => {
       if (pendingLockRef.current !== null) return;
       if (!allowedActions.includes(actionId)) return;
-      // 只把真实受信点击/提交转成调用：程序化或非受信事件不送到宿主。
       if (!gesture.trusted) return;
       pendingLockRef.current = actionId;
       dispatch({ actionId, type: "begin" });
@@ -53,7 +68,6 @@ export function NativePluginUiView({
             ...(gesture.input === undefined ? {} : { input: gesture.input }),
           });
         } catch {
-          // 回调抛错表示宿主没有交付回执；渲染器不猜测领域结果，也不重试。
           result = { status: "error" };
         }
         pendingLockRef.current = null;
@@ -66,9 +80,11 @@ export function NativePluginUiView({
   const runtime = useMemo<NativePluginUiRuntime>(
     () => ({
       invoke,
+      openSurface: onOpenSurface,
       resolve: (actionId) => resolveActionAvailability({ actionId, allowedActions, interaction }),
+      streams,
     }),
-    [allowedActions, interaction, invoke],
+    [allowedActions, interaction, invoke, onOpenSurface, streams],
   );
 
   const label = pluginLabel
@@ -78,12 +94,15 @@ export function NativePluginUiView({
   return (
     <section
       aria-label={label}
-      className="flex min-w-0 flex-col gap-2 text-ui-base text-foreground"
+      className={cn(
+        "flex min-w-0 flex-col gap-2 text-ui-base text-foreground",
+        fillHeight && "h-full min-h-0 flex-1",
+      )}
       data-phase={interaction.phase}
       data-testid="native-plugin-ui-view"
     >
       <NativePluginUiInteractionStatus interaction={interaction} />
-      <NativePluginUiNodeView node={view} runtime={runtime} />
+      <NativePluginUiNodeView bindingScope={{ state }} node={view} runtime={runtime} />
     </section>
   );
 }

@@ -113,11 +113,23 @@ export interface GitChangeSummary {
   removed: number;
 }
 
-export type WorkspaceMainView = "chat" | "automations" | "plugin-store" | "todos";
+export type WorkspaceMainView = "chat" | "automations" | "plugin-store" | "todos" | "plugin-main";
+
+export interface ActivePluginMainViewTarget {
+  pluginId: string;
+  surfaceId: string;
+  title: string;
+  titleI18n?: Record<string, string>;
+  sessionId?: string;
+}
 
 export interface WorkspaceShellLayoutProps extends Omit<AppProps, "baseFeedbackService"> {
   workspaceReadOnlyReason?: string;
   workspaceMainView: WorkspaceMainView;
+  activePluginMainView?: ActivePluginMainViewTarget | null;
+  onSelectPluginMainView?: (target: ActivePluginMainViewTarget) => void;
+  requestedBottomPluginTab?: { pluginId: string; surfaceId: string } | null;
+  onRequestedBottomPluginTabHandled?: () => void;
   pluginStoreOpenVersion: number;
   openAutomationId: string | null;
   openAutomationTab: AutomationsNavigationTab | null;

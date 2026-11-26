@@ -24,7 +24,8 @@ export const NATIVE_PLUGIN_HOST_WIDE_WORKSPACE_KEY = "";
  */
 export type NativePluginGrantTarget =
   | { family: "legacy"; kind: PluginLegacyCapabilityKind }
-  | { family: "capability"; id: string; version: number };
+  | { family: "capability"; id: string; version: number }
+  | { family: "self" };
 
 /** 一次权威读取的目标：能力身份加上由 Host 从目标推导出的工作区 key。 */
 export interface NativePluginAuthorityQuery {
@@ -195,6 +196,7 @@ export function sameAttachment(
 
 export function sameTarget(left: NativePluginGrantTarget, right: NativePluginGrantTarget): boolean {
   if (left.family !== right.family) return false;
+  if (left.family === "self" && right.family === "self") return true;
   if (left.family === "legacy" && right.family === "legacy") return left.kind === right.kind;
   if (left.family === "capability" && right.family === "capability") {
     return left.id === right.id && left.version === right.version;
@@ -208,6 +210,7 @@ export function grantTargetScope(target: NativePluginGrantTarget): PluginUiScope
 }
 
 export function normalizeGrantTarget(target: NativePluginGrantTarget): NativePluginGrantTarget {
+  if (target.family === "self") return { family: "self" };
   if (target.family === "capability") {
     const declared = getPluginUiCapability(target.id);
     // 公开目录不认识的 ID 不可授权；旧契约版本的批准只适用于旧契约。

@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- timeline 同时承载本地 scoped 查询、远端主动缓存和任务操作分发，先集中保持链路清晰。 */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import type { WorkspacePurpose, ZCodeTaskMeta } from "@picode/shared";
+import type { ZCodeTaskMeta } from "@picode/shared";
 import { toast } from "@/components/ui/toast.js";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu.js";
 import { useGlobalTaskList } from "@/hooks/useGlobalTaskList.js";
@@ -14,8 +14,6 @@ import { buildTaskWorkspaceKey } from "@/lib/taskQueryCache.js";
 import { compareZCodeTaskListItems } from "@/lib/taskListOrdering.js";
 import { buildWorkspaceServiceLookup } from "@/lib/workspaceServiceResolver.js";
 import { logger } from "@/logger.js";
-import { SessionRowNativePluginSections } from "@/native-plugin-sections/SessionRowNativePluginSections.js";
-import { findSessionRowItemKey } from "@/native-plugin-sections/sessionRow.js";
 import { MemoTaskItem, TaskListItemContextMenuContent } from "@/TaskListItem.js";
 import { TaskListLoadingHint } from "@/TaskListLoadingHint.js";
 import { TaskListRemoteSyncHint } from "@/TaskListRemoteSyncHint.js";
@@ -130,16 +128,6 @@ export function WorkspaceTimelineTasksSection({
     [baseServices, serviceResolverState, workspaceTabs],
   );
   const activeWorkspaceKey = buildTaskWorkspaceKey(activeWorkspacePath, activeWorkspaceIdentity);
-  const workspacePurposeByKey = useMemo(() => {
-    const map = new Map<string, WorkspacePurpose | undefined>();
-    for (const tab of workspaceTabs) {
-      map.set(
-        buildTaskWorkspaceKey(tab.workspacePath, tab.workspaceIdentity),
-        tab.workspacePurpose,
-      );
-    }
-    return map;
-  }, [workspaceTabs]);
   const workspaceTabsSignature = useMemo(
     () =>
       workspaceTabs
@@ -193,18 +181,6 @@ export function WorkspaceTimelineTasksSection({
     );
   }, [localItems, remoteItems, taskSortBy]);
   const items = sortedItems.slice(0, visibleTaskLimit);
-  // 同一会话可能被重复渲染（置顶、purpose 分组），会话行区块只跟第一个 active 行挂一次。
-  const sessionRowItemKey = useMemo(
-    () =>
-      findSessionRowItemKey({
-        items,
-        activeWorkspaceKey,
-        activeTaskId,
-        itemKey: (item) =>
-          buildTimelineItemKey(item.workspacePath, item.taskId, item.workspaceIdentity),
-      }),
-    [activeTaskId, activeWorkspaceKey, items],
-  );
   const itemByKey = useMemo(() => {
     const nextItemByKey = new Map<string, ZCodeTaskMeta>();
     for (const item of items) {
@@ -754,19 +730,6 @@ export function WorkspaceTimelineTasksSection({
                             onOpenTaskContextMenu={handlers.onOpenTaskContextMenu}
                             intl={intl}
                           />
-                          {itemKey === sessionRowItemKey ? (
-                            <SessionRowNativePluginSections
-                              activeTask={{
-                                taskId: item.taskId,
-                                workspacePath: item.workspacePath,
-                                workspaceIdentity: item.workspaceIdentity,
-                                remoteSessionId: workspaceServices.remoteSessionId,
-                              }}
-                              workspacePurpose={workspacePurposeByKey.get(
-                                buildTaskWorkspaceKey(item.workspacePath, item.workspaceIdentity),
-                              )}
-                            />
-                          ) : null}
                         </Fragment>
                       );
                     })}

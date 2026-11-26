@@ -31,7 +31,7 @@ import {
 } from "@picode/shared";
 import type { ZCodeApp, ZCodeAppOptions } from "../app/types.js";
 import type { V4InteractionRegistry } from "../picode-protocol-v4/interaction-registry.js";
-import type { HostSessionRegistry, ZCodeModelStreamPort } from "@picode/pi-host";
+import type { HostSessionRegistry, PluginGuiHub, ZCodeModelStreamPort } from "@picode/pi-host";
 import type { ConversationV4Gateway } from "../picode-protocol-v4/v4-gateway.js";
 import type { SessionResidentPool, SessionResidentPoolOptions } from "./session-resident-pool.js";
 import type { NativePluginRuntimeAuthority } from "./native-plugin-runtime-authority.js";
@@ -148,6 +148,8 @@ export interface ZCodeProtocolAgentServerContext {
    * 由 server 构造时创建、shutdown 时释放；没有它时原生插件链路保持不可用。
    */
   nativePluginRuntime?: NativePluginRuntimeAuthority;
+  /** 统一原生插件 GUI 中枢：连接会话内 Pi Extension 与跨端表面。 */
+  pluginGuiHub?: PluginGuiHub;
   /**
    * 原生插件历史更新 owner（3.3 增量切面）：本进程唯一，装配换代时释放。
    * 没有它时历史更新通知整体不接（读取与其它能力不受影响）。

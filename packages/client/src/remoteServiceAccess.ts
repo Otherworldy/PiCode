@@ -9,13 +9,15 @@ import {
   pluginPlatformSelectionTicketOutcomeSchema,
   pluginPlatformSelectionTicketRequestSchema,
   pluginScopedPlatformIntentResultSchema,
+  zcodeNativePluginGuiResultSchema,
+  zcodeNativePluginGuiTargetSchema,
   zcodeNativePluginPageControlResultSchema,
   zcodeNativePluginPageSettingsDeliverySchema,
   zcodeNativePluginPageSettingsTargetSchema,
   zcodeNativePluginPageTargetSchema,
-  zcodeNativePluginSessionMenuReplySchema,
 } from "@picode/shared";
 import { ProxyChannel, type IChannelClient } from "@picode/rpc";
+import type { INativePluginGuiService } from "@picode/services";
 import {
   IFileService,
   IMediaPreviewService,
@@ -66,6 +68,7 @@ import {
 
 export interface RemoteServiceAccessOptions {
   projectCatalog?: boolean;
+  nativePluginGui?: boolean;
   nativePluginPages?: boolean;
   /** 每条已认证附件的原生插件文件选择（票据 + 交接）；只有 local 附件提供。 */
   nativePluginPlatformSelection?: boolean;
@@ -86,7 +89,7 @@ export class RemoteServiceAccess implements IServiceAccessor {
   readonly settingService: ISettingService;
   readonly projectCatalogReadService?: IProjectCatalogReadService;
   readonly projectCatalogActionsService?: IProjectCatalogActionsService;
-  readonly nativePluginSessionMenuService?: IServiceAccessor["nativePluginSessionMenuService"];
+  readonly nativePluginGuiService?: INativePluginGuiService;
   readonly nativePluginPageService?: IServiceAccessor["nativePluginPageService"];
   readonly nativePluginPlatformSelectionService?: IServiceAccessor["nativePluginPlatformSelectionService"];
   readonly credentialService: ICredentialService;
@@ -130,21 +133,25 @@ export class RemoteServiceAccess implements IServiceAccessor {
   readonly promptAttachmentTransferService: IPromptAttachmentTransferService;
 
   constructor(channelClient: IChannelClient, options?: RemoteServiceAccessOptions) {
-    if (options?.nativePluginPages) {
-      const channel = channelClient.getChannel(ServiceChannels.NativePluginPages);
-      this.nativePluginSessionMenuService = {
-        async list(target) {
-          const raw = await channel.call<unknown>("sessionMenu", { version: 1, kind: "list", target });
-          const reply = zcodeNativePluginSessionMenuReplySchema.safeParse(raw);
-          return reply.success && reply.data.kind === "listed" ? reply.data.entries : [];
+    if (options?.nativePluginGui ?? options?.nativePluginPages) {
+      const guiChannel = channelClient.getChannel(ServiceChannels.NativePluginGui);
+      this.nativePluginGuiService = {
+        async request(rawTarget) {
+          const target = zcodeNativePluginGuiTargetSchema.safeParse(rawTarget);
+          if (!target.success) throw new Error("Plugin GUI bridge is unavailable");
+          const result = zcodeNativePluginGuiResultSchema.safeParse(
+            await guiChannel.call("request", target.data),
+          );
+          if (!result.success) throw new Error("Plugin GUI bridge is unavailable");
+          return result.data;
         },
-        async openDetails(request) {
-          const raw = await channel.call<unknown>("sessionMenu", { version: 1, kind: "activate", ...request });
-          const reply = zcodeNativePluginSessionMenuReplySchema.safeParse(raw);
-          if (!reply.success || reply.data.kind !== "details") throw new Error("Plugin details are unavailable");
-          return { pluginId: reply.data.pluginId, installIdentity: reply.data.installIdentity };
+        onGuiEvent(workspaceKey) {
+          return guiChannel.listen("events", workspaceKey);
         },
       };
+    }
+    if (options?.nativePluginPages) {
+      const channel = channelClient.getChannel(ServiceChannels.NativePluginPages);
       this.nativePluginPageService = {
         async requestSettings(rawTarget) {
           const target = zcodeNativePluginPageSettingsTargetSchema.safeParse(rawTarget);
