@@ -19,7 +19,7 @@ composer（用户点击「加入当前任务」）
 ```
 
 - 交付块语法只有一份实现：`@picode/shared` 的 `formatDeliveredConversationSelectionsBlock` / `parseDeliveredConversationSelections`（`packages/shared/src/conversation-selection-delivery.ts`）。UI 拼接正文、Host 解析正文都调它，不各写一套正则；两份实现对同一份落盘正文给出不同解释是禁止的。条目上限 8 也来自同一模块（`CONVERSATION_SELECTION_MAX_COUNT`）。
-- 新的输入上下文组把选区块放在代码注释、网页、PPTX 和插件上下文之后。Host 可从组的正文尾部读取选区。历史渲染器同时识别旧顺序，恢复的 Goal 输入仍按既有长度边界分别渲染各组。
+- 新的输入上下文组把选区块放在代码注释、网页、PPTX 和插件上下文之后。Host 可从组的正文尾部读取选区。历史渲染器同时识别旧顺序。
 - 交付正文归权威会话转录所有：它随用户消息落盘，读取不依赖 UI 内存、不依赖渲染器在线，也不需要任何选区登记表或订阅水位。
 - 但**转录文本本身不能证明块由哪个入口写入**：旧版本留下的文本、插件代发输入或其它注入路径都能带同样的尾块。所以「用户亲手交付」这个事实只由 Host 的输入接纳账本证实，见下节。
 - V4 `sendText` 在接纳前使用同一个尾块解析器。带 `pluginPanel`、`pluginUi` 或 `genUi` 来源的代发输入若携带选区交付块，命令校验失败，无法进入空闲提交或忙时队列。
@@ -34,14 +34,14 @@ composer（用户点击「加入当前任务」）
   → 读取：交付行正文 == 某条 promoted 首方 sendText 正文？
 ```
 
-- 证实口是既有 Host 输入接纳账本：`SessionStorePort.listSessionInputs({ sessionID, status: "promoted" })`。只有真实用户提交才会走到 admission；插件代发、MCP、自动化、Goal 首发与历史文本都不写这条记录。
+- 证实口是既有 Host 输入接纳账本：`SessionStorePort.listSessionInputs({ sessionID, status: "promoted" })`。只有真实用户提交才会走到 admission；插件代发、MCP、自动化与历史文本都不写这条记录。
 - 四条判据同时成立才算证实，任一不成立按 `empty` 结束（不发布选段、不解释原因）：
   1. 记录属于绑定会话（`sessionID` 由 Host 绑定，不是插件载荷）；
-  2. `kind === "sendText"`：其它接纳命令（`sendGoalCommand`、`compact`）不证实；
+  2. `kind === "sendText"`：其它接纳命令（如 `compact`）不证实；
   3. 账本与消息里都没有代发来源（`intent.source` 与 `conversationInputIntent.source` 缺省）；
   4. 账本正文与可见交付行正文（去首尾空白）完全相等。
 - 第 4 条不是文本嗅探：`promoteSessionInput` 在同一事务里校验「接纳正文 == 用户消息正文 == parts 正文」，所以账本正文与转录交付行相等这件事由存储层保证，读取侧只做相等比较。
-- 代价与边界：同一段正文重复发送视为同一次交付内容（发布同一批选段）；编辑、重试与 Goal 首发等不经 `sendText` 接纳的路径一律不证实（fail closed）。
+- 代价与边界：同一段正文重复发送视为同一次交付内容（发布同一批选段）；编辑与重试等不经 `sendText` 接纳的路径一律不证实（fail closed）。
 - 每次读取现查账本，不缓存、不留水位，也不跟随写入。增量订阅属另一份切片。
 
 ## 身份与授权
@@ -115,7 +115,7 @@ Host 装配（真实连接 + 真实会话 + 授权库存）
 ## 限制与仍未接入
 
 - 目录 `supported` 仍为 `false`。Windows Electron 和 390 × 844 配对 Web 已从测试助手正文添加对话引用并发送，两端的活会话面板均读回一条匹配的助手选段。首次交付前读取为 `empty`。验收在隔离 Agent 构建中启用该能力，Agent SHA-256 为 `7405ac01c57d2485042ee06f7145ee71e7e88882bd9b873ee8815602518ea082`。ZIP SHA-256 为 `c06680814d8b9b14cb46b02c907166203b8f9648d832fa0dddb7f3c2a9ba0484`。夹具与步骤见 [会话选区 ZIP](../../openspec/changes/add-native-plugin-platform/fixtures/native-session-selection/README.md)。
-- 交付证实只认 `sendText` 接纳：编辑、重试与 Goal 首发等不经该命令的路径一律 fail closed，需要时另行开用例。
+- 交付证实只认 `sendText` 接纳：编辑与重试等不经该命令的路径一律 fail closed，需要时另行开用例。
 - 只有"最近一次交付"：没有按消息 ID 取历史交付的选择器，也没有 `session.selection.changed` 订阅。更早的交付需要明确用例再加，不提前发布形状。
 - 文件选段仍只属于 `workspace.selection.read`（该能力同样未接入），本能力不发布路径。
 - 长会话的 JSONL 冷读仍每页整份解析一次（与 3.3 历史同一限制），本切片不引入分段读口。

@@ -7,7 +7,7 @@
 ## 挂载点
 
 - 入口：`packages/ui/src/v4/ConversationStatusPanel.tsx` 的收起态摘要行旁，`NativePluginCapsuleEntryItems` 与宿主摘要行同排；宿主摘要行、胶囊壳高度与既有内容优先级不变。
-- 正文：同一文件的展开态区块容器内，`NativePluginCapsuleBody` 排在既有 Git／Goal／Plan／后台任务／Agent 区块之后。
+- 正文：同一文件的展开态区块容器内，`NativePluginCapsuleBody` 排在既有 Git／Plan／后台任务／Agent 区块之后。
 - 展开区块：同一展开态容器内、正文之前的 `NativePluginCapsuleSections`，每条贡献一个与内置区块并列的独立区块，随胶囊展开自动显示（见下文「胶囊展开区块」）。
 - 三处都只在会话视图（`SessionPane` 非草稿态）里出现，胶囊入口与正文的目标由 `workspacePath`、`workspaceIdentity`、`remoteSessionId` 与 `parentSessionId`（活会话 ID）给出；`SessionPane` 把既有 `remoteSessionId` 传给状态面板，配对手机沿用会话面板同一条端口路由规则。
 
@@ -69,7 +69,7 @@ Host 列举（同一装配记录 + 本次请求重新裁决 session.panel.view�
 
 ## 胶囊展开区块（`session.capsule.section`）
 
-胶囊展开后自动显示的独立插件区块，与 Git、Goal、Plan、后台任务、Agent 等内置区块并列。它与入口到正文的绑定是两条互不替代的路线：入口仍需用户点选才打开 `session.capsule.body`，展开区块不需要任何选中，胶囊一展开就按该扩展点列举并各自挂载。
+胶囊展开后自动显示的独立插件区块，与 Git、Plan、后台任务、Agent 等内置区块并列。它与入口到正文的绑定是两条互不替代的路线：入口仍需用户点选才打开 `session.capsule.body`，展开区块不需要任何选中，胶囊一展开就按该扩展点列举并各自挂载。
 
 ```text
 胶囊展开 ── list(slot=session.capsule.section) ── 每条回报项一个区块
@@ -135,7 +135,7 @@ pnpm dev:desktop
 
 主代理执行实际浏览器操作。历史工具 `D:/tmp/picode-native-acceptance/verify-session-slots.mjs` 可参考其 Electron CDP `9229`、从「手机远程控制」取产品 LAN 链接、Playwright Chrome `iPhone 14` 配对及会话定位流程。它的 `pair` 场景验证页头与工具栏，胶囊验收按下面步骤操作。若要自动填写 Electron 原生 ZIP 文件选择框，可用同目录的 `select-win32-dialog.ps1`，传入 `-SelectPath` 和上面 ZIP 的绝对路径。
 
-1. 先打开测试工作区，再在 Electron 打开「设置 → 插件 → 已安装 → 从本地安装 → ZIP 文件」。在审查中核对 `native-capsule-section-probe@picode-local` v1.0.0 与 `session.panel.view`、`session.panel.run`，选择安装并授权，在已安装详情确认当前工作区的授权为 `2/2`。打开该工作区中的活会话，确认胶囊已有一项宿主内容，例如 Goal 或 Plan。收起时 `[data-testid="chat-summary-panel"]` 的 `data-state` 为 `collapsed`。
+1. 先打开测试工作区，再在 Electron 打开「设置 → 插件 → 已安装 → 从本地安装 → ZIP 文件」。在审查中核对 `native-capsule-section-probe@picode-local` v1.0.0 与 `session.panel.view`、`session.panel.run`，选择安装并授权，在已安装详情确认当前工作区的授权为 `2/2`。打开该工作区中的活会话，确认胶囊已有一项宿主内容（例如 Git 或后台任务）。收起时 `[data-testid="chat-summary-panel"]` 的 `data-state` 为 `collapsed`。
 2. 在 Electron 用「手机远程控制」生成新 LAN 链接，用手机 Chrome 或 iPhone 14 视口打开并完成配对。在 Web 侧打开桌面同一工作区、同一会话。保持两个客户端连到同一个桌面 Host。
 3. 先用当前目录的正常构建跑负向场景。在两端点击宿主摘要行展开胶囊，确认静态区块和动作区块均缺席。若采集 Host 路由事件，确认没有 `slot=session.capsule.section` 的 `list` 或 `open`。收起后点「ZIP 胶囊旧入口」，确认只打开「ZIP 旧入口只打开这段绑定正文。」，点击「记录旧正文动作」应新增一条 `capsule-body` 回执。
 4. 正向场景使用隔离的 Electron 与配对 Web 渲染产物，仅在这两份目录中启用 `session.capsule.section`。Agent Host 通过共享白名单接受该扩展点并独立复核授权。可复用步骤 1 的安装与授权，在新构建中重新配对。记录开始前的回执行数，先在 Electron 点击宿主摘要行展开。无需点击旧入口，应同时看到「ZIP 静态区块已自动挂载。」和独立的「ZIP 自动动作区块」，此时旧正文仍缺席，回执没有新增，Web 仍收起。用真实鼠标点击一次「记录胶囊区块动作」，确认无错误提示且恰好新增一条 `section-runner` 回执。收起后确认两区块卸载，再展开确认恢复且未重放动作。
