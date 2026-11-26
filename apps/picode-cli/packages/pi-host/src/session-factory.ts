@@ -48,7 +48,6 @@ import {
   type RequestDiagnostic,
 } from "./request-diagnostics.js";
 import { createUiDesignMode } from "./ui-design-mode.js";
-import { createPlanReviewSignalExtension, takePlanDecision } from "./plan-review-signal.js";
 import { createWorkspaceMemoryExtension } from "./workspace-memory.js";
 import { captureAbandonedBranch, summarizeAbandonedBranch } from "./branch-summary.js";
 import {
@@ -524,8 +523,8 @@ export function createSdkSessionFactory(
           readSshProjectSystemPrompt(ssh, "append"),
         ])
       : [undefined, undefined];
-    const planDecisions: string[] = [];
     let designReviewOpened = false;
+    let activePluginModePromptSection: string | undefined;
     // 审查页由模型自己调 plannotator 打开。宿主只记下来，让时间线留在「工作中」。
     const uiDesign = createUiDesignMode(input.cwd, () => {
       designReviewOpened = true;
@@ -583,9 +582,21 @@ export function createSdkSessionFactory(
               }]
             : []),
           uiDesign.extension,
-          createPlanReviewSignalExtension((text) => {
-            planDecisions.push(text);
-          }),
+          {
+            name: "picode-plugin-mode-prompt",
+            hidden: true,
+            factory: (pi: ExtensionAPI) => {
+              pi.on("before_agent_start", (event) => {
+                const sections = event.systemPromptOptions?.sections;
+                if (!sections) return;
+                if (activePluginModePromptSection) {
+                  sections.plugin_mode = activePluginModePromptSection;
+                } else {
+                  delete sections.plugin_mode;
+                }
+              });
+            },
+          },
           ...(usePiMcp && codingForMcp
             ? [
                 {
@@ -909,11 +920,13 @@ export function createSdkSessionFactory(
       get isIdle() {
         return session.isIdle;
       },
-      takeMatchingPlanDecision: (text: string) => takePlanDecision(planDecisions, text),
       consumeDesignReviewOpened: () => {
         const opened = designReviewOpened;
         designReviewOpened = false;
         return opened;
+      },
+      setPluginModePromptSection: (section) => {
+        activePluginModePromptSection = section?.trim() || undefined;
       },
       reloadResources: async () => {
         const steeringMode = session.steeringMode;

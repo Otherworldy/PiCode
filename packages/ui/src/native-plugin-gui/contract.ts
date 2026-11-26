@@ -6,10 +6,12 @@ import type {
   ZCodeNativePluginGuiSlot,
   ZCodeNativePluginGuiStreamSnapshot,
   ZCodeNativePluginGuiToolLabel,
+  ZCodeNativePluginModeDescriptor,
 } from "@picode/shared";
 
 export type PluginGuiMountSlot = ZCodeNativePluginGuiSlot;
 export type PluginGuiContribution = ZCodeNativePluginGuiContributionDescriptor;
+export type PluginGuiModeDescriptor = ZCodeNativePluginModeDescriptor;
 export type PluginGuiToolLabel = ZCodeNativePluginGuiToolLabel;
 export type PluginGuiFrozenContext = ZCodeNativePluginGuiFrozenContext;
 export type PluginGuiPendingInteraction = ZCodeNativePluginGuiPendingInteraction;

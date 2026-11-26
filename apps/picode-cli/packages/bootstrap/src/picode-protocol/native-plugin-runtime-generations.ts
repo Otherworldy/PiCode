@@ -8,6 +8,7 @@ import {
 } from "@picode/adapters/plugins";
 import {
   isCapabilitySourceEligible,
+  isPluginModeContribution,
   isPluginUiContribution,
   ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
   type Logger,
@@ -214,7 +215,9 @@ export class NativePluginRuntimeGenerations {
     const assembled = new Map<string, InstalledPluginRecord>();
     for (const plugin of outcome.plugins) {
       if (!plugin.enabled) continue;
-      const contributions = (plugin.contributions ?? []).filter(isPluginUiContribution);
+      const contributions = (plugin.contributions ?? []).filter(
+        (entry) => isPluginUiContribution(entry) || isPluginModeContribution(entry),
+      );
       const hasPiExt = (plugin.piExtensions?.length ?? 0) > 0;
       if (contributions.length === 0 && !hasPiExt) continue;
       const record = records.get(plugin.id);
@@ -289,7 +292,12 @@ export class NativePluginRuntimeGenerations {
         pluginId: input.pluginId,
         view,
       });
-      if (this.options.isDisposed() || (!contributions.some(isPluginUiContribution) && piExtensions.length === 0)) {
+      if (
+        this.options.isDisposed() ||
+        (!contributions.some(isPluginUiContribution) &&
+          !contributions.some(isPluginModeContribution) &&
+          piExtensions.length === 0)
+      ) {
         return;
       }
       this.generations.set(key, {

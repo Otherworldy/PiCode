@@ -332,6 +332,11 @@ export async function setPluginEnabled(
   });
   // 启用配置写入当前不可回滚；若取消在 IO 期间到达，只阻断后续响应和 UI 写入。
   abortSignal?.throwIfAborted();
+  if (!result.enabled) {
+    context.piHost?.revokePluginMode?.(result.plugin.id);
+  }
+  const wKey = params.workspace.workspaceKey || params.workspace.workspacePath;
+  if (wKey) context.pluginGuiHub?.notifyContributionsChanged?.(wKey);
   return {
     plugin: {
       ...toPluginInfo(result.plugin),
@@ -598,6 +603,11 @@ export async function uninstallPlugin(
         workingDirectory: params.workspace.workspacePath,
       }),
   );
+  if (removed) {
+    context.piHost?.revokePluginMode?.(removed.id);
+    const wKey = params.workspace.workspaceKey || params.workspace.workspacePath;
+    if (wKey) context.pluginGuiHub?.notifyContributionsChanged?.(wKey);
+  }
   return {
     ...(removed ? { removedPlugin: toInstalledPluginSummary(removed) } : {}),
     diagnostics: removed

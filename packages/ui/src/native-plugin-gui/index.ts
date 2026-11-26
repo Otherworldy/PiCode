@@ -3,6 +3,7 @@ export {
   PluginGuiDirectoryProvider,
   useHasVisibleGuiSection,
   useOptionalPluginGuiDirectory,
+  usePluginGuiModes,
   usePluginGuiSlot,
   usePluginGuiSurface,
   type PluginGuiDirectoryValue,
@@ -35,5 +36,7 @@ export {
 } from "./domain/filterContributions.js";
 export {
   resolvePluginContributionTitle,
+  resolvePluginModeDescription,
+  resolvePluginModeTitle,
   resolvePluginToolLabel,
 } from "./domain/localizeContribution.js";

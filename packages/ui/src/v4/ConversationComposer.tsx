@@ -160,12 +160,7 @@ import {
 } from "@/native-plugin-gui/index.js";
 import { ExtensionChrome } from "@/v4/ExtensionChrome.js";
 import { ComposerSessionStats } from "@/v4/ComposerSessionStats.js";
-import { useSlashCommands } from "@/hooks/useSlashCommands.js";
-import {
-  plannotatorPlanActive,
-  plannotatorPlanAvailable,
-  uiDesignModeActive,
-} from "@/v4/slashCommands.js";
+import { uiDesignModeActive } from "@/v4/slashCommands.js";
 import {
   V4ComposerModeSwitch,
   V4ComposerModelControls,
@@ -492,11 +487,11 @@ function ConversationComposerImpl({
 }: ConversationComposerProps) {
   const { intl, locale } = useZCodeIntl();
   const services = useOptionalServices();
-  const slashCommands = useSlashCommands(workspacePath, workspaceIdentity);
-  const planAvailable = plannotatorPlanAvailable(slashCommands);
-  const planActive = plannotatorPlanActive(snapshot?.extensionStatuses);
-  // 新建任务还没有会话，勾选只记在草稿上。已有会话以插件状态为准。
-  const planChecked = sessionId == null ? draftConfig?.planEnabled === true : planActive;
+  // 新建任务还没有会话，勾选只记在草稿上。已有会话以宿主投影为准。
+  const activePluginMode =
+    sessionId == null
+      ? (draftConfig?.activePluginMode ?? null)
+      : (snapshot?.config.activePluginMode ?? null);
   const uiDesignActive = uiDesignModeActive(snapshot?.extensionStatuses);
   const uiDesignChecked =
     sessionId == null ? draftConfig?.uiDesignEnabled === true : uiDesignActive;
@@ -1921,7 +1916,7 @@ function ConversationComposerImpl({
             provider={provider}
             draftMode={draftMode}
             draftConfig={draftConfig}
-            planActive={planChecked}
+            activePluginMode={activePluginMode}
             usage={composerUsage}
             disabled={disabled}
             activeConfigPicker={activeConfigPicker}
@@ -1979,7 +1974,7 @@ function ConversationComposerImpl({
       draftConfig,
       draftMode,
       handleStopClick,
-      planChecked,
+      activePluginMode,
       handleSendButtonClick,
       handleConfigPickerOpenChange,
       mode,
@@ -2021,8 +2016,7 @@ function ConversationComposerImpl({
           activeConfigPicker={activeConfigPicker}
           onConfigPickerOpenChange={handleConfigPickerOpenChange}
           onSwitchMode={onSwitchMode}
-          planAvailable={planAvailable}
-          planActive={planChecked}
+          activePluginMode={activePluginMode}
           goalActive={goalActive}
           goalSelected={goalSelected}
           uiDesignActive={uiDesignChecked}
@@ -2046,8 +2040,7 @@ function ConversationComposerImpl({
       disabled,
       draftConfig,
       handleConfigPickerOpenChange,
-      planChecked,
-      planAvailable,
+      activePluginMode,
       goalActive,
       goalSelected,
       uiDesignChecked,

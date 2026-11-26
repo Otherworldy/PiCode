@@ -6,7 +6,6 @@ import type {
   RunningSubagentSummary,
   ToolCallRow,
 } from "@picode/shared/picode-protocol-v4";
-import { extractPlanToolCallContent, getPlanDirectoryTitle } from "../lib/planToolCall.js";
 import { isNativeProcessWork } from "./nativeProcessWork.js";
 
 export interface ConversationStatusPanelGitModel {
@@ -103,30 +102,6 @@ function buildGitModel({
   };
 }
 
-/** Plannotator 清单在 widget 上，不走 TodoWrite。没有 plan 时用它填 Todo。 */
-export function planFromPlannotatorProgress(
-  widgets: ReadonlyArray<{ key: string; lines: readonly string[] }> | null | undefined,
-): PlanState | null {
-  const widget = widgets?.find((item) => item.key === "plannotator-progress");
-  if (!widget) return null;
-  const items: PlanState["items"] = [];
-  let opened = false;
-  for (const [index, raw] of widget.lines.entries()) {
-    const matched = /^([☑☐])\s*(.*)$/u.exec(raw.trim());
-    const content = matched?.[2]?.trim();
-    if (!matched || !content) continue;
-    const done = matched[1] === "☑";
-    let status: PlanState["items"][number]["status"] = "pending";
-    if (done) status = "completed";
-    else if (!opened) {
-      status = "inProgress";
-      opened = true;
-    }
-    items.push({ id: `plannotator-${index + 1}`, content, status });
-  }
-  return items.length > 0 ? { items, updatedAt: 0 } : null;
-}
-
 function buildPlanModel(plan: PlanState | null | undefined) {
   if (!plan || plan.items.length === 0) {
     return null;
@@ -143,46 +118,13 @@ function buildPlanModel(plan: PlanState | null | undefined) {
   };
 }
 
-function buildSessionPlansModel(
-  rows: readonly ToolCallRow[] | undefined,
-  workspacePath: string | undefined,
-): ConversationStatusPanelSessionPlansModel | null {
-  if (!rows?.length) return null;
-  const items = rows
-    .filter(
-      (row) =>
-        row.toolName === "ExitPlanMode" &&
-        (row.status === "success" || row.status === "error" || row.status === "cancelled"),
-    )
-    .toSorted((left, right) => right.rowId - left.rowId)
-    .flatMap((row) => {
-      const content = extractPlanToolCallContent(row, workspacePath ?? "");
-      if (!content.markdown) return [];
-      const title = getPlanDirectoryTitle(content.markdown);
-      return [
-        {
-          rowId: row.rowId,
-          toolCallId: row.toolCallId,
-          markdown: content.markdown,
-          ...(title ? { title } : {}),
-          ...(content.planFilePath ? { planFilePath: content.planFilePath } : {}),
-        },
-      ];
-    });
-  return items.length > 0 ? { items } : null;
-}
-
 export function buildConversationStatusPanelModel(
   input: BuildConversationStatusPanelModelInput,
 ): ConversationStatusPanelModel {
   const git = buildGitModel(input);
   const goal = input.goal ?? null;
-  const sessionPlans = buildSessionPlansModel(input.sessionPlans, input.workspacePath);
-  const plan = buildPlanModel(
-    input.plan && input.plan.items.length > 0
-      ? input.plan
-      : planFromPlannotatorProgress(input.extensionWidgets),
-  );
+  const sessionPlans = null;
+  const plan = buildPlanModel(input.plan);
   const runningBashWorks: BackgroundWorkSummary[] = [];
   const runningNativeProcessWorks: BackgroundWorkSummary[] = [];
   const subagentControlByChildSessionId = new Map<string, BackgroundWorkSummary | null>();

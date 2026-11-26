@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { modelSelectionSchema } from "../model-selection.js";
 
+export const activePluginModeSchema = z.object({
+  pluginId: z.string().min(1).max(256),
+  modeId: z.string().min(1).max(64),
+});
+export type ActivePluginModeRef = z.infer<typeof activePluginModeSchema>;
+
 // ── config──
 export const sessionConfigStateSchema = z.object({
   /** Session 接受并持久化的稀疏选择意图；provider/model/thought 仅为 UI effective 投影。 */
@@ -15,6 +21,8 @@ export const sessionConfigStateSchema = z.object({
   // additive（冻结面演进，同 meta 的裁决口径）：agent 协作模式（core CollaborationMode）。
   // 必须带 default 才不破坏旧快照/旧发送端的解析；投影经 SessionModeChanged 事件更新。
   mode: z.string().default("build"),
+  /** 宿主裁决的活跃插件会话模式（唯一事实源，双端共享）。 */
+  activePluginMode: activePluginModeSchema.nullable().optional(),
   planEnabled: z.boolean().optional(),
   /** 明确审批结果；草稿按 interactionId 消费一次，普通 mode 更新不重置它。 */
   permissionGrant: z.object({ interactionId: z.string().min(1) }).optional(),

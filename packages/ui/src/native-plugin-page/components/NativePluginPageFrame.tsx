@@ -312,7 +312,7 @@ export function NativePluginPageFrame({
   }
 
   return (
-    <div className="relative h-full w-full">
+    <div className="relative h-full min-h-0 w-full flex-1">
       <iframe
         allow=""
         className="h-full w-full border-0 bg-transparent"

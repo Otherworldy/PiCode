@@ -90,7 +90,6 @@ import {
   useHasVisibleGuiSection,
 } from "@/native-plugin-gui/index.js";
 import type {
-  OpenPlanDetailSideTabRequest,
   OpenSubagentDirectorySideTabRequest,
   OpenSubagentSideTabRequest,
 } from "@/lib/workspaceSidePane.js";
@@ -103,7 +102,6 @@ import {
   buildConversationStatusPanelModel,
   type ConversationStatusPanelRunningSubagent,
   type ConversationStatusPanelModel,
-  type ConversationStatusPanelSessionPlanItem,
 } from "@/v4/conversationStatusPanelModel.js";
 import { getNativeProcessWorkCount, isNativeProcessWork } from "@/v4/nativeProcessWork.js";
 import { subagentDisplayName } from "@/lib/subagentDisplayName.js";
@@ -150,7 +148,6 @@ interface ConversationStatusPanelProps {
   onOpenGitReview?: (sourceId?: GitChangeSourceId) => void;
   onPauseGoal?: () => void;
   onResumeGoal?: () => void;
-  onOpenPlanDetail?: (request: OpenPlanDetailSideTabRequest) => void;
   onOpenBackgroundBash?: (work: BackgroundWorkSummary) => void;
   onCancelBackgroundWork?: (workId: string) => void;
   onManageProcessPermissions?: () => void;
@@ -875,70 +872,6 @@ function PlanStatusItems({
       ) : null}
     </ul>
   );
-}
-
-function SessionPlansStatusSection({
-  model,
-  onOpenPlanDetail,
-  parentSessionId,
-  separated,
-}: {
-  model: ConversationStatusPanelModel;
-  onOpenPlanDetail?: (request: OpenPlanDetailSideTabRequest) => void;
-  parentSessionId?: string;
-  separated: boolean;
-}) {
-  const { intl } = useZCodeIntl();
-  const sessionPlans = model.sessionPlans;
-  if (!sessionPlans) return null;
-
-  return (
-    <StatusSection
-      section="sessionPlans"
-      separated={separated}
-      title={intl.formatMessage({ id: "chat.statusPanel.sessionPlans" })}
-    >
-      <ul className="space-y-0">
-        {sessionPlans.items.map((item) => {
-          const title = item.title ?? intl.formatMessage({ id: "chat.statusPanel.planFallback" });
-          const canOpen = Boolean(parentSessionId && onOpenPlanDetail);
-          return (
-            <li key={item.toolCallId}>
-              <button
-                type="button"
-                data-plan-directory-tool-call-id={item.toolCallId}
-                disabled={!canOpen}
-                aria-label={intl.formatMessage({ id: "chat.statusPanel.openPlan" }, { title })}
-                onClick={() => {
-                  if (!parentSessionId) return;
-                  onOpenPlanDetail?.(buildSessionPlanOpenRequest(parentSessionId, item));
-                }}
-                className={cn(
-                  "flex min-h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui-base text-[var(--color-foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-input-border-focused)]",
-                  canOpen && "hover:bg-[var(--color-hover)]",
-                )}
-              >
-                <ListChecksIcon className="size-4 shrink-0 text-[var(--color-foreground-subtle)]" />
-                <span className="min-w-0 flex-1 truncate">{title}</span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-    </StatusSection>
-  );
-}
-
-function buildSessionPlanOpenRequest(
-  parentSessionId: string,
-  item: ConversationStatusPanelSessionPlanItem,
-): OpenPlanDetailSideTabRequest {
-  return {
-    parentSessionId,
-    toolCallId: item.toolCallId,
-    markdown: item.markdown,
-    ...(item.planFilePath ? { planFilePath: item.planFilePath } : {}),
-  };
 }
 
 function PlanStatusSection({
@@ -1786,7 +1719,6 @@ function ConversationStatusPanelImpl({
   onOpenGitReview,
   onPauseGoal,
   onResumeGoal,
-  onOpenPlanDetail,
   onOpenBackgroundBash,
   onCancelBackgroundWork,
   onManageProcessPermissions,
@@ -1849,7 +1781,6 @@ function ConversationStatusPanelImpl({
   );
   const canRenderGit = Boolean(model.git && gitSummary && onRefreshGit);
   const canRenderGoal = Boolean(model.goal);
-  const canRenderSessionPlans = Boolean(model.sessionPlans);
   const canRenderPlan = Boolean(model.plan);
   const canRenderTerminals = model.runningBashWorks.length > 0;
   const canRenderProcesses = model.runningNativeProcessWorks.length > 0;
@@ -2066,19 +1997,11 @@ function ConversationStatusPanelImpl({
                 onResumeGoal={onResumeGoal}
               />
             ) : null}
-            {canRenderSessionPlans ? (
-              <SessionPlansStatusSection
-                model={model}
-                parentSessionId={parentSessionId}
-                onOpenPlanDetail={onOpenPlanDetail}
-                separated={canRenderGit || canRenderGoal}
-              />
-            ) : null}
             {canRenderPlan ? (
               <PlanStatusSection
                 model={model}
                 popoverSide={useVerticalFloatingPanels ? "bottom" : "left"}
-                separated={canRenderGit || canRenderGoal || canRenderSessionPlans}
+                separated={canRenderGit || canRenderGoal}
               />
             ) : null}
             {canRenderTerminals ? (
@@ -2089,7 +2012,7 @@ function ConversationStatusPanelImpl({
                 works={model.runningBashWorks}
                 open={terminalSectionOpen}
                 onOpenChange={onTerminalSectionOpenChange}
-                separated={canRenderGit || canRenderGoal || canRenderSessionPlans || canRenderPlan}
+                separated={canRenderGit || canRenderGoal || canRenderPlan}
                 onCancelBackgroundWork={onCancelBackgroundWork}
               />
             ) : null}
@@ -2107,7 +2030,6 @@ function ConversationStatusPanelImpl({
                 separated={
                   canRenderGit ||
                   canRenderGoal ||
-                  canRenderSessionPlans ||
                   canRenderPlan ||
                   canRenderTerminals
                 }
@@ -2127,7 +2049,6 @@ function ConversationStatusPanelImpl({
                 separated={
                   canRenderGit ||
                   canRenderGoal ||
-                  canRenderSessionPlans ||
                   canRenderPlan ||
                   canRenderTerminals ||
                   canRenderProcesses
@@ -2145,7 +2066,6 @@ function ConversationStatusPanelImpl({
                 separated={
                   canRenderGit ||
                   canRenderGoal ||
-                  canRenderSessionPlans ||
                   canRenderPlan ||
                   canRenderTerminals ||
                   canRenderProcesses ||

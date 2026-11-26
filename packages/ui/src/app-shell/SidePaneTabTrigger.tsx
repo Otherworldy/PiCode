@@ -11,7 +11,6 @@ import {
   MessageSquareTextIcon,
   ListTreeIcon,
   PlugIcon,
-  NotepadTextIcon,
   PaletteIcon,
   SquareTerminalIcon,
   XIcon,
@@ -263,12 +262,6 @@ function isDiffPreviewTab(tab: WorkspaceSidePaneTab): boolean {
 }
 
 export function SidePaneTabIcon({ tab }: { tab: WorkspaceSidePaneTab }) {
-  // plan-detail tab 由 switch-mode（ExitPlanMode）工具调用卡片打开，来源卡片
-  // 用 NotepadTextIcon；tab 必须与来源一致，避免点击后图标跳变。不用 ListChecksIcon：
-  // 那会与状态面板 Todo section 撞图标，语义上也偏向 todo 而非计划方案文档。
-  if (tab.type === "plan-detail") {
-    return <NotepadTextIcon className="size-3.5" />;
-  }
   if (tab.type === "plugin-ui") {
     return <PlugIcon className="size-3.5" />;
   }
@@ -453,9 +446,6 @@ export function getSidePaneTabTitle(
   formatMessage: (descriptor: { id: string }, values?: Record<string, string>) => string,
   locale = "en-US",
 ): string {
-  if (tab.type === "plan-detail") {
-    return formatMessage({ id: "planTool.panel.planTab" });
-  }
   if (tab.type === "selection-side-chat") {
     return `${formatMessage({ id: "sidePane.selectionChat" })} ${tab.ordinal}`;
   }

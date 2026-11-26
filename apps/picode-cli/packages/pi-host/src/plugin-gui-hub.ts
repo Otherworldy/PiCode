@@ -3,6 +3,8 @@ import type {
   PluginGuiFrozenContext,
   PluginGuiSessionHandle,
   PluginGuiWorkspaceHandle,
+  PluginModeChangeListener,
+  PluginSessionModeRef,
   PluginUiScalar,
 } from "@picode/contracts";
 import type {
@@ -18,6 +20,7 @@ import {
   type CallRegistration,
   type HubHandleHost,
   type PendingInteractionRecord,
+  type PluginGuiSessionController,
 } from "./plugin-gui-handles.js";
 import { PluginGuiStreamStore } from "./plugin-gui-stream.js";
 
@@ -49,6 +52,11 @@ export class PluginGuiHub implements HubHandleHost {
   private readonly streamStore: PluginGuiStreamStore;
   readonly callHandlers = new Map<string, CallRegistration>();
   readonly interactions = new Map<string, PendingInteractionRecord>();
+  private readonly sessionControllers = new Map<string, PluginGuiSessionController>();
+  private readonly modeListeners = new Map<
+    string,
+    Set<{ pluginId: string; listener: PluginModeChangeListener }>
+  >();
   private readonly eventLog: Array<{ seq: number; workspaceKey: string; event: ZCodeNativePluginGuiEvent }> = [];
   private readonly listeners = new Set<(seq: number, workspaceKey: string, event: ZCodeNativePluginGuiEvent) => void>();
   private eventSeq = 0;
@@ -237,6 +245,78 @@ export class PluginGuiHub implements HubHandleHost {
     return { sequence: this.eventSeq, reset, events };
   }
 
+  bindSessionController(
+    workspaceKey: string,
+    sessionId: string,
+    controller: PluginGuiSessionController,
+  ): () => void {
+    const key = scopeCompositeKey(workspaceKey, sessionId);
+    this.sessionControllers.set(key, controller);
+    return () => {
+      if (this.sessionControllers.get(key) === controller) {
+        this.sessionControllers.delete(key);
+      }
+      this.modeListeners.delete(key);
+    };
+  }
+
+  getSessionController(
+    workspaceKey: string,
+    sessionId: string,
+  ): PluginGuiSessionController | undefined {
+    return this.sessionControllers.get(scopeCompositeKey(workspaceKey, sessionId));
+  }
+
+  addModeListener(
+    workspaceKey: string,
+    sessionId: string,
+    pluginId: string,
+    listener: PluginModeChangeListener,
+  ): () => void {
+    const key = scopeCompositeKey(workspaceKey, sessionId);
+    let set = this.modeListeners.get(key);
+    if (!set) {
+      set = new Set();
+      this.modeListeners.set(key, set);
+    }
+    const entry = { pluginId, listener };
+    set.add(entry);
+    return () => {
+      set?.delete(entry);
+      if (set && set.size === 0) this.modeListeners.delete(key);
+    };
+  }
+
+  notifyModeChanged(
+    workspaceKey: string,
+    sessionId: string,
+    previousMode: PluginSessionModeRef | null,
+    nextMode: PluginSessionModeRef | null,
+  ): void {
+    const key = scopeCompositeKey(workspaceKey, sessionId);
+    const set = this.modeListeners.get(key);
+    if (!set || set.size === 0) return;
+    const prevPlugin = previousMode?.pluginId;
+    const nextPlugin = nextMode?.pluginId;
+    for (const entry of [...set]) {
+      if (entry.pluginId === nextPlugin && nextMode) {
+        if (previousMode?.pluginId !== nextMode.pluginId || previousMode.modeId !== nextMode.modeId) {
+          try {
+            entry.listener(true, nextMode.modeId);
+          } catch {
+            // ignore plugin callback error
+          }
+        }
+      } else if (entry.pluginId === prevPlugin) {
+        try {
+          entry.listener(false, null);
+        } catch {
+          // ignore plugin callback error
+        }
+      }
+    }
+  }
+
   notifyContributionsChanged(workspaceKey: string): void {
     this.emit(workspaceKey, { type: "contributionsChanged", workspaceKey });
   }
@@ -245,6 +325,8 @@ export class PluginGuiHub implements HubHandleHost {
     this.streamStore.dispose();
     for (const item of this.interactions.values()) item.resolve({ status: "cancelled" });
     this.callHandlers.clear();
+    this.sessionControllers.clear();
+    this.modeListeners.clear();
     this.listeners.clear();
   }
 

@@ -6,7 +6,7 @@ import { applyComposerPermissionGrant } from "@/v4/composer/composerPermissionGr
 // Workspace presentation 水合只提供 mode 与 slash commands；模型候选、能力和首选值
 // 统一来自目标 Host ModelSelectionView。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ZCODE_AGENT_PROVIDER, resolveExecutionState } from "@picode/shared";
+import { ZCODE_AGENT_PROVIDER } from "@picode/shared";
 import { applyComposerPlanTransition } from "@/v4/composer/composerPlanTransition.js";
 import type {
   ZCodeConfigOption,
@@ -27,6 +27,7 @@ import { useZCodeSessionService } from "@/hooks/usePiCodeSessionService.js";
 import { useSettings } from "@/hooks/useSettingService.js";
 import { parseModelPickerValue } from "@/lib/picodeSessionProjection.js";
 import { deriveDraftModelFallback } from "@/v4/composer/draftModelRepair.js";
+import { decodePluginModeSwitch } from "@/v4/composer/pluginSessionMode.js";
 import { initializeNewTaskDraft } from "@/v4/composer/newTaskDraft.js";
 import {
   clearV4ComposerDraft,
@@ -170,7 +171,6 @@ export function useDraftConfigControl(params: {
         : {
             ...draft,
             mode: mode.success && mode.data !== "plan" ? mode.data : "build",
-            planEnabled: resolveExecutionState(sessionConfig ?? {}).planEnabled,
             modelSelection: sessionConfig?.modelSelection,
           };
   }
@@ -220,7 +220,7 @@ export function useDraftConfigControl(params: {
   const draftConfig = useMemo<ComposerDraftConfig>(
     () => ({
       mode: draft.mode,
-      planEnabled: draft.planEnabled ?? false,
+      activePluginMode: draft.activePluginMode ?? null,
       uiDesignEnabled: draft.uiDesignEnabled ?? false,
       goalModeEnabled: draft.goalModeEnabled ?? false,
       modelSelection: effectiveSelection,
@@ -230,7 +230,7 @@ export function useDraftConfigControl(params: {
     }),
     [
       draft.mode,
-      draft.planEnabled,
+      draft.activePluginMode,
       draft.uiDesignEnabled,
       draft.goalModeEnabled,
       effectiveSelection,
@@ -264,7 +264,7 @@ export function useDraftConfigControl(params: {
           : next.modelSelection;
       draftConfigRef.current = {
         mode: next.mode,
-        planEnabled: next.planEnabled ?? false,
+        activePluginMode: next.activePluginMode ?? null,
         uiDesignEnabled: next.uiDesignEnabled ?? false,
         goalModeEnabled: next.goalModeEnabled ?? false,
         modelSelection: selection,
@@ -510,13 +510,14 @@ export function useDraftConfigControl(params: {
 
   const handleDraftSwitchMode = useCallback(
     (mode: string) => {
-      if (mode === "plan" || mode === "plan-off") {
+      const pluginSwitch = decodePluginModeSwitch(mode);
+      if (pluginSwitch) {
         updateComposerDraft((current) => ({
           ...current,
           mode: current.mode === "plan" ? "build" : (current.mode ?? "build"),
-          planEnabled: mode === "plan",
-          uiDesignEnabled: mode === "plan" ? false : current.uiDesignEnabled,
-          goalModeEnabled: false,
+          activePluginMode: pluginSwitch.kind === "set" ? pluginSwitch.mode : null,
+          uiDesignEnabled: pluginSwitch.kind === "set" ? false : current.uiDesignEnabled,
+          goalModeEnabled: pluginSwitch.kind === "set" ? false : current.goalModeEnabled,
           initializeFromNewTask: undefined,
         }));
         return;
@@ -526,7 +527,7 @@ export function useDraftConfigControl(params: {
           ...current,
           mode: current.mode === "plan" ? "build" : (current.mode ?? "build"),
           uiDesignEnabled: mode === "ui-design",
-          planEnabled: mode === "ui-design" ? false : current.planEnabled,
+          activePluginMode: mode === "ui-design" ? null : current.activePluginMode,
           goalModeEnabled: false,
           initializeFromNewTask: undefined,
         }));
@@ -537,7 +538,7 @@ export function useDraftConfigControl(params: {
           ...current,
           mode: current.mode === "plan" ? "build" : (current.mode ?? "build"),
           goalModeEnabled: mode === "goal",
-          planEnabled: mode === "goal" ? false : current.planEnabled,
+          activePluginMode: mode === "goal" ? null : current.activePluginMode,
           uiDesignEnabled: mode === "goal" ? false : current.uiDesignEnabled,
           initializeFromNewTask: undefined,
         }));

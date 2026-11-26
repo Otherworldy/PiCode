@@ -44,3 +44,4 @@ export {
 
 export { bashOutputDisplaySchema } from "../bash-output-display.js";
 export { modelSelectionSchema, type ModelSelection } from "../model-selection.js";
+export { activePluginModeSchema, type ActivePluginModeRef } from "./session-config.js";

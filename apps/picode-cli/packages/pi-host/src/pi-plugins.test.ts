@@ -9,7 +9,6 @@ import { isRecommendedPiPluginInstalled, normalizePiPluginInstallSource } from "
 import {
   applyZcodePluginPlan,
   installPiPlugin,
-  isPlannotatorPiExtension,
   listPiPlugins,
   piPluginPackageSource,
   removePiPlugin,
@@ -225,36 +224,6 @@ test("catalog image keeps https pi.image and drops anything else", async () => {
   });
   assert.equal(page.packages[0]?.image, "https://example.com/logo.png");
   assert.equal(page.packages[1]?.image, undefined);
-});
-
-test("plan mode matches only an enabled plannotator pi extension", () => {
-  assert.equal(
-    isPlannotatorPiExtension({
-      id: "pkg:user:npm:@plannotator/pi-extension",
-      detail: "npm:@plannotator/pi-extension",
-      name: "pi-extension",
-      enabled: true,
-    }),
-    true,
-  );
-  assert.equal(
-    isPlannotatorPiExtension({
-      id: "pkg:user:npm:@plannotator/pi-extension",
-      detail: "npm:@plannotator/pi-extension",
-      name: "pi-extension",
-      enabled: false,
-    }),
-    false,
-  );
-  assert.equal(
-    isPlannotatorPiExtension({
-      id: "pkg:user:npm:other",
-      detail: "npm:other",
-      name: "other",
-      enabled: true,
-    }),
-    false,
-  );
 });
 
 test("plugin update spawn does not inherit protocol stdout", () => {

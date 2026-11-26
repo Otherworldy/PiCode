@@ -20,7 +20,7 @@ export interface ComposerRestoreRequest {
    * 所以媒体缩略图必须由调用方在裁切前读出并随请求带过来。
    */
   attachmentPreviewUrls?: readonly (string | undefined)[];
-  config?: Pick<V4ComposerDraft, "mode" | "planEnabled" | "modelSelection" | "goalModeEnabled">;
+  config?: Pick<V4ComposerDraft, "mode" | "modelSelection" | "goalModeEnabled">;
   /** 回退已经裁掉原文。输入框里后来打的字也要让位，否则这段话两边都没了。 */
   replaceDraft?: boolean;
 }
@@ -101,7 +101,6 @@ export function resolveQueuedComposerRestore(
   const config = {
     ...(item.kind === "sendGoalCommand" ? { goalModeEnabled: true } : {}),
     ...(item.mode ? { mode: item.mode } : {}),
-    ...(typeof item.planEnabled === "boolean" ? { planEnabled: item.planEnabled } : {}),
     ...(item.modelSelection ? { modelSelection: item.modelSelection } : {}),
   };
   return {

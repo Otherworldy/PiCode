@@ -352,10 +352,8 @@ export interface V4ComposerToolbarProps {
   /** 选中思考深度；modelContext 固定本次用户操作的目标模型。 */
   onSelectThought: (thought: string, modelContext: { provider: string; model: string }) => void;
   onSwitchMode: (mode: string) => void;
-  /** 已启用 Plannotator 时才显示计划开关。 */
-  planAvailable?: boolean;
-  /** 插件正在计划或执行计划。 */
-  planActive?: boolean;
+  /** 宿主裁决或草稿预选的活跃插件会话模式。 */
+  activePluginMode?: import("@/v4/composer/pluginSessionMode.js").ActivePluginModeRef | null;
   /** Host 存在未完成 Goal 或 Goal queue input。 */
   goalActive?: boolean;
   /** 当前 scope 选中 Goal，包括未提交 draft 选择。 */
@@ -379,7 +377,7 @@ function V4ComposerModelControlsImpl({
   isMobileViewport = false,
   draftMode = false,
   draftConfig,
-  planActive = false,
+  activePluginMode = null,
   usage,
   disabled,
   activeConfigPicker,
@@ -1017,7 +1015,7 @@ function V4ComposerModelControlsImpl({
             : ""
         }
         data-mode={draftConfig?.mode ?? ""}
-        data-plan-enabled={planActive}
+        data-plugin-mode={activePluginMode ? `${activePluginMode.pluginId}:${activePluginMode.modeId}` : ""}
         data-usage-used={usage?.contextWindow?.usedTokens ?? ""}
         data-usage-max={contextCapacity ?? ""}
         className="hidden"

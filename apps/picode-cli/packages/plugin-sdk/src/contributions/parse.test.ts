@@ -193,3 +193,69 @@ describe("piExtensions manifest field", () => {
     }
   });
 });
+
+describe("mode and dynamic toolPolicy contributions", () => {
+  it("parses localized mode metadata and validates whenMode + readOnly toolPolicy", () => {
+    const parsed = parsePluginContributions({
+      raw: {
+        schemaVersion: 1,
+        entries: [
+          {
+            id: "plan-mode",
+            kind: "mode",
+            modeId: "plan",
+            title: "Plan",
+            titleI18n: { "en-US": "Plan", "zh-CN": "计划" },
+            description: "Plan before editing",
+            descriptionI18n: { "en-US": "Plan before editing", "zh-CN": "先规划再动手" },
+            icon: "lightbulb",
+            exclusive: true,
+            slashCommand: "/plan",
+          },
+          {
+            id: "plan-readonly",
+            kind: "toolPolicy",
+            whenMode: "plan",
+            readOnly: true,
+            denyShell: true,
+            tools: ["plan_submit", "plan_progress"],
+          },
+        ],
+      },
+    });
+    assert.deepEqual(parsed.issues, []);
+    assert.equal(parsed.contributions.length, 2);
+    const mode = parsed.contributions[0];
+    assert.equal(mode?.kind, "mode");
+    if (mode?.kind === "mode") {
+      assert.equal(mode.modeId, "plan");
+      assert.equal(mode.exclusiveGroup, "session-mode");
+      assert.equal(mode.slashCommand, "plan");
+      assert.equal(mode.titleI18n?.["zh-CN"], "计划");
+    }
+    const policy = parsed.contributions[1];
+    assert.equal(policy?.kind, "toolPolicy");
+    if (policy?.kind === "toolPolicy") {
+      assert.equal(policy.whenMode, "plan");
+      assert.equal(policy.readOnly, true);
+      assert.deepEqual(policy.tools, ["plan_submit", "plan_progress"]);
+    }
+  });
+
+  it("rejects duplicate modeId and dangling toolPolicy.whenMode references", () => {
+    const parsed = parsePluginContributions({
+      raw: {
+        schemaVersion: 1,
+        entries: [
+          { id: "m1", kind: "mode", modeId: "plan", title: "Plan" },
+          { id: "m2", kind: "mode", modeId: "plan", title: "Plan 2" },
+          { id: "p1", kind: "toolPolicy", whenMode: "missing", readOnly: true },
+        ],
+      },
+    });
+    assert.equal(parsed.contributions.length, 1);
+    assert.equal(parsed.issues.length, 2);
+    assert.equal(parsed.issues[0]?.code, "plugin_contribution_duplicate_id");
+    assert.match(parsed.issues[1]?.message ?? "", /must reference a `mode`/u);
+  });
+});

@@ -65,6 +65,8 @@ async function sendGoalCommand(
   }
   if (
     (record.hosted?.isUiDesignMode?.() ?? false) ||
+    (record.hosted?.isPluginSessionModeExclusive?.() ??
+      Boolean(record.hosted?.getPluginSessionMode?.())) ||
     sessionPlanEnabled(record) ||
     sessionMode(record) === "plan" ||
     (!record.hosted && legacyApp(record).getMode?.() === "plan")
@@ -175,7 +177,9 @@ export async function applyGoalCommand(
     if (
       sessionPlanEnabled(record) ||
       sessionMode(record) === "plan" ||
-      record.hosted.isUiDesignMode()
+      record.hosted.isUiDesignMode() ||
+      (record.hosted.isPluginSessionModeExclusive?.() ??
+        Boolean(record.hosted.getPluginSessionMode?.()))
     ) {
       throw new V4GoalCompactRejectedError(
         "guard.goalModeActive",
@@ -273,7 +277,9 @@ async function resumeGoal(
     if (
       sessionPlanEnabled(record) ||
       sessionMode(record) === "plan" ||
-      record.hosted.isUiDesignMode()
+      record.hosted.isUiDesignMode() ||
+      (record.hosted.isPluginSessionModeExclusive?.() ??
+        Boolean(record.hosted.getPluginSessionMode?.()))
     ) {
       throw new V4GoalCompactRejectedError(
         "guard.planGoalMutuallyExclusive",

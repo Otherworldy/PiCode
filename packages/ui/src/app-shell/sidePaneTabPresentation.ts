@@ -16,13 +16,9 @@ export interface SidePaneTabPresentationLabels {
   subagentName: (name: string) => string;
   subagentDirectoryTitle: string;
   selectionChatTitle: string;
-  planTitle: string;
 }
 
 export function getSidePaneTabSearchHint(tab: WorkspaceSidePaneTab): string {
-  if (tab.type === "plan-detail") {
-    return `${tab.parentSessionId} ${tab.toolCallId} plan ExitPlanMode`;
-  }
   if (tab.type === "plugin-ui") {
     return `${tab.title} ${tab.pluginId} ${tab.toolCallId ?? tab.surfaceId ?? ""} plugin ui`;
   }
@@ -72,7 +68,6 @@ export function getLocalizedSidePaneTabTitle(
         "sidePane.subagent": labels.subagentTypeLabel,
         "sidePane.subagentDirectory": labels.subagentDirectoryTitle,
         "sidePane.selectionChat": labels.selectionChatTitle,
-        "planTool.panel.planTab": labels.planTitle,
       };
       return titleByMessageId[descriptor.id] ?? descriptor.id;
     },
@@ -84,7 +79,6 @@ export function getSidePaneTabTypeLabel(
   tab: WorkspaceSidePaneTab,
   labels: SidePaneTabPresentationLabels,
 ): string {
-  if (tab.type === "plan-detail") return labels.planTitle;
   if (tab.type === "plugin-ui") return tab.title;
   if (tab.type === "plugin-gui") {
     return resolveLocalizedText(labels.locale ?? "en-US", tab.title, tab.titleI18n) ?? tab.title;

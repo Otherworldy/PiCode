@@ -2575,15 +2575,6 @@ const ToolCallRowView = memo(function ToolCallRowView({
           onOpenFileLink={context.onOpenFileLink}
           onOpenBrowserUrl={context.onOpenBrowserUrl}
           onOpenAutomationsMain={context.onOpenAutomationsMain}
-          onOpenPlanDetail={
-            context.onOpenPlanDetail && context.sessionId
-              ? (request) =>
-                  context.onOpenPlanDetail?.({
-                    ...request,
-                    parentSessionId: context.sessionId!,
-                  })
-              : undefined
-          }
         />
       </div>
     </RowShell>

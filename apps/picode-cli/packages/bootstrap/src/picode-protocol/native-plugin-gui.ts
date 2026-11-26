@@ -1,5 +1,6 @@
 import {
   getPluginUiSlot,
+  isPluginModeContribution,
   isPluginUiContribution,
   PLUGIN_UI_KIND_VERSION,
   resolvePluginUiContribution,
@@ -14,6 +15,7 @@ import {
   type ZCodeNativePluginGuiEvent,
   type ZCodeNativePluginGuiParams,
   type ZCodeNativePluginGuiResult,
+  type ZCodeNativePluginModeDescriptor,
 } from "@picode/shared";
 import { attachmentIdFor, isUnsupportedNativePluginScope } from "./native-plugin-attachment.js";
 import {
@@ -141,6 +143,7 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
           await runtime.prepare({ workspaceKey: wKey, workspacePath: op.workspace.workspacePath });
           const assembled = runtime.listAssembledContributions(wKey);
           const descriptors: ZCodeNativePluginGuiContributionDescriptor[] = [];
+          const modes: ZCodeNativePluginModeDescriptor[] = [];
           const toolLabels: NonNullable<
             Extract<ZCodeNativePluginGuiResult, { status: "contributions" }>["toolLabels"]
           > = {};
@@ -153,6 +156,22 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
               }
             }
             for (const entry of gen.contributions) {
+              if (isPluginModeContribution(entry)) {
+                modes.push({
+                  pluginId: gen.pluginId,
+                  contributionId: entry.id,
+                  modeId: entry.modeId,
+                  title: entry.title,
+                  ...(entry.titleI18n ? { titleI18n: entry.titleI18n } : {}),
+                  ...(entry.description ? { description: entry.description } : {}),
+                  ...(entry.descriptionI18n ? { descriptionI18n: entry.descriptionI18n } : {}),
+                  ...(entry.icon ? { icon: entry.icon } : {}),
+                  exclusive: entry.exclusive,
+                  ...(entry.exclusiveGroup ? { exclusiveGroup: entry.exclusiveGroup } : {}),
+                  ...(entry.slashCommand ? { slashCommand: entry.slashCommand } : {}),
+                });
+                continue;
+              }
               if (!isPluginUiContribution(entry)) continue;
               if (op.slot && entry.slot !== op.slot) continue;
               const slotDesc = getPluginUiSlot(entry.slot);
@@ -196,6 +215,7 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
               status: "contributions",
               contributions: descriptors,
               ...(Object.keys(toolLabels).length > 0 ? { toolLabels } : {}),
+              ...(modes.length > 0 ? { modes } : {}),
             },
           };
         }

@@ -42,7 +42,6 @@ import { SubagentSessionSidePane } from "@/app-shell/SubagentSessionSidePane.js"
 import { SubagentDirectorySidePane } from "@/app-shell/SubagentDirectorySidePane.js";
 import { SelectionSideChatPane } from "@/app-shell/SelectionSideChatPane.js";
 import { BackgroundBashOutputSidePane } from "@/app-shell/BackgroundBashOutputSidePane.js";
-import { PlanDetailSidePane } from "@/app-shell/PlanDetailSidePane.js";
 import { PluginUiLauncherItems, PluginUiSidePane, useOpenPluginUi } from "@/plugin-ui/index.js";
 import {
   PluginPaneHost,
@@ -917,7 +916,6 @@ export function AnimatedSidePanePanel({
         selectionChatTitle: intl.formatMessage({
           id: "sidePane.selectionChat",
         }),
-        planTitle: intl.formatMessage({ id: "planTool.panel.planTab" }),
       }}
       onActivateTab={onActivateTab}
       onCloseTab={onCloseTab}
@@ -1180,13 +1178,6 @@ export function AnimatedSidePanePanel({
                             surfaceId={tab.surfaceId}
                             title={tab.title}
                             titleI18n={tab.titleI18n}
-                          />
-                        ) : tab.type === "plan-detail" ? (
-                          <PlanDetailSidePane
-                            tab={tab}
-                            onOpenBrowserUrl={onOpenBrowserUrl}
-                            onOpenCodeViewer={onOpenCodeViewer}
-                            onOpenFileLink={onOpenFileLink}
                           />
                         ) : tab.type === "code-viewer" ? (
                           <PreviewPane

@@ -1,11 +1,11 @@
-import assert from "node:assert/strict";
-import test from "node:test";
+import { describe, expect, it } from "vitest";
+import type { PluginGuiModeDescriptor } from "@/native-plugin-gui/index.js";
 import {
-  isExtensionSlashCommand,
-  isTerminalOnlySlashCommand,
-  plannotatorPlanActive,
-  plannotatorPlanAvailable,
-} from "./slashCommands.js";
+  decodePluginModeSwitch,
+  encodePluginModeSwitch,
+  findPluginModeBySlashCommand,
+} from "./composer/pluginSessionMode.js";
+import { isExtensionSlashCommand, isTerminalOnlySlashCommand } from "./slashCommands.js";
 
 const commands = [
   { name: "settings", source: "builtin" as const },
@@ -13,29 +13,74 @@ const commands = [
   { name: "subagents", source: "custom" as const },
 ];
 
-test("terminal-only pi commands are not sent to the model", () => {
-  assert.equal(
-    isExtensionSlashCommand("/web-tools --show", [
-      { name: "web-tools", source: "extension" },
-    ]),
-    true,
-  );
-  assert.equal(
-    isExtensionSlashCommand("/compact", [{ name: "compact", source: "builtin" }]),
-    false,
-  );
-  assert.equal(isTerminalOnlySlashCommand("/settings", []), true);
-  assert.equal(isTerminalOnlySlashCommand("/copy", []), true);
-  assert.equal(isTerminalOnlySlashCommand("/new", []), true);
-  assert.equal(isTerminalOnlySlashCommand("/compact", commands), false);
-  assert.equal(isTerminalOnlySlashCommand("/subagents list", commands), false);
-  assert.equal(isTerminalOnlySlashCommand("/plan", commands), false);
+const sampleModes: PluginGuiModeDescriptor[] = [
+  {
+    pluginId: "picode-plan",
+    contributionId: "plan-mode",
+    modeId: "plan",
+    title: "Plan",
+    titleI18n: { "zh-CN": "计划", "en-US": "Plan" },
+    description: "Read-only planning mode",
+    exclusive: true,
+    slashCommand: "plan",
+  },
+  {
+    pluginId: "demo-review",
+    contributionId: "review-mode",
+    modeId: "review",
+    title: "Review",
+    exclusive: false,
+  },
+];
+
+describe("slashCommands", () => {
+  it("terminal-only pi commands are not sent to the model", () => {
+    expect(
+      isExtensionSlashCommand("/web-tools --show", [
+        { name: "web-tools", source: "extension" },
+      ]),
+    ).toBe(true);
+    expect(
+      isExtensionSlashCommand("/compact", [{ name: "compact", source: "builtin" }]),
+    ).toBe(false);
+    expect(isTerminalOnlySlashCommand("/settings", [])).toBe(true);
+    expect(isTerminalOnlySlashCommand("/copy", [])).toBe(true);
+    expect(isTerminalOnlySlashCommand("/new", [])).toBe(true);
+    expect(isTerminalOnlySlashCommand("/compact", commands)).toBe(false);
+    expect(isTerminalOnlySlashCommand("/subagents list", commands)).toBe(false);
+    expect(isTerminalOnlySlashCommand("/plan", commands)).toBe(false);
+  });
 });
 
-test("plan mode follows the plannotator command and status", () => {
-  assert.equal(plannotatorPlanAvailable([{ name: "plannotator-plan-mode" }]), true);
-  assert.equal(plannotatorPlanAvailable([{ name: "/plannotator-plan-mode" }]), true);
-  assert.equal(plannotatorPlanAvailable([{ name: "compact" }]), false);
-  assert.equal(plannotatorPlanActive([{ key: "plannotator" }]), true);
-  assert.equal(plannotatorPlanActive([{ key: "other" }]), false);
+describe("pluginSessionMode", () => {
+  it("encodes and decodes plugin mode switch payloads", () => {
+    const encoded = encodePluginModeSwitch({ pluginId: "picode-plan", modeId: "plan" });
+    expect(decodePluginModeSwitch(encoded)).toEqual({
+      kind: "set",
+      mode: { pluginId: "picode-plan", modeId: "plan" },
+    });
+
+    const off = encodePluginModeSwitch(null);
+    expect(decodePluginModeSwitch(off)).toEqual({ kind: "off" });
+
+    expect(decodePluginModeSwitch("build")).toBeNull();
+    expect(decodePluginModeSwitch("plugin-mode:not-json")).toBeNull();
+    expect(decodePluginModeSwitch('plugin-mode:{"pluginId":"","modeId":"plan"}')).toBeNull();
+  });
+
+  it("matches plugin modes by slashCommand case-insensitively and extracts trailing text", () => {
+    expect(findPluginModeBySlashCommand([], "/plan hello")).toBeNull();
+    expect(findPluginModeBySlashCommand(sampleModes, "plan hello")).toBeNull();
+    expect(findPluginModeBySlashCommand(sampleModes, "/unknown")).toBeNull();
+    expect(findPluginModeBySlashCommand(sampleModes, "/review")).toBeNull();
+
+    expect(findPluginModeBySlashCommand(sampleModes, "/plan")).toEqual({
+      mode: sampleModes[0],
+      rest: "",
+    });
+    expect(findPluginModeBySlashCommand(sampleModes, "  /PLAN   design the API  ")).toEqual({
+      mode: sampleModes[0],
+      rest: "design the API",
+    });
+  });
 });

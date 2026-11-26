@@ -129,7 +129,11 @@ export function PluginPaneHost({
           <div
             className={cn(
               "flex min-h-0 flex-1 flex-col",
-              fullBleedPanelLog ? "overflow-hidden bg-panel" : "overflow-auto p-3",
+              fullBleedPanelLog
+                ? "overflow-hidden bg-panel"
+                : contribution.renderer === "page"
+                  ? "overflow-hidden bg-background"
+                  : "overflow-auto p-3",
             )}
           >
             {body}

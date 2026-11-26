@@ -11,6 +11,10 @@
 import { logger } from "@/logger.js";
 import { modelSelectionSchema, type ModelSelection } from "@picode/shared";
 import { submissionModeSchema, type SubmissionMode } from "@picode/shared/picode-protocol-v4";
+import {
+  parseActivePluginModeRef,
+  type ActivePluginModeRef,
+} from "@/v4/composer/pluginSessionMode.js";
 import type { ComposerMentionPrefill } from "@/store/picodeSessionStoreTypes.js";
 
 export interface V4ComposerDraft {
@@ -25,7 +29,8 @@ export interface V4ComposerDraft {
   mention?: ComposerMentionPrefill;
   /** 有合法 mode 表示已经初始化；没有模型仍是明确空态，不能按旧文本草稿补默认。 */
   mode?: SubmissionMode;
-  planEnabled?: boolean;
+  /** 新建任务草稿预选的通用插件会话模式；随 createSession.config.activePluginMode 原子带入。 */
+  activePluginMode?: ActivePluginModeRef | null;
   /** 新建任务还没会话时，UI 设计勾选先记在这里。 */
   uiDesignEnabled?: boolean;
   /** 尚未提交的 Goal 模式选择；运行事实只读 Host Goal/queue 投影。 */
@@ -124,6 +129,7 @@ function readDraft(value: unknown): V4ComposerDraft | null {
     ["files", "skills", "commands", "subagents", "whiteboards", "sessions", "plugins"].includes(
       String(mention.category),
     );
+  const activePluginMode = parseActivePluginModeRef(value.activePluginMode);
   return {
     text: value.text,
     ...(isRecord(value.restoredGoalInput) &&
@@ -141,11 +147,7 @@ function readDraft(value: unknown): V4ComposerDraft | null {
       : {}),
     ...(hasMention ? { mention: mention as unknown as ComposerMentionPrefill } : {}),
     ...(mode.success ? { mode: mode.data === "plan" ? ("build" as const) : mode.data } : {}),
-    ...(typeof value.planEnabled === "boolean"
-      ? { planEnabled: value.planEnabled }
-      : mode.success
-        ? { planEnabled: mode.data === "plan" }
-        : {}),
+    ...(activePluginMode ? { activePluginMode } : {}),
     ...(typeof value.uiDesignEnabled === "boolean"
       ? { uiDesignEnabled: value.uiDesignEnabled }
       : {}),
@@ -213,6 +215,7 @@ export function persistV4ComposerDraft(
     !draft.editorStateJson &&
     !draft.mention &&
     !draft.mode &&
+    !draft.activePluginMode &&
     !draft.modelSelection &&
     !draft.goalModeEnabled &&
     !draft.initializeFromNewTask

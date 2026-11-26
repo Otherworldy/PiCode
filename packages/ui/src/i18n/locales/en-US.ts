@@ -127,6 +127,7 @@ const enUS: Record<string, string> = {
   "common.retry": "Retry",
   "common.close": "Close",
   "chat.plan.removeMarker": "Turn off Plan mode",
+  "chat.pluginMode.removeMarker": "Turn off {mode} mode",
   "chat.uiDesign.removeMarker": "Turn off UI design mode",
   "common.confirm": "Confirm",
   "common.more": "More",

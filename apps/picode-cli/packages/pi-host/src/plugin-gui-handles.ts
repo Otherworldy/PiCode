@@ -5,8 +5,18 @@ import type {
   PluginGuiInteractionResponse,
   PluginGuiSessionHandle,
   PluginGuiWorkspaceHandle,
+  PluginModeChangeListener,
+  PluginReviewHoldOptions,
+  PluginSessionModeRef,
 } from "@picode/contracts";
 import type { ZCodeNativePluginGuiEvent, ZCodeNativePluginGuiPendingInteraction } from "@picode/shared";
+
+export interface PluginGuiSessionController {
+  getActiveMode(): PluginSessionModeRef | null;
+  requestModeChange(pluginId: string, modeId: string | null): Promise<boolean>;
+  beginReviewHold(pluginId: string, holdId: string, options?: PluginReviewHoldOptions): void;
+  settleReviewHold(pluginId: string, holdId: string): void;
+}
 
 export interface PendingInteractionRecord {
   dto: ZCodeNativePluginGuiPendingInteraction;
@@ -38,6 +48,13 @@ export interface HubHandleHost {
   pushStream(input: { pluginId: string; streamId: string; workspaceKey: string; sessionId?: string; chunk: string }): void;
   clearStream(input: { pluginId: string; streamId: string; workspaceKey: string; sessionId?: string }): void;
   emit(workspaceKey: string, event: ZCodeNativePluginGuiEvent): void;
+  getSessionController(workspaceKey: string, sessionId: string): PluginGuiSessionController | undefined;
+  addModeListener(
+    workspaceKey: string,
+    sessionId: string,
+    pluginId: string,
+    listener: PluginModeChangeListener,
+  ): () => void;
 }
 
 export function createSessionHandle(
@@ -46,6 +63,8 @@ export function createSessionHandle(
 ): { handle: PluginGuiSessionHandle; dispose: () => void } {
   const ownedCalls = new Set<string>();
   const ownedInteractions = new Set<string>();
+  const ownedModeUnsubs = new Set<() => void>();
+  const ownedHolds = new Set<string>();
   let disposed = false;
 
   const assertActive = () => {
@@ -159,6 +178,43 @@ export function createSessionHandle(
         });
       });
     },
+    getActiveMode: () => {
+      if (disposed) return null;
+      return host.getSessionController(input.workspaceKey, input.sessionId)?.getActiveMode() ?? null;
+    },
+    onModeChange: (listener) => {
+      assertActive();
+      const unsub = host.addModeListener(input.workspaceKey, input.sessionId, input.pluginId, listener);
+      ownedModeUnsubs.add(unsub);
+      return () => {
+        ownedModeUnsubs.delete(unsub);
+        unsub();
+      };
+    },
+    requestModeChange: async (modeId) => {
+      if (disposed) return false;
+      const controller = host.getSessionController(input.workspaceKey, input.sessionId);
+      if (!controller) return false;
+      return controller.requestModeChange(input.pluginId, modeId);
+    },
+    beginReviewHold: (holdId, options) => {
+      if (disposed) return;
+      const trimmed = holdId.trim();
+      if (!trimmed) return;
+      ownedHolds.add(trimmed);
+      host
+        .getSessionController(input.workspaceKey, input.sessionId)
+        ?.beginReviewHold(input.pluginId, trimmed, options);
+    },
+    settleReviewHold: (holdId) => {
+      if (disposed) return;
+      const trimmed = holdId.trim();
+      if (!trimmed) return;
+      ownedHolds.delete(trimmed);
+      host
+        .getSessionController(input.workspaceKey, input.sessionId)
+        ?.settleReviewHold(input.pluginId, trimmed);
+    },
   };
 
   return {
@@ -170,6 +226,11 @@ export function createSessionHandle(
       ownedCalls.clear();
       for (const id of ownedInteractions) host.interactions.get(id)?.resolve({ status: "cancelled" });
       ownedInteractions.clear();
+      for (const unsub of ownedModeUnsubs) unsub();
+      ownedModeUnsubs.clear();
+      const controller = host.getSessionController(input.workspaceKey, input.sessionId);
+      for (const holdId of ownedHolds) controller?.settleReviewHold(input.pluginId, holdId);
+      ownedHolds.clear();
     },
   };
 }

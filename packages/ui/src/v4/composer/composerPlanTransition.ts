@@ -10,6 +10,5 @@ export function applyComposerPlanTransition(
   return {
     ...draft,
     lastPlanTransitionId: transition.toolCallId,
-    planEnabled: transition.planEnabled,
   };
 }

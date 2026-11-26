@@ -119,6 +119,7 @@ const zhCN: Record<string, string> = {
   "common.retry": "重试",
   "common.close": "关闭",
   "chat.plan.removeMarker": "关闭计划模式",
+  "chat.pluginMode.removeMarker": "关闭 {mode} 模式",
   "chat.uiDesign.removeMarker": "关闭 UI 设计模式",
   "common.confirm": "确认",
   "common.more": "更多",

@@ -3,45 +3,35 @@ import { useServices } from "@/hooks/useServices.js";
 import type {
   PluginGuiContribution,
   PluginGuiHostWorkspace,
+  PluginGuiModeDescriptor,
   PluginGuiOpenSurfaceRequest,
   PluginGuiSurfaceSnapshot,
   PluginGuiToolLabel,
 } from "../contract.js";
 import {
   areGuiContributionsEqual,
+  areGuiModesEqual,
   areGuiToolLabelsEqual,
   EMPTY_GUI_CONTRIBUTIONS,
+  EMPTY_GUI_MODES,
   EMPTY_GUI_TOOL_LABELS,
   guiSurfaceKeyOf,
 } from "../domain/directoryState.js";
-import { enrichOpenSurfaceRequest } from "../domain/localizeContribution.js";
+import { buildOpenSurfaceRequestFromEvent, enrichOpenSurfaceRequest } from "../domain/localizeContribution.js";
 import { DirectorySurfaceStore } from "./directorySurfaceStore.js";
-import {
-  PluginGuiDirectoryContext,
-  PluginGuiSurfaceStoreContext,
-  surfaceKeyOf,
-  useHasVisibleGuiSection,
-  useOptionalPluginGuiDirectory,
-  usePluginGuiPageBudget,
-  usePluginGuiSlot,
-  usePluginGuiSurface,
-  type PluginGuiDirectoryValue,
-} from "./pluginGuiDirectoryContext.js";
+import { PluginGuiDirectoryContext, PluginGuiSurfaceStoreContext, type PluginGuiDirectoryValue } from "./pluginGuiDirectoryContext.js";
 
 export {
-  surfaceKeyOf,
-  useHasVisibleGuiSection,
-  useOptionalPluginGuiDirectory,
-  usePluginGuiPageBudget,
-  usePluginGuiSlot,
-  usePluginGuiSurface,
-  type PluginGuiDirectoryValue,
-};
+  surfaceKeyOf, useHasVisibleGuiSection, useOptionalPluginGuiDirectory,
+  usePluginGuiModes, usePluginGuiPageBudget, usePluginGuiSlot,
+  usePluginGuiSurface, type PluginGuiDirectoryValue,
+} from "./pluginGuiDirectoryContext.js";
 
 export function PluginGuiDirectoryProvider({
   activeSessionId,
   children,
   initialContributions,
+  initialModes,
   initialSurfaces,
   initialToolLabels,
   onOpenSurface,
@@ -50,6 +40,7 @@ export function PluginGuiDirectoryProvider({
   workspace: PluginGuiHostWorkspace | null;
   activeSessionId?: string;
   initialContributions?: PluginGuiContribution[];
+  initialModes?: PluginGuiModeDescriptor[];
   initialSurfaces?: Record<string, PluginGuiSurfaceSnapshot>;
   initialToolLabels?: Readonly<Record<string, PluginGuiToolLabel>>;
   onOpenSurface?: (request: PluginGuiOpenSurfaceRequest) => void;
@@ -84,6 +75,9 @@ export function PluginGuiDirectoryProvider({
   const [contributions, setContributions] = useState<readonly PluginGuiContribution[]>(
     () => initialContributions ?? EMPTY_GUI_CONTRIBUTIONS,
   );
+  const [modes, setModes] = useState<readonly PluginGuiModeDescriptor[]>(
+    () => initialModes ?? EMPTY_GUI_MODES,
+  );
   const [toolLabels, setToolLabels] = useState<Readonly<Record<string, PluginGuiToolLabel>>>(
     () => initialToolLabels ?? EMPTY_GUI_TOOL_LABELS,
   );
@@ -101,10 +95,15 @@ export function PluginGuiDirectoryProvider({
   const onOpenSurfaceRef = useRef(onOpenSurface);
   onOpenSurfaceRef.current = onOpenSurface;
 
+  const resetDirectoryState = useCallback(() => {
+    setContributions((prev) => (prev.length === 0 ? prev : EMPTY_GUI_CONTRIBUTIONS));
+    setModes((prev) => (prev.length === 0 ? prev : EMPTY_GUI_MODES));
+    setToolLabels((prev) => (Object.keys(prev).length === 0 ? prev : EMPTY_GUI_TOOL_LABELS));
+  }, []);
+
   const refreshContributions = useCallback(async () => {
     if (!guiService || !effectiveWorkspace) {
-      setContributions((prev) => (prev.length === 0 ? prev : EMPTY_GUI_CONTRIBUTIONS));
-      setToolLabels((prev) => (Object.keys(prev).length === 0 ? prev : EMPTY_GUI_TOOL_LABELS));
+      resetDirectoryState();
       setLoading(false);
       return;
     }
@@ -118,24 +117,24 @@ export function PluginGuiDirectoryProvider({
       });
       if (gen !== workspaceGenerationRef.current) return;
       if (res.status === "contributions") {
-        setContributions((prev) => {
-          if (areGuiContributionsEqual(prev, res.contributions)) return prev;
-          return res.contributions.length === 0 ? EMPTY_GUI_CONTRIBUTIONS : res.contributions;
-        });
-        const nextLabels = res.toolLabels ?? EMPTY_GUI_TOOL_LABELS;
-        setToolLabels((prev) => {
-          if (areGuiToolLabelsEqual(prev, nextLabels)) return prev;
-          return Object.keys(nextLabels).length === 0 ? EMPTY_GUI_TOOL_LABELS : nextLabels;
-        });
+        const nextContributions =
+          res.contributions.length === 0 ? EMPTY_GUI_CONTRIBUTIONS : res.contributions;
+        const nextModes = res.modes?.length ? res.modes : EMPTY_GUI_MODES;
+        const nextLabels =
+          res.toolLabels && Object.keys(res.toolLabels).length > 0
+            ? res.toolLabels
+            : EMPTY_GUI_TOOL_LABELS;
+        setContributions((prev) => (areGuiContributionsEqual(prev, nextContributions) ? prev : nextContributions));
+        setModes((prev) => (areGuiModesEqual(prev, nextModes) ? prev : nextModes));
+        setToolLabels((prev) => (areGuiToolLabelsEqual(prev, nextLabels) ? prev : nextLabels));
       }
       setLoading(false);
     } catch {
       if (gen !== workspaceGenerationRef.current) return;
-      setContributions((prev) => (prev.length === 0 ? prev : EMPTY_GUI_CONTRIBUTIONS));
-      setToolLabels((prev) => (Object.keys(prev).length === 0 ? prev : EMPTY_GUI_TOOL_LABELS));
+      resetDirectoryState();
       setLoading(false);
     }
-  }, [activeSessionId, effectiveWorkspace, guiService]);
+  }, [activeSessionId, effectiveWorkspace, guiService, resetDirectoryState]);
 
   const refreshContributionsRef = useRef(refreshContributions);
   refreshContributionsRef.current = refreshContributions;
@@ -197,9 +196,12 @@ export function PluginGuiDirectoryProvider({
       if (workspaceChanged || initialSurfaces === undefined) surfaceStore.reset();
       if (workspaceChanged || initialContributions === undefined) {
         setContributions((prev) => (prev.length === 0 ? prev : EMPTY_GUI_CONTRIBUTIONS));
+      }
+      if (workspaceChanged || initialModes === undefined) {
+        setModes((prev) => (prev.length === 0 ? prev : EMPTY_GUI_MODES));
+      }
       if (workspaceChanged || initialToolLabels === undefined) {
         setToolLabels((prev) => (Object.keys(prev).length === 0 ? prev : EMPTY_GUI_TOOL_LABELS));
-      }
       }
       setLoading(false);
       return;
@@ -207,11 +209,16 @@ export function PluginGuiDirectoryProvider({
 
     if (workspaceChanged) {
       surfaceStore.reset();
-      setContributions((prev) => (prev.length === 0 ? prev : EMPTY_GUI_CONTRIBUTIONS));
-      setToolLabels((prev) => (Object.keys(prev).length === 0 ? prev : EMPTY_GUI_TOOL_LABELS));
+      resetDirectoryState();
     }
 
     let active = true;
+    const handleEvent = (ev: Parameters<typeof surfaceStore.applyEvent>[0]) => {
+      if (ev.type === "contributionsChanged") void refreshContributionsRef.current();
+      else if (ev.type === "openSurface")
+        onOpenSurfaceRef.current?.(buildOpenSurfaceRequestFromEvent(contributionsRef.current, ev));
+      else surfaceStore.applyEvent(ev, subscribedKeysRef.current);
+    };
     const sub = guiService.onGuiEvent?.(workspaceKey)((packet) => {
       if (!active) return;
       if (packet.sequence > lastSequenceRef.current + 1 && lastSequenceRef.current > 0) {
@@ -232,19 +239,12 @@ export function PluginGuiDirectoryProvider({
               for (const meta of subscribedKeysRef.current.values()) void subscribeSurface(meta);
               return;
             }
-            for (const ev of batch.events) {
-              if (ev.type === "contributionsChanged") void refreshContributionsRef.current();
-              else surfaceStore.applyEvent(ev, subscribedKeysRef.current);
-            }
+            for (const ev of batch.events) handleEvent(ev);
           })
           .catch(() => undefined);
       }
       lastSequenceRef.current = packet.sequence;
-      if (packet.event.type === "contributionsChanged") {
-        void refreshContributionsRef.current();
-        return;
-      }
-      surfaceStore.applyEvent(packet.event, subscribedKeysRef.current);
+      handleEvent(packet.event);
     });
 
     return () => {
@@ -255,8 +255,10 @@ export function PluginGuiDirectoryProvider({
     effectiveWorkspace,
     guiService,
     initialContributions,
+    initialModes,
     initialSurfaces,
     initialToolLabels,
+    resetDirectoryState,
     subscribeSurface,
     surfaceStore,
     workspaceKey,
@@ -343,6 +345,7 @@ export function PluginGuiDirectoryProvider({
       workspaceKey,
       activeSessionId,
       contributions,
+      modes,
       toolLabels,
       loading,
       get surfaces() {
@@ -359,19 +362,9 @@ export function PluginGuiDirectoryProvider({
       openSurface,
     }),
     [
-      activeSessionId,
-      call,
-      contributions,
-      effectiveWorkspace,
-      loading,
-      openSurface,
-      refreshContributions,
-      resolveInteraction,
-      subscribeSurface,
-      surfaceStore,
-      toolLabels,
-      touchPageBudget,
-      workspaceKey,
+      activeSessionId, call, contributions, effectiveWorkspace, loading,
+      modes, openSurface, refreshContributions, resolveInteraction,
+      subscribeSurface, surfaceStore, toolLabels, touchPageBudget, workspaceKey,
     ],
   );
 

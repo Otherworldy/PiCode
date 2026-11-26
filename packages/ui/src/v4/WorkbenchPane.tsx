@@ -29,7 +29,6 @@ import type {
   OpenBackgroundBashSideTabRequest,
   OpenScopedSubagentDirectorySideTabRequest,
   OpenSelectionSideChatRequest,
-  OpenScopedPlanDetailSideTabRequest,
   SyncSubagentSessionTabsRequest,
 } from "@/lib/workspaceSidePane.js";
 import { SessionPane } from "@/v4/SessionPane.js";
@@ -283,7 +282,6 @@ export interface WorkbenchShellBinding {
   onOpenSubagentDirectory?: (request: OpenScopedSubagentDirectorySideTabRequest) => void;
   onSyncSubagentSessionTabs?: (request: SyncSubagentSessionTabsRequest) => void;
   onOpenSelectionSideChat?: (request: OpenSelectionSideChatRequest) => void;
-  onOpenPlanDetail?: (request: OpenScopedPlanDetailSideTabRequest) => void;
   conversationFindQuery?: string;
   conversationFindActiveIndex?: number;
   conversationFindNavigationRequestId?: number;
@@ -589,7 +587,6 @@ export function WorkbenchLeafPane({
           onOpenSubagentDirectory={shell.onOpenSubagentDirectory}
           onSyncSubagentSessionTabs={shell.onSyncSubagentSessionTabs}
           onOpenSelectionSideChat={shell.onOpenSelectionSideChat}
-          onOpenPlanDetail={shell.onOpenPlanDetail}
           conversationFindQuery={focused ? shell.conversationFindQuery : ""}
           conversationFindActiveIndex={focused ? (shell.conversationFindActiveIndex ?? -1) : -1}
           conversationFindNavigationRequestId={

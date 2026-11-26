@@ -10,10 +10,7 @@ import type { AssistantFeedbackHandler } from "@/v4/ConversationRowView.js";
 import type { Theme } from "@/useTheme.js";
 import type { ModelSelectionView } from "@picode/services";
 import type { ConversationAttachmentReadParams, ConversationTransport } from "@/v4/transport.js";
-import type {
-  OpenPlanDetailSideTabRequest,
-  OpenSubagentSideTabRequest,
-} from "@/lib/workspaceSidePane.js";
+import type { OpenSubagentSideTabRequest } from "@/lib/workspaceSidePane.js";
 import type {
   AttachmentRef,
   CommandAck,
@@ -123,7 +120,6 @@ export interface ConversationRowRenderContext {
   /** Assistant markdown 本地文件链接入口：由 shell 统一 stat 后分流到预览或文件树。 */
   onOpenFileLink?: (target: MessageFileLinkTarget) => void;
   onOpenSubagentSession?: (request: OpenSubagentSideTabRequest) => void;
-  onOpenPlanDetail?: (request: OpenPlanDetailSideTabRequest) => void;
   /**
    * 取消一项后台工作（`cancelBackgroundWork{workId}`），由宿主绑定 dispatchCommand + sessionId。
    */

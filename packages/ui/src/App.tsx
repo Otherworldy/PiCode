@@ -278,7 +278,6 @@ export function App({
     handleOpenSubagentDirectory,
     handleSyncSubagentSessionTabs,
     handleOpenSelectionSideChat,
-    handleOpenPlanDetail,
     handleOpenPluginUi,
     handleOpenPluginGuiSidePane,
     handleToggleTerminal,
@@ -1381,7 +1380,6 @@ export function App({
             handleOpenSubagentDirectory={handleOpenSubagentDirectory}
             handleSyncSubagentSessionTabs={handleSyncSubagentSessionTabs}
             handleOpenSelectionSideChat={handleOpenSelectionSideChat}
-            handleOpenPlanDetail={handleOpenPlanDetail}
             handleCloseCodeViewer={handleCloseCodeViewer}
             handleCloseGit={handleCloseGit}
             handleActivateSidePaneTab={handleActivateSidePaneTab}

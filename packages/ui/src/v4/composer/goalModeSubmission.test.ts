@@ -15,6 +15,7 @@ import {
   hasUnfinishedGoalMode,
   selectGoalAfterModeExit,
 } from "./goalModeSubmission.js";
+import { encodePluginModeSwitch } from "./pluginSessionMode.js";
 import { pendingCommandReplayFor } from "../pendingCommandReplay.js";
 
 const accepted: CommandAck = {
@@ -436,4 +437,19 @@ test("local-only Goal closes synchronously without a Host command", async () => 
   });
   assert.equal(selected, false);
   await pending;
+});
+
+test("unfinished Goal blocks activating plugin session modes while allowing turning them off", () => {
+  const activeGoalSnap = {
+    goal: { status: "active" as const },
+    queue: { items: [] },
+  } as unknown as Parameters<typeof goalModeSwitchBlocked>[0];
+  assert.equal(
+    goalModeSwitchBlocked(
+      activeGoalSnap,
+      encodePluginModeSwitch({ pluginId: "picode-plan@picode-local", modeId: "plan" }),
+    ),
+    true,
+  );
+  assert.equal(goalModeSwitchBlocked(activeGoalSnap, encodePluginModeSwitch(null)), false);
 });

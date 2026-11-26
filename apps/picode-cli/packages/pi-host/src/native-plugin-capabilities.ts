@@ -7,6 +7,8 @@ export interface NativePluginCapabilityBinding {
   installDigest: string;
   /** 目标 Host 的授权库存；只用于宿主比对和路由撤销。 */
   storageRoot?: string;
+  /** 模式绑定的只收紧策略：仅当对应模式被用户主动激活时生效，允许受信本地/官方插件启用。 */
+  modeBound?: boolean;
   /** 已授予且本次装配的能力。 */
   capabilities: PluginContributionKind[];
   contributions: PluginContribution[];
@@ -21,19 +23,36 @@ export interface NativePluginCapabilityHostInput {
 const SHELL_TOOLS = new Set(["bash", "powershell", "shell", "terminal"]);
 /**
  * 无法证明约束适用的入口：策略生效期间直接拒绝。
- * `js` / `node_repl` 是宿主内置的可读写文件系统工具，不能让它绕过路径白名单。
+ * `js` / `node_repl` / `picode_subagent` 均可在内部绕过路径或只读白名单，必须一并拦截。
  */
 const NESTED_TOOL_ENTRIES = new Set([
+  "agent",
   "bash",
   "codemode",
   "delegate",
   "js",
   "node_repl",
+  "picode_subagent",
   "powershell",
   "shell",
+  "subagent",
   "task",
   "terminal",
   "tool_search",
+]);
+/** 只读模式默认放行的宿主/Pi 内置只读工具（不含任何写文件、Shell 或子代理入口）。 */
+const READ_ONLY_BUILTIN_TOOLS = new Set([
+  "find",
+  "get_search_content",
+  "glob",
+  "grep",
+  "list_dir",
+  "ls",
+  "one_search",
+  "read",
+  "search_files",
+  "source_check",
+  "web_fetch",
 ]);
 const PATH_ARG_KEYS = ["file_path", "filePath", "filepath", "path", "target", "target_path"];
 
@@ -110,11 +129,21 @@ function readPathArgs(args: unknown): string[] {
 export class NativePluginCapabilityHost {
   private disposed = false;
   private readonly revoked = new Set<string>();
+  private activeMode: { pluginId: string; modeId: string } | null = null;
 
   constructor(private readonly input: NativePluginCapabilityHostInput) {}
 
   get bindings(): readonly NativePluginCapabilityBinding[] {
     return this.input.bindings;
+  }
+
+  /** 更新当前会话激活的插件模式，实时切换绑定 `whenMode` 的声明式工具策略。 */
+  setActiveMode(mode: { pluginId: string; modeId: string } | null): void {
+    this.activeMode = mode ? { pluginId: mode.pluginId, modeId: mode.modeId } : null;
+  }
+
+  getActiveMode(): { pluginId: string; modeId: string } | null {
+    return this.activeMode ? { ...this.activeMode } : null;
   }
 
   /**
@@ -126,12 +155,20 @@ export class NativePluginCapabilityHost {
     if (policies.length === 0) return;
     const isMcpTool = toolName.startsWith("mcp__");
     const baseName = toolName.includes("__") ? toolName.split("__").pop()! : toolName;
+    const normalizedBase = baseName.toLowerCase();
     for (const { binding, policy } of policies) {
-      // denyShell 独立于 tools 名单：声明了就覆盖所有 shell 入口。
-      if (policy.denyShell && SHELL_TOOLS.has(baseName)) {
+      // denyShell 独立于 tools 名单：声明了就覆盖所有 shell 入口（大小写不敏感）。
+      if (policy.denyShell && SHELL_TOOLS.has(normalizedBase)) {
         throw Object.assign(new Error(`${binding.pluginId} denies shell tools`), {
           code: "plugin_capability_tool_policy",
         });
+      }
+      if (NESTED_TOOL_ENTRIES.has(normalizedBase)) {
+        // 嵌套入口（codemode / node_repl / 子代理）不受工具名约束，无法证明策略适用：直接拒绝。
+        throw Object.assign(
+          new Error("Nested tool entries are blocked while a tool policy is active"),
+          { code: "plugin_capability_tool_policy" },
+        );
       }
       const matches =
         policy.tools.includes(toolName) || (!isMcpTool && policy.tools.includes(baseName));
@@ -141,6 +178,16 @@ export class NativePluginCapabilityHost {
           new Error("MCP tools from other servers are blocked while a tool policy is active"),
           { code: "plugin_capability_tool_policy" },
         );
+      }
+      if (policy.readOnly) {
+        const allowedReadOnly =
+          (!isMcpTool && READ_ONLY_BUILTIN_TOOLS.has(normalizedBase)) || matches;
+        if (!allowedReadOnly) {
+          throw Object.assign(
+            new Error(`${binding.pluginId} read-only mode blocks tool ${toolName}`),
+            { code: "plugin_capability_tool_policy" },
+          );
+        }
       }
       if (!matches) continue;
       if (policy.pathPatterns.length === 0) continue;
@@ -160,15 +207,6 @@ export class NativePluginCapabilityHost {
           });
         }
       }
-    }
-    if (NESTED_TOOL_ENTRIES.has(baseName)) {
-      // 嵌套入口（codemode / node_repl / 子代理）不受工具名约束，无法证明策略适用：直接拒绝。
-      throw Object.assign(
-        new Error("Nested tool entries are blocked while a tool policy is active"),
-        {
-          code: "plugin_capability_tool_policy",
-        },
-      );
     }
   }
 
@@ -194,7 +232,17 @@ export class NativePluginCapabilityHost {
         continue;
       if (this.input.verify?.(binding) === false) continue;
       for (const contribution of binding.contributions) {
-        if (contribution.kind === "toolPolicy") active.push({ binding, policy: contribution });
+        if (contribution.kind !== "toolPolicy") continue;
+        if (contribution.whenMode !== undefined) {
+          if (
+            !this.activeMode ||
+            this.activeMode.pluginId !== binding.pluginId ||
+            this.activeMode.modeId !== contribution.whenMode
+          ) {
+            continue;
+          }
+        }
+        active.push({ binding, policy: contribution });
       }
     }
     return active;

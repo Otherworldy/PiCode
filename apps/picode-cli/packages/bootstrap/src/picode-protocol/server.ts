@@ -604,6 +604,7 @@ export class ZCodeProtocolAgentServer {
       ),
       piHost: new HostSessionRegistry({
         capabilities,
+        pluginGuiHub: this.pluginGuiHub,
         resolveDeclarativeCommand: (cwd, text) => resolveZCodeCustomCommandPrompt(text, {
           declarativeOnly: true,
           env: resolvedDeps.env,

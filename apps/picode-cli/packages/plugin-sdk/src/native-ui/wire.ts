@@ -113,6 +113,10 @@ export const PLUGIN_UI_ICON_NAMES = [
   "check",
   "alert",
   "chevronRight",
+  "lightbulb",
+  "layout",
+  "target",
+  "listChecks",
 ] as const;
 
 export type PluginUiIconName = (typeof PLUGIN_UI_ICON_NAMES)[number];

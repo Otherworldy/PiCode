@@ -49,7 +49,7 @@ export const PLUGIN_CONTRIBUTION_HOST_VERSION: Readonly<Record<PluginContributio
   });
 
 export const PLUGIN_CONTRIBUTION_HOST_READY: ReadonlySet<PluginContributionKind> =
-  new Set<PluginContributionKind>(["command", "skill", "ask", "status", "toolPolicy", "ui"]);
+  new Set<PluginContributionKind>(["command", "skill", "ask", "status", "mode", "toolPolicy", "ui"]);
 
 export const PLUGIN_CONTRIBUTION_ISSUE_CODES = [
   "plugin_contribution_invalid",
@@ -90,12 +90,22 @@ export interface PluginModeContribution extends PluginContributionBase {
   kind: "mode";
   modeId: string;
   title: string;
+  titleI18n?: Record<string, string>;
+  description?: string;
+  descriptionI18n?: Record<string, string>;
+  icon?: string;
   exclusive: boolean;
-  promptSection: string;
+  exclusiveGroup?: string;
+  slashCommand?: string;
+  promptSection?: string;
 }
 
 export interface PluginToolPolicyContribution extends PluginContributionBase {
   kind: "toolPolicy";
+  /** 仅当同一插件中声明的该 `modeId` 处于激活态时生效；省略表示会话级常驻。 */
+  whenMode?: string;
+  /** 为 true 时仅放行内置只读工具与 `tools` 中显式列出的本插件工具，拒绝其余写工具与嵌套入口。 */
+  readOnly?: boolean;
   tools: readonly string[];
   pathPatterns: readonly string[];
   denyShell: boolean;
@@ -193,6 +203,18 @@ export function isPluginUiContribution(
   contribution: PluginContribution,
 ): contribution is PluginUiContribution {
   return contribution.kind === PLUGIN_UI_KIND;
+}
+
+export function isPluginModeContribution(
+  contribution: PluginContribution,
+): contribution is PluginModeContribution {
+  return contribution.kind === "mode";
+}
+
+export function isPluginToolPolicyContribution(
+  contribution: PluginContribution,
+): contribution is PluginToolPolicyContribution {
+  return contribution.kind === "toolPolicy";
 }
 
 export interface PluginToolLabelEntry {

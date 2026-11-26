@@ -17,7 +17,11 @@ import { getPluginUiSlot } from "../native-ui/catalog.js";
 import { parsePluginUiContribution } from "../native-ui/parse.js";
 import type { PluginUiNode } from "../native-ui/wire.js";
 import {
-  asStringList,
+  linkModeContributions,
+  parseModeContribution,
+  parseToolPolicyContribution,
+} from "./parse-mode-policy.js";
+import {
   asText,
   CONTRIBUTION_ID_PATTERN,
   CONTRIBUTION_PATH_MAX_CHARS,
@@ -26,9 +30,6 @@ import {
 } from "../validation.js";
 
 const PROMPT_MAX_CHARS = 8000;
-const PROMPT_SECTION_MAX_CHARS = 4000;
-const MAX_TOOL_NAMES = 24;
-const MAX_PATH_PATTERNS = 16;
 const NATIVE_TOOL_DESCRIPTION_MAX_CHARS = 2000;
 
 function isNativeToolEntry(value: string): boolean {
@@ -107,8 +108,9 @@ export function parsePluginContributions(input: {
     contributions.push(contribution);
     seenIndexes.set(contribution.id, index);
   });
+  const linkedSurfaces = linkTargetSurfaces({ contributions, push, seenIndexes });
   return {
-    contributions: linkTargetSurfaces({ contributions, push, seenIndexes }),
+    contributions: linkModeContributions({ contributions: linkedSurfaces, push, seenIndexes }),
     issues,
   };
 }
@@ -295,46 +297,10 @@ function parseKind(input: {
       }
       return { ...base, kind: "skill", path };
     }
-    case "mode": {
-      const modeId = asText(raw.modeId, 64);
-      const title = asText(raw.title, CONTRIBUTION_TITLE_MAX_CHARS);
-      const promptSection = asText(raw.promptSection, PROMPT_SECTION_MAX_CHARS);
-      if (!modeId || !CONTRIBUTION_ID_PATTERN.test(modeId)) {
-        return invalid("`modeId` must be a stable id");
-      }
-      if (!title) return invalid("`title` must be a non-empty string");
-      if (!promptSection) return invalid("`promptSection` must be a non-empty string");
-      return {
-        ...base,
-        kind: "mode",
-        modeId,
-        title,
-        exclusive: raw.exclusive !== false,
-        promptSection,
-      };
-    }
-    case "toolPolicy": {
-      const tools = asStringList(raw.tools, MAX_TOOL_NAMES, 64);
-      const pathPatterns = asStringList(
-        raw.pathPatterns,
-        MAX_PATH_PATTERNS,
-        CONTRIBUTION_PATH_MAX_CHARS,
-      );
-      const denyShell = raw.denyShell === true;
-      if (!tools) return invalid("`tools` must be a non-empty string array");
-      if (!pathPatterns && !denyShell) {
-        return invalid(
-          "`pathPatterns` or `denyShell` is required; a policy must tighten something",
-        );
-      }
-      return {
-        ...base,
-        kind: "toolPolicy",
-        tools,
-        pathPatterns: pathPatterns ?? [],
-        denyShell,
-      };
-    }
+    case "mode":
+      return parseModeContribution({ base, id, push, raw });
+    case "toolPolicy":
+      return parseToolPolicyContribution({ base, id, push, raw });
     case "turnSignal": {
       const max = typeof raw.maxContinuations === "number" ? raw.maxContinuations : 1;
       if (!Number.isInteger(max) || max < 0 || max > 3) {
