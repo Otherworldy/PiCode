@@ -281,8 +281,8 @@ pane 切走 → SessionDataLayer 释放租约 → Host 帧更新原 Conversation
 
 ## 行为
 
-- Goal 是 Plan 与 UI 设计旁边的会话执行模式，不是 `SubmissionMode` 的成员，也不改变普通模型权限档位。
-- Goal 的关闭按钮及菜单取消勾选在已有 unfinished / queued Goal 时也可用；关闭通过 `clearGoal` 提交当前 targetId（无目标为 null）与全部 Goal queueItemId，等待无失败原因的 accepted / duplicate ACK 后才清除本 scope 的草稿选择。失败、noop、过期 scope 和结果未知均保留草稿及附件并反馈错误；使用已有模式切换 pending 门禁，等待中不允许重复关闭或提交。切换 pane / session / workspace 后，旧 ACK 不得修改新 scope 的草稿、pending 或错误提示；pending 随原绑定代次持有，切换后新 scope 立即恢复可操作，新 scope 开始的操作不能被旧 finally 清除。交互验收须挂载实际 SessionPane，覆盖延迟关闭 ACK 后切换 scope、在新 scope 输入和新旧 ACK 交错。仅本地未提交的 Goal 选择仍直接关闭草稿。Stop / pauseGoal 继续保留可恢复目标；关闭才结束目标，关闭后的 Host goal:null 解除 Plan/UI 互斥。
+- Goal 是插件会话模式旁边的内置会话执行模式，不是 `SubmissionMode` 的成员，也不改变普通模型权限档位。
+- Goal 的关闭按钮及菜单取消勾选在已有 unfinished / queued Goal 时也可用；关闭通过 `clearGoal` 提交当前 targetId（无目标为 null）与全部 Goal queueItemId，等待无失败原因的 accepted / duplicate ACK 后才清除本 scope 的草稿选择。失败、noop、过期 scope 和结果未知均保留草稿及附件并反馈错误；使用已有模式切换 pending 门禁，等待中不允许重复关闭或提交。切换 pane / session / workspace 后，旧 ACK 不得修改新 scope 的草稿、pending 或错误提示；pending 随原绑定代次持有，切换后新 scope 立即恢复可操作，新 scope 开始的操作不能被旧 finally 清除。交互验收须挂载实际 SessionPane，覆盖延迟关闭 ACK 后切换 scope、在新 scope 输入和新旧 ACK 交错。仅本地未提交的 Goal 选择仍直接关闭草稿。Stop / pauseGoal 继续保留可恢复目标；关闭才结束目标，关闭后的 Host goal:null 解除互斥模式锁定。
 - 未提交的 Goal 选择保存在当前 Composer draft scope。新建任务 scope 和 session scope 相互隔离；其值只表示本地提交意图，不代表 Host 已有 Goal。
 - Host 投影中的未完成 Goal（状态不是 `verified`）或 Goal queue item 表示 Goal 正在生效。Composer 以该投影派生选中态；Goal 投影为 `verified` 后自动退出 Goal 模式。不得从 draft 复原覆盖 Host 的运行事实。
 - Goal 模式首次提交时，编辑器可见文本是 canonical objective。V4 `sendGoalCommand.text` 存 objective，`initialInputText` 存同一条首发输入的完整文本（含 `composerPromptContexts` 的隐藏尾块），`displayText` 只用于用户可见的原始提交文本。缺省 `initialInputText` 的旧命令回退到 `displayText ?? text`。
@@ -290,7 +290,7 @@ pane 切走 → SessionDataLayer 释放租约 → Host 帧更新原 Conversation
 - 撤回后附加新上下文时，新上下文先编码为完整尾块组，再以长度标记拼接原始尾块；解析按边界分别调用既有解析器，按编码顺序展示，旧、新上下文各出现一次，历史正文不泄漏隐藏块。多组的派生展示 ID 按组区分，不回写原始输入。恢复数据不强制命令类型：用户显式退出 Goal 草稿选择后，仍保留上下文，按当前模式提交；撤回草稿发送时在首个异步操作前冻结命令类型，不受准备期间的新模式选择覆盖。
 - 首发附件使用既有 `attachments` refs，共享导入使用 `context_refs`；页面/选区/代码评论等 composer context 继续使用现有尾块编码，不并入 objective。Host 把这条输入持久化为同一个 command/input identity 的首条用户 transcript input，随后启动首次 Goal continuation。后续 continuation 沿用会话历史，不新建或重复附加首发输入。
 - 已有未完成 Goal 时，普通 Composer 输入仍走 `sendText`，按现有 guide/queue admission 引导当前目标；不得自动变成目标替换。只有用户显式发送 Goal 命令才设置/替换目标。
-- Plan、UI 设计与 Goal 互斥。未完成 Goal 时 Composer 模式控件、`/plan` shortcut 与 `/plannotator-plan-mode` dispatch 拒绝切到 Plan/UI；Host `setUiDesignMode`、Goal command 和 Plannotator `sendText` admission 作对应 guard。进入 Goal 前先退出现有 Plan/UI；Plan extension 与 UI 设计关闭均等待对应命令 accepted；首发仍检查 Host 扩展状态投影，未退出时拒绝提交。Host 对仍启用的其他 native 模式 fail closed。
+- 互斥的原生插件会话模式与 Goal 互斥。未完成 Goal 时 Composer 模式控件拒绝切到插件会话模式；Host `setPluginSessionMode` 与 Goal command 作对应 guard。进入 Goal 前先退出当前激活的插件会话模式并等待 `setPluginSessionMode(null)` accepted；Host 对仍启用的互斥 native 模式 fail closed。
 - 兼容 `/goal <objective>`、`/goal replace <objective>` 与 `/goal resume`。兼容命令与 Composer Goal mode 共用同一 Host lifecycle，不创建第二条执行路径。
 
 ## 所有者与顺序
