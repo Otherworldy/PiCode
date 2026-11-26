@@ -1,5 +1,7 @@
 # 会话状态胶囊的原生插件扩展点
 
+> **已替代（历史切片记录）**：旧 `nativePlugin/panel`、`session.capsule.entry` 与 `session.capsule.body` 已由统一 `nativePlugin/gui` 下的 `session.capsule.badge`、`session.capsule.section` 与 `appearance: "inline"` 取代。最新开发指南见 [PiCode 原生插件开发指南](../picode-native-plugin-capabilities.md)。
+
 本规范覆盖 OpenSpec `add-native-plugin-platform` 2.1 的胶囊切片：`session.capsule.entry`（收起态胶囊里的入口）、`session.capsule.body`（展开态胶囊里由入口选中的正文）与 `session.capsule.section`（展开态胶囊里自动显示的独立区块）在共享 UI 中的挂载、动作投影与生命周期。共享 UI 只做投影与呈现，会话、授权、安装代次与执行实例仍由既有 Host 端口拥有。
 
 ## 挂载点

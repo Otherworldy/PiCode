@@ -1,5 +1,7 @@
 # 已安装插件详情的原生区块（`plugins.detail`）
 
+> **已替代（历史切片记录）**：旧 `plugins.detail` 区块已并入统一 `nativePlugin/gui` 的 `settings.section` / `settings.tab` 挂载点。最新开发指南见 [PiCode 原生插件开发指南](../picode-native-plugin-capabilities.md)。
+
 本规范覆盖 OpenSpec `add-native-plugin-platform` 2.1 的插件详情切片：`plugins.detail` 在**真实已安装插件详情**里的挂载、已安装插件目标冻结、CLI 侧目标隔离与可用性边界。共享 UI 只负责挂载和呈现；安装代次、展示授权、runner 执行仍由既有区块链与 Host 端口拥有。本切片不新增能力 ID，不新增读取路径，也不把被查看插件的身份交给插件。
 
 ## 产品边界

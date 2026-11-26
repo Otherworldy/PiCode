@@ -1,77 +1,184 @@
-# PiCode 原生插件能力
+# PiCode 原生插件开发指南
 
 PiCode 原生插件通过 **PiCode 统一 GUI Bridge（`nativePlugin/gui`）** 与 **PiCode Host API** 为桌面与配对手机端提供跨端页面与界面扩展，并支持同包声明标准 **Pi Agent 扩展（`piExtensions`）**。`mcpServers` 可以和原生能力出现在同一个插件里，但只声明普通 MCP 工具、资源或 MCP Apps；宿主不会通过 MCP 回退或调用原生 GUI 能力。
 
 - **双层正交分工**：Agent 循环、模型工具、生命周期钩子与斜杠命令由同包 `piExtensions` 经 Pi `ExtensionAPI` 实现；桌面连续流（`desktop-continuous`）与配对手机可恢复流（`web-remote-replayable`）的跨端 GUI 表面与交互由 PiCode 原生插件承担。
 - **插件自通信与宿主权限分离**：插件自身前端表面与自身后端（会话内 Pi Extension 的 `gui` 句柄，或工作区/应用级 `runner`）之间通过 `publishState`、`pushStream`、`call`（带结构化返回值）与 `openSurface` 双向通信，无需申请宿主业务权限；仅当插件读写宿主数据（工作区文件、Git、待办、项目目录、会话内容、平台剪贴板/文件选择）时才逐项校验宿主能力授权与 `ui.epoch`。
-- **零贡献零界面**：任何挂载点在当前作用域下没有已启用插件的有效贡献时，客户端不渲染空按钮、空菜单或占位入口。
+- **零贡献零界面与动态静默**：任何挂载点在当前作用域下没有有效贡献时不渲染外框或占位；`native` 根节点 `when` 条件求值为假时整体静默（连同胶囊内部分隔线一并省略）；携带动态 `badge` 绑定的轻量按钮（如 `session.composer.toolbar`）在计数/徽章为空时不渲染。
 
 ## 清单声明（`.picode-plugin/plugin.json`）
 
-原生插件统一在包根目录 `.picode-plugin/plugin.json` 中声明 `piExtensions` 与 `contributions`（合法清单均可通过 `@picode/plugin-sdk` 的 `validatePluginManifest` 校验）：
+原生插件统一在包根目录 `.picode-plugin/plugin.json` 中声明元数据、`piExtensions`、`toolLabels` 与 `contributions`（合法清单均可通过 `@picode/plugin-sdk` 的 `validatePluginManifest` 校验）：
 
 ```json
 {
   "name": "example-process-plugin",
   "version": "1.0.0",
+  "displayName": "Background Processes",
+  "displayNameI18n": {
+    "en-US": "Background Processes",
+    "zh-CN": "后台进程"
+  },
+  "description": "Manage background shell processes with live log streaming.",
+  "descriptionI18n": {
+    "en-US": "Manage background shell processes with live log streaming.",
+    "zh-CN": "管理后台命令进程并实时查看流式输出日志。"
+  },
   "piExtensions": ["extensions/processes.ts"],
+  "toolLabels": {
+    "process_start": {
+      "title": "Start process",
+      "titleI18n": { "en-US": "Start process", "zh-CN": "启动进程" }
+    }
+  },
   "contributions": {
     "schemaVersion": 1,
     "entries": [
       {
-        "id": "capsule-badge",
+        "id": "composer-processes",
         "kind": "ui",
         "version": 1,
-        "slot": "session.capsule.badge",
+        "slot": "session.composer.toolbar",
         "scope": "session",
+        "surfaceId": "capsule",
+        "targetSurfaceId": "process-logs",
         "renderer": "native",
         "title": "Processes",
+        "titleI18n": { "en-US": "Processes", "zh-CN": "进程" },
         "icon": "terminal",
-        "badge": { "$bind": "runningBadge" },
-        "targetSurfaceId": "process-panel",
-        "view": {
-          "type": "badge",
-          "label": { "$bind": "runningBadge", "fallback": "0" },
-          "tone": "info"
-        }
+        "badge": { "$bind": "badge", "fallback": "" },
+        "view": { "type": "badge", "label": { "$bind": "badge", "fallback": "" }, "tone": "neutral" }
       },
       {
-        "id": "process-panel",
+        "id": "capsule-section",
         "kind": "ui",
         "version": 1,
-        "slot": "workspace.bottomPane.tab",
+        "slot": "session.capsule.section",
         "scope": "session",
+        "surfaceId": "capsule",
         "renderer": "native",
         "title": "Processes",
+        "titleI18n": { "en-US": "Processes", "zh-CN": "进程" },
         "icon": "terminal",
         "actions": [
-          { "id": "kill", "title": "Stop", "access": "write" }
+          { "id": "stop", "title": "Stop", "titleI18n": { "en-US": "Stop", "zh-CN": "停止" }, "access": "write", "requires": [], "gesture": true }
         ],
         "view": {
           "type": "column",
-          "gap": "sm",
+          "gap": "none",
+          "when": { "$bind": "hasRunning" },
           "children": [
             {
+              "type": "row",
+              "density": "header",
+              "gap": "xs",
+              "children": [
+                { "type": "text", "text": { "$i18n": { "en-US": "Processes", "zh-CN": "进程" } }, "tone": "subtle", "size": "base" },
+                {
+                  "type": "text",
+                  "text": {
+                    "$i18n": { "en-US": "{count} running", "zh-CN": "{count} 个运行中" },
+                    "params": { "count": { "$bind": "runningCount", "fallback": 0 } }
+                  },
+                  "tone": "subtlest",
+                  "size": "sm"
+                }
+              ]
+            },
+            {
               "type": "list",
+              "gap": "none",
               "each": { "$bind": "processes", "fallback": [] },
-              "emptyText": "No running processes",
               "template": {
                 "type": "row",
-                "gap": "xs",
+                "density": "item",
+                "align": "start",
+                "gap": "sm",
+                "openSurface": { "surfaceId": "process-logs", "params": { "id": { "$bind": "$item.id" } } },
                 "children": [
-                  { "type": "status", "label": { "$bind": "$item.status", "fallback": "running" } },
-                  { "type": "text", "text": { "$bind": "$item.command", "fallback": "" }, "tone": "mono" },
+                  { "type": "icon", "name": "terminal", "tone": "subtle" },
                   {
-                    "type": "button",
-                    "title": "Stop",
-                    "action": "kill",
-                    "tone": "destructive",
-                    "params": { "id": { "$bind": "$item.id" } }
+                    "type": "column",
+                    "gap": "xs",
+                    "grow": true,
+                    "children": [
+                      { "type": "text", "text": { "$bind": "$item.command", "fallback": "" }, "clamp": 2 },
+                      {
+                        "type": "row",
+                        "justify": "between",
+                        "gap": "sm",
+                        "children": [
+                          { "type": "text", "elapsedSince": { "$bind": "$item.startedAt" }, "tone": "subtle", "size": "base" },
+                          {
+                            "type": "button",
+                            "title": { "$i18n": { "en-US": "Stop", "zh-CN": "停止" } },
+                            "action": "stop",
+                            "tone": "ghost",
+                            "size": "xs",
+                            "icon": "stop",
+                            "params": { "id": { "$bind": "$item.id" } }
+                          }
+                        ]
+                      }
+                    ]
                   }
                 ]
               }
+            }
+          ]
+        }
+      },
+      {
+        "id": "process-logs",
+        "kind": "ui",
+        "version": 1,
+        "slot": "workspace.sidePane.tab",
+        "scope": "session",
+        "surfaceId": "process-logs",
+        "renderer": "native",
+        "title": "Processes",
+        "titleI18n": { "en-US": "Processes", "zh-CN": "进程" },
+        "icon": "terminal",
+        "actions": [
+          { "id": "selectProcess", "title": "Select process", "titleI18n": { "en-US": "Select process", "zh-CN": "选择进程" }, "access": "read", "requires": [] },
+          { "id": "stop", "title": "Stop", "titleI18n": { "en-US": "Stop", "zh-CN": "停止" }, "access": "write", "requires": [], "gesture": true }
+        ],
+        "view": {
+          "type": "column",
+          "gap": "none",
+          "children": [
+            {
+              "type": "row",
+              "density": "toolbar",
+              "gap": "xs",
+              "wrap": true,
+              "when": { "$bind": "hasMultiple" },
+              "children": [
+                {
+                  "type": "list",
+                  "direction": "row",
+                  "wrap": true,
+                  "gap": "xs",
+                  "each": { "$bind": "processes", "fallback": [] },
+                  "template": {
+                    "type": "button",
+                    "title": { "$bind": "$item.displaySummary", "fallback": "" },
+                    "action": "selectProcess",
+                    "tone": "ghost",
+                    "active": { "$bind": "$item.selected" },
+                    "size": "xs",
+                    "params": { "id": { "$bind": "$item.id" } }
+                  }
+                }
+              ]
             },
-            { "type": "log", "streamId": { "$bind": "activeStreamId" }, "maxLines": 500 }
+            {
+              "type": "log",
+              "presentation": "panel",
+              "running": { "$bind": "activeRunning" },
+              "streamId": { "$bind": "activeStreamId", "fallback": "none" },
+              "maxLines": 2000
+            }
           ]
         }
       }
@@ -80,8 +187,34 @@ PiCode 原生插件通过 **PiCode 统一 GUI Bridge（`nativePlugin/gui`）** �
 }
 ```
 
-- `piExtensions`：包根内受管相对 `.ts`/`.mts`/`.mjs`/`.js` 入口（禁止越界 `..` 或符号链接）。启用并核验摘要后挂载到会话运行时，宿主向其注入仅绑定当前 `{ pluginId, workspaceKey, sessionId }` 的 `gui` 句柄。
-- `ask` v2、`status` v2、`command`、`skill` 与 `toolPolicy` 继续保留既有声明契约；已废弃的 `backgroundProcessSnapshot`、`local-ipc-v1`、`process.stop` 与 `process.output` 已被移除并在校验时直接拒绝。
+- **`piExtensions`**：包根内受管相对 `.ts`/`.mts`/`.mjs`/`.js` 入口（最多 16 个，禁止越界 `..` 或符号链接）。启用后挂载到会话 Pi 运行时，宿主注入仅绑定当前 `{ pluginId, workspaceKey, sessionId }` 的隔离 `gui` 句柄。
+- **`toolLabels`**：可选映射表（最多 64 个工具名），为插件注册的扩展工具声明 `{ title, titleI18n }`。会话工具调用卡（包括未覆盖 `session.tool.renderer` 的默认折叠行）会按客户端语言自动展示本地化类别名称。
+- **已废弃契约**：`backgroundProcessSnapshot`、`local-ipc-v1`、`process.stop` 与 `process.output` 已被移除并在清单校验阶段直接拒绝；`ask` v2、`status` v2、`command`、`skill` 与 `toolPolicy` 保持兼容。
+
+## 多语言本地化（i18n）
+
+1. **包级与贡献级**：
+   - 清单顶层支持 `displayName` / `displayNameI18n` 与 `description` / `descriptionI18n`（本地导入插件在设置页已安装列表与搜索中自动按语言展示）。
+   - 每个 `kind: "ui"` 贡献条目及 `actions[]` 中的每个动作均支持 `title` + `titleI18n`（兼容 `title_i18n`，最多 32 个 locale 键，如 `"zh-CN"`、`"en-US"`）。
+2. **声明式文本与动态状态 `$i18n`**：
+   - 原生节点的所有展示文本字段（`text.text`、`status.label`、`badge.label`、`button.title`、`list.emptyText`、`table.columns[]`、`form.fields[].title/placeholder`、`form.submitTitle`）及 `$bind` 的 `fallback` 均可传入 `{ "$i18n": Record<string, string>, "params"?: Record<string, PluginUiBindable<PluginUiScalar>> }`。
+   - 后端经 `gui.publishState(...)` 发布的状态字段本身也可直接写入 `{ "$i18n": { "en-US": "...", "zh-CN": "..." }, "params"?: { ... } }`。桌面端与配对手机端共用同一份后端状态，各自按客户端当前 `locale`（精确匹配 → 语言前缀 → 默认/英文兜底）实时渲染，切换语言即时生效。
+
+## 声明式原生组件目录（`PluginUiNode`）
+
+客户端渲染器只接受以下 11 种受批节点类型；所有节点均支持 `when: { "$bind": string, "fallback"?: boolean }` 条件显隐（禁止 `__proto__`/`constructor`/`prototype` 等原型链路径）：
+
+| 节点 `type` | 关键属性与能力 |
+| --- | --- |
+| `text` | `text`（字面量 / `$i18n` / `$bind`）、`tone`（`default \| subtle \| subtlest \| mono`）、`size`（`sm \| base`）、`weight`（`normal \| medium`）、`clamp`（`1 \| 2 \| 3`）、`elapsedSince`（`$bind` 毫秒时间戳，客户端按秒实时渲染相对耗时） |
+| `status` / `badge` | `label`（字面量 / `$i18n` / `$bind`）、`tone`（支持 `$bind`：`neutral \| info \| warning \| danger \| success`） |
+| `icon` | `name`（支持 `$bind`，枚举：`terminal \| cpu \| activity \| stop \| play \| logs \| refresh \| trash \| clock \| check \| alert \| chevronRight`）、`tone`（`default \| subtle \| subtlest \| neutral \| info \| warning \| danger \| success`） |
+| `row` / `column` | `gap`（`none \| xs \| sm \| md`）、`justify`（`start \| between \| end`）、`align`（`start \| center \| stretch`）、`density`（`default \| compact \| header \| item \| toolbar`）、`grow`；`row` 额外支持 `wrap` 与整行可点击交互（`action`、`params`、`openSurface`） |
+| `list` | 静态 `items` 或动态 `each` + `template`（迭代作用域通过 `$item` 读取），支持 `direction`（`column \| row`）、`wrap`、`gap`（`none \| xs \| sm`）、`emptyText` |
+| `table` | `columns`（静态或 `$i18n` 表头）、`rows`（二维字符串数组或 `$bind`） |
+| `log` | `streamId`（流通道 ID 或 `$bind`）或静态 `lines`、`maxLines`（1..5000）、`presentation`（`card \| panel`，`panel` 用于侧栏/底栏无外框满高流式终端）、`running`（布尔或 `$bind`，展示运行中指示器） |
+| `form` | `fields`（`id`、`title`、`type?: text \| number \| boolean`、`placeholder`、`defaultValue`）、`submitAction`、`submitTitle`、`submits?: "session-input"`、`textField` |
+| `button` | `title`（字面量 / `$i18n` / `$bind`）、`action`、`tone`（`default \| primary \| destructive \| ghost`）、`size`（`xs \| sm`）、`icon`（安全枚举）、`active`（布尔或 `$bind`，高亮当前选中项并同步 `aria-pressed`）、`disabled`、`params`、`openSurface`、`submits: "session-input"`、`adds: "composer-context"` |
 
 ## 使用 `definePluginGui` 与 `getPluginGui`
 
@@ -97,20 +230,30 @@ export const manifest = definePluginManifest({
   surfaces: [
     {
       id: "process-panel",
-      slot: "workspace.bottomPane.tab",
+      slot: "workspace.sidePane.tab",
       scope: "session",
       title: "Processes",
-      actions: [{ id: "kill", title: "Stop", access: "write" }],
+      titleI18n: { "en-US": "Processes", "zh-CN": "进程" },
+      actions: [
+        { id: "selectProcess", title: "Select", access: "read", requires: [] },
+        { id: "kill", title: "Stop", titleI18n: { "en-US": "Stop", "zh-CN": "停止" }, access: "write", requires: [], gesture: true },
+      ],
       view: ui.column([
         ui.each(
           bind("processes", []),
           ui.row([
-            ui.status(bind("$item.status", "running")),
-            ui.text(bind("$item.command"), { tone: "mono" }),
-            ui.button("Stop", "kill", { tone: "destructive", params: { id: bind("$item.id") } }),
+            ui.button(bind("$item.name"), "selectProcess", {
+              tone: "ghost",
+              active: bind("$item.selected", false),
+              params: { id: bind("$item.id") },
+            }),
+            ui.button({ $i18n: { "en-US": "Stop", "zh-CN": "停止" } }, "kill", {
+              tone: "destructive",
+              params: { id: bind("$item.id") },
+            }),
           ]),
         ),
-        ui.log(bind("activeStreamId"), { maxLines: 500 }),
+        ui.log(bind("activeStreamId"), { maxLines: 2000 }),
       ]),
     },
   ],
@@ -125,20 +268,27 @@ export default function registerExtension(pi: unknown) {
 }
 ```
 
-## 统一挂载点矩阵（4 类容器）
+> 提示：若需使用 `icon` 节点、`row.density`、`button.size` / `button.icon`、`text.elapsedSince` 或 `log.presentation: "panel"` 等进阶布局字段，可直接在 `.picode-plugin/plugin.json` 中声明，或对构造出的节点补充对应 JSON 字段后经 `validatePluginManifest` 校验。
+
+## 统一挂载点矩阵（4 类容器 × 30 个挂载点）
 
 客户端使用 4 个通用容器承载全部标准挂载点；`< 768px` 窄屏与配对手机视口自动将侧栏与底栏面板映射为全屏可关闭抽屉 Sheet。
 
 | 容器原语 | 允许渲染器 | 挂载点（`slot`） |
 | --- | --- | --- |
 | 面板容器（`PluginPaneHost`） | `native` / `page` | `app.mainView`、`workspace.sidePane.tab`、`workspace.bottomPane.tab`、`app.dialog`、`settings.tab` |
-| 区块与卡片容器（`PluginSectionHost`） | `native` / `page` | `session.capsule.section`、`session.header`、`session.tool.renderer`、`session.inline`、`session.interaction`、`session.composer.above`、`workspace.git.actions`、`workspace.todos.actions`、`workspace.files.actions`、`settings.section` |
+| 区块与卡片容器（`PluginSectionHost`） | `native` / `page` | `session.capsule.section`、`session.header`、`session.tool.renderer`（固定保留 `<ToolLayout>` 折叠摘要外壳，自定义视图只挂展开区）、`session.inline`、`session.interaction`、`session.composer.above`、`workspace.git.actions`、`workspace.todos.actions`、`workspace.files.actions`、`settings.section` |
 | 轻量触发项与徽章（`PluginActionItems`） | 仅 `native` | `app.sidebar.nav`、`app.commandPalette`、`workspace.header.actions`、`workspace.menu`、`session.menu`、`session.row.badge`、`workspace.files.menu`、`session.capsule.badge`、`session.tool.actions`、`session.message.actions`、`session.selection.actions`、`session.composer.toolbar`、`session.composer.actionMenu`、`session.composer.footer` |
 | 输入上下文源（`PluginMentionHost`） | 仅 `native` | `session.composer.contextProvider` |
 
-## 隔离页面（`renderer: "page"`）与平台能力
+## 隔离页面（`renderer: "page"`）与 GUI Bridge
 
-在任意**面板容器**或**区块/卡片容器**中设置 `"renderer": "page"` 并给出 `"page": { "entry": "ui/index.html" }`，即可挂载沙箱隔离 `iframe`（`sandbox="allow-scripts"`、不透明 origin、严格 CSP 与每实例 CSPRNG 令牌）。页面通过 `ready` 转移的 `MessagePort` 直连同一 `nativePlugin/gui` 通道（状态、流式日志、带返回值的 `call`、受控 `openSurface`），并可按需申请独立平台意图与宿主读取能力：
+在任意**面板容器**或**区块/卡片容器**中设置 `"renderer": "page"` 并给出 `"page": { "entry": "ui/index.html" }`，即可挂载沙箱隔离 `iframe`（`sandbox="allow-scripts"`、不透明 `"null"` origin、严格 CSP 与每实例令牌）。
+
+- **GUI Bridge 握手**：页面发送 `ready` 时带上 `guiBridge: true` 并随 `MessageChannel` 转移 `port2`；通过 `port1` 即可收发统一 `nativePlugin/gui` 帧：
+  - 页面 → 宿主：`guiSubscribe`（可选 `surfaceId`、`sinceStateRevision`、`sinceStreamWatermark`）、`guiCall`（`requestId`、`method`、`params`）、`guiOpenSurface`（`surfaceId`、`params`）。
+  - 宿主 → 页面：`guiState`（含快照与增量流 `streams`）、`guiStream`（增量日志分片）、`guiCallResult`（`requestId`、`result`）。
+- **平台意图与宿主读取**：可按需声明 `app.client.read`、`platform.copy-text`、`platform.select-file`、`platform.open-workspace-file` 等能力，经由独立受控端点执行。
 
 ```json
 {
@@ -155,6 +305,7 @@ export default function registerExtension(pi: unknown) {
         "scope": "app",
         "renderer": "page",
         "title": "Board",
+        "titleI18n": { "en-US": "Board", "zh-CN": "看板" },
         "page": { "entry": "ui/index.html" },
         "capabilities": ["app.client.read", "platform.copy-text", "platform.select-file"]
       }
@@ -171,3 +322,4 @@ export default function registerExtension(pi: unknown) {
 - [文件读取契约](specs/picode-native-plugin-workspace-files.md) · [Git 读取契约](specs/picode-native-plugin-git-read.md)
 - [任务与待办契约](specs/picode-native-plugin-task-services.md) · [Host 共享偏好](specs/host-shared-preferences.md)
 - [隔离页文件选择](specs/picode-native-plugin-page-select-file.md) · [受控打开文件](specs/picode-native-plugin-open-workspace-file.md) · [复制文本](specs/picode-native-plugin-page-copy-text.md)
+- [已废弃：后台进程快照 (`local-ipc-v1`)](specs/picode-native-plugin-background-process-snapshot.md)

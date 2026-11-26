@@ -1,5 +1,7 @@
 # 工作区原生插件区块
 
+> **已替代（历史切片记录）**：旧 `native-plugin-sections`（`workspace.row` / `project.row`）已由统一 `nativePlugin/gui` 下的 `session.row.badge`、`workspace.git.actions`、`workspace.todos.actions`、`workspace.files.actions` 等容器挂载点取代。最新开发指南见 [PiCode 原生插件开发指南](../picode-native-plugin-capabilities.md)。
+
 会话行以工作区路径、身份和远端连接 ID 判断目标是否变化。同一行重渲染时复用目标，展开的区块保留实例与操作状态。分组视图在普通行容器内使用块级元素，其它会话列表使用列表项。
 
 工作区区块在首次挂载、工作区目标或附件服务变化时发现。行内改名、排序和其他局部界面状态更新在区块仍挂载时保留已展开实例。切换选中会话、离开侧栏视图或虚拟行卸载时释放会话行区块。该行重新挂载时重新发现贡献。项目目录读取失败时卸载行内区块，恢复读权限后重新发现。

@@ -1,5 +1,7 @@
 # 会话消息操作的原生插件扩展点（`session.message.actions`）
 
+> **已替代（历史切片记录）**：`session.message.actions` 现由统一 `nativePlugin/gui` 与 `PluginActionItems` 承载（`frozenContext.messageId` 校验规则保留）。最新开发指南见 [PiCode 原生插件开发指南](../picode-native-plugin-capabilities.md)。
+
 本规范覆盖 OpenSpec `add-native-plugin-platform` 2.1 的消息操作切片：`session.message.actions` 在**真实会话消息操作栏**里的挂载、目标冻结、Host 侧归属校验与可用性边界。共享 UI 只做投影与呈现；会话归属、消息身份、安装代次与展示授权仍由既有 Host 端口拥有。本切片不新增能力 ID、不新增读取路径，也不把消息身份交给插件。
 
 ## 产品边界

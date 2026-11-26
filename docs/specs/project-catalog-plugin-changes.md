@@ -1,5 +1,7 @@
 # 项目目录的插件变更订阅（`projects.changed`）
 
+> **已替代（历史切片记录）**：原「项目目录」对话框入口（`ProjectCatalogDialog`）与 `project.row` 挂载点已移除，`projects.changed` 事件本身保留在 `PLUGIN_UI_CATALOG`。最新开发指南见 [PiCode 原生插件开发指南](../picode-native-plugin-capabilities.md)。
+
 OpenSpec `add-native-plugin-platform` 3.1 要求项目目录「接入查询、订阅」。查询面
 （`projects.read` / `nativePlugin/readProjects`）已交付，见[项目目录的插件只读面](project-catalog-plugin-read.md)。
 本条只补**订阅**：已打开的 `project.row` 区块在授权 runner 里收到一次有界的目录变更失效，然后自行重读同一次查询。

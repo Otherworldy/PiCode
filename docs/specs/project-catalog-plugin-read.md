@@ -1,5 +1,7 @@
 # 项目目录的插件只读面（Host 私有帧）
 
+> **已替代（历史切片记录）**：原「项目目录」对话框入口（`ProjectCatalogDialog`）与 `project.row` 挂载点已移除；`projects.list` 能力仍保留在 `PLUGIN_UI_CATALOG` 中，而底层目录服务仅服务内部工作区解析。最新开发指南见 [PiCode 原生插件开发指南](../picode-native-plugin-capabilities.md)。
+
 已打开的本地工作区可在项目目录的 `project.row` 贡献中提供读取动作。用户触发动作时，CLI 分别复核 `workspace.section.run` 与读取授权：`projects.read` 只接受空选择器，`projects.list` 接受显式分页选择器（`{ page }`），两者之外的选择器一律拒绝。关闭项目目录或切换附件会释放区块实例和读取绑定。
 
 ## 目的

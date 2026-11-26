@@ -1,5 +1,7 @@
 # 任务行的会话插件面板入口
 
+> **已替代（历史切片记录）**：无条件「会话插件面板」入口与 `nativePlugin/panel` 已在 OpenSpec `unify-native-plugin-gui-platform` 中移除，改由 `session.menu` 等按需挂载点与统一 `nativePlugin/gui` 承载。最新开发指南见 [PiCode 原生插件开发指南](../picode-native-plugin-capabilities.md)。
+
 本规范覆盖 OpenSpec `add-native-plugin-platform` 3.3 的产品入口切片：任务行菜单里的「会话插件面板」。它让已存（冷）会话不必先被打开，就能按该行显式会话读取已授权贡献的静态面板。
 
 ## 产品边界

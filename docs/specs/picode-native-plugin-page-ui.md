@@ -1,5 +1,7 @@
 # PiCode 原生插件页面：产品入口与隔离全内容视图
 
+> **已替代（历史切片记录）**：原 `app.page` 入口已扩展为统一 `nativePlugin/gui` 的全区 `renderer: "page"`（`app.mainView`、`workspace.sidePane.tab`、`workspace.bottomPane.tab`、`app.dialog`、`settings.tab` 及所有 `section` 槽位）与 `guiBridge` `MessagePort`。最新契约见 [native-plugin-page CONTRACT](../../packages/ui/src/native-plugin-page/CONTRACT.md) 与 [PiCode 原生插件开发指南](../picode-native-plugin-capabilities.md)。
+
 ## 产品边界
 
 - 本切片只交付客户端（`packages/ui/src/native-plugin-page/**`）的两块界面：`app.page` 的**产品入口**（列表 + 打开）

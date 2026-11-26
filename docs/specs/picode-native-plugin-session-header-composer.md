@@ -1,5 +1,7 @@
 # 会话页头与输入工具栏的原生插件扩展点
 
+> **已替代（历史切片记录）**：旧 `nativePlugin/panel` 挂载路径已由统一 `nativePlugin/gui` 下的 `session.header`（`PluginSectionHost`）与 `session.composer.toolbar`（`PluginActionItems`）取代。最新开发指南见 [PiCode 原生插件开发指南](../picode-native-plugin-capabilities.md)。
+
 本规范覆盖 OpenSpec `add-native-plugin-platform` 2.1 的页头／工具条切片：`session.header`（会话页头顶部的插件条）与 `session.composer.toolbar`（composer 工具条的插件入口）在共享 UI 中的挂载、呈现、动作投影与生命周期。共享 UI 只做投影与呈现，会话、授权、安装代次与执行实例仍由既有 Host 端口拥有；本切片不新增读取路径、不新增授权来源，也不扩大 `session.panel.view` 的语义。
 
 ## 挂载点

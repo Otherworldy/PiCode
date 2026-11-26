@@ -1,5 +1,7 @@
 # PiCode 原生插件 Host API
 
+> **迁移提示**：本文档中 `ask` / `status` / `toolPolicy`、`执行与资源视图`、`绑定校验`、`运行时授权装配`、`客户端附件注入` 仍有效；文末关于 `nativePlugin/panel`（`静态原生会话面板`、`面板快照失效观察`、`runner 面板派发`）的历史章节已由统一 `nativePlugin/gui` 协议与 `PluginGuiHub` 取代，最新开发契约请见 [PiCode 原生插件开发指南](../picode-native-plugin-capabilities.md)。
+
 ## 产品边界
 
 - PiCode 原生能力只能通过 PiCode Host API 执行。`mcpServers` 只承载标准 MCP 工具、资源及 MCP Apps，不为原生贡献握手、注册反向方法或转发原生事件。同一插件可独立声明两类能力。
