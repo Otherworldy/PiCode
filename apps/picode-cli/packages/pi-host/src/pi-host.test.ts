@@ -13,11 +13,6 @@ import { PluginGuiHub } from "./plugin-gui-hub.js";
 import { PluginViewRegistry } from "./plugin-adapters/registry.js";
 import { mapPiToolName } from "./presentation.js";
 import { PiToV4Projector } from "./projector.js";
-import {
-  isAnnotationReviewDone,
-  isAnnotationReviewNotice,
-  isPlannotatorReviewDismissed,
-} from "./plan-review-signal.js";
 import { gateTool } from "./permission-gate.js";
 import { HostSessionRegistry } from "./session-registry.js";
 import { contextUsagePublish } from "./types.js";
@@ -732,31 +727,6 @@ test("late-enabled mode plugin refreshes toolPolicy on activation and fails clos
   }
 });
 
-test("plannotator feedback stays a user message", () => {
-  const projector = new PiToV4Projector("s1", "e1");
-  projector.apply({ type: "agent_start", at: 1_000 });
-  const feedback =
-    "Plannotator: hello world.html (pn-1ef1dc) — Feedback · 1 comment.\n\n# Markdown Annotations";
-  projector.apply({
-    type: "message_start",
-    message: { role: "user", content: feedback, id: "u-review" },
-  });
-  const users = projector
-    .getSnapshot()
-    .rows.window.filter((row) => row.kind === "userInput")
-    .map((row) => (row.kind === "userInput" ? row.text : ""));
-  assert.deepEqual(users, [feedback]);
-  assert.equal(isPlannotatorReviewDismissed("Annotation closed (no feedback)."), true);
-  assert.equal(isPlannotatorReviewDismissed("Annotation opened"), false);
-  // 只有 Done（批准 / 空批注）算收口；直接关掉页面、代码审查、计划审查都不关 UI 设计模式。
-  assert.equal(isAnnotationReviewDone("Annotation approved."), true);
-  assert.equal(isAnnotationReviewDone("Annotation closed (no feedback)."), true);
-  assert.equal(isAnnotationReviewDone("Annotation session closed."), false);
-  assert.equal(isAnnotationReviewDone("Code review closed (no feedback)."), false);
-  assert.equal(isAnnotationReviewNotice("Annotation session closed."), true);
-  assert.equal(isAnnotationReviewNotice("Annotation opened"), false);
-});
-
 test("恢复会话时投影档位读 Pi 活事实与模型档位表，而不是硬编码 medium", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pi-host-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -778,84 +748,6 @@ test("恢复会话时投影档位读 Pi 活事实与模型档位表，而不是�
   assert.equal(config.thought, "high");
   assert.deepEqual(config.thoughtLevels, ["low", "high", "max"]);
   assert.equal(config.thoughtLevels.includes(config.thought), true);
-});
-
-test("PLANNOTATOR_BROWSER=none 时审查页地址从通知进内置浏览器", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-host-"));
-  const fakes = new Map<string, FakePiSession>();
-  const registry = new HostSessionRegistry({
-    storageRoot: root,
-    nativeSessionsRoot: join(root, "pi-sessions"),
-    redirectPlannotatorToEmbeddedBrowser: true,
-    createSession: async (input) => {
-      const fake = new FakePiSession(input.sessionId, input.sessionFile);
-      fakes.set(input.sessionId, fake);
-      return fake;
-    },
-  });
-  const previous = process.env.PLANNOTATOR_BROWSER;
-  // 上游 0.28.22 起 none 值不再 spawn 任何浏览器，spawn 拦截拿不到地址。
-  process.env.PLANNOTATOR_BROWSER = "none";
-  try {
-    const hosted = await registry.create({ workspacePath: root });
-    const fake = fakes.get(hosted.sessionId);
-    assert.ok(fake);
-    const opened: string[] = [];
-    const unsubscribe = hosted.onDeltas((deltas) => {
-      for (const delta of deltas) {
-        if (delta.op === "embeddedBrowser.open") opened.push(delta.url);
-      }
-    });
-    const notify = (message: string) => {
-      fake.emit({
-        type: "extension_ui_request",
-        id: "n1",
-        method: "notify",
-        message,
-        notifyType: "info",
-      });
-    };
-    const reviewUrl = "http://127.0.0.1:5300/plan-review/abc";
-    notify(
-      `Plannotator: plan review opened at ${reviewUrl}. Not opening a browser (PLANNOTATOR_BROWSER=none). You can keep chatting while it runs.`,
-    );
-    assert.deepEqual(opened, [reviewUrl]);
-    // 同一个地址再来一条通知不开第二个页。
-    notify(`Plannotator session ready: ${reviewUrl}`);
-    assert.deepEqual(opened, [reviewUrl]);
-    // 审查页关掉之后，同一个地址（固定端口时）可以再开一次。
-    notify("Annotation closed (no feedback).");
-    notify(`Plannotator session ready: ${reviewUrl}`);
-    assert.deepEqual(opened, [reviewUrl, reviewUrl]);
-    unsubscribe();
-  } finally {
-    if (previous === undefined) delete process.env.PLANNOTATOR_BROWSER;
-    else process.env.PLANNOTATOR_BROWSER = previous;
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("ui design review stays working until the mode ends", () => {
-  const projector = new PiToV4Projector("s1", "e1");
-  projector.apply({ type: "agent_start", at: 1_000 });
-  projector.holdDesignReview();
-  projector.apply({ type: "agent_end", at: 1_600 });
-  const waiting = projector.getSnapshot();
-  const waitingHeader = waiting.rows.window.find((row) => row.kind === "turnHeader");
-  assert.equal(waitingHeader && waitingHeader.kind === "turnHeader" ? waitingHeader.state : "", "running");
-  assert.equal(waiting.control.phase, "completedSuccess");
-  assert.equal(waiting.control.canStop, true);
-
-  projector.replaceStatuses([{ key: "ui-design", text: "UI 设计" }]);
-  const stillDesigning = projector.getSnapshot().rows.window.find((row) => row.kind === "turnHeader");
-  assert.equal(
-    stillDesigning && stillDesigning.kind === "turnHeader" ? stillDesigning.state : "",
-    "running",
-  );
-
-  projector.replaceStatuses([]);
-  const finished = projector.getSnapshot().rows.window.find((row) => row.kind === "turnHeader");
-  assert.equal(finished && finished.kind === "turnHeader" ? finished.state : "", "completedSuccess");
 });
 
 test("message_end + agent_end flushes assistant text", () => {
@@ -925,37 +817,6 @@ test("replayable streams tool progress not inputText", () => {
   );
   const tool = projector.getSnapshot().rows.window.find((row) => row.kind === "toolCall");
   assert.ok(tool && tool.kind === "toolCall" && tool.progress);
-});
-
-test("a send puts the plugin plannotator tool back into the declared loadout", async () => {
-  // 插件只在它自己的 session_start 里激活这个工具，而绑 UI 是异步的；
-  // 会话重放和阶段恢复还会重算列表。少了这一下，UI 设计模式那一轮里模型看不到它。
-  const session = new FakePiSession("s");
-  session.registeredTools = ["read", "plannotator"];
-  session.activeTools = ["read"];
-  const bridge = new CommandBridge(session, new HostQueue());
-  await bridge.admitSend({
-    text: "design a dialog",
-    clientId: "c",
-    commandId: "1",
-    delivery: "startNow",
-    streaming: false,
-  });
-  assert.deepEqual(session.activeTools, ["read", "plannotator"]);
-  assert.deepEqual(session.prompts, ["design a dialog"]);
-  // 用户关了插件工具开关时工具没注册，不许凭空造一个。
-  const bare = new FakePiSession("s2");
-  bare.registeredTools = ["read"];
-  bare.activeTools = ["read"];
-  await new CommandBridge(bare, new HostQueue()).admitSend({
-    text: "hi",
-    clientId: "c",
-    commandId: "1",
-    delivery: "startNow",
-    streaming: false,
-  });
-  assert.deepEqual(bare.activeTools, ["read"]);
-  assert.deepEqual(bare.toolLoadoutCalls, []);
 });
 
 test("an extension command returns before its dialog is answered", async () => {
@@ -2841,57 +2702,4 @@ test("关掉的扩展命令回执不再从快照里弹回来", async () => {
 
   await hosted.dispose();
   await rm(root, { recursive: true, force: true });
-});
-
-test("UI 设计模式的审查 done 后自动关掉模式", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-host-"));
-  const fakes = new Map<string, FakePiSession>();
-  const registry = new HostSessionRegistry({
-    storageRoot: root,
-    nativeSessionsRoot: join(root, "pi-sessions"),
-    createSession: async (input) => {
-      const fake = new FakePiSession(input.sessionId, input.sessionFile);
-      fakes.set(input.sessionId, fake);
-      return fake;
-    },
-  });
-  try {
-    const hosted = await registry.create({ workspacePath: root });
-    const fake = fakes.get(hosted.sessionId);
-    assert.ok(fake);
-    const notify = (message: string) => {
-      fake.emit({
-        type: "extension_ui_request",
-        id: "n1",
-        method: "notify",
-        message,
-        notifyType: "info",
-      });
-    };
-    hosted.setUiDesignMode(true);
-    assert.equal(hosted.isUiDesignMode(), true);
-
-    // 用户直接关掉审查页：不是 done，模式留着。
-    fake.designReviewSettles = true;
-    notify("Annotation session closed.");
-    assert.equal(hosted.isUiDesignMode(), true);
-
-    // 收口的不属于本模式打开的那次审查：批准也不关。
-    fake.designReviewSettles = false;
-    notify("Annotation approved.");
-    assert.equal(hosted.isUiDesignMode(), true);
-
-    // 批准本模式自己去打开的那次审查：自动关，状态跟着清。
-    fake.designReviewSettles = true;
-    notify("Annotation approved.");
-    assert.equal(hosted.isUiDesignMode(), false);
-    assert.deepEqual(fake.uiDesignStatusEvents, [true, false]);
-
-    // 关掉之后就没了配对，再收口也不会重复关。
-    fake.designReviewSettles = false;
-    notify("Annotation closed (no feedback).");
-    assert.deepEqual(fake.uiDesignStatusEvents, [true, false]);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
 });

@@ -43,13 +43,6 @@ interface SelectionSideSlashCommandParseOptions {
 const GOAL_COMMAND_RE = /^\/(?:goal|target)(?:\s|$)/i;
 const TERMINAL_ONLY_SLASH_EXEMPT = new Set(["compact"]);
 
-/** 宿主 setStatus("ui-design") 表示 UI 设计模式开着。 */
-export function uiDesignModeActive(
-  statuses: readonly { key: string }[] | null | undefined,
-): boolean {
-  return (statuses ?? []).some((status) => status.key === "ui-design");
-}
-
 /** 当前目录里的扩展命令。新建任务上跑它不能提升成新会话。 */
 export function isExtensionSlashCommand(
   content: string,

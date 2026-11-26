@@ -1,10 +1,6 @@
 /** 设置页可一键安装的 Pi 包。宿主已经按这些包的命令、事件或工具名接上界面。 */
 export const recommendedPiPlugins = [
   {
-    source: "npm:@plannotator/pi-extension",
-    needles: ["@plannotator/pi-extension"],
-  },
-  {
     source: "https://github.com/Otherworldy/pi-processes-bash",
     needles: ["otherworldy/pi-processes-bash", "pi-processes-bash", "pi-processes"],
   },
@@ -14,13 +10,10 @@ export const recommendedPiPlugins = [
   },
 ] as const;
 
-export const recommendedPiPluginSources = [
-  recommendedPiPlugins[0].source,
-  recommendedPiPlugins[1].source,
-  recommendedPiPlugins[2].source,
-] as const;
+export type RecommendedPiPluginSource = (typeof recommendedPiPlugins)[number]["source"];
 
-export type RecommendedPiPluginSource = (typeof recommendedPiPluginSources)[number];
+export const recommendedPiPluginSources: readonly RecommendedPiPluginSource[] =
+  recommendedPiPlugins.map((item) => item.source);
 
 export function isRecommendedPiPluginSource(source: string): source is RecommendedPiPluginSource {
   return recommendedPiPluginSources.some((item) => item === source);

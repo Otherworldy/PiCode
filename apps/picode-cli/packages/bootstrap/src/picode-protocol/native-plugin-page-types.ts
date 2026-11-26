@@ -9,6 +9,10 @@ export const NATIVE_PLUGIN_PAGE_INSTANCE_LIMITS = Object.freeze({
   maxListedPages: 32,
 } as const);
 
+export const NATIVE_PLUGIN_PAGE_PREVIEW_LIMITS = Object.freeze({
+  maxPreviewsPerInstance: 4,
+} as const);
+
 export type NativePluginPageInstanceLimits = {
   [Key in keyof typeof NATIVE_PLUGIN_PAGE_INSTANCE_LIMITS]: number;
 };
@@ -85,6 +89,17 @@ export interface NativePluginPageReadInput {
   maxBytes?: number;
 }
 
+export interface NativePluginPageRegisterPreviewInput extends NativePluginPageCloseInput {
+  html: string;
+}
+
+export interface NativePluginPageReadPreviewInput {
+  instanceId: string;
+  token: string;
+  asset: "doc" | "bridge";
+  signal?: AbortSignal;
+}
+
 export interface NativePluginPageSettingsInput extends NativePluginPageClientInput {
   instanceId: string;
 }
@@ -113,7 +128,13 @@ export interface NativePluginPageHandle {
   generation: number;
   instanceId: string;
   pluginId: string;
-  scopedPlatformIntents?: readonly ("copy-text" | "select-file" | "open-workspace-file")[];
+  previewBridgeToken?: string;
+  scopedPlatformIntents?: readonly (
+    | "copy-text"
+    | "select-file"
+    | "open-workspace-file"
+    | "untrusted-html-preview"
+  )[];
   token: string;
 }
 
@@ -130,7 +151,21 @@ export type NativePluginPageCloseOutcome =
   | NativePluginPageInstanceFailure;
 
 export type NativePluginPageAssetOutcome =
+  | { status: "ok"; asset: NativePluginPageAsset; allowUntrustedHtmlPreview?: boolean }
+  | NativePluginPageInstanceFailure;
+
+export type NativePluginPageRegisterPreviewOutcome =
+  | {
+      status: "previewRegistered";
+      previewToken: string;
+      generation: number;
+      bridgeAssetAvailable: boolean;
+    }
+  | NativePluginPageInstanceFailure;
+
+export type NativePluginPageReadPreviewOutcome =
   | { status: "ok"; asset: NativePluginPageAsset }
+  | { status: "previewGone" }
   | NativePluginPageInstanceFailure;
 
 export interface NativePluginPageInstancesOptions {
@@ -144,6 +179,7 @@ export interface NativePluginPageInstancesOptions {
 export interface PageCandidate {
   contributionId: string;
   entry: string;
+  previewBridge?: string;
   pluginId: string;
   title: string;
   viewId: string;
@@ -171,6 +207,9 @@ export interface PageInstance extends PageOwner {
   closed: boolean;
   contributionId: string;
   entry: string;
+  previewBridge?: string;
+  previewBridgeToken?: string;
+  previews?: Map<string, { bytes: Uint8Array; createdAt: number }>;
   token: string;
   instanceId: string;
   pluginId: string;

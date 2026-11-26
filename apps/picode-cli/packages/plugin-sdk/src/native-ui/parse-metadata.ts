@@ -133,3 +133,17 @@ export function isPageEntry(value: string): boolean {
   if (value.startsWith("/") || /^[A-Za-z]:/.test(value)) return false;
   return !value.includes("\\") && !value.includes("..");
 }
+
+export function isPreviewBridgeEntry(value: string): boolean {
+  if (!value.toLowerCase().endsWith(".js")) return false;
+  if (value.startsWith("/") || /^[A-Za-z]:/.test(value)) return false;
+  if (/[<>:"\\|?*\p{Cc}]/u.test(value)) return false;
+  return value.split("/").every((part) => part.length > 0 && part !== "." && part !== "..");
+}
+
+export function isPreviewBridgeInsideEntry(entry: string, previewBridge: string): boolean {
+  const slash = entry.lastIndexOf("/");
+  if (slash <= 0) return true;
+  const dir = entry.slice(0, slash);
+  return previewBridge.startsWith(`${dir}/`);
+}

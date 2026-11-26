@@ -22,6 +22,8 @@ export interface ResolveNativePluginPageFrameInput {
   /** 宿主应用 origin；`"null"`（`file://`）是合法值，表示没有可比对的同源身份。 */
   appOrigin: string | null | undefined;
   allowedSchemes?: readonly string[];
+  /** 可选独立第三 HTTP 预览 origin；仅当已获授 `platform.untrusted-html-preview` 时由宿主传入。 */
+  allowedPreviewOrigin?: string;
 }
 
 /**
@@ -58,6 +60,7 @@ export function resolveNativePluginPageFrameSource(
   const cspIssues = assertNativePluginPageCsp(source.csp, {
     frameOrigin: origin.origin,
     appOrigins: appOrigin === "null" ? [] : [appOrigin],
+    ...(input.allowedPreviewOrigin ? { previewOrigin: input.allowedPreviewOrigin } : {}),
   });
   if (cspIssues.length > 0) {
     return { ok: false, issue: "csp-relaxed", detail: cspIssues[0]?.directive };

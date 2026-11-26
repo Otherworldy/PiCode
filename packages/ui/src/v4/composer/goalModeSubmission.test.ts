@@ -204,7 +204,11 @@ for (const status of [
     };
     assert.equal(hasUnfinishedGoalMode(snapshot), status !== "verified");
     assert.equal(goalModeSelected(snapshot, false), status !== "verified");
-    for (const mode of ["plan", "ui-design"])
+    const samplePluginModeSwitch = encodePluginModeSwitch({
+      pluginId: "picode-ui-design@picode-local",
+      modeId: "ui-design",
+    });
+    for (const mode of ["plan", samplePluginModeSwitch])
       assert.equal(goalModeSwitchBlocked(snapshot, mode), status !== "verified");
   });
 }
@@ -215,7 +219,13 @@ test("queued Goal locks modes even before Goal projection and after a previous v
   } as unknown as ConversationSnapshot["queue"];
   assert.equal(hasUnfinishedGoalMode({ goal: null, queue }), true);
   assert.equal(goalModeSwitchBlocked({ goal: null, queue }, "plan"), true);
-  assert.equal(goalModeSwitchBlocked({ goal: null, queue }, "ui-design"), true);
+  assert.equal(
+    goalModeSwitchBlocked(
+      { goal: null, queue },
+      encodePluginModeSwitch({ pluginId: "picode-ui-design@picode-local", modeId: "ui-design" }),
+    ),
+    true,
+  );
   const verified = goalStateSchema.parse({
     objective: "previous",
     status: "verified",
@@ -226,14 +236,14 @@ test("queued Goal locks modes even before Goal projection and after a previous v
   assert.equal(goalModeSwitchBlocked({ goal: verified, queue }, "plan"), true);
 });
 
-for (const failure of ["ui-design", "plan"] as const) {
+for (const failure of ["plugin-mode", "plan"] as const) {
   test(`${failure} exit failure prevents Goal selection and submission`, async () => {
     const events: string[] = [];
     await assert.rejects(
       selectGoalAfterModeExit({
-        exitUiDesign: async () => {
-          events.push("exit-ui");
-          if (failure === "ui-design") throw new Error("not accepted");
+        exitPluginMode: async () => {
+          events.push("exit-plugin");
+          if (failure === "plugin-mode") throw new Error("not accepted");
         },
         exitPlan: async () => {
           events.push("exit-plan");
@@ -244,7 +254,10 @@ for (const failure of ["ui-design", "plan"] as const) {
         },
       }),
     );
-    assert.deepEqual(events, failure === "ui-design" ? ["exit-ui"] : ["exit-ui", "exit-plan"]);
+    assert.deepEqual(
+      events,
+      failure === "plugin-mode" ? ["exit-plugin"] : ["exit-plugin", "exit-plan"],
+    );
   });
 }
 
@@ -275,7 +288,13 @@ test("budget-limited Host Goal remains locked until verified", () => {
   } as unknown as ConversationSnapshot;
   assert.equal(hasUnfinishedGoalMode(snapshot), true);
   assert.equal(goalModeSwitchBlocked(snapshot, "plan"), true);
-  assert.equal(goalModeSwitchBlocked(snapshot, "ui-design"), true);
+  assert.equal(
+    goalModeSwitchBlocked(
+      snapshot,
+      encodePluginModeSwitch({ pluginId: "picode-ui-design@picode-local", modeId: "ui-design" }),
+    ),
+    true,
+  );
 });
 
 function exitSnapshot(status: "paused" | "verifying" | null) {

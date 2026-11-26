@@ -6,6 +6,7 @@ import type {
   NativePluginPageFrameSource,
   NativePluginPageHostSettingsService,
   NativePluginPageSelectFileExecutor,
+  NativePluginPageUntrustedHtmlPreviewHost,
 } from "../contract.js";
 import { readNativePluginPageHostSettingsService } from "../domain/hostSettings.js";
 import {
@@ -13,6 +14,7 @@ import {
   nativePluginPageScopeKey,
 } from "../domain/launchTarget.js";
 import {
+  buildNativePluginPreviewUrl,
   createNativePluginPageFrameSource,
   readNativePluginPageAppLocation,
   resolveNativePluginPageAppAncestor,
@@ -30,6 +32,8 @@ export interface OpenedEmbeddedPluginPage {
   title: string;
   binding: NativePluginPageBinding;
   source: NativePluginPageFrameSource;
+  allowedPreviewOrigin?: string;
+  untrustedHtmlPreview?: NativePluginPageUntrustedHtmlPreviewHost;
   channelToken: string;
   appAncestor: string;
   release: () => void;
@@ -93,15 +97,77 @@ export async function openNativePluginPageInstance(input: {
     release?.();
     return { status: "stale" };
   }
-  const source = createNativePluginPageFrameSource({ appAncestor, instance, origin });
+  const hasPreviewIntent =
+    instance.scopedPlatformIntents?.includes("untrusted-html-preview") === true;
+  const resolvedPreviewOrigin = hasPreviewIntent
+    ? await input.platform?.resolveNativePluginPreviewOrigin?.().catch(() => undefined)
+    : undefined;
+  if (!input.isCurrent()) {
+    release?.();
+    return { status: "stale" };
+  }
+  const source = createNativePluginPageFrameSource({
+    appAncestor,
+    instance,
+    origin,
+    ...(resolvedPreviewOrigin ? { previewOrigin: resolvedPreviewOrigin } : {}),
+  });
   if (!source || !release) {
     release?.();
     return { status: "failed" };
   }
+  const allowedPreviewOrigin =
+    hasPreviewIntent && resolvedPreviewOrigin && source.csp.includes(`frame-src ${resolvedPreviewOrigin}`)
+      ? resolvedPreviewOrigin
+      : undefined;
+  const bridgeScriptUrl =
+    allowedPreviewOrigin && instance.previewBridgeToken
+      ? (buildNativePluginPreviewUrl({
+          previewOrigin: allowedPreviewOrigin,
+          pageOrigin: origin,
+          generation: instance.generation,
+          instanceId: instance.instanceId,
+          token: instance.previewBridgeToken,
+          asset: "bridge",
+        }) ?? undefined)
+      : undefined;
+  const untrustedHtmlPreview: NativePluginPageUntrustedHtmlPreviewHost | undefined =
+    allowedPreviewOrigin
+      ? {
+          ...(bridgeScriptUrl ? { bridgeScriptUrl } : {}),
+          async register(html) {
+            const reg = await service.control({
+              kind: "registerUntrustedHtmlPreview",
+              workspace,
+              instanceId: instance.instanceId,
+              html,
+            });
+            if (reg.status !== "previewRegistered") {
+              return { ok: false, code: "preview_register_failed" };
+            }
+            const previewUrl = buildNativePluginPreviewUrl({
+              previewOrigin: allowedPreviewOrigin,
+              pageOrigin: origin,
+              generation: reg.generation,
+              instanceId: instance.instanceId,
+              token: reg.previewToken,
+              asset: "doc",
+            });
+            if (!previewUrl) return { ok: false, code: "preview_url_invalid" };
+            return {
+              ok: true,
+              previewUrl,
+              ...(reg.bridgeAssetAvailable && bridgeScriptUrl ? { bridgeScriptUrl } : {}),
+            };
+          },
+        }
+      : undefined;
   const selectionService = input.services.nativePluginPlatformSelectionService;
   return {
     status: "opened",
     page: {
+      ...(allowedPreviewOrigin ? { allowedPreviewOrigin } : {}),
+      ...(untrustedHtmlPreview ? { untrustedHtmlPreview } : {}),
       appAncestor,
       binding: {
         contributionId: instance.contributionId,

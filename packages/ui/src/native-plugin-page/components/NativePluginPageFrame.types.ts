@@ -19,6 +19,7 @@ export interface NativePluginPageFrameProps {
   guiBridge?: NativePluginPageGuiBridgeConfig | null;
   appOrigin?: string;
   allowedSchemes?: readonly string[];
+  allowedPreviewOrigin?: string;
   onReady?: (instanceId: string) => void;
   onResize?: (height: number) => void;
   onClose?: (reason: string | undefined) => void;

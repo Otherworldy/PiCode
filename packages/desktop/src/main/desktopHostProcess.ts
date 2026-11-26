@@ -102,6 +102,12 @@ export function listDisposingHostProcesses(): ElectronUtilityProcess[] {
   return Array.from(disposingHostProcesses);
 }
 
+let nativePluginPreviewOriginGetter: (() => string | undefined) | undefined;
+
+export function setNativePluginPreviewOriginGetter(getter: () => string | undefined): void {
+  nativePluginPreviewOriginGetter = getter;
+}
+
 export function loadWindow(
   win: BrowserWindow,
   page: "index" | "login" = "index",
@@ -123,6 +129,8 @@ export function loadWindow(
 
   if (page === "index") {
     query.nativePluginPageOrigin = `${NATIVE_PLUGIN_PAGE_SCHEME}://${NATIVE_PLUGIN_PAGE_WINDOW_HOST_PREFIX}${win.webContents.id}`;
+    const previewOrigin = nativePluginPreviewOriginGetter?.();
+    if (previewOrigin) query.nativePluginPreviewOrigin = previewOrigin;
     const partial = getMainLaunchPartialMarks();
     query[LAUNCH_MARKS_QUERY_KEY] = serializeLaunchMarks({
       ...partial,

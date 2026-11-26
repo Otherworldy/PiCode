@@ -22,13 +22,6 @@ import {
 test("recommended plugins match only the same scope package", () => {
   const plugins = [
     {
-      id: "pkg:user:npm:@plannotator/pi-extension",
-      detail: "npm:@plannotator/pi-extension",
-      name: "pi-extension",
-      scope: "user",
-      kind: "package",
-    },
-    {
       id: "pkg:project:git:github.com/Otherworldy/pi-ask-me",
       detail: "git:github.com/Otherworldy/pi-ask-me",
       name: "pi-ask-me",
@@ -37,12 +30,8 @@ test("recommended plugins match only the same scope package", () => {
     },
   ];
   assert.equal(
-    isRecommendedPiPluginInstalled(plugins, "npm:@plannotator/pi-extension", "user"),
+    isRecommendedPiPluginInstalled(plugins, "git:github.com/Otherworldy/pi-ask-me", "project"),
     true,
-  );
-  assert.equal(
-    isRecommendedPiPluginInstalled(plugins, "npm:@plannotator/pi-extension", "project"),
-    false,
   );
   assert.equal(
     isRecommendedPiPluginInstalled(plugins, "git:github.com/Otherworldy/pi-ask-me", "user"),

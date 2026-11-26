@@ -108,6 +108,7 @@ export function NativePluginPageView({
         </Button>
       </header>
       <div className="min-h-0 flex-1">
+        {/* NativePluginPageView 为旧无 guiBridge 的 app.page 启动器视图；platform.untrusted-html-preview 仅由 NativePluginEmbeddedPage 承载。 */}
         <NativePluginPageFrame
           allowedSchemes={NATIVE_PLUGIN_PAGE_ALLOWED_FRAME_SCHEMES}
           appOrigin={appAncestor}

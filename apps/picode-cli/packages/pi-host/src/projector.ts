@@ -183,9 +183,6 @@ export class PiToV4Projector {
   /** jsonl 重放中。历史 tool end 不能清掉当前还在等的问卷。 */
   private replaying = false;
   private branchSummaryRowId: number | null = null;
-  /** 暂留给 M2 前内置 UI 设计标注审查。 */
-  private openPlanReviewTurnId: string | null = null;
-  private openReviewKind: "design" | null = null;
   /** 通用插件非阻塞审查挂起：键为 `${pluginId}\u0000${holdId}`。 */
   private readonly activeReviewHolds = new Map<
     string,
@@ -295,8 +292,6 @@ export class PiToV4Projector {
     this.pendingError = undefined;
     this.aborted = false;
     this.branchSummaryRowId = null;
-    this.openPlanReviewTurnId = null;
-    this.openReviewKind = null;
     this.activeReviewHolds.clear();
     // 累计量不属于行，replay 不会清它。先归零再重放，否则同一份 jsonl 会被
     // 再累加一遍：切分支、编辑重发、子代理 historyWatch 重画都会让统计翻倍。
@@ -509,17 +504,7 @@ export class PiToV4Projector {
   replaceStatuses(
     statuses: NonNullable<ConversationSnapshot["extensionStatuses"]>,
   ): ConversationDelta[] {
-    const deltas = this.applyState({ extensionStatuses: statuses });
-    const designOn = statuses.some((status) => status.key === "ui-design");
-    if (this.openReviewKind === "design" && !designOn) {
-      return deltas.concat(this.finishOpenPlanReview());
-    }
-    return deltas;
-  }
-
-  /** 批准、拒绝，或对应模式被关掉。审查轮从「工作中」收成完成。 */
-  finishOpenPlanReview(at?: number): ConversationDelta[] {
-    return this.commit(this.finishOpenPlanReviewDeltas(at));
+    return this.applyState({ extensionStatuses: statuses });
   }
 
   /** 通用插件审查挂起：当前轮在模型输出结束后仍保持 running，直至显式结算或中断。 */
@@ -572,15 +557,6 @@ export class PiToV4Projector {
     const affected = [...this.activeReviewHolds.values()].map((entry) => entry.turnId);
     this.activeReviewHolds.clear();
     return this.commit(this.settleHeldTurnsIfClear(affected, at));
-  }
-
-  /** HTML 标注页已经打开。这一轮像计划审查一样继续显示工作中。 */
-  holdDesignReview(): ConversationDelta[] {
-    if (!this.turnId || this.openPlanReviewTurnId === this.turnId) return [];
-    const finished = this.finishOpenPlanReviewDeltas();
-    this.openPlanReviewTurnId = this.turnId;
-    this.openReviewKind = "design";
-    return this.commit(finished);
   }
 
   setConfig(patch: Partial<ConversationSnapshot["config"]>): ConversationDelta[] {
@@ -1742,7 +1718,7 @@ export class PiToV4Projector {
   }
 
   private hasAnyActiveReviewHold(): boolean {
-    return this.openPlanReviewTurnId !== null || this.activeReviewHolds.size > 0;
+    return this.activeReviewHolds.size > 0;
   }
 
   private settleHeldTurnsIfClear(turnIds: readonly string[], at?: number): ConversationDelta[] {
@@ -1750,7 +1726,7 @@ export class PiToV4Projector {
     const endedAt = at ?? this.stamp ?? Date.now();
     const deltas: ConversationDelta[] = [];
     for (const turnId of uniqueTurns) {
-      if (this.openPlanReviewTurnId === turnId || this.hasReviewHoldForTurn(turnId)) continue;
+      if (this.hasReviewHoldForTurn(turnId)) continue;
       for (const row of this.snapshot.rows.window) {
         if (row.kind !== "turnHeader" || row.turnId !== turnId || row.state !== "running") continue;
         deltas.push({
@@ -1787,24 +1763,12 @@ export class PiToV4Projector {
     return deltas;
   }
 
-  private finishOpenPlanReviewDeltas(at?: number): ConversationDelta[] {
-    const turnId = this.openPlanReviewTurnId;
-    if (!turnId) return [];
-    this.openPlanReviewTurnId = null;
-    this.openReviewKind = null;
-    return this.settleHeldTurnsIfClear([turnId], at);
-  }
-
   private dropPlanReviewIfGone(): void {
     const windowTurnIds = new Set(
       this.snapshot.rows.window
         .filter((row) => row.kind === "turnHeader")
         .map((row) => row.turnId),
     );
-    if (this.openPlanReviewTurnId && !windowTurnIds.has(this.openPlanReviewTurnId)) {
-      this.openPlanReviewTurnId = null;
-      this.openReviewKind = null;
-    }
     for (const [key, entry] of [...this.activeReviewHolds.entries()]) {
       if (!windowTurnIds.has(entry.turnId)) this.activeReviewHolds.delete(key);
     }
@@ -2112,14 +2076,8 @@ export class PiToV4Projector {
       );
     }
     // 审查还开着。header 继续 running。停止键也留着，避免时间线在工作中、输入框却是发送。
-    const holdPlanReview =
-      (this.openPlanReviewTurnId === this.turnId || this.hasReviewHoldForTurn(this.turnId)) &&
-      !this.aborted;
+    const holdPlanReview = this.hasReviewHoldForTurn(this.turnId) && !this.aborted;
     if (this.aborted) {
-      if (this.openPlanReviewTurnId === this.turnId) {
-        this.openPlanReviewTurnId = null;
-        this.openReviewKind = null;
-      }
       for (const [key, entry] of [...this.activeReviewHolds.entries()]) {
         if (entry.turnId === this.turnId) this.activeReviewHolds.delete(key);
       }

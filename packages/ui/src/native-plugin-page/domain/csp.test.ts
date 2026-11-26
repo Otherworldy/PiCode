@@ -132,4 +132,28 @@ describe("native plugin page csp", () => {
     expect(assertNativePluginPageCsp("")).toEqual([{ directive: "csp", value: "" }]);
     expect(assertNativePluginPageCsp(undefined)).toEqual([{ directive: "csp", value: "" }]);
   });
+
+  it("仅在显式提供独立第三 HTTP previewOrigin 时允许收窄 frame-src 与 child-src", () => {
+    const previewOrigin = "http://127.0.0.1:45678";
+    const narrowed = buildNativePluginPageCsp({
+      appOrigins: [appOrigin],
+      frameOrigin,
+      previewOrigin,
+    });
+    expect(narrowed).toContain(`frame-src ${previewOrigin}`);
+    expect(narrowed).toContain(`child-src ${previewOrigin}`);
+    expect(narrowed).toContain("connect-src 'none'");
+    expect(
+      assertNativePluginPageCsp(narrowed, { appOrigins: [appOrigin], frameOrigin, previewOrigin }),
+    ).toEqual([]);
+    // 未显式允许 previewOrigin 时必须被拒绝
+    expect(issuesOf(narrowed)).toEqual(["frame-src", "child-src"]);
+    // 同源 previewOrigin 被拒回 'none'
+    const sameOrigin = buildNativePluginPageCsp({
+      appOrigins: [appOrigin],
+      frameOrigin,
+      previewOrigin: frameOrigin,
+    });
+    expect(sameOrigin).toContain("frame-src 'none'; child-src 'none'");
+  });
 });

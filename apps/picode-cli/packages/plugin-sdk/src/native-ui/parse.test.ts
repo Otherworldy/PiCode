@@ -253,4 +253,65 @@ describe("native plugin gui contribution parsing", () => {
     assert.deepEqual(parsed.contribution?.titleI18n, { "zh-CN": "进程", "en-US": "Processes" });
     assert.deepEqual(parsed.contribution?.actions[0]?.titleI18n, { "zh-CN": "停止", "en-US": "Stop" });
   });
+
+  it("allows platform.untrusted-html-preview with page.previewBridge and rejects undeclared or escaping paths", () => {
+    const valid = parse({
+      actions: [],
+      capabilities: ["platform.untrusted-html-preview"],
+      id: "design-review",
+      kind: "ui",
+      page: { entry: "ui/index.html", previewBridge: "ui/bridge-script.asset.js" },
+      renderer: "page",
+      scope: "session",
+      slot: "workspace.sidePane.tab",
+      version: 1,
+    });
+    assert.deepEqual(valid.issues, []);
+    assert.deepEqual(valid.contribution?.primary, {
+      page: { entry: "ui/index.html", previewBridge: "ui/bridge-script.asset.js" },
+      renderer: "page",
+    });
+
+    const missingCap = parse({
+      actions: [],
+      capabilities: [],
+      id: "design-review",
+      kind: "ui",
+      page: { entry: "ui/index.html", previewBridge: "ui/bridge.js" },
+      renderer: "page",
+      scope: "session",
+      slot: "workspace.sidePane.tab",
+      version: 1,
+    });
+    assert.equal(missingCap.contribution, null);
+    assert.ok(missingCap.issues.some((issue) => issue.message.includes("platform.untrusted-html-preview")));
+
+    const escaping = parse({
+      actions: [],
+      capabilities: ["platform.untrusted-html-preview"],
+      id: "design-review",
+      kind: "ui",
+      page: { entry: "ui/index.html", previewBridge: "../evil.js" },
+      renderer: "page",
+      scope: "session",
+      slot: "workspace.sidePane.tab",
+      version: 1,
+    });
+    assert.equal(escaping.contribution, null);
+    assert.ok(escaping.issues.some((issue) => issue.message.includes("previewBridge")));
+
+    const outsideSurface = parse({
+      actions: [],
+      capabilities: ["platform.untrusted-html-preview"],
+      id: "design-review",
+      kind: "ui",
+      page: { entry: "ui/index.html", previewBridge: "shared/bridge.js" },
+      renderer: "page",
+      scope: "session",
+      slot: "workspace.sidePane.tab",
+      version: 1,
+    });
+    assert.equal(outsideSurface.contribution, null);
+    assert.ok(outsideSurface.issues.some((issue) => issue.message.includes("page.entry")));
+  });
 });

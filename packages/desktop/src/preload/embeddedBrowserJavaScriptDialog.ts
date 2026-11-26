@@ -1,7 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
-import { EmbeddedBrowserWebviewChannels, PlatformChannels } from "@picode/shared";
+import { PlatformChannels } from "@picode/shared";
 import { installEmbeddedBrowserWheelForwarding } from "./embeddedBrowserWheel.js";
-import { installPlannotatorGuestClose } from "./plannotatorGlimpseClose.js";
 
 const BRIDGE_KEY = "__zcodeEmbeddedBrowserJavaScriptDialog__";
 
@@ -36,19 +35,6 @@ contextBridge.exposeInMainWorld(BRIDGE_KEY, {
       return { handled: false };
     }
   },
-});
-
-const GLIMPSE_BRIDGE_KEY = "__zcodePlannotatorGlimpse__";
-
-contextBridge.exposeInMainWorld(GLIMPSE_BRIDGE_KEY, {
-  close(): void {
-    ipcRenderer.sendToHost(EmbeddedBrowserWebviewChannels.PlannotatorGlimpseClose);
-  },
-});
-
-contextBridge.executeInMainWorld({
-  func: installPlannotatorGuestClose,
-  args: [GLIMPSE_BRIDGE_KEY],
 });
 
 contextBridge.executeInMainWorld({

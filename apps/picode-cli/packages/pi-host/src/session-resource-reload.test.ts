@@ -96,7 +96,6 @@ test("SDK reload refreshes resources while preserving session, history, model, t
   const messages = structuredClone(sdk.agent.state.messages);
   session.setSteeringMode?.("all");
   session.setFollowUpMode?.("one-at-a-time");
-  session.setUiDesignMode?.(true);
   // Simulate settings being changed by another session while this one retains its live modes.
   await sdk.settingsManager.flush();
   await writeFile(
@@ -137,8 +136,6 @@ test("SDK reload refreshes resources while preserving session, history, model, t
   };
   assert.equal(settings.steeringMode, "one-at-a-time");
   assert.equal(settings.followUpMode, "all");
-  assert.equal(session.isUiDesignMode?.(), true);
-  session.setUiDesignMode?.(false);
   await session.prompt("Use the reloaded resources");
   await session.waitTurn?.();
   assert.match(JSON.stringify(f.requests.at(-1)), /extra-skill/);
@@ -203,10 +200,6 @@ test("SDK reload failure poisons input until a successful retry and preserves qu
   );
   assert.throws(
     () => session.setFollowUpMode!("all"),
-    (error) => error === reloadError,
-  );
-  assert.throws(
-    () => session.toolLoadout!.setActiveToolsByName([]),
     (error) => error === reloadError,
   );
   await sdk.settingsManager.flush();

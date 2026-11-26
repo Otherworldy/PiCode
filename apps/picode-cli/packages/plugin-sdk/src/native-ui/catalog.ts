@@ -79,6 +79,8 @@ export const PLUGIN_UI_WORKSPACE_AUTOMATIONS_READ_CAPABILITY = "workspace.automa
 export const PLUGIN_UI_PLATFORM_SELECT_FILE_CAPABILITY = "platform.select-file";
 export const PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY = "platform.open-workspace-file";
 export const PLUGIN_UI_PLATFORM_COPY_TEXT_CAPABILITY = "platform.copy-text";
+export const PLUGIN_UI_PLATFORM_UNTRUSTED_HTML_PREVIEW_CAPABILITY =
+  "platform.untrusted-html-preview";
 
 export const PLUGIN_UI_SESSION_ATTACHMENT_METADATA_CAPABILITY = "session.attachments.metadata";
 export const PLUGIN_UI_SESSION_ATTACHMENT_PREVIEW_CAPABILITY = "session.attachments.preview";
@@ -173,6 +175,7 @@ const CAPABILITY_SOURCES: readonly CapabilitySource[] = [
   { access: "read", id: PLUGIN_UI_PLATFORM_SELECT_FILE_CAPABILITY, scope: "workspace", supported: true },
   { access: "read", id: PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY, scope: "workspace", supported: true },
   { access: "read", id: PLUGIN_UI_PLATFORM_COPY_TEXT_CAPABILITY, scope: "app", supported: true },
+  { access: "read", id: PLUGIN_UI_PLATFORM_UNTRUSTED_HTML_PREVIEW_CAPABILITY, scope: "workspace", supported: true },
   { access: "read", id: PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY, scope: "workspace", supported: true },
   { access: "write", id: PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY, scope: "workspace", supported: true },
   { access: "read", id: "workspace.selection.read", scope: "resource", supported: true },

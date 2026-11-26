@@ -78,6 +78,43 @@ export function buildNativePluginPageDocumentUrl(input: {
   return `${origin}/page/${generation}/${instanceSegment}/${token}/${entryPath}`;
 }
 
+export function resolveNativePluginPreviewScope(pageOrigin: string): string | null {
+  const parsed = parseBareOrigin(pageOrigin);
+  if (!parsed) return null;
+  if (parsed.scheme === NATIVE_PLUGIN_PAGE_DESKTOP_SCHEME) {
+    try {
+      const host = new URL(parsed.origin).hostname;
+      return /^window-[1-9]\d{0,8}$/.test(host) ? host : null;
+    } catch {
+      return null;
+    }
+  }
+  if (parsed.scheme === "http" || parsed.scheme === "https") return "mobile";
+  return null;
+}
+
+export function buildNativePluginPreviewUrl(input: {
+  previewOrigin: string;
+  pageOrigin: string;
+  generation: number;
+  instanceId: string;
+  token: string;
+  asset: "doc" | "bridge";
+}): string | null {
+  const preview = parseBareOrigin(input.previewOrigin);
+  if (!preview || (preview.scheme !== "http" && preview.scheme !== "https")) return null;
+  const scope = resolveNativePluginPreviewScope(input.pageOrigin);
+  if (!scope) return null;
+  if (!Number.isInteger(input.generation) || input.generation < 1 || input.generation > MAX_GENERATION) {
+    return null;
+  }
+  if (!NATIVE_PLUGIN_PAGE_CHANNEL_TOKEN_PATTERN.test(input.token)) return null;
+  const instanceSegment = encodeSegment(input.instanceId);
+  if (!instanceSegment) return null;
+  const tail = input.asset === "bridge" ? "bridge.js" : "doc";
+  return `${preview.origin}/preview/${scope}/${input.generation}/${instanceSegment}/${input.token}/${tail}`;
+}
+
 /**
  * 客户端期望宿主随文档响应发送的隔离帧来源。CSP 由本模块的严格生成器产出，生成后再自校验一次：
  * 不满足就返回 `null`，不把放宽的策略交给 iframe。
@@ -87,6 +124,8 @@ export function createNativePluginPageFrameSource(input: {
   instance: NativePluginPageOpenedInstance;
   /** `resolveNativePluginPageAppAncestor` 的结果；`null` 表示没有可用应用位置。 */
   appAncestor: string | null | undefined;
+  /** 可选独立第三 HTTP 预览 origin；仅当实例具备 `untrusted-html-preview` intent 时应用。 */
+  previewOrigin?: string;
 }): NativePluginPageFrameSource | null {
   const url = buildNativePluginPageDocumentUrl({ instance: input.instance, origin: input.origin });
   const parsed = parseBareOrigin(input.origin);
@@ -95,13 +134,33 @@ export function createNativePluginPageFrameSource(input: {
   if (!url || !origin || !parsed || !appAncestor) return null;
   // 与挂载时的 `allowedSchemes` 双重校验：这里先拒掉未审阅的 scheme，不把这类 URL 交给 iframe。
   if (!NATIVE_PLUGIN_PAGE_ALLOWED_FRAME_SCHEMES.includes(parsed.scheme)) return null;
+  const previewAuthorized =
+    input.instance.scopedPlatformIntents?.includes("untrusted-html-preview") === true;
+  const parsedPreview = previewAuthorized ? parseBareOrigin(input.previewOrigin) : null;
+  const previewOrigin =
+    parsedPreview &&
+    (parsedPreview.scheme === "http" || parsedPreview.scheme === "https") &&
+    parsedPreview.origin !== origin &&
+    parsedPreview.origin !== appAncestor
+      ? parsedPreview.origin
+      : undefined;
   let csp: string;
   try {
-    csp = buildNativePluginPageCsp({ appOrigins: [appAncestor], frameOrigin: origin });
+    csp = buildNativePluginPageCsp({
+      appOrigins: [appAncestor],
+      frameOrigin: origin,
+      ...(previewOrigin ? { previewOrigin } : {}),
+    });
   } catch {
     return null;
   }
-  if (assertNativePluginPageCsp(csp, { appOrigins: [appAncestor], frameOrigin: origin }).length) {
+  if (
+    assertNativePluginPageCsp(csp, {
+      appOrigins: [appAncestor],
+      frameOrigin: origin,
+      ...(previewOrigin ? { previewOrigin } : {}),
+    }).length
+  ) {
     return null;
   }
   return { csp, origin, url };

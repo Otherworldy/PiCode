@@ -6,6 +6,7 @@ import {
   getPluginUiSlot,
   PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY,
   PLUGIN_UI_PLATFORM_SELECT_FILE_CAPABILITY,
+  PLUGIN_UI_PLATFORM_UNTRUSTED_HTML_PREVIEW_CAPABILITY,
   PLUGIN_UI_RENDERER_KINDS,
   PLUGIN_UI_SCOPE_KINDS,
   type PluginUiRendererKind,
@@ -13,6 +14,8 @@ import {
 } from "./catalog.js";
 import {
   isPageEntry,
+  isPreviewBridgeEntry,
+  isPreviewBridgeInsideEntry,
   isRunnerEntry,
   parseBadge,
   parseI18nMap,
@@ -91,7 +94,7 @@ export function parsePluginUiContribution(input: PluginUiParseInput): PluginUiPa
       return { contribution: null, issues: state.issues };
     }
     primaryRenderer = renderer;
-    const declaration = parseRendererDeclaration({ renderer, raw, path: "", slot: slot.id, slotRenderers: slot.renderers, state });
+    const declaration = parseRendererDeclaration({ capabilities, renderer, raw, path: "", slot: slot.id, slotRenderers: slot.renderers, state });
     if (!declaration) return { contribution: null, issues: state.issues };
     primary = declaration;
   }
@@ -108,7 +111,7 @@ export function parsePluginUiContribution(input: PluginUiParseInput): PluginUiPa
       fail(state, `\`fallback.renderer\` must differ from "${renderer}"`);
       return { contribution: null, issues: state.issues };
     }
-    fallback = parseRendererDeclaration({ renderer, raw: raw.fallback, path: "fallback.", slot: slot.id, slotRenderers: slot.renderers, state }) ?? undefined;
+    fallback = parseRendererDeclaration({ capabilities, renderer, raw: raw.fallback, path: "fallback.", slot: slot.id, slotRenderers: slot.renderers, state }) ?? undefined;
     if (!fallback) return { contribution: null, issues: state.issues };
   }
 
@@ -176,6 +179,13 @@ function acceptsCapabilityScope(input: {
   renderer: unknown;
 }): boolean {
   if (input.capabilityScope === input.entryScope) return true;
+  if (
+    (input.container === "panel" || input.container === "section") &&
+    input.renderer === "page" &&
+    input.capabilityId === PLUGIN_UI_PLATFORM_UNTRUSTED_HTML_PREVIEW_CAPABILITY
+  ) {
+    return true;
+  }
   if (
     (input.container === "panel" || input.container === "section") &&
     input.renderer === "page" &&
@@ -334,6 +344,7 @@ function parseRendererName(value: unknown, state: ParseState, path = ""): Plugin
 }
 
 function parseRendererDeclaration(input: {
+  capabilities: readonly string[];
   renderer: PluginUiRendererKind;
   raw: Record<string, unknown>;
   path: string;
@@ -341,7 +352,7 @@ function parseRendererDeclaration(input: {
   slotRenderers: readonly PluginUiRendererKind[];
   state: ParseState;
 }): PluginUiRendererDeclaration | null {
-  const { raw, renderer, path, slot, slotRenderers, state } = input;
+  const { capabilities, raw, renderer, path, slot, slotRenderers, state } = input;
   if (!slotRenderers.includes(renderer)) {
     fail(state, `\`${path}renderer\` "${renderer}" is not allowed in this slot`);
     return null;
@@ -371,5 +382,32 @@ function parseRendererDeclaration(input: {
     fail(state, `\`${path}page.entry\` must be a plugin-relative \`.html\` path without \`..\``);
     return null;
   }
-  return { page: { entry }, renderer: "page" };
+  let previewBridge: string | undefined;
+  if (raw.page.previewBridge !== undefined) {
+    if (!capabilities.includes(PLUGIN_UI_PLATFORM_UNTRUSTED_HTML_PREVIEW_CAPABILITY)) {
+      fail(
+        state,
+        `\`${path}page.previewBridge\` requires declaring capability "${PLUGIN_UI_PLATFORM_UNTRUSTED_HTML_PREVIEW_CAPABILITY}"`,
+      );
+      return null;
+    }
+    const candidate =
+      typeof raw.page.previewBridge === "string" ? raw.page.previewBridge.trim() : "";
+    if (!isPreviewBridgeEntry(candidate)) {
+      fail(
+        state,
+        `\`${path}page.previewBridge\` must be a plugin-relative \`.js\` path without \`..\``,
+      );
+      return null;
+    }
+    if (!isPreviewBridgeInsideEntry(entry, candidate)) {
+      fail(
+        state,
+        `\`${path}page.previewBridge\` must reside inside the directory of \`${path}page.entry\``,
+      );
+      return null;
+    }
+    previewBridge = candidate;
+  }
+  return { page: { entry, ...(previewBridge ? { previewBridge } : {}) }, renderer: "page" };
 }

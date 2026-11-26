@@ -10,12 +10,16 @@ import { createDesktopPluginSandboxPlatform } from "./plugin-sandbox/desktopPlug
 export function createDesktopPlatform(options: {
   isLocalDevelopmentRuntime: boolean;
   nativePluginPageOrigin?: string;
+  nativePluginPreviewOrigin?: string;
 }): IPlatformService {
   return {
     canSelectFilePath: true,
     pluginSandbox: createDesktopPluginSandboxPlatform(),
     ...(options.nativePluginPageOrigin && {
       resolveNativePluginPageOrigin: async () => options.nativePluginPageOrigin,
+    }),
+    ...(options.nativePluginPreviewOrigin && {
+      resolveNativePluginPreviewOrigin: async () => options.nativePluginPreviewOrigin,
     }),
     createLocalMediaPreviewUrl: buildLocalMediaPreviewUrl,
     isLocalDevelopmentRuntime: options.isLocalDevelopmentRuntime,

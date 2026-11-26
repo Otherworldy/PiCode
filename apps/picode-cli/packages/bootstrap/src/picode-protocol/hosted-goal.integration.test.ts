@@ -67,9 +67,10 @@ for (const profile of ["desktop-continuous", "web-remote-replayable"] as const) 
         assert.equal(snapshot.rows.window.filter((row) => row.kind === "userInput").length, 1);
         const blocked = [
           { type: "switchCollaborationMode" as const, payload: { mode: "plan" as const } },
-          { type: "setUiDesignMode" as const, payload: { enabled: true } },
-          { type: "sendText" as const, payload: { text: "/plan" } },
-          { type: "sendText" as const, payload: { text: "/plannotator-plan-mode" } },
+          {
+            type: "setPluginSessionMode" as const,
+            payload: { mode: { pluginId: "test-mode", modeId: "design" } },
+          },
         ];
         for (const [index, command] of blocked.entries()) {
           const refused = await f.gateway.handleCommand({

@@ -162,10 +162,10 @@ if (!process.argv.includes("--build-only")) {
                 window.paneGoalScenario.commands.filter((c) => c.type === "clearGoal").length === 2,
             );
           } else {
-            await page.evaluate(() => window.paneGoalScenario.projectUiDesign());
+            await page.evaluate(() => window.paneGoalScenario.projectPluginMode());
             await page.getByTestId("select-goal").click();
             await page.waitForFunction(() =>
-              window.paneGoalScenario.commands.some((c) => c.type === "setUiDesignMode"),
+              window.paneGoalScenario.commands.some((c) => c.type === "setPluginSessionMode"),
             );
           }
           const mutations = await page.evaluate(() => window.paneGoalScenario.mutations.slice());

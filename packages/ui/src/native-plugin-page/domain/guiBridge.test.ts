@@ -1,6 +1,7 @@
 import { Emitter } from "@picode/rpc";
 import { describe, expect, it, vi } from "vitest";
 import {
+  NATIVE_PLUGIN_PAGE_OPAQUE_ORIGIN,
   NATIVE_PLUGIN_PAGE_PROTOCOL,
   NATIVE_PLUGIN_PAGE_PROTOCOL_VERSION,
   type NativePluginPageBinding,
@@ -228,5 +229,73 @@ describe("native plugin page GUI Bridge MessagePort", () => {
 
     bridge.dispose();
     expect(p.closed).toBe(true);
+  });
+
+  it("pushes guiPreviewConfig on handshake and bridges guiRegisterHtmlPreview requests", async () => {
+    const token = "a".repeat(43);
+    const channel = createNativePluginPageChannel({ binding, token });
+    const frameWindow = {};
+    channel.accept({
+      expectedSource: frameWindow,
+      event: {
+        origin: NATIVE_PLUGIN_PAGE_OPAQUE_ORIGIN,
+        source: frameWindow,
+        data: {
+          protocol: NATIVE_PLUGIN_PAGE_PROTOCOL,
+          version: NATIVE_PLUGIN_PAGE_PROTOCOL_VERSION,
+          channel: token,
+          instanceId: binding.instanceId,
+          type: "ready",
+          guiBridge: true,
+        },
+      },
+    });
+    const register = vi.fn(async (html: string) => ({
+      ok: true as const,
+      previewUrl: `http://127.0.0.1:45678/preview/window-1/1/inst-1/${"c".repeat(43)}/doc`,
+      bridgeScriptUrl: `http://127.0.0.1:45678/preview/window-1/1/inst-1/${"d".repeat(43)}/bridge.js`,
+      _seen: html.length,
+    }));
+    const bridge = createNativePluginPageGuiBridge({
+      channel,
+      binding,
+      config: {
+        service: { request: vi.fn() },
+        workspace: { workspacePath: "/repo" },
+        surfaceId: "ui-design-review",
+        untrustedHtmlPreview: {
+          bridgeScriptUrl: `http://127.0.0.1:45678/preview/window-1/1/inst-1/${"d".repeat(43)}/bridge.js`,
+          register,
+        },
+      },
+    });
+    const p = fakePort();
+    bridge.adoptPort(p.port);
+    expect(p.posted[0]).toMatchObject({
+      type: "guiPreviewConfig",
+      available: true,
+      bridgeScriptUrl: expect.stringContaining("/bridge.js"),
+    });
+
+    p.sendFromPage({
+      protocol: NATIVE_PLUGIN_PAGE_PROTOCOL,
+      version: 1,
+      channel: token,
+      instanceId: binding.instanceId,
+      type: "guiRegisterHtmlPreview",
+      requestId: "prev-1",
+      html: "<!doctype html><html><body>hi</body></html>",
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(register).toHaveBeenCalledWith("<!doctype html><html><body>hi</body></html>");
+    expect(p.posted[1]).toMatchObject({
+      type: "guiRegisterHtmlPreviewResult",
+      requestId: "prev-1",
+      ok: true,
+      previewUrl: expect.stringContaining("/doc"),
+      bridgeScriptUrl: expect.stringContaining("/bridge.js"),
+    });
+    bridge.dispose();
   });
 });

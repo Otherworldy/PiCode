@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import { type MessagePortLike } from "@picode/rpc";
@@ -21,13 +21,20 @@ import {
   readMobileRemoteToken,
   selectLanIPv4,
   sendMobileRemoteJson as sendJson,
-  sendMobileRemotePairCookieRedirect,
   sendMobileRemotePairingExpired,
+  serveMobileRemotePairingHttp,
   wantsMobileRemoteHtml,
 } from "./mobileRemoteTransport.js";
 
-import { startMobileRemoteNativePluginPages } from "./mobileRemoteNativePluginPages.js";
+import {
+  startMobileNativePluginServers,
+  type startMobileRemoteNativePluginPages,
+} from "./mobileRemoteNativePluginPages.js";
 import { serveMobileRemoteStatic } from "./mobileRemoteStaticWeb.js";
+import type {
+  NativePluginPreviewDelivery,
+  NativePluginPreviewServerHandle,
+} from "./nativePluginPreviewServer.js";
 
 export { selectLanIPv4 } from "./mobileRemoteTransport.js";
 export {
@@ -56,6 +63,7 @@ interface MobileRemotePairingControllerOptions {
   ensureFirewall?: (
     port: number,
     pagePort?: number,
+    previewPort?: number,
   ) => Promise<MobileRemoteFirewallState | undefined>;
   listenHost?: string;
   resolveWebRoot?: () => string | null;
@@ -73,6 +81,10 @@ interface MobileRemotePairingControllerOptions {
     host: MobileRemoteHostPort,
     request: HostNativePluginPageResourceRequest,
   ): Promise<Extract<ZCodeNativePluginPageResult, { status: "resource" }> | null>;
+  readNativePluginPreview?(
+    host: MobileRemoteHostPort,
+    request: HostNativePluginPageResourceRequest,
+  ): Promise<NativePluginPreviewDelivery | null>;
   resolveWindow(windowId: number): MobileRemoteWindowBinding | null;
 }
 
@@ -91,6 +103,7 @@ interface PairingSession {
   url: string;
   server: ReturnType<typeof createServer>;
   nativePages?: Awaited<ReturnType<typeof startMobileRemoteNativePluginPages>>;
+  nativePreview?: NativePluginPreviewServerHandle;
   nativePagesReady?: boolean;
   phone: PhoneLink | null;
   phoneGeneration: number;
@@ -118,49 +131,17 @@ export function createMobileRemotePairingController(options: MobileRemotePairing
     return listMobileRemoteWorkspaces(catalogs.get(windowId) ?? []);
   }
 
-  async function handleHttp(
-    session: PairingSession,
-    request: IncomingMessage,
-    response: ServerResponse,
-    url: URL,
-  ) {
-    if (request.method !== "GET") {
-      sendJson(response, 405, { error: "method not allowed" });
-      return;
+  function getNativePageOrigins(session: PairingSession) {
+    if (!session.nativePagesReady || !session.phone?.local || !session.nativePages?.isListening()) {
+      return null;
     }
-    if (url.pathname === "/" && url.searchParams.get("pair")) {
-      sendMobileRemotePairCookieRedirect(response, session.token);
-      return;
-    }
-    if (url.pathname === "/api/mobile-remote/native-plugin-page-origin") {
-      const pages = session.nativePages;
-      const origin = session.nativePagesReady && pages?.isListening() && pages.origin;
-      if (!origin || !session.phone?.local) sendJson(response, 404, { error: "unavailable" });
-      else sendJson(response, 200, { origin });
-      return;
-    }
-    if (url.pathname === "/api/mobile-remote/workspaces") {
-      sendJson(response, 200, { workspaces: workspacesFor(session.windowId) });
-      return;
-    }
-    const served = await serveMobileRemoteStatic(
-      response,
-      options.resolveWebRoot?.() ?? null,
-      url.pathname,
-    );
-    if (served) return;
-    if (url.pathname === "/mobile" || url.pathname === "/") {
-      response.writeHead(200, {
-        "Content-Type": "text/html; charset=utf-8",
-        "Cache-Control": "no-store",
-      });
-      response.end(
-        "<!doctype html><meta charset=utf-8><title>PiCode</title><p>手机页面还没有构建。先在仓库里构建 Web 后再扫码。</p>",
-      );
-      return;
-    }
-    response.writeHead(404, { "Cache-Control": "no-store" });
-    response.end();
+    const previewOrigin = session.nativePreview?.isListening()
+      ? session.nativePreview.origin
+      : undefined;
+    return {
+      origin: session.nativePages.origin,
+      ...(previewOrigin ? { previewOrigin } : {}),
+    };
   }
 
   function detachAttachment(host: MobileRemoteHostPort, attachmentId: string): void {
@@ -269,6 +250,7 @@ export function createMobileRemotePairingController(options: MobileRemotePairing
     sessions.delete(windowId);
     session.closePhone();
     session.nativePages?.close();
+    session.nativePreview?.close();
     session.server.closeAllConnections?.();
     session.server.close();
     logger.info(`[mobile-remote] pairing stopped windowId=${windowId}`);
@@ -281,15 +263,21 @@ export function createMobileRemotePairingController(options: MobileRemotePairing
     const port = listened && typeof listened === "object" ? listened.port : null;
     if (!port) return undefined;
     const pages = session.nativePages;
+    const preview = session.nativePreview;
     const pagePort = pages?.isListening() ? pages.port : undefined;
+    const previewPort = preview?.isListening() ? preview.port : undefined;
     const ensure = options.ensureFirewall;
-    const state = await ensure?.(port, pagePort).catch(() => "blocked" as const);
+    const state = await ensure?.(port, pagePort, previewPort).catch(() => "blocked" as const);
     if (sessions.get(session.windowId) !== session || !pages) return state;
     session.nativePagesReady = state !== "blocked" && pages.isListening();
     if (session.nativePagesReady) return state;
     delete session.nativePages;
+    delete session.nativePreview;
     pages.close();
-    return pagePort === undefined ? state : ensure?.(port).catch(() => "blocked" as const);
+    preview?.close();
+    return pagePort === undefined && previewPort === undefined
+      ? state
+      : ensure?.(port).catch(() => "blocked" as const);
   }
 
   async function start(
@@ -335,7 +323,16 @@ export function createMobileRemotePairingController(options: MobileRemotePairing
         else sendJson(response, 401, { error: "unauthorized" });
         return;
       }
-      void handleHttp(session, request, response, url).catch((error) => {
+      void serveMobileRemotePairingHttp({
+        request,
+        response,
+        url,
+        token: session.token,
+        getNativePageOrigins: () => getNativePageOrigins(session),
+        getWorkspaces: () => workspacesFor(session.windowId),
+        serveStatic: (pathname) =>
+          serveMobileRemoteStatic(response, options.resolveWebRoot?.() ?? null, pathname),
+      }).catch((error) => {
         logger.warn("[mobile-remote] http failed", {
           message: error instanceof Error ? error.message : String(error),
         });
@@ -384,28 +381,27 @@ export function createMobileRemotePairingController(options: MobileRemotePairing
     watchClose(windowId);
     const readNativePluginPage = options.readNativePluginPage;
     if (readNativePluginPage) {
-      try {
-        const nativePages = await startMobileRemoteNativePluginPages({
-          appOrigin: new URL(session.url).origin,
-          listenHost,
-          getAttachment() {
-            const binding = options.resolveWindow(windowId);
-            const phone = session.phone;
-            return sessions.get(windowId) === session &&
-              session.nativePagesReady &&
-              phone?.local &&
-              binding &&
-              options.getHost(binding.webContentsId) === phone.host
-              ? phone
-              : undefined;
-          },
-          read: (phone, request) => readNativePluginPage(phone.host, request),
-        });
-        if (sessions.get(windowId) === session) session.nativePages = nativePages;
-        else nativePages.close();
-      } catch {
-        logger.warn("[mobile-remote] native plugin page listener unavailable");
-      }
+      const started = await startMobileNativePluginServers({
+        sessionUrl: session.url,
+        listenHost,
+        logger,
+        isSessionActive: () => sessions.get(windowId) === session,
+        getAttachment: () => {
+          const binding = options.resolveWindow(windowId);
+          const phone = session.phone;
+          return sessions.get(windowId) === session &&
+            session.nativePagesReady &&
+            phone?.local &&
+            binding &&
+            options.getHost(binding.webContentsId) === phone.host
+            ? phone
+            : undefined;
+        },
+        readNativePluginPage,
+        readNativePluginPreview: options.readNativePluginPreview,
+      });
+      if (started.nativePages) session.nativePages = started.nativePages;
+      if (started.nativePreview) session.nativePreview = started.nativePreview;
     }
     logger.info(`[mobile-remote] pairing listening windowId=${windowId} port=${listened.port}`);
     const firewall = await firewallFor(session);

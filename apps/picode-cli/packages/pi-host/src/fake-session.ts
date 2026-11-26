@@ -53,36 +53,6 @@ export class FakePiSession implements PiSessionPort {
   branchFrom?: (entryId: string) => { sessionId: string; sessionFile: string };
   /** 测试拿 bindUi 交进来的 ui context，直接发 ask/select/confirm。 */
   boundUi?: unknown;
-  registeredTools: string[] = [];
-  activeTools: string[] = [];
-  toolLoadoutCalls: string[][] = [];
-  uiDesignMode = false;
-  /** UI 设计模式报告的“上次收口属于本模式打开的那次审查”值。 */
-  designReviewSettles = false;
-  uiDesignStatusEvents: boolean[] = [];
-  setUiDesignMode(enabled: boolean): void {
-    this.uiDesignMode = enabled;
-    this.uiDesignStatusEvents.push(enabled);
-  }
-  isUiDesignMode(): boolean {
-    return this.uiDesignMode;
-  }
-  settleDesignReview(): boolean {
-    const settled = this.designReviewSettles;
-    this.designReviewSettles = false;
-    return settled;
-  }
-  get toolLoadout() {
-    return {
-      getToolDefinition: (name: string) =>
-        this.registeredTools.includes(name) ? { name } : undefined,
-      getActiveToolNames: () => this.activeTools,
-      setActiveToolsByName: (names: string[]) => {
-        this.toolLoadoutCalls.push(names);
-        this.activeTools = [...names];
-      },
-    };
-  }
 
   constructor(sessionId: string, sessionFile?: string) {
     this.sessionId = sessionId;

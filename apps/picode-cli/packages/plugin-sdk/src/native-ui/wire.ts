@@ -279,6 +279,8 @@ export type PluginUiNode =
 export interface PluginUiPage {
   /** 插件根内、只用 `/` 分隔的相对 `.html` 入口。 */
   entry: string;
+  /** 可选白名单预览桥脚本（仅声明 `platform.untrusted-html-preview` 时允许），包内相对 `.js` 路径。 */
+  previewBridge?: string;
 }
 
 /** 一个渲染器声明。两种渲染器共用同一份作用域、动作与事件引用。 */

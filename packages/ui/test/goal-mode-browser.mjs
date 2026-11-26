@@ -118,7 +118,7 @@ try {
       phase = `${scenario.locale} ${status} projection`;
       await page.evaluate((status) => window.goalModeScenario.projectGoal(status), status);
       await page.getByTestId("goal-active").getByText("true").waitFor();
-      for (const mode of ["plan", "ui-design"]) {
+      for (const mode of ["plugin-plan", "plugin-design"]) {
         phase = `${scenario.locale} ${status} ${mode}`;
         const before = await page.evaluate(() => window.goalModeScenario.modeChanges.length);
         await trigger.click();
@@ -168,20 +168,26 @@ try {
       await page.getByTestId("goal-pending").getByText("false").waitFor();
       await page.getByTestId("v4-composer-goal-marker").waitFor({ state: "hidden" });
       await page.getByTestId("ordinary-input-count").getByText("1").waitFor();
-      for (const mode of ["plan", "ui-design"]) {
+      for (const [itemTestSuffix, expectedMode] of [
+        ["plugin-plan", 'plugin-mode:{"pluginId":"test-plan","modeId":"plan"}'],
+        ["plugin-design", 'plugin-mode:{"pluginId":"test-design","modeId":"design"}'],
+      ]) {
         await trigger.click();
-        await page.getByTestId(selectors.goalTestId.replace(/goal$/, mode)).click();
-        assert.equal(await page.evaluate(() => window.goalModeScenario.modeChanges.at(-1)), mode);
+        await page.getByTestId(selectors.goalTestId.replace(/goal$/, itemTestSuffix)).click();
+        assert.equal(
+          await page.evaluate(() => window.goalModeScenario.modeChanges.at(-1)),
+          expectedMode,
+        );
       }
     }
     await page.evaluate(() => window.goalModeScenario.projectGoal("verified"));
     await page.getByTestId("goal-active").getByText("false").waitFor();
     await page.getByTestId("v4-composer-goal-marker").waitFor({ state: "hidden" });
     await trigger.click();
-    await page.getByTestId(selectors.goalTestId.replace(/goal$/, "ui-design")).click();
+    await page.getByTestId(selectors.goalTestId.replace(/goal$/, "plugin-design")).click();
     assert.equal(
       await page.evaluate(() => window.goalModeScenario.modeChanges.at(-1)),
-      "ui-design",
+      'plugin-mode:{"pluginId":"test-design","modeId":"design"}',
     );
   }
   assert.deepEqual(errors, [], "the mode control must not raise renderer errors");

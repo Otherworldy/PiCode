@@ -27,10 +27,13 @@ import {
   parseCloseInput,
   parseOpenInput,
   parseReadInput,
+  parseReadPreviewInput,
+  parseRegisterPreviewInput,
   sameToken,
   withTemporaryBinding,
 } from "./native-plugin-page-helpers.js";
 import {
+  canUseUntrustedHtmlPreviewIntent,
   canUseWorkspaceFileIntent,
   closePageSettingsLease,
   copyTextIntents,
@@ -39,6 +42,11 @@ import {
   subscribePageSettingsLease,
   verifyPageSettingsLease,
 } from "./native-plugin-page-intents.js";
+import {
+  clearInstanceHtmlPreviews,
+  readInstanceHtmlPreview,
+  registerInstanceHtmlPreview,
+} from "./native-plugin-page-previews.js";
 import {
   NATIVE_PLUGIN_PAGE_INSTANCE_LIMITS,
   type NativePluginPageAssetOutcome,
@@ -52,6 +60,8 @@ import {
   type NativePluginPageListOutcome,
   type NativePluginPageOpenInput,
   type NativePluginPageOpenOutcome,
+  type NativePluginPageReadPreviewOutcome,
+  type NativePluginPageRegisterPreviewOutcome,
   type NativePluginPageSelectionInstance,
   type NativePluginPageSelectionInstanceInput,
   type NativePluginPageSettingsCommand,
@@ -124,6 +134,7 @@ export class NativePluginPageInstances {
       ...copyTextIntents(this.runtime, this.capabilitySupported, instance),
       ...(canUseWorkspaceFileIntent(this.runtime, this.capabilitySupported, instance, PLUGIN_UI_PLATFORM_SELECT_FILE_CAPABILITY) ? ["select-file" as const] : []),
       ...(canUseWorkspaceFileIntent(this.runtime, this.capabilitySupported, instance, PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY) ? ["open-workspace-file" as const] : []),
+      ...(canUseUntrustedHtmlPreviewIntent(this.runtime, this.capabilitySupported, instance) ? ["untrusted-html-preview" as const] : []),
     ]);
   }
 
@@ -220,6 +231,12 @@ export class NativePluginPageInstances {
       connectionGeneration: owner.connectionGeneration,
       contributionId: candidate.contributionId,
       entry: candidate.entry,
+      ...(candidate.previewBridge
+        ? {
+            previewBridge: candidate.previewBridge,
+            previewBridgeToken: randomBytes(32).toString("base64url"),
+          }
+        : {}),
       instanceId: randomUUID(),
       pluginId: input.pluginId,
       token: randomBytes(32).toString("base64url"),
@@ -297,11 +314,49 @@ export class NativePluginPageInstances {
       if (instance.closed || this.instances.get(instance.instanceId) !== instance) {
         return failure("plugin_page_instance_denied");
       }
-      return { asset, status: "ok" };
+      const allowUntrustedHtmlPreview =
+        !instance.settingsPage &&
+        canUseUntrustedHtmlPreviewIntent(this.runtime, this.capabilitySupported, instance);
+      return {
+        asset,
+        ...(allowUntrustedHtmlPreview ? { allowUntrustedHtmlPreview: true } : {}),
+        status: "ok",
+      };
     } catch (error) {
       if ((error as { name?: unknown } | undefined)?.name === "AbortError") throw error;
       return failure("plugin_page_instance_denied");
     }
+  }
+
+  registerUntrustedHtmlPreview(raw: unknown): NativePluginPageRegisterPreviewOutcome {
+    if (this.disposed) return failure("plugin_page_instance_unavailable");
+    const input = parseRegisterPreviewInput(raw);
+    if (!input) return failure("plugin_page_instance_invalid");
+    const owner = this.readOwner(input);
+    if (owner.status === "error") return owner;
+    const instance = this.instances.get(input.instanceId);
+    if (!isAttachedInstance(instance, owner.owner, this.instances) || !this.isLive(instance)) {
+      return failure("plugin_page_instance_detached");
+    }
+    return registerInstanceHtmlPreview({
+      runtime: this.runtime,
+      capabilitySupported: this.capabilitySupported,
+      instance,
+      html: input.html,
+    });
+  }
+
+  async readPreview(raw: unknown): Promise<NativePluginPageReadPreviewOutcome> {
+    const input = parseReadPreviewInput(raw);
+    if (!input) return failure("plugin_page_instance_denied");
+    return readInstanceHtmlPreview({
+      runtime: this.runtime,
+      capabilitySupported: this.capabilitySupported,
+      resolver: this.resolver,
+      instances: this.instances,
+      isLive: (instance) => this.isLive(instance),
+      request: input,
+    });
   }
 
   dispose(): Promise<void> {
@@ -345,8 +400,13 @@ export class NativePluginPageInstances {
         this.teardown(instance);
       } else if (event.kind === "grantsRevoked" && instance.pluginId === event.pluginId) {
         if (!this.isLive(instance)) this.teardown(instance);
-        else if (instance.settings && !verifyPageSettingsLease(this.runtime, instance, instance.settings)) {
-          closePageSettingsLease(this.runtime, instance);
+        else {
+          if (instance.settings && !verifyPageSettingsLease(this.runtime, instance, instance.settings)) {
+            closePageSettingsLease(this.runtime, instance);
+          }
+          if (instance.previews && !canUseUntrustedHtmlPreviewIntent(this.runtime, this.capabilitySupported, instance)) {
+            clearInstanceHtmlPreviews(instance);
+          }
         }
       }
     }
@@ -411,6 +471,7 @@ export class NativePluginPageInstances {
   private teardown(instance: PageInstance): void {
     if (instance.closed) return;
     instance.closed = true;
+    clearInstanceHtmlPreviews(instance);
     this.instances.delete(instance.instanceId);
     closePageSettingsLease(this.runtime, instance);
     this.runtime.authority.releaseBinding(instance.binding.bindingId);

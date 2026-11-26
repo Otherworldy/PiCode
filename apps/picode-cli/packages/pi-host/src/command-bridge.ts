@@ -7,7 +7,6 @@ import {
   type PiPromptAttachment,
 } from "./prompt-images.js";
 import { registeredExtensionCommandText } from "./pi-slash-commands.js";
-import { ensurePlannotatorToolActive } from "./tool-loadout.js";
 import type { PiInputIdentity, PiSessionPort } from "./types.js";
 
 export type SendDelivery = "startNow" | "queue" | "guide";
@@ -132,7 +131,6 @@ export class CommandBridge {
   }
 
   async admitSend(input: AdmitSendInput): Promise<AdmitSendResult> {
-    if (this.session.toolLoadout) ensurePlannotatorToolActive(this.session.toolLoadout);
     if (input.consumer && !this.queue.ownsConsumer(input.consumer)) throw this.consumerBusy();
     const extensionText = registeredExtensionCommandText(
       input.text,

@@ -93,6 +93,12 @@ export function NativePluginEmbeddedPage({
     return () => src;
   }, [opened]);
 
+  const effectiveGuiBridge = useMemo(() => {
+    if (!guiBridge) return null;
+    if (!opened?.untrustedHtmlPreview) return guiBridge;
+    return { ...guiBridge, untrustedHtmlPreview: opened.untrustedHtmlPreview };
+  }, [guiBridge, opened]);
+
   if (status === "loading") {
     return (
       <div
@@ -123,13 +129,14 @@ export function NativePluginEmbeddedPage({
   return (
     <div className={cn("flex min-h-0 flex-col overflow-hidden", className)}>
       <NativePluginPageFrame
+        allowedPreviewOrigin={opened.allowedPreviewOrigin}
         allowedSchemes={NATIVE_PLUGIN_PAGE_ALLOWED_FRAME_SCHEMES}
         appOrigin={opened.appAncestor}
         binding={opened.binding}
         channelToken={opened.channelToken}
         copyText={opened.copyText}
         createFrameSource={createFrameSource}
-        guiBridge={guiBridge}
+        guiBridge={effectiveGuiBridge}
         onClose={onClose}
         openWorkspaceFile={opened.openWorkspaceFile}
         selectFile={opened.selectFile}

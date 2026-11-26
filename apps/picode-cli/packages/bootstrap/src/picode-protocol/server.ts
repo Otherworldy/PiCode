@@ -612,7 +612,6 @@ export class ZCodeProtocolAgentServer {
           workingDirectory: cwd,
         }),
         storageRoot: join(ensureAppDataDir(homedir())),
-        redirectPlannotatorToEmbeddedBrowser: true,
         onConversationOpenTiming: (timing) => {
           this.logger?.info(
             `conversation open timing session=${timing.sessionId} readJsonlMs=${String(timing.readJsonlMs)} createPiSessionMs=${String(timing.createPiSessionMs)} replayMs=${String(timing.replayMs)} bytes=${String(timing.bytes)} events=${String(timing.eventCount)}`,

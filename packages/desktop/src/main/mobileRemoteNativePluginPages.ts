@@ -11,6 +11,11 @@ import {
   buildNativePluginPageCsp,
   parseNativePluginPageResourcePath,
 } from "./nativePluginPageProtocol.js";
+import {
+  startNativePluginPreviewServer,
+  type NativePluginPreviewDelivery,
+  type NativePluginPreviewServerHandle,
+} from "./nativePluginPreviewServer.js";
 
 interface PageAttachment {
   attachmentId: string;
@@ -22,6 +27,7 @@ export async function startMobileRemoteNativePluginPages<Link extends PageAttach
   appOrigin: string;
   listenHost: string;
   getAttachment(): Link | undefined;
+  getPreviewOrigin?(): string | undefined;
   read(
     attachment: Link,
     request: HostNativePluginPageResourceRequest,
@@ -75,7 +81,13 @@ export async function startMobileRemoteNativePluginPages<Link extends PageAttach
         res
           .writeHead(200, {
             ...NATIVE_PLUGIN_PAGE_BASE_HEADERS,
-            "Content-Security-Policy": buildNativePluginPageCsp(origin, input.appOrigin),
+            "Content-Security-Policy": buildNativePluginPageCsp(
+              origin,
+              input.appOrigin,
+              resource.allowUntrustedHtmlPreview
+                ? { previewOrigin: input.getPreviewOrigin?.() }
+                : undefined,
+            ),
             "Content-Type": resource.contentType,
             "Content-Length": bytes.byteLength,
           })
@@ -116,4 +128,79 @@ export async function startMobileRemoteNativePluginPages<Link extends PageAttach
     isListening: () => !closed && server.listening,
     close,
   };
+}
+
+export async function startMobileNativePluginServers<
+  Host,
+  Link extends PageAttachment & { host: Host },
+>(input: {
+  sessionUrl: string;
+  listenHost: string;
+  logger: { warn(...args: unknown[]): void };
+  isSessionActive(): boolean;
+  getAttachment(): Link | undefined;
+  readNativePluginPage(
+    host: Host,
+    request: HostNativePluginPageResourceRequest,
+  ): Promise<PageResource | null>;
+  readNativePluginPreview?: (
+    host: Host,
+    request: HostNativePluginPageResourceRequest,
+  ) => Promise<NativePluginPreviewDelivery | null>;
+}): Promise<{
+  nativePages?: Awaited<ReturnType<typeof startMobileRemoteNativePluginPages<Link>>>;
+  nativePreview?: NativePluginPreviewServerHandle;
+}> {
+  let nativePages:
+    | Awaited<ReturnType<typeof startMobileRemoteNativePluginPages<Link>>>
+    | undefined;
+  let nativePreview: NativePluginPreviewServerHandle | undefined;
+  try {
+    const appOrigin = new URL(input.sessionUrl).origin;
+    const pages = await startMobileRemoteNativePluginPages({
+      appOrigin,
+      listenHost: input.listenHost,
+      getAttachment: input.getAttachment,
+      getPreviewOrigin: () => (nativePreview?.isListening() ? nativePreview.origin : undefined),
+      read: (phone, request) => input.readNativePluginPage(phone.host, request),
+    });
+    if (!input.isSessionActive()) {
+      pages.close();
+      return {};
+    }
+    nativePages = pages;
+
+    const readPreview = input.readNativePluginPreview;
+    if (readPreview && input.isSessionActive()) {
+      try {
+        const preview = await startNativePluginPreviewServer({
+          mode: "mobile",
+          listenHost: input.listenHost,
+          publicOriginBase: appOrigin,
+          resolve(target) {
+            const phone = input.getAttachment();
+            if (!phone) return null;
+            return {
+              read: () =>
+                readPreview(phone.host, {
+                  type: HostMessageTypes.NativePluginPageResourceRequest,
+                  delivery: "mobile",
+                  attachmentId: phone.attachmentId,
+                  generation: target.generation,
+                  request: target.request,
+                }),
+              isStillValid: () => input.getAttachment() === phone,
+            };
+          },
+        });
+        if (input.isSessionActive()) nativePreview = preview;
+        else preview.close();
+      } catch {
+        input.logger.warn("[mobile-remote] native plugin preview listener unavailable");
+      }
+    }
+  } catch {
+    input.logger.warn("[mobile-remote] native plugin page listener unavailable");
+  }
+  return { nativePages, nativePreview };
 }

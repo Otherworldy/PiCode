@@ -26,11 +26,6 @@ import {
   type SubmissionModel,
 } from "./command-bridge.js";
 import { createHostExtensionUi } from "./extension-ui-bridge.js";
-import {
-  isAnnotationReviewDone,
-  isAnnotationReviewNotice,
-  isPlannotatorReviewDismissed,
-} from "./plan-review-signal.js";
 import type { PluginGuiHub } from "./plugin-gui-hub.js";
 import { ExtensionUiHost } from "./extension-ui-host.js";
 import { HostQueue } from "./host-queue.js";
@@ -43,17 +38,6 @@ import {
   readSessionHeaderId,
   sessionFileNameMatches,
 } from "./session-file-lookup.js";
-import {
-  deliverPlannotatorSessionUrl,
-  forgetPlannotatorSessionUrls,
-  installPlannotatorEmbeddedBrowserRedirect,
-  notePlannotatorBrowserSession,
-  plannotatorSessionNotifyUrl,
-  registerPlannotatorBrowserSession,
-  setPlannotatorBrowserStreaming,
-} from "./plannotator-browser-redirect.js";
-import { UI_DESIGN_STATUS_KEY, UI_DESIGN_STATUS_TEXT } from "./ui-design-mode.js";
-import { ensurePlannotatorAgentToolEnabled } from "./plannotator-agent-tool.js";
 import {
   abortLiveSubagent,
   hasLiveSubagent,
@@ -214,9 +198,6 @@ export interface HostedSession {
   applyAccessFrom(source: HostedSession): void;
   /** 立刻改这个会话的权限。完全访问会放掉正在等的工具授权。 */
   setCollaborationMode(mode: string): void;
-  /** UI 设计模式。只改宿主状态，不往会话里写消息。 */
-  setUiDesignMode(enabled: boolean): void;
-  isUiDesignMode(): boolean;
   /** 宿主裁决的活跃插件会话模式（唯一事实源）。 */
   getPluginSessionMode(): { pluginId: string; modeId: string } | null;
   isPluginSessionModeExclusive?(): boolean;
@@ -316,11 +297,6 @@ export interface RegistryOptions {
   pluginGuiHub?: PluginGuiHub;
   /** Pi 原生会话根目录，缺省 `~/.pi/agent/sessions`。测试可注入。 */
   nativeSessionsRoot?: string;
-  /**
-   * 协议宿主把 Plannotator 的审查页交给内置浏览器。
-   * 纯 CLI 不打开，插件继续用本机浏览器。
-   */
-  redirectPlannotatorToEmbeddedBrowser?: boolean;
   /** 自动标题总结的模型调用。测试注入，缺省走 Pi 模型目录。 */
   completeTitlePrompt?: (request: {
     providerId: string;
@@ -524,14 +500,7 @@ export class HostSessionRegistry {
   private readonly toolChecks = new Map<string, ToolPermissionCheck>();
   private readonly nativeToolInvocations = new Map<AbortController, NativePluginToolBinding>();
 
-  constructor(private readonly options: RegistryOptions) {
-    if (options.redirectPlannotatorToEmbeddedBrowser) {
-      installPlannotatorEmbeddedBrowserRedirect();
-    }
-    // UI 设计模式要靠插件注册的 `plannotator` 工具，而它在 Pi 宿主上默认不注册。
-    // 插件每个会话读一次这个环境变量，所以要在建会话之前替用户打开。
-    ensurePlannotatorAgentToolEnabled();
-  }
+  constructor(private readonly options: RegistryOptions) {}
 
   get(sessionId: string): HostedSession | undefined {
     return this.sessions.get(sessionId);
@@ -1455,10 +1424,6 @@ export class HostSessionRegistry {
       }
       for (const listener of deltaListeners) listener(deltas);
     };
-    const openPlannotatorReview = (url: string) => emit([{ op: "embeddedBrowser.open", url }]);
-    const unregisterBrowser = this.options.redirectPlannotatorToEmbeddedBrowser
-      ? registerPlannotatorBrowserSession(meta.sessionId, openPlannotatorReview)
-      : () => undefined;
     // 入队、删除、改写都走 replaceQueue。不推出去，界面看不到，也取消不了。
     projector.bindQueuePublish(emit);
     const applyModel = async (selection: SubmissionModel): Promise<boolean> => {
@@ -1589,7 +1554,6 @@ export class HostSessionRegistry {
       error: (error) => console.error("pi-host Goal failed", error),
       modeBlocked: () =>
         projector.getSnapshot().config.mode === "plan" ||
-        Boolean(pi.isUiDesignMode?.()) ||
         Boolean(activePluginMode && activePluginModeExclusive),
     });
     bridge.goal = {
@@ -1667,9 +1631,6 @@ export class HostSessionRegistry {
           reasonCode: "guard.goalModeActive",
         });
       }
-      if (exclusive && pi.isUiDesignMode?.()) {
-        applyUiDesignMode(false);
-      }
       // 修复安全 fail-open：已有或预热会话创建后才启用插件时，需实时刷新 toolPolicy 绑定；
       // 若模式声明了 whenMode toolPolicy 但刷新后仍未装入，拒绝激活模式。
       const hasBoundPolicy = (host: NativePluginCapabilityHost | undefined) =>
@@ -1742,26 +1703,6 @@ export class HostSessionRegistry {
       },
     );
 
-    // UI 设计模式的唯一写入口：同时翻会话内存状态和 `ui-design` 状态键。
-    // 勾选、约束提示词和关掉模式后的写入限制都读这一个键。
-    const applyUiDesignMode = (enabled: boolean) => {
-      if (enabled && goal.blocksModes)
-        throw Object.assign(new Error("Unfinished Goal blocks UI mode"), {
-          reasonCode: "guard.goalModeActive",
-        });
-      if (enabled && activePluginMode && activePluginModeExclusive) {
-        clearPluginSessionModeSync();
-      }
-      if (!pi.setUiDesignMode) return;
-      pi.setUiDesignMode(enabled);
-      handleUi({
-        type: "extension_ui_request",
-        id: randomUUID(),
-        method: "setStatus",
-        statusKey: UI_DESIGN_STATUS_KEY,
-        statusText: enabled ? UI_DESIGN_STATUS_TEXT : undefined,
-      });
-    };
     const handleUi = (event: Extract<PiHostEvent, { type: "extension_ui_request" }>) => {
       // dismiss 只属于扩展命令：命令外（工具发起的提问）一律照常弹给界面。
       if (
@@ -1799,24 +1740,6 @@ export class HostSessionRegistry {
             );
           }
           for (const listener of notifyListeners) listener(effect.message, effect.notifyType);
-          // 插件不 spawn 的路径（none 值、远程会话）拦截拿不到地址，
-          // 从部署通知里的会话地址交给内置浏览器；重复地址由交付入口去重。
-          if (this.options.redirectPlannotatorToEmbeddedBrowser) {
-            const reviewUrl = plannotatorSessionNotifyUrl(effect.message, process.env);
-            if (reviewUrl) deliverPlannotatorSessionUrl(meta.sessionId, reviewUrl);
-          }
-          // 关掉审查页、没有批注或只是批准时，插件不发新消息。工作中要在这里收口。
-          if (isPlannotatorReviewDismissed(effect.message)) {
-            // 会话固定端口时前后两轮审查同地址，关掉之后要能再开一次。
-            forgetPlannotatorSessionUrls(meta.sessionId);
-            emit(projector.finishOpenPlanReview());
-          }
-          // UI 设计模式：本模式自己打开的审查被批准、或 Done 且没留批注，模式就该退场，
-          // 否则 `ui_design` 提示词一直限制产品代码。直接关掉页面不算 done，只清配对。
-          if (isAnnotationReviewNotice(effect.message)) {
-            const settledByDesign = pi.settleDesignReview?.() === true;
-            if (settledByDesign && isAnnotationReviewDone(effect.message)) applyUiDesignMode(false);
-          }
         }
         if (effect.kind === "title") emit(projector.setTitle(effect.title, "generated"));
       }
@@ -1993,13 +1916,6 @@ export class HostSessionRegistry {
     };
     const unsubscribe = pi.subscribe((event: PiHostEvent) => {
       goal.onEvent(event);
-      if (this.options.redirectPlannotatorToEmbeddedBrowser) {
-        notePlannotatorBrowserSession(meta.sessionId);
-        if (event.type === "agent_start") setPlannotatorBrowserStreaming(meta.sessionId, true);
-        if (event.type === "agent_end" || event.type === "agent_settled") {
-          setPlannotatorBrowserStreaming(meta.sessionId, false);
-        }
-      }
       try {
         if (event.type === "extension_ui_request") {
           handleUi(event);
@@ -2019,7 +1935,6 @@ export class HostSessionRegistry {
             if (pending?.delivery.admitted === "guide") queue.consume(identity.sourceCommandId);
           }
         }
-        if (pi.consumeDesignReviewOpened?.()) emit(projector.holdDesignReview());
         emit(projector.apply(event));
         // 停止之后 Pi 仍可能把重试的下一跳发出来。再 abort 一次，别让它接着跑。
         if (
@@ -2414,7 +2329,6 @@ export class HostSessionRegistry {
         await goal.pause();
         // 审查等待时模型已经停了，abort 不会再来一轮 agent_end。停止键要自己收口。
         if (pi.isIdle ?? !pi.isStreaming) {
-          emit(projector.finishOpenPlanReview());
           emit(projector.settleAllReviewHolds());
         }
       },
@@ -2659,8 +2573,6 @@ export class HostSessionRegistry {
         if (mode) setCollaborationMode(mode);
       },
       setCollaborationMode,
-      isUiDesignMode: () => pi.isUiDesignMode?.() ?? false,
-      setUiDesignMode: applyUiDesignMode,
       getPluginSessionMode: () => (activePluginMode ? { ...activePluginMode } : null),
       isPluginSessionModeExclusive: () => Boolean(activePluginMode && activePluginModeExclusive),
       setPluginSessionMode,
@@ -2705,7 +2617,6 @@ export class HostSessionRegistry {
         historyCommitListeners.clear();
         unsubscribePersisted();
         unsubscribe();
-        unregisterBrowser();
         // 常驻回收只关 runtime，不删 jsonl。注册表必须同步摘掉：留着已关掉的实例，下次 create 会直接复用它，不再读文件。
         // MCP 子进程在 pi.dispose() 里异步关，不能挡住这次摘除。
         this.sessions.delete(meta.sessionId);

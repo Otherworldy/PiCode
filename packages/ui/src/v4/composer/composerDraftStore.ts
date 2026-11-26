@@ -31,8 +31,6 @@ export interface V4ComposerDraft {
   mode?: SubmissionMode;
   /** 新建任务草稿预选的通用插件会话模式；随 createSession.config.activePluginMode 原子带入。 */
   activePluginMode?: ActivePluginModeRef | null;
-  /** 新建任务还没会话时，UI 设计勾选先记在这里。 */
-  uiDesignEnabled?: boolean;
   /** 尚未提交的 Goal 模式选择；运行事实只读 Host Goal/queue 投影。 */
   goalModeEnabled?: boolean;
   /** 已处理的工具变更，防止重连快照再次覆盖用户选择。 */
@@ -148,9 +146,7 @@ function readDraft(value: unknown): V4ComposerDraft | null {
     ...(hasMention ? { mention: mention as unknown as ComposerMentionPrefill } : {}),
     ...(mode.success ? { mode: mode.data === "plan" ? ("build" as const) : mode.data } : {}),
     ...(activePluginMode ? { activePluginMode } : {}),
-    ...(typeof value.uiDesignEnabled === "boolean"
-      ? { uiDesignEnabled: value.uiDesignEnabled }
-      : {}),
+    // 历史草稿中废弃的 uiDesignEnabled 在反序列化时静默剥离，不阻断新建会话或首条提交。
     ...(typeof value.goalModeEnabled === "boolean"
       ? { goalModeEnabled: value.goalModeEnabled }
       : {}),

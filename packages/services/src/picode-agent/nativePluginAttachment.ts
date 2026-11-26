@@ -1,24 +1,18 @@
 import { Emitter, type Event } from "@picode/rpc";
 import {
   isRemoteWorkspaceIdentity,
-  ZCODE_NATIVE_PLUGIN_PAGE_CONTROL_STATUS,
   zcodeNativePluginAttachmentParamsSchema,
   zcodeNativePluginAttachmentResultSchema,
   zcodeNativePluginGuiEventSchema,
   zcodeNativePluginGuiParamsSchema,
   zcodeNativePluginGuiResultSchema,
   zcodeNativePluginGuiTargetSchema,
-  zcodeNativePluginPageParamsSchema,
-  zcodeNativePluginPageReadSchema,
-  zcodeNativePluginPageResultSchema,
-  zcodeNativePluginPageSettingsParamsSchema,
-  zcodeNativePluginPageSettingsResultSchema,
-  zcodeNativePluginPageTargetSchema,
   zcodeProtocolMethods,
   type ZCodeNativePluginAttachmentResult,
   type ZCodeNativePluginGuiResult,
   type ZCodeNativePluginGuiTarget,
   type ZCodeNativePluginPageRead,
+  type ZCodeNativePluginPageReadPreview,
   type ZCodeNativePluginPageResult,
   type ZCodeNativePluginPageSettingsParams,
   type ZCodeNativePluginPageSettingsResult,
@@ -30,6 +24,7 @@ import { z } from "zod";
 import type { NativePluginGuiEventPacket } from "../native-plugin-gui.js";
 import type { IZCodeAgentService } from "./picodeAgent.js";
 import type { ZCodeProtocolClient } from "./picodeProtocolClient.js";
+import { createNativePluginPageOperations } from "./nativePluginAttachmentPage.js";
 import { readWorkspaceRef, workspaceKeyOf } from "./nativePluginAttachmentScope.js";
 import {
   createNativePluginSelectionAttestation,
@@ -53,8 +48,14 @@ export type NativePluginAttachmentOutcome =
   | { status: "attached"; hostId?: string }
   | { status: "error"; code: NativePluginAttachmentErrorCode };
 
-type PageControlResult = Exclude<ZCodeNativePluginPageResult, { status: "resource" }>;
-const PAGE_UNAVAILABLE = "Plugin page is not available";
+type PageControlResult = Exclude<
+  ZCodeNativePluginPageResult,
+  { status: "resource" | "previewGone" }
+>;
+type PageDeliveryResult = Extract<
+  ZCodeNativePluginPageResult,
+  { status: "resource" | "previewGone" }
+>;
 const GUI_UNAVAILABLE = "Plugin GUI bridge is unavailable";
 const NATIVE_PLUGIN_REQUEST_TIMEOUT_MS = 15_000;
 
@@ -83,8 +84,8 @@ export interface NativePluginAttachmentFacade extends NativePluginSelectionAttes
   ): Promise<ZCodeNativePluginPageSettingsResult | undefined>;
   readPageResource(
     workspace: ZCodeNativePluginPageTarget["workspace"],
-    request: ZCodeNativePluginPageRead,
-  ): Promise<Extract<ZCodeNativePluginPageResult, { status: "resource" }> | undefined>;
+    request: ZCodeNativePluginPageRead | ZCodeNativePluginPageReadPreview,
+  ): Promise<PageDeliveryResult | undefined>;
   dispose(): void;
 }
 
@@ -258,6 +259,15 @@ export function createNativePluginAttachment(input: {
     timeout: pageTimeout,
   });
 
+  const pageOps = createNativePluginPageOperations({
+    connectionAttachmentId: input.attachmentId,
+    connectionGeneration: input.connectionGeneration,
+    pageTimeout,
+    isDisposed: () => disposed,
+    attachWorkspace: (workspace) => facade.attachWorkspace(workspace),
+    withPageOwner,
+  });
+
   const facade: NativePluginAttachmentFacade = {
     attachmentId: input.attachmentId,
     clientKind: input.clientKind,
@@ -319,69 +329,14 @@ export function createNativePluginAttachment(input: {
           if (packet.workspaceKey === wKey) listener(packet);
         });
     },
-    async requestPage(rawTarget) {
-      const target = zcodeNativePluginPageTargetSchema.safeParse(rawTarget);
-      if (!target.success || disposed) throw new Error(PAGE_UNAVAILABLE);
-      const { workspace, kind } = target.data;
-      const frame = zcodeNativePluginPageParamsSchema.safeParse({
-        ...target.data,
-        connectionAttachmentId: input.attachmentId,
-        connectionGeneration: input.connectionGeneration,
-      });
-      if (!frame.success) throw new Error(PAGE_UNAVAILABLE);
-      if (kind !== "close" && kind !== "recheckCopyText" && kind !== "configureSettingsPage") {
-        const outcome = await facade.attachWorkspace({
-          ...workspace,
-          workspaceKey: workspaceKeyOf(workspace),
-        });
-        if (outcome.status !== "attached") throw new Error(PAGE_UNAVAILABLE);
-      }
-      const result = await withPageOwner(workspace, (client) =>
-        client.request(
-          zcodeProtocolMethods.nativePluginPage,
-          frame.data,
-          zcodeNativePluginPageResultSchema,
-          pageTimeout,
-        ),
-      );
-      if (
-        result &&
-        result.status !== "resource" &&
-        result.status === ZCODE_NATIVE_PLUGIN_PAGE_CONTROL_STATUS[kind]
-      ) {
-        return result;
-      }
-      throw new Error(PAGE_UNAVAILABLE);
+    requestPage(rawTarget) {
+      return pageOps.requestPage(rawTarget);
     },
-    async requestPageSettings(workspace, operation) {
-      const frame = zcodeNativePluginPageSettingsParamsSchema.safeParse({
-        ...operation,
-        workspace,
-        connectionAttachmentId: input.attachmentId,
-        connectionGeneration: input.connectionGeneration,
-      });
-      if (!frame.success) return undefined;
-      return withPageOwner(workspace, (client) =>
-        client.request(
-          zcodeProtocolMethods.nativePluginPageSettings,
-          frame.data,
-          zcodeNativePluginPageSettingsResultSchema,
-          pageTimeout,
-        ),
-      );
+    requestPageSettings(workspace, operation) {
+      return pageOps.requestPageSettings(workspace, operation);
     },
-    async readPageResource(workspace, rawRequest) {
-      const request = zcodeNativePluginPageReadSchema.safeParse(rawRequest);
-      if (!request.success) return undefined;
-      const result = await withPageOwner(workspace, (client) =>
-        client.request(
-          zcodeProtocolMethods.nativePluginPage,
-          request.data,
-          zcodeNativePluginPageResultSchema,
-          pageTimeout,
-        ),
-      );
-      return result?.status === "resource" ? result : undefined;
+    readPageResource(workspace, rawRequest) {
+      return pageOps.readPageResource(workspace, rawRequest);
     },
     async attestSelectionTicket(workspace, attestInput) {
       return selectionAttestation.attestSelectionTicket(workspace, attestInput);

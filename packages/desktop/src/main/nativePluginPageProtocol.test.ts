@@ -84,6 +84,7 @@ function createHarness(
     appUrl?: string;
     timeoutMs?: number;
     maxInFlight?: number;
+    getPreviewOrigin?: () => string | undefined;
   } = {},
 ) {
   const channels: Array<ReturnType<typeof createFakeChannel>> = [];
@@ -99,6 +100,7 @@ function createHarness(
   const handler = createNativePluginPageProtocolHandler({
     getWindowUrl: (webContentsId) => windowUrls.get(webContentsId),
     getHostProcess: (webContentsId) => hostProcesses.get(webContentsId),
+    ...(options.getPreviewOrigin ? { getPreviewOrigin: options.getPreviewOrigin } : {}),
     createMessageChannel: () => {
       const channel = createFakeChannel();
       channels.push(channel);
@@ -367,6 +369,41 @@ describe("native plugin page protocol handler", () => {
     expect(logged).not.toContain(TOKEN);
     expect(logged).not.toContain("assets/app.js");
     expect(logged).not.toContain(NATIVE_PLUGIN_PAGE_SCHEME);
+  });
+
+  it("narrows frame-src/child-src to previewOrigin only when resource grants allowUntrustedHtmlPreview", async () => {
+    const previewOrigin = "http://127.0.0.1:49200";
+    const harness = createHarness({ getPreviewOrigin: () => previewOrigin });
+
+    // 未带 allowUntrustedHtmlPreview：严格保持 'none'
+    const lockedPromise = harness.handler(get());
+    await Promise.resolve();
+    harness.channels[0]?.deliver(RESOURCE);
+    const lockedRes = await lockedPromise;
+    expect(lockedRes.headers.get("Content-Security-Policy")).toContain("frame-src 'none'");
+    expect(lockedRes.headers.get("Content-Security-Policy")).toContain("child-src 'none'");
+
+    // 带 allowUntrustedHtmlPreview：仅收窄 frame-src 与 child-src 到 previewOrigin
+    const previewPromise = harness.handler(get());
+    await Promise.resolve();
+    harness.channels[1]?.deliver({ ...RESOURCE, allowUntrustedHtmlPreview: true });
+    const previewRes = await previewPromise;
+    const csp = previewRes.headers.get("Content-Security-Policy") ?? "";
+    expect(csp).toContain(`frame-src ${previewOrigin}`);
+    expect(csp).toContain(`child-src ${previewOrigin}`);
+    expect(csp).toContain("connect-src 'none'");
+    expect(csp).not.toContain("'unsafe-inline'");
+
+    // 若 previewOrigin 与 appOrigin 同源，仍拒绝放行 frame-src
+    const sameAppHarness = createHarness({
+      appUrl: DEV_APP_URL,
+      getPreviewOrigin: () => new URL(DEV_APP_URL).origin,
+    });
+    const sameAppPromise = sameAppHarness.handler(get());
+    await Promise.resolve();
+    sameAppHarness.channels[0]?.deliver({ ...RESOURCE, allowUntrustedHtmlPreview: true });
+    const sameAppRes = await sameAppPromise;
+    expect(sameAppRes.headers.get("Content-Security-Policy")).toContain("frame-src 'none'");
   });
 });
 

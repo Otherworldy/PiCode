@@ -26,20 +26,24 @@ function parseFrameAncestor(value: unknown): string | null {
   return parseBareOrigin(value)?.origin ?? null;
 }
 
-/** 已知且必须显式收紧为 `'none'` 的指令。 */
-const DENY_ONLY_DIRECTIVES = [
-  "connect-src",
-  "frame-src",
-  "child-src",
-  "worker-src",
-  "object-src",
-] as const;
+/** 永远必须显式收紧为 `'none'` 的指令。 */
+const STRICT_DENY_DIRECTIVES = ["connect-src", "worker-src", "object-src"] as const;
+/** 缺省为 `'none'`，仅在显式提供受控第三方预览 origin 时精确收窄为该 origin。 */
+const FRAME_CHILD_DIRECTIVES = ["frame-src", "child-src"] as const;
+
+function parseHttpPreviewOrigin(value: unknown): string | null {
+  const parsed = parseBareOrigin(value);
+  if (!parsed) return null;
+  return parsed.scheme === "http" || parsed.scheme === "https" ? parsed.origin : null;
+}
 
 export interface NativePluginPageCspInput {
   /** 交付文档的隔离 origin；脚本与样式只允许它自身。 */
   frameOrigin: string;
   /** 允许嵌入该文档的宿主应用 origin；必须至少有一个，否则页面根本无法嵌入。 */
   appOrigins: readonly string[];
+  /** 可选独立第三 HTTP 预览 origin；仅当页面实例获授 `platform.untrusted-html-preview` 时允许。 */
+  previewOrigin?: string;
 }
 
 /** 生成宿主必须随文档响应发送的 CSP。 */
@@ -52,6 +56,11 @@ export function buildNativePluginPageCsp(input: NativePluginPageCspInput): strin
   if (ancestors.length === 0) {
     throw new Error("native plugin page csp requires at least one app origin for frame-ancestors");
   }
+  const parsedPreview = parseHttpPreviewOrigin(input.previewOrigin);
+  const frameSource =
+    parsedPreview && parsedPreview !== frame && !ancestors.includes(parsedPreview)
+      ? parsedPreview
+      : "'none'";
   return [
     "default-src 'none'",
     `script-src ${frame ? `'self' ${frame}` : "'self'"}`,
@@ -60,8 +69,8 @@ export function buildNativePluginPageCsp(input: NativePluginPageCspInput): strin
     `font-src ${frame ? `'self' ${frame}` : "'self'"} data:`,
     `media-src ${frame ? `'self' ${frame}` : "'self'"} data:`,
     "connect-src 'none'",
-    "frame-src 'none'",
-    "child-src 'none'",
+    `frame-src ${frameSource}`,
+    `child-src ${frameSource}`,
     "worker-src 'none'",
     "object-src 'none'",
     "base-uri 'none'",
@@ -76,7 +85,7 @@ export function buildNativePluginPageCsp(input: NativePluginPageCspInput): strin
  */
 export function assertNativePluginPageCsp(
   csp: unknown,
-  options: { frameOrigin?: string; appOrigins?: readonly string[] } = {},
+  options: { frameOrigin?: string; appOrigins?: readonly string[]; previewOrigin?: string } = {},
 ): NativePluginPageCspIssue[] {
   if (typeof csp !== "string" || !csp.trim()) return [{ directive: "csp", value: "" }];
   const directives = parseDirectives(csp);
@@ -87,6 +96,9 @@ export function assertNativePluginPageCsp(
       .map((origin) => parseFrameAncestor(origin))
       .filter((origin): origin is string => Boolean(origin)),
   );
+  const rawPreview = parseHttpPreviewOrigin(options.previewOrigin);
+  const allowedPreview =
+    rawPreview && rawPreview !== frame && !allowedAncestors.has(rawPreview) ? rawPreview : null;
 
   const push = (directive: string, values: readonly string[]) =>
     issues.push({ directive, value: values.join(" ") });
@@ -112,9 +124,18 @@ export function assertNativePluginPageCsp(
     }
   }
 
-  for (const directive of DENY_ONLY_DIRECTIVES) {
+  for (const directive of STRICT_DENY_DIRECTIVES) {
     const values = directives.get(directive);
     if (values && (values.length !== 1 || values[0] !== "'none'")) push(directive, values);
+  }
+
+  for (const directive of FRAME_CHILD_DIRECTIVES) {
+    const values = directives.get(directive);
+    if (!values) continue;
+    const valid =
+      values.length === 1 &&
+      (values[0] === "'none'" || (allowedPreview !== null && values[0] === allowedPreview));
+    if (!valid) push(directive, values);
   }
 
   const ancestors = directives.get("frame-ancestors");
@@ -140,7 +161,8 @@ export function assertNativePluginPageCsp(
     "base-uri",
     "form-action",
     "frame-ancestors",
-    ...DENY_ONLY_DIRECTIVES,
+    ...STRICT_DENY_DIRECTIVES,
+    ...FRAME_CHILD_DIRECTIVES,
   ]);
   for (const [directive, values] of directives) {
     if (!known.has(directive)) push(directive, values);

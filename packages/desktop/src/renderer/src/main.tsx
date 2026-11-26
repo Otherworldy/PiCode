@@ -146,6 +146,7 @@ const pendingRemoteWorkspaceServicePorts: RemoteWorkspaceServicePortRegistration
 const desktopPlatform = createDesktopPlatform({
   isLocalDevelopmentRuntime,
   nativePluginPageOrigin: readStringFlag("nativePluginPageOrigin"),
+  nativePluginPreviewOrigin: readStringFlag("nativePluginPreviewOrigin"),
 });
 
 /**

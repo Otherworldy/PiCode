@@ -619,3 +619,43 @@ test("existing per-scope draft storage retains restored Goal metadata and clears
     else Reflect.deleteProperty(globalThis, "window");
   }
 });
+
+test("legacy uiDesignEnabled field in stored V4 composer draft is silently stripped on read", () => {
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const values = new Map<string, string>();
+  const storageKey = `zcode-v4-composer-drafts:v1:${encodeURIComponent("/workspace")}`;
+  values.set(
+    storageKey,
+    JSON.stringify({
+      version: 1,
+      scopes: {
+        __draft__: {
+          text: "保留用户输入",
+          mode: "build",
+          uiDesignEnabled: true,
+          updatedAt: 123,
+        },
+      },
+    }),
+  );
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      localStorage: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+      },
+    },
+  });
+  try {
+    const draft = readV4ComposerDraft("/workspace", undefined, "__draft__");
+    assert.ok(draft);
+    assert.equal(draft.text, "保留用户输入");
+    assert.equal(draft.mode, "build");
+    assert.equal("uiDesignEnabled" in draft, false);
+  } finally {
+    if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});

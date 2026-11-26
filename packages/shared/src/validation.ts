@@ -27,7 +27,10 @@ import { wslUserSchema } from "./wslUserValidation.js";
 import { zcodeAgentProviderSchema } from "./picode-agent-policy.js";
 import { errorAttributionSchema } from "./picode-protocol-v4/snapshot.js";
 import { zcodeTaskModeSchema } from "./picode-task-mode-schema.js";
-import { zcodeNativePluginPageReadSchema } from "./picode-protocol/native-plugin-page.js";
+import {
+  zcodeNativePluginPageReadPreviewSchema,
+  zcodeNativePluginPageReadSchema,
+} from "./picode-protocol/native-plugin-page.js";
 import { windowWorkspaceCatalogSchema } from "./mobileRemote.js";
 import {
   workspaceTaskChangeDomainSchema,
@@ -521,7 +524,7 @@ export const hostNativePluginPageResourceRequestSchema = z
     delivery: z.enum(["desktop", "mobile"]),
     attachmentId: z.string().min(1).max(512).optional(),
     generation: z.number().int().positive(),
-    request: zcodeNativePluginPageReadSchema,
+    request: z.union([zcodeNativePluginPageReadSchema, zcodeNativePluginPageReadPreviewSchema]),
   })
   .refine(({ delivery, attachmentId }) => (delivery === "mobile") === (attachmentId !== undefined));
 export type HostNativePluginPageResourceRequest = z.infer<
