@@ -1,45 +1,105 @@
-# PiCode native plugin capabilities
+# PiCode Native Plugin Capabilities
 
 PiCode native plugins extend the desktop and paired Web GUI via the unified **Plugin GUI Bridge (`nativePlugin/gui`)** and **PiCode Host API**, and may bundle standard **Pi Agent extensions (`piExtensions`)** in the same `.picode-plugin` package. Standard `mcpServers` remain independent and never serve as a fallback for native GUI surfaces.
 
 - **Two orthogonal layers**: Agent tools, lifecycle hooks, and slash commands live in bundled `piExtensions` via Pi `ExtensionAPI`; cross-client GUI surfaces (`desktop-continuous` and `web-remote-replayable`) live in PiCode native UI contributions.
 - **Self-communication vs. host permissions**: Plugin backends (`getPluginGui(pi)` or workspace `runner`) communicate with their own frontend surfaces (`publishState`, `pushStream`, `call`, `openSurface`, `requestInteraction`) without inventing business-specific host permissions. Host capabilities (`workspace.files.read`, `workspace.git.read`, `session.read`, `platform.*`, etc.) are independently granted and enforced against `ui.epoch`.
-- **Zero-contribution silence**: Mount points with zero active contributions render `null`.
+- **Zero-contribution silence**: Mount points with zero active contributions render `null`; `native` root nodes whose `when` evaluates falsy omit outer wrappers and dividers; dynamic `badge` action triggers (such as `session.composer.toolbar`) stay hidden when empty.
 
-## Manifest (`.picode-plugin/plugin.json`)
+## Manifest (`.picode-plugin/plugin.json`) & Localization (`i18n`)
+
+Top-level manifest metadata and contributions support full localization (`zh-CN`, `en-US`, and up to 32 locale tags per map), plus `toolLabels` for agent tools registered by bundled `piExtensions`:
 
 ```json
 {
   "name": "example-process-plugin",
   "version": "1.0.0",
+  "displayName": "Background Processes",
+  "displayNameI18n": {
+    "en-US": "Background Processes",
+    "zh-CN": "后台进程"
+  },
+  "description": "Manage background shell processes with live log streaming.",
+  "descriptionI18n": {
+    "en-US": "Manage background shell processes with live log streaming.",
+    "zh-CN": "管理后台命令进程并实时查看流式输出日志。"
+  },
   "piExtensions": ["extensions/processes.ts"],
+  "toolLabels": {
+    "process_start": {
+      "title": "Start process",
+      "titleI18n": { "en-US": "Start process", "zh-CN": "启动进程" }
+    }
+  },
   "contributions": {
     "schemaVersion": 1,
     "entries": [
       {
-        "id": "process-panel",
+        "id": "composer-processes",
         "kind": "ui",
         "version": 1,
-        "slot": "workspace.bottomPane.tab",
+        "slot": "session.composer.toolbar",
         "scope": "session",
+        "surfaceId": "capsule",
+        "targetSurfaceId": "process-logs",
         "renderer": "native",
         "title": "Processes",
-        "actions": [{ "id": "kill", "title": "Stop", "access": "write" }],
+        "titleI18n": { "en-US": "Processes", "zh-CN": "进程" },
+        "icon": "terminal",
+        "badge": { "$bind": "badge", "fallback": "" },
+        "view": { "type": "badge", "label": { "$bind": "badge", "fallback": "" }, "tone": "neutral" }
+      },
+      {
+        "id": "process-logs",
+        "kind": "ui",
+        "version": 1,
+        "slot": "workspace.sidePane.tab",
+        "scope": "session",
+        "surfaceId": "process-logs",
+        "renderer": "native",
+        "title": "Processes",
+        "titleI18n": { "en-US": "Processes", "zh-CN": "进程" },
+        "icon": "terminal",
+        "actions": [
+          { "id": "selectProcess", "title": "Select process", "titleI18n": { "en-US": "Select process", "zh-CN": "选择进程" }, "access": "read", "requires": [] },
+          { "id": "stop", "title": "Stop", "titleI18n": { "en-US": "Stop", "zh-CN": "停止" }, "access": "write", "requires": [], "gesture": true }
+        ],
         "view": {
           "type": "column",
+          "gap": "none",
           "children": [
             {
-              "type": "list",
-              "each": { "$bind": "processes", "fallback": [] },
-              "template": {
-                "type": "row",
-                "children": [
-                  { "type": "text", "text": { "$bind": "$item.command", "fallback": "" }, "tone": "mono" },
-                  { "type": "button", "title": "Stop", "action": "kill", "params": { "id": { "$bind": "$item.id" } } }
-                ]
-              }
+              "type": "row",
+              "density": "toolbar",
+              "gap": "xs",
+              "wrap": true,
+              "when": { "$bind": "hasMultiple" },
+              "children": [
+                {
+                  "type": "list",
+                  "direction": "row",
+                  "wrap": true,
+                  "gap": "xs",
+                  "each": { "$bind": "processes", "fallback": [] },
+                  "template": {
+                    "type": "button",
+                    "title": { "$bind": "$item.displaySummary", "fallback": "" },
+                    "action": "selectProcess",
+                    "tone": "ghost",
+                    "active": { "$bind": "$item.selected" },
+                    "size": "xs",
+                    "params": { "id": { "$bind": "$item.id" } }
+                  }
+                }
+              ]
             },
-            { "type": "log", "streamId": { "$bind": "activeStreamId" }, "maxLines": 500 }
+            {
+              "type": "log",
+              "presentation": "panel",
+              "running": { "$bind": "activeRunning" },
+              "streamId": { "$bind": "activeStreamId", "fallback": "none" },
+              "maxLines": 2000
+            }
           ]
         }
       }
@@ -48,8 +108,36 @@ PiCode native plugins extend the desktop and paired Web GUI via the unified **Pl
 }
 ```
 
-- `piExtensions`: package-relative `.ts`/`.mts`/`.mjs`/`.js` entries validated against directory escape and symlinks.
-- Legacy `backgroundProcessSnapshot`, `local-ipc-v1`, `process.stop`, and `process.output` fields are retired and rejected.
-- All `panel` (`app.mainView`, `workspace.sidePane.tab`, `workspace.bottomPane.tab`, `app.dialog`, `settings.tab`) and `section` (`session.capsule.section`, `session.header`, `session.tool.renderer`, `session.inline`, `session.interaction`, `session.composer.above`, `workspace.git.actions`, `workspace.todos.actions`, `workspace.files.actions`, `settings.section`) slots support both `native` and isolated `page` renderers; `action` and `mention` (`session.composer.contextProvider`) slots accept `native` only.
+- **`piExtensions`**: package-relative `.ts`/`.mts`/`.mjs`/`.js` entries (up to 16) validated against directory escape and symlinks.
+- **`toolLabels`**: optional map (up to 64 entries) providing localized tool summary labels so plugins do not need to override `session.tool.renderer` just to localize tool titles.
+- **Dynamic & declarative `$i18n`**: display fields (`text`, `status.label`, `badge.label`, `button.title`, `list.emptyText`, `table.columns[]`, `form` labels/placeholders/submitTitle), `$bind.fallback`, and runtime state values published via `gui.publishState(...)` support `{ "$i18n": Record<string, string>, "params"?: Record<string, PluginUiBindable<PluginUiScalar>> }`. Desktop and paired mobile clients resolve the active locale independently from the same shared state.
+- **Retired contracts**: `backgroundProcessSnapshot`, `local-ipc-v1`, `process.stop`, and `process.output` are retired and rejected during manifest validation.
+
+## Declarative `PluginUiNode` Primitives
+
+All 11 approved node types support `when: { "$bind": string, "fallback"?: boolean }`:
+
+- `text`: `text` (literal / `$i18n` / `$bind`), `tone` (`default | subtle | subtlest | mono`), `size` (`sm | base`), `weight` (`normal | medium`), `clamp` (`1 | 2 | 3`), `elapsedSince` (`$bind` timestamp in ms for client-side second ticking).
+- `status` / `badge`: `label` (literal / `$i18n` / `$bind`), `tone` (literal or `$bind`: `neutral | info | warning | danger | success`).
+- `icon`: `name` (literal or `$bind` from `terminal | cpu | activity | stop | play | logs | refresh | trash | clock | check | alert | chevronRight`), `tone`.
+- `row` / `column`: `gap` (`none | xs | sm | md`), `justify` (`start | between | end`), `align` (`start | center | stretch`), `density` (`default | compact | header | item | toolbar`), `grow`; `row` also accepts `wrap` and click interactions (`action`, `params`, `openSurface`).
+- `list`: static `items` or dynamic `each` + `template` (`$item` scope), `direction` (`column | row`), `wrap`, `gap` (`none | xs | sm`), `emptyText`.
+- `table`: `columns` (supports `$i18n`), `rows`.
+- `log`: `streamId` or static `lines`, `maxLines` (`1..5000`), `presentation` (`card | panel` for full-height frameless pane logs), `running`.
+- `form`: `fields`, `submitAction`, `submitTitle`, `submits?: "session-input"`, `textField`.
+- `button`: `title`, `action`, `tone` (`default | primary | destructive | ghost`), `size` (`xs | sm`), `icon`, `active` (boolean or `$bind`, highlights active selection via `aria-pressed` & `bg-selected`), `disabled`, `params`, `openSurface`, `submits`, `adds`.
+
+## Unified Mount Matrix (4 Containers × 30 Slots)
+
+- **Panel containers (`PluginPaneHost`, `native` & `page`)**: `app.mainView`, `workspace.sidePane.tab`, `workspace.bottomPane.tab`, `app.dialog`, `settings.tab` (`< 768px` viewports adapt side/bottom tabs into full-screen dismissible Sheets).
+- **Section & card containers (`PluginSectionHost`, `native` & `page`)**: `session.capsule.section`, `session.header`, `session.tool.renderer` (keeps PiCode `<ToolLayout>` single-line summary & timing shell; plugin content mounts in the expanded body), `session.inline`, `session.interaction`, `session.composer.above`, `workspace.git.actions`, `workspace.todos.actions`, `workspace.files.actions`, `settings.section`.
+- **Action & badge items (`PluginActionItems`, `native` only)**: `app.sidebar.nav`, `app.commandPalette`, `workspace.header.actions`, `workspace.menu`, `session.menu`, `session.row.badge`, `workspace.files.menu`, `session.capsule.badge`, `session.tool.actions`, `session.message.actions`, `session.selection.actions`, `session.composer.toolbar`, `session.composer.actionMenu`, `session.composer.footer`.
+- **Mention source (`PluginMentionHost`, `native` only)**: `session.composer.contextProvider`.
+
+## Isolated Pages (`renderer: "page"`) & `guiBridge`
+
+Any `panel` or `section` slot accepts `"renderer": "page"` with `"page": { "entry": "ui/index.html" }` (sandboxed `allow-scripts`, opaque `"null"` origin, strict CSP, per-instance token). Sending `{ type: "ready", guiBridge: true }` with a transferred `MessagePort` connects the isolated page to `nativePlugin/gui`:
+- Page → Host: `guiSubscribe`, `guiCall`, `guiOpenSurface`
+- Host → Page: `guiState`, `guiStream`, `guiCallResult`
 
 See [docs/specs/picode-native-plugin-capabilities.md](specs/picode-native-plugin-capabilities.md) and [docs/specs/picode-native-plugin-host-api.md](specs/picode-native-plugin-host-api.md).

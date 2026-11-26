@@ -1,5 +1,7 @@
 # 工具附页的原生插件扩展点（`session.tool.detail`）
 
+> **已替代（历史切片记录）**：`session.tool.detail` 已由统一 `nativePlugin/gui` 下的 `session.tool.renderer`（保留 `<ToolLayout>` 折叠外壳）与 `session.tool.actions` 取代。最新开发指南见 [PiCode 原生插件开发指南](../picode-native-plugin-capabilities.md)。
+
 本规范覆盖 OpenSpec `add-native-plugin-platform` 2.1 的工具附页切片：`session.tool.detail` 在**真实共享工具行**里的挂载、目标冻结、Host 侧复合归属校验与可用性边界。共享 UI 只做投影与呈现；会话归属、消息身份、工具调用身份、安装代次与展示授权仍由既有 Host 端口拥有。本切片不新增能力 ID、不新增读取路径，也不把消息或工具调用身份交给插件。
 
 ## 产品边界

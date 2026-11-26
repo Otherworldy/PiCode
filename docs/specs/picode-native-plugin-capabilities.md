@@ -87,10 +87,11 @@ CLI 与既有协议调用保留原入口。Host 持有库存和授权，设置�
 - **同一 Host 上多工作区并存**：授权按 `(能力 ID, 目标工作区 key)` 保存，同一插件在同一 Host 的多个工作区身份可以各自获批，互不覆盖，也不会因为在新工作区批准而丢掉旧工作区的授权。`app` 作用域的能力（目录 `scope: "app"`，如 `app.client.read`）是 Host 级：只需在任一工作区批准一次即对该 Host 全部工作区生效，保存时记为空工作区 key。`workspace`/`session`/`resource` 作用域仍是工作区级。
 - **撤销按目标结算**：显式撤销一条能力只删除该目标工作区（以及 Host 级 `app` 项）的条目并记录逐目标的撤销标记，其他工作区的同 ID 授权继续有效。旧 kind 级撤销语义不变：只撤 kind 集合，不动成形状授权。
 - **管理边界**：成形状（v2 载荷：`uiCapabilities` 或 `uiCapabilityIds`）的授予与撤销只能由本机 Desktop Host 的附件提交。手机远控、Desktop 远端 workspace 和独立 Web Host 的管理面在服务端拒绝这类载荷并给出明确错误，界面对这些目标显示「不支持原生 UI 能力授权」，不展示授权／撤销按钮，也不把 v2 状态说成可用；legacy kind 级授权与安装管理在这些目标上保持原语义。本机桌面判断与页面沙箱一致：目标不是远端 workspace，且平台提供桌面专用端口。
-- 本期通过统一 `nativePlugin/gui` 协议、`PluginGuiHub` 与 22+ 标准挂载点打通双向通信与容器承载：
+- 本期通过统一 `nativePlugin/gui` 协议、`PluginGuiHub` 与 30 个标准挂载点打通双向通信与容器承载：
   - `renderer: "native"` 与 `renderer: "page"` 均可用于面板（`app.mainView`、`workspace.sidePane.tab`、`workspace.bottomPane.tab`、`app.dialog`、`settings.tab`）及嵌入式区块/工具卡容器（`session.capsule.section`、`session.header`、`session.tool.renderer`、`session.inline`、`session.interaction`、`session.composer.above`、`workspace.git.actions`、`workspace.todos.actions`、`workspace.files.actions`、`settings.section`）；
   - 轻量触发项、徽章、命令项与 `@` 上下文源（`app.sidebar.nav`、`app.commandPalette`、`workspace.header.actions`、`workspace.menu`、`session.menu`、`session.row.badge`、`workspace.files.menu`、`session.capsule.badge`、`session.tool.actions`、`session.message.actions`、`session.selection.actions`、`session.composer.toolbar`、`session.composer.actionMenu`、`session.composer.footer`、`session.composer.contextProvider`）仅支持 `native` 元数据描述，禁止实例化 `iframe`；
-  - `picode-process`（独立插件仓库 `D:\Study\Code\Github\PiCode_Plugins\picode-process`）已使用同包 `piExtensions` + 统一 GUI 挂载点完成纯插件化验收，PiCode 主仓已移除 `pi-process-bridge.ts`、`ProjectCatalogDialog` 与 `NativePluginSessionPanelMenuItem` 等冗余宿主入口。
+  - 清单与 `PluginUiNode` 支持全链路多语言（`displayNameI18n` / `descriptionI18n` / `toolLabels` / `titleI18n` / `{ $i18n, params? }`）、`icon`、紧凑行/按钮（`size: "xs"`、`active`）、`elapsedSince`、`log.presentation: "panel"` 及根节点 `when` 静默；`session.tool.renderer` 固定保留 `<ToolLayout>` 折叠摘要外壳；
+  - `picode-process`（独立插件仓库 `D:\Study\Code\Github\PiCode_Plugins\picode-process`）已使用同包 `piExtensions` + 统一 GUI 4 挂载点（`session.row.badge`、`session.composer.toolbar`、`session.capsule.section`、`workspace.sidePane.tab`）完成纯插件化验收，PiCode 主仓已移除 `pi-process-bridge.ts`、`ProjectCatalogDialog` 与 `NativePluginSessionPanelMenuItem` 等冗余宿主入口。
 
 ## MCP 连接归属
 

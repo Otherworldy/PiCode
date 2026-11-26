@@ -1,5 +1,7 @@
 # 项目目录行的插件菜单与选中成员动作（`project.menu`）
 
+> **已替代（历史切片记录）**：原「项目目录」对话框入口（`ProjectCatalogDialog`）与 `project.menu` 挂载点已移除。最新开发指南见 [PiCode 原生插件开发指南](../picode-native-plugin-capabilities.md)。
+
 OpenSpec `add-native-plugin-platform` 3.1（项目目录接入）与 2.1（扩展点装配、类型化导航与聚焦）的
 下一窄片：把 `project.menu` 挂到项目目录的**选中成员**上，并交付这一片上唯一被授权的动作——
 复用应用既有的打开/聚焦算法。查询面（`projects.read` / `nativePlugin/readProjects`，严格空参数）

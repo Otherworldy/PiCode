@@ -30,7 +30,14 @@
 
 ## 暂存导航入口
 
-`NativePluginPageLauncher` 从本次 `listWithNavigation` 回执读取页面和导航投影；旧 Host 不支持时回退到 `list`，只显示页面。入口只有在当前页面列表包含同一插件的 `pageContributionId` 时可选。菜单显示入口标题，打开的视图保留目标页面标题并沿用既有 `open` / `close` 调用。应用与工作区入口共用菜单。当前页面的聚焦和复用由这一个客户端组件持有。菜单不保留跨工作区或连接的投影。详见 [导航暂存](../../../../openspec/changes/add-native-plugin-platform/specs/native-plugin-surfaces/navigation-staging.md)。
+由 `nativePlugin/gui` 统一目录容器（`PluginActionItems`、`PluginPaneHost`、`PluginSectionHost`）承载面板打开与目标跳转，详情见 `openspec/changes/unify-native-plugin-gui-platform/`。
+
+## 统一 GUI Bridge（`guiBridge`）
+
+隔离页面在发送首个有效 `ready` 时可同时携带 `guiBridge: true` 并随 `MessageChannel` 转移一个 `MessagePort`（见 `domain/guiBridge.ts` 与 `contract.page.ts`）：
+
+- 宿主按同一顺序校验来源窗口、不透明 origin、协议、令牌与实例后接管 `port1` 并绑定工作区、会话与冻结上下文（页面无法篡改或扩大权限）；
+- 页面通过该端口发送 `guiSubscribe`、`guiCall`、`guiOpenSurface`，并接收宿主推送的 `guiState`、`guiStream` 与 `guiCallResult`。
 
 ## 已安装详情设置页
 
@@ -113,7 +120,7 @@ new ResizeObserver(() => send({ type: "resize", height: document.body.scrollHeig
 - 页面是不透明 origin：`window.origin` 是 `"null"`，`location.origin` 仍显示交付 origin，不能用它判断自己的身份；
   实例身份以 URL 里的实例段与令牌为准。
 - 不要内联 `<script>`／`style`：CSP 不允许 `'unsafe-inline'`，请放进 `.js`／`.css` 文件。
-- 不要联网：`connect-src 'none'`。数据经宿主注入的动作/订阅通道（后续任务）取得，不自己 fetch。
+- 不要联网：`connect-src 'none'`。数据经宿主通过 `guiBridge` `MessagePort` 注入的订阅/动作通道取得，不自己 fetch。
 - `parent.postMessage` 的 `targetOrigin` 由宿主 origin 决定；宿主只按 `event.source` 与实例令牌接受消息，
   页面无法通过改 `targetOrigin` 扩大权限。
 - 页面侧不需要、也拿不到通道令牌以外的凭据。

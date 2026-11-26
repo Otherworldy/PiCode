@@ -1,5 +1,7 @@
 # PiCode 原生插件冷会话历史直读
 
+> **已替代（历史切片记录）**：旧 `nativePlugin/panel` 的 `readHistory` 入口已随 `nativePlugin/panel` 一并退役，只读作用域机制统一由 `nativePlugin/gui` 与存储会话作用域承载。最新开发指南见 [PiCode 原生插件开发指南](../picode-native-plugin-capabilities.md)。
+
 ## 产品边界
 
 - 交付 OpenSpec `add-native-plugin-platform` 3.3 的冷会话读取入口：本 Host 没有该会话的 owner 租约时，`session.read` 仍可分页、搜索，并拿到与活会话同一份历史 DTO。
