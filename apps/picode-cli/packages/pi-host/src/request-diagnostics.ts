@@ -178,8 +178,9 @@ export function createRequestDiagnosticsExtension(options: {
       });
       pi.on("after_provider_response", (event) => {
         if (!active || active.summary.correlation !== "session_request") return;
-        active.summary.responseStatus ??= event.status;
-        active.summary.responseHeadersMs ??= now() - active.started;
+        // Pi 1.6 起失败尝试和每次重试也会触发该事件；诊断只记最终响应的状态与首包时刻。
+        active.summary.responseStatus = event.status;
+        active.summary.responseHeadersMs = now() - active.started;
       });
       pi.on("provider_stream_event", (event) => {
         if (!active || active.summary.correlation !== "session_request") return;
