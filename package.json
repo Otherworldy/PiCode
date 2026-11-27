@@ -1,6 +1,6 @@
 {
   "name": "picode",
-  "version": "5.0.0-beta.1",
+  "version": "5.0.0-beta.2",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -89,7 +89,7 @@
     "patchedDependencies": {
       "@ai-sdk/openai-compatible@2.0.60": "patches/@ai-sdk__openai-compatible@2.0.60.patch",
       "@ai-sdk/anthropic@3.0.81": "patches/@ai-sdk__anthropic@3.0.81.patch",
-      "@earendil-works/pi-coding-agent@1.5.0": "patches/@earendil-works__pi-coding-agent@1.5.0.patch"
+      "@earendil-works/pi-coding-agent@1.6.1": "patches/@earendil-works__pi-coding-agent@1.6.1.patch"
     }
   }
 }

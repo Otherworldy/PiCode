@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.0.0-beta.2](https://github.com/Otherworldy/PiCode/compare/v5.0.0-beta.1...v5.0.0-beta.2) (2026-11-27)
+
+### 问题修复
+
+* **plugins** 修复官方缓存 seed 阻塞与插件目录读取超时导致的加载卡死 ([533ab02](https://github.com/Otherworldy/PiCode/commit/533ab0247dd7871e8f1c107974a595097bf4836c))
+  - 官方插件缓存：命中当前缓存且 runtime 清单已是当前态时跳过抢锁；已有完整可用缓存时锁等待收敛到 100ms 并在 60s 内不再重试，整批 seed 等锁预算从 15s 降到 4s，不再阻塞到协议超时。
+  - 插件管理只读目录（list/overview/capabilities/describe）改用 30s 超时并标记 observation，单次超时不再回收整个工作区 Agent 进程。
+  - NDJSON transport 旁路原生插件只读目录请求，后台市场刷新不再堵塞设置页读取。
+  - Pi 插件 list/prerequisites 提升到 30s observation；设置页在目标未就绪时不再显示「正在加载插件…」。
+
 ## [5.0.0-beta.1](https://github.com/Otherworldy/PiCode/compare/v4.0.0...v5.0.0-beta.1) (2026-11-27)
 
 ### 重大变更与迁移说明
