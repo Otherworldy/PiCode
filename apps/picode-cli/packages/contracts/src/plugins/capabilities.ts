@@ -87,18 +87,21 @@ export interface PluginUiCapabilityGrantRequest {
   pathPrefixes?: string[];
 }
 
-/** 已持久化的单条授权：绑定目标工作区，所以换工作区要重新批准。 */
+/**
+ * 已持久化的单条授权：插件设置页统一为 Host 级全局授权，落盘时记为空工作区 key
+ *（`PLUGIN_UI_GRANT_HOST_WIDE_KEY`）。兼容读取旧版本按工作区保存的历史记录。
+ */
 export interface PluginUiCapabilityGrantItem extends PluginUiCapabilityGrantRequest {
   /** Exact reviewed declarations for the static session menu capability. */
   contributionIds?: string[];
-  /** `workspaceIdentity?.trim() || workspacePath`，由宿主从请求目标推导。 */
+  /** Host 级全局授权记为 `""`；历史记录可能保留旧工作区 key。 */
   workspaceKey: string;
   grantedAt: string;
 }
 
 /**
- * Host 级授权的空工作区 key：目录中 `scope: "app"` 的能力对整个 Host 生效，
- * 批准时记成这个 key，任何工作区查看都算已授权。
+ * Host 级全局授权的空工作区 key：所有在设置页或安装确认授予的能力都记为这个 key，
+ * 同一 Host 下的所有工作区共享同一份授权（运行期仍按各自附件工作区隔离执行边界）。
  */
 export const PLUGIN_UI_GRANT_HOST_WIDE_KEY = "";
 
@@ -110,7 +113,7 @@ export function pluginUiGrantMatchesWorkspace(
   return itemWorkspaceKey === PLUGIN_UI_GRANT_HOST_WIDE_KEY || itemWorkspaceKey === workspaceKey;
 }
 
-/** 显式撤销标记：逐 (能力 ID, 目标工作区) 记录，撤销一个目标不影响其他工作区。 */
+/** 显式撤销标记：全局撤销记为 `workspaceKey: ""`，历史记录可能带具体工作区。 */
 export interface PluginUiCapabilityGrantRevocation {
   id: string;
   workspaceKey: string;
@@ -131,11 +134,10 @@ export interface PluginUiCapabilityGrantRecord {
   artifactDigest?: string;
   grantedAt: string;
   /**
-   * 同一 Host 上多个工作区身份的授权并存：以 (能力 ID, 工作区 key) 为键，
-   * 在新工作区批准不会覆盖旧工作区。
+   * 本插件已获批的成形状 UI 能力列表（插件设置页按 Host 全局保存，工作区切替不失效）。
    */
   capabilities: PluginUiCapabilityGrantItem[];
-  /** 用户显式撤销过的 (能力 ID, 目标工作区)：重新授权时清除，避免把撤销误读成从未申请。 */
+  /** 用户显式撤销过的能力标记：重新授权时清除，避免把撤销误读成从未申请。 */
   revoked: PluginUiCapabilityGrantRevocation[];
 }
 

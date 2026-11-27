@@ -15,6 +15,10 @@ import {
 } from "@/settings/pluginCapabilityKind.js";
 import { CapabilitySummary } from "@/settings/PluginCapabilitySummary.js";
 import { PluginUiCapabilityRow } from "@/settings/PluginUiCapabilityRow.js";
+import {
+  buildGrantAllCapabilitiesParams,
+  collectGrantableCapabilities,
+} from "@/settings/pluginCapabilityPanelModel.js";
 import { usePluginManagementStore } from "@/store/pluginManagementStore.js";
 
 /**
@@ -177,6 +181,44 @@ export function PluginCapabilityPanel({
   );
 
   const uiCapabilities = state?.uiCapabilities ?? [];
+  const grantable = collectGrantableCapabilities({ localDesktopHost, state, supported });
+  const hasGrantable = grantable.kinds.length > 0 || grantable.ui.length > 0;
+
+  const grantAll = useCallback(async () => {
+    if (!pluginService || !workspacePath || !state?.installDigest) return;
+    const params = buildGrantAllCapabilitiesParams({
+      base: { ...target(), pluginId },
+      localDesktopHost,
+      protocolVersion,
+      state,
+    });
+    if (!params) return;
+    const hasUi = "uiCapabilities" in params && (params.uiCapabilities?.length ?? 0) > 0;
+    setBusy("all");
+    setError(null);
+    try {
+      const result = await pluginService.grantPluginCapabilities(params);
+      setSupported(result.capability.supported);
+      if (result.state) {
+        setState(result.state);
+        if (hasUi) onUiCapabilitiesChanged?.();
+      }
+    } catch (mutateError) {
+      setError(mutateError instanceof Error ? mutateError.message : String(mutateError));
+    } finally {
+      setBusy(null);
+    }
+  }, [
+    localDesktopHost,
+    onUiCapabilitiesChanged,
+    pluginId,
+    pluginService,
+    protocolVersion,
+    state,
+    target,
+    workspacePath,
+  ]);
+
   if (state && state.capabilities.length === 0 && uiCapabilities.length === 0) return null;
 
   const grantedCount =
@@ -192,17 +234,33 @@ export function PluginCapabilityPanel({
 
   return (
     <div className="space-y-2" data-testid="plugin-capability-panel" data-plugin-id={pluginId}>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <span className="text-ui-xs font-medium text-foreground">
-          {intl.formatMessage({ id: "settings.plugins.capability.title" })}
-        </span>
-        {state ? (
-          <span className="text-ui-xs text-foreground-subtle">
-            {intl.formatMessage(
-              { id: "settings.plugins.capability.epoch" },
-              { epoch: state.epoch },
-            )}
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="text-ui-xs font-medium text-foreground">
+            {intl.formatMessage({ id: "settings.plugins.capability.title" })}
           </span>
+          {state ? (
+            <span className="text-ui-xs text-foreground-subtle">
+              {intl.formatMessage(
+                { id: "settings.plugins.capability.epoch" },
+                { epoch: state.epoch },
+              )}
+            </span>
+          ) : null}
+        </div>
+        {hasGrantable ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            data-testid="plugin-capability-grant-all"
+            disabled={busy !== null}
+            onClick={() => void grantAll()}
+          >
+            {busy === "all"
+              ? intl.formatMessage({ id: "settings.plugins.capability.working" })
+              : intl.formatMessage({ id: "settings.plugins.capability.grantAll" })}
+          </Button>
         ) : null}
       </div>
       <CapabilitySummary

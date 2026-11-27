@@ -505,7 +505,7 @@ test("empty shaped revoke notifies the runtime exactly once after clearing grant
   assert.equal((await host.pluginState(2)).uiCapabilities?.[0]?.state, "revoked");
 });
 
-test("capability protocol keeps per-workspace shaped grants side by side", async (t) => {
+test("capability protocol shares shaped grants across workspaces and revokes globally", async (t) => {
   const host = await fixture(t);
   const second = host.secondWorkspace;
   const state = await host.pluginState(2);
@@ -531,12 +531,12 @@ test("capability protocol keeps per-workspace shaped grants side by side", async
     ],
   );
 
-  // 在第二个工作区批准另一条能力：第一个工作区的授权必须继续保留。
+  // 在第二个工作区批准另一条能力：两条能力均写入 Host 全局并同时对两个工作区生效。
   const other = await grantIn(second, { id: "session.input", scope: "session", version: 1 });
   assert.deepEqual(
     other.result?.state.uiCapabilities?.map(({ id, state }) => [id, state]),
     [
-      ["session.read", "pending"],
+      ["session.read", "granted"],
       ["session.input", "granted"],
     ],
   );
@@ -544,12 +544,12 @@ test("capability protocol keeps per-workspace shaped grants side by side", async
   assert.deepEqual(
     grants?.capabilities.map((item) => [item.id, item.workspaceKey]),
     [
-      ["session.read", host.workspacePath],
-      ["session.input", "workspace-b"],
+      ["session.read", ""],
+      ["session.input", ""],
     ],
   );
 
-  // 撤销第二个工作区的授权，只结算这个目标。
+  // 从任一工作区撤销即对全 Host 生效，切换工作区不会重新变成未撤销。
   await host.callIn(second, zcodeProtocolMethods.pluginsRevokeCapabilities, {
     pluginId: host.record.id,
     protocolVersion: 2,
@@ -559,13 +559,13 @@ test("capability protocol keeps per-workspace shaped grants side by side", async
     (await host.pluginState(2)).uiCapabilities?.map(({ id, state }) => [id, state]),
     [
       ["session.read", "granted"],
-      ["session.input", "pending"],
+      ["session.input", "revoked"],
     ],
   );
   assert.deepEqual(
     (await host.pluginStateIn(second, 2)).uiCapabilities?.map(({ id, state }) => [id, state]),
     [
-      ["session.read", "pending"],
+      ["session.read", "granted"],
       ["session.input", "revoked"],
     ],
   );
