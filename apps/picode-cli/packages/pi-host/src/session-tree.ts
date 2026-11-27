@@ -1,4 +1,9 @@
-import { readPiJsonl, visibleUserText } from "./jsonl-history.js";
+import {
+  entriesWithVisibleContextEdits,
+  readPiJsonl,
+  visibleUserText,
+} from "./jsonl-history.js";
+export { entriesWithVisibleContextEdits };
 import type {
   PiHostEvent,
   PiSessionPort,
@@ -29,11 +34,10 @@ type TreeNode = {
 
 export type SessionTreeSource = {
   getLeafId(): string | null;
-  getBranch(): Array<{ id: string }>;
+  getBranch(): TreeEntry[];
   getTree(): TreeNode[];
   getEntry(id: string): unknown;
   getEntries(): TreeEntry[];
-  buildContextEntries(): unknown[];
   appendLabelChange(targetId: string, label: string | undefined): string;
 };
 
@@ -110,37 +114,17 @@ export function readSessionTree(source: Pick<SessionTreeSource, "getLeafId" | "g
   return out;
 }
 
-type VisibleEditEntry = {
-  id?: string;
-  type?: string;
-  targetId?: string;
-  replacement?: { content?: unknown } | null;
-  message?: { content?: unknown };
-};
-
-/** 非空的 context_edit 改的是画面也要看见的正文。空替换只让模型省略，失败助手仍留在画面上。 */
-export function entriesWithVisibleContextEdits<T extends VisibleEditEntry>(entries: readonly T[]): T[] {
-  const edits = new Map<string, unknown>();
-  for (const entry of entries) {
-    if (entry.type !== "context_edit" || !entry.targetId) continue;
-    const replacement = entry.replacement;
-    if (!replacement || !("content" in replacement)) continue;
-    edits.set(entry.targetId, replacement.content);
-  }
-  if (edits.size === 0) return [...entries];
-  return entries.flatMap((entry) => {
-    if (entry.type === "context_edit") return [];
-    const content = entry.id ? edits.get(entry.id) : undefined;
-    if (content === undefined || !entry.message) return [entry];
-    return [{ ...entry, message: { ...entry.message, content } }];
-  });
-}
-
-export function contextEventsOf(source: Pick<SessionTreeSource, "buildContextEntries">): PiHostEvent[] {
-  const entries = entriesWithVisibleContextEdits(
-    source.buildContextEntries() as VisibleEditEntry[],
-  );
-  return readPiJsonl(entries.map((entry) => JSON.stringify(entry)).join("\n")).events;
+/**
+ * 按当前活跃分支完整路径（根 → 叶）重放 UI 时间线事件。
+ *
+ * 原因：以前误用 sessionManager.buildContextEntries()，该函数面向 LLM 上下文，
+ * 会丢弃最新 compaction 的 firstKeptEntryId 之前的全部消息并把 compaction 提到前面，
+ * 导致在已压缩会话上执行编辑/重试/树导航/分支摘要后，压缩前历史从常驻投影永久消失。
+ * 改为直接序列化 getBranch()，再由 readPiJsonl 在 activeEntries 之后统一应用可见 context_edit。
+ */
+export function contextEventsOf(source: Pick<SessionTreeSource, "getBranch">): PiHostEvent[] {
+  const branchEntries = source.getBranch();
+  return readPiJsonl(branchEntries.map((entry) => JSON.stringify(entry)).join("\n")).events;
 }
 
 function isToolCallPart(part: object): boolean {

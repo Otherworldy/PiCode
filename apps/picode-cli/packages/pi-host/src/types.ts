@@ -41,6 +41,8 @@ export type PiMessageUsage = {
 export interface PiInputIdentity {
   sourceCommandId: string;
   clientId: string;
+  /** 仅在运行中轮次已消费过用户消息后再次消费中途引导输入时为 true；新开轮不带此标志。 */
+  guided?: true;
   conversationInputIntent?: import("@picode/shared/picode-protocol-v4").ConversationInputIntent;
   attachments?: import("@picode/shared/picode-protocol-v4").AttachmentRef[];
 }

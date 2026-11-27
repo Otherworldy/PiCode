@@ -81,30 +81,48 @@ export function applyConversationDelta(
       };
     case "row.upserted": {
       const index = snapshot.rows.window.findIndex((row) => row.rowId === delta.row.rowId);
-      // 未加载 rowId = no-op（被逐出的行只能经 rows/range 取回）。
-      if (index === -1) return snapshot;
-      const window = [...snapshot.rows.window];
-      window[index] = delta.row;
-      return { ...snapshot, rows: { ...snapshot.rows, window } };
+      if (index !== -1) {
+        const window = [...snapshot.rows.window];
+        window[index] = delta.row;
+        return { ...snapshot, rows: { ...snapshot.rows, window } };
+      }
+      // 窗外 leadingTurnHeader 收到同名 rowId 的 turnHeader upsert 时就地同步，
+      // 防止长轮收口（state/usage/fileChanges/workSegments）在窗口外被丢弃导致永远停在 running。
+      if (
+        delta.row.kind === "turnHeader" &&
+        snapshot.rows.leadingTurnHeader?.rowId === delta.row.rowId
+      ) {
+        return {
+          ...snapshot,
+          rows: { ...snapshot.rows, leadingTurnHeader: delta.row },
+        };
+      }
+      // 其余未加载 rowId = no-op（被逐出的行只能经 rows/range 取回）。
+      return snapshot;
     }
     case "row.removed": {
       const window = snapshot.rows.window.filter((row) => row.rowId < delta.fromRowId);
       const removed = snapshot.rows.window.length - window.length;
       const removesEntireActiveBranch =
         snapshot.rows.firstRowId !== null && delta.fromRowId <= snapshot.rows.firstRowId;
+      const keepsLeadingTurnHeader =
+        snapshot.rows.leadingTurnHeader !== undefined &&
+        delta.fromRowId > snapshot.rows.leadingTurnHeader.rowId;
+      const nextRows = {
+        ...snapshot.rows,
+        window,
+        // rewind 首轮后 rowId 继续单调递增；若保留旧 firstRowId，UI 会把
+        // 旧分支留下的 rowId 空洞误判成“加载更早”。全量和尾窗都必须在从首行
+        // 开始裁剪时清空 active-branch 分页锚点与计数，下一次 append 再建立新首行。
+        totalCount: removesEntireActiveBranch ? 0 : Math.max(0, snapshot.rows.totalCount - removed),
+        firstRowId: removesEntireActiveBranch ? null : snapshot.rows.firstRowId,
+      };
+      if (!keepsLeadingTurnHeader) {
+        delete nextRows.leadingTurnHeader;
+      }
       return {
         ...snapshot,
-        rows: {
-          ...snapshot.rows,
-          window,
-          // rewind 首轮后 rowId 继续单调递增；若保留旧 firstRowId，UI 会把
-          // 旧分支留下的 rowId 空洞误判成“加载更早”。全量和尾窗都必须在从首行
-          // 开始裁剪时清空 active-branch 分页锚点与计数，下一次 append 再建立新首行。
-          totalCount: removesEntireActiveBranch
-            ? 0
-            : Math.max(0, snapshot.rows.totalCount - removed),
-          firstRowId: removesEntireActiveBranch ? null : snapshot.rows.firstRowId,
-        },
+        rows: nextRows,
       };
     }
     case "row.delta": {
@@ -158,8 +176,16 @@ export function applyConversationDeltaMutable(
       return;
     case "row.upserted": {
       const index = accumulator.rowIndexById.get(delta.row.rowId);
-      if (index === undefined) return;
-      snapshot.rows.window[index] = delta.row;
+      if (index !== undefined) {
+        snapshot.rows.window[index] = delta.row;
+        return;
+      }
+      if (
+        delta.row.kind === "turnHeader" &&
+        snapshot.rows.leadingTurnHeader?.rowId === delta.row.rowId
+      ) {
+        snapshot.rows.leadingTurnHeader = delta.row;
+      }
       return;
     }
     case "row.removed": {
@@ -177,6 +203,12 @@ export function applyConversationDeltaMutable(
         ? 0
         : Math.max(0, snapshot.rows.totalCount - removed);
       snapshot.rows.firstRowId = removesEntireActiveBranch ? null : snapshot.rows.firstRowId;
+      if (
+        snapshot.rows.leadingTurnHeader !== undefined &&
+        delta.fromRowId <= snapshot.rows.leadingTurnHeader.rowId
+      ) {
+        delete snapshot.rows.leadingTurnHeader;
+      }
       accumulator.rowIndexById.clear();
       snapshot.rows.window.forEach((row, index) => accumulator.rowIndexById.set(row.rowId, index));
       return;

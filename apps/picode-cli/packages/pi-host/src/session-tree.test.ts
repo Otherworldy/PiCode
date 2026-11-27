@@ -36,7 +36,19 @@ function source(leafId: string): SessionTreeSource {
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   return {
     getLeafId: () => leafId,
-    getBranch: () => (leafId === "a1" ? [{ id: "u1" }, { id: "a1" }] : [{ id: "u1" }, { id: "a2" }]),
+    getBranch: () =>
+      leafId === "a1"
+        ? [
+            entries[0]!,
+            entries[1]!,
+            {
+              type: "branch_summary",
+              id: "b1",
+              parentId: "a1",
+              summary: "dropped the rest",
+            },
+          ]
+        : [entries[0]!, entries[2]!],
     getTree: () => [
       {
         entry: entries[0]!,
@@ -49,15 +61,6 @@ function source(leafId: string): SessionTreeSource {
     ],
     getEntry: (id) => byId.get(id),
     getEntries: () => entries,
-    buildContextEntries: () => [
-      entries[0],
-      {
-        type: "branch_summary",
-        id: "b1",
-        parentId: "u1",
-        summary: "dropped the rest",
-      },
-    ],
     appendLabelChange: () => "label",
   };
 }
@@ -151,7 +154,6 @@ test("readSessionTree walks a chain deeper than the call stack", () => {
     getTree: () => [root!],
     getEntry: () => undefined,
     getEntries: () => chain,
-    buildContextEntries: () => [],
     appendLabelChange: () => "",
   });
   assert.equal(nodes.length, depth);
@@ -258,19 +260,22 @@ test("forking at a tool call drops later calls and the reply in that assistant m
     ["a1", "a2"],
   );
   const events = contextEventsOf({
-    buildContextEntries: () => [
+    getBranch: () => [
       {
         id: "user",
+        parentId: null,
         type: "message",
         message: { role: "user", content: "hi" },
       },
       {
         id: "asst",
+        parentId: "user",
         type: "message",
         message: { role: "assistant", content },
       },
       {
         id: "edit",
+        parentId: "asst",
         type: "context_edit",
         targetId: "asst",
         replacement: { content: trimmed },
@@ -299,4 +304,163 @@ test("context events keep a branch summary on the active path", () => {
       : "",
     "dropped the rest",
   );
+});
+
+test("contextEventsOf preserves pre-compaction messages and multiple compactions in chronological order", () => {
+  const branch = [
+    {
+      id: "u1",
+      parentId: null,
+      type: "message",
+      timestamp: "2026-01-02T03:00:00.000Z",
+      message: { role: "user", content: "before compact 1" },
+    },
+    {
+      id: "a1",
+      parentId: "u1",
+      type: "message",
+      timestamp: "2026-01-02T03:00:01.000Z",
+      message: { role: "assistant", content: [{ type: "text", text: "reply 1" }] },
+    },
+    {
+      id: "k1",
+      parentId: "a1",
+      type: "compaction",
+      timestamp: "2026-01-02T03:00:02.000Z",
+      summary: "summary 1",
+      firstKeptEntryId: "a1",
+      tokensBefore: 1_000,
+    },
+    {
+      id: "u2",
+      parentId: "k1",
+      type: "message",
+      timestamp: "2026-01-02T03:00:03.000Z",
+      message: { role: "user", content: "between compactions" },
+    },
+    {
+      id: "a2",
+      parentId: "u2",
+      type: "message",
+      timestamp: "2026-01-02T03:00:04.000Z",
+      message: { role: "assistant", content: [{ type: "text", text: "reply 2" }] },
+    },
+    {
+      id: "k2",
+      parentId: "a2",
+      type: "compaction",
+      timestamp: "2026-01-02T03:00:05.000Z",
+      summary: "summary 2",
+      firstKeptEntryId: "a2",
+      tokensBefore: 2_000,
+    },
+    {
+      id: "u3",
+      parentId: "k2",
+      type: "message",
+      timestamp: "2026-01-02T03:00:06.000Z",
+      message: { role: "user", content: "after compact 2" },
+    },
+    {
+      id: "a3",
+      parentId: "u3",
+      type: "message",
+      timestamp: "2026-01-02T03:00:07.000Z",
+      message: { role: "assistant", content: [{ type: "text", text: "reply 3" }] },
+    },
+  ];
+  const events = contextEventsOf({ getBranch: () => branch });
+  const projector = new PiToV4Projector("s-compact", "e1");
+  projector.reload(events);
+  const timeline = projector.getSnapshot().rows.window.flatMap((row) => {
+    if (row.kind === "userInput") return [`U:${row.text}`];
+    if (row.kind === "assistantText") return [`A:${row.text}`];
+    if (row.kind === "timelineMarker" && row.marker.type === "compact") {
+      return [`K:${row.marker.summary ?? ""}`];
+    }
+    return [];
+  });
+  assert.deepEqual(timeline, [
+    "U:before compact 1",
+    "A:reply 1",
+    "K:summary 1",
+    "U:between compactions",
+    "A:reply 2",
+    "K:summary 2",
+    "U:after compact 2",
+    "A:reply 3",
+  ]);
+});
+
+test("contextEventsOf keeps ancestors across non-null and null context_edit entries without breaking parentId chain", () => {
+  const fullContent = [
+    { type: "toolCall", id: "c1", name: "read" },
+    { type: "toolCall", id: "c2", name: "read" },
+    { type: "text", text: "trimmed-away tail" },
+  ];
+  const trimmed = trimAssistantContentAtToolCall(fullContent, "c1");
+  const branch = [
+    {
+      id: "u1",
+      parentId: null,
+      type: "message",
+      timestamp: "2026-01-02T03:00:00.000Z",
+      message: { role: "user", content: "pre-compact question" },
+    },
+    {
+      id: "a1",
+      parentId: "u1",
+      type: "message",
+      timestamp: "2026-01-02T03:00:01.000Z",
+      message: { role: "assistant", content: fullContent },
+    },
+    {
+      id: "e1",
+      parentId: "a1",
+      type: "context_edit",
+      targetId: "a1",
+      replacement: { content: trimmed },
+    },
+    {
+      id: "k1",
+      parentId: "e1",
+      type: "compaction",
+      timestamp: "2026-01-02T03:00:02.000Z",
+      summary: "compacted",
+    },
+    {
+      id: "a-failed",
+      parentId: "k1",
+      type: "message",
+      timestamp: "2026-01-02T03:00:03.000Z",
+      message: { role: "assistant", content: [{ type: "text", text: "failed assistant stays visible" }] },
+    },
+    {
+      id: "e2",
+      parentId: "a-failed",
+      type: "context_edit",
+      targetId: "a-failed",
+      replacement: null,
+    },
+    {
+      id: "u2",
+      parentId: "e2",
+      type: "message",
+      timestamp: "2026-01-02T03:00:04.000Z",
+      message: { role: "user", content: "follow-up after context_edit" },
+    },
+  ];
+  const events = contextEventsOf({ getBranch: () => branch });
+  const projector = new PiToV4Projector("s-edit-chain", "e1");
+  projector.reload(events);
+  const rows = projector.getSnapshot().rows.window;
+  const users = rows.filter((row) => row.kind === "userInput").map((row) => row.text);
+  const assistants = rows.filter((row) => row.kind === "assistantText").map((row) => row.text);
+  const toolIds = rows.filter((row) => row.kind === "toolCall").map((row) => row.toolCallId);
+
+  // pre-compact 祖先 u1 未因 e1/e2 断链而被截断。
+  assert.deepEqual(users, ["pre-compact question", "follow-up after context_edit"]);
+  // 非空 context_edit 生效（只留 c1、裁掉 c2 与尾段正文）；null context_edit 仅对 LLM 隐藏、画面仍可见。
+  assert.deepEqual(toolIds, ["c1"]);
+  assert.deepEqual(assistants, ["failed assistant stays visible"]);
 });

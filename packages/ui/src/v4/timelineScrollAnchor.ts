@@ -272,3 +272,27 @@ export function shouldTriggerLoadOlder(input: {
     input.scrollTop <= (input.triggerPx ?? LOAD_OLDER_TRIGGER_PX)
   );
 }
+
+// ── 欠满视口（内容不足一屏）──
+//
+// 内容高度不超过视口时滚动条不存在：scrollTop 恒为 0，既不会产生 scroll 事件，
+// 用户也没有任何可滚动的余量。此时「接近顶部 = 距顶 64px」的预取条件永远不会成立，
+// 压缩后只剩几十行的尾窗就会看起来「分隔线即是开头」。这里只提供几何事实，
+// 页数预算与补拉动作属于宿主（SessionPane），不在这里自建第二条事实源。
+
+/** 欠满判定的容差：覆盖亚像素布局与最后一行 padding，避免刚好一屏时反复触发。 */
+const UNDERFILLED_VIEWPORT_EPSILON_PX = 16;
+
+export function isViewportUnderfilled(input: {
+  /** 滚动容器内容高度（scrollHeight）。 */
+  scrollHeight: number;
+  /** 滚动容器可视高度（clientHeight）。 */
+  clientHeight: number;
+  epsilonPx?: number;
+}): boolean {
+  if (!Number.isFinite(input.scrollHeight) || !Number.isFinite(input.clientHeight)) return false;
+  if (input.clientHeight <= 0) return false;
+  return (
+    input.scrollHeight <= input.clientHeight + (input.epsilonPx ?? UNDERFILLED_VIEWPORT_EPSILON_PX)
+  );
+}

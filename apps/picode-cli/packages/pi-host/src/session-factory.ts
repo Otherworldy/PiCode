@@ -826,6 +826,43 @@ export function createSdkSessionFactory(
       return entry?.id;
     };
     const appendMessage = manager.appendMessage.bind(manager);
+    // 追踪当前活跃轮次是否已消费过首条用户消息：只在真实中途消费/写盘边界给后续 user 消息
+    // 打上 guided: true（绝不在提交边界静态打标，避免原轮刚结束/abort 后新开轮误粘上一轮）。
+    let activeTurnRunning = false;
+    let activeTurnHasUserMessage = false;
+    const stopTurnGuideTracker = session.subscribe((event) => {
+      if (event.type === "agent_start") {
+        // 自动重试会再次发出 agent_start，但此时仍在同一轮中；只在上一轮已结束时重置。
+        if (!activeTurnRunning) {
+          activeTurnRunning = true;
+          activeTurnHasUserMessage = false;
+        }
+        return;
+      }
+      if (event.type === "agent_end") {
+        const willRetry = "willRetry" in event && event.willRetry === true;
+        if (!willRetry) {
+          activeTurnRunning = false;
+          activeTurnHasUserMessage = false;
+        }
+        return;
+      }
+      if (event.type === "agent_settled") {
+        activeTurnRunning = false;
+        activeTurnHasUserMessage = false;
+        return;
+      }
+      if (event.type === "message_start" && event.message && typeof event.message === "object") {
+        const role = "role" in event.message ? event.message.role : undefined;
+        if (role === "user") {
+          if (activeTurnRunning && activeTurnHasUserMessage) {
+            inputIdentity.markGuided(event.message);
+          } else if (activeTurnRunning) {
+            activeTurnHasUserMessage = true;
+          }
+        }
+      }
+    });
     manager.appendMessage = (message) => {
       inputIdentity.restore(message);
       const entryId = appendMessage(message);
@@ -1177,6 +1214,7 @@ export function createSdkSessionFactory(
         };
       },
       dispose: () => {
+        stopTurnGuideTracker();
         disposePackageExtensions?.();
         disposePackageExtensions = undefined;
         activePackageExtensions = [];

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { readPiJsonl } from "./jsonl-history.js";
+import { PiToV4Projector } from "./projector.js";
 import { createSdkSessionFactory } from "./session-factory.js";
 import { HostSessionRegistry } from "./session-registry.js";
 
@@ -151,6 +153,25 @@ for (const outcome of ["error", "abort"] as const) {
         .getSnapshot()
         .rows.window.filter((row) => row.kind === "userInput" && row.sourceCommandId === "guide");
       assert.equal(guideRows.length, 1);
+
+      const disk = await readFile(hosted.sessionFile, "utf8");
+      const replay = new PiToV4Projector(hosted.sessionId, "replay");
+      replay.replay(readPiJsonl(disk).events);
+      const liveUsers = hosted.projector
+        .getSnapshot()
+        .rows.window.filter((row) => row.kind === "userInput");
+      const replayedUsers = replay
+        .getSnapshot()
+        .rows.window.filter((row) => row.kind === "userInput");
+      // 无论是 error 后新开轮还是 abort 后由下一普通输入带出，实时与冷重放的 guided 判定必须完全一致。
+      assert.deepEqual(
+        replayedUsers.map((row) => [row.sourceCommandId, row.guided === true]),
+        liveUsers.map((row) => [row.sourceCommandId, row.guided === true]),
+      );
+      if (outcome === "error") {
+        // 错误后原轮已结束，SDK 新开轮消费保留的 guide，不能被误标 guided: true 粘回失败轮。
+        assert.equal(guideRows[0]?.kind === "userInput" && guideRows[0].guided, undefined);
+      }
     },
   );
 }

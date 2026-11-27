@@ -235,6 +235,9 @@ export function hasOlderRows(snapshot: ConversationSnapshot | null): boolean {
 /**
  * 冷快照尾窗是否从一个 turn 的中间截断。turnHeader 是完整 turn 的权威起点；首行允许是
  * lightBoundary，因此不能只判断首行 kind，必须检查首个 turn 在当前窗口里是否已有 header。
+ *
+ * `rows.leadingTurnHeader` 已把窗外 header 带下来时不构成「不完整」：运行态、工时、
+ * 用量和文件变更都可读，不必为一个已经拿到的 header 再拉一窗。
  */
 export function shouldAutoLoadIncompleteLeadingTurn(
   snapshot: ConversationSnapshot | null,
@@ -243,6 +246,7 @@ export function shouldAutoLoadIncompleteLeadingTurn(
   if (loadingOlder || !hasOlderRows(snapshot) || !snapshot) return false;
   const leadingTurnId = snapshot.rows.window[0]?.turnId;
   if (!leadingTurnId) return false;
+  if (snapshot.rows.leadingTurnHeader?.turnId === leadingTurnId) return false;
   return !snapshot.rows.window.some(
     (row) => row.turnId === leadingTurnId && row.kind === "turnHeader",
   );
@@ -261,6 +265,21 @@ function mergeOlderRows(
   const older = fetched.filter((row) => row.rowId < firstRowId);
   if (older.length === 0) return null;
   return [...older, ...window];
+}
+
+/**
+ * 前插历史后，窗外 `leadingTurnHeader` 必须让位于窗口内的真实 turnHeader 行。
+ * 不清除会让同一轮出现两份 header，运行态/工时读取到陈旧副本。
+ */
+function dropCoveredLeadingTurnHeader(
+  rows: ConversationSnapshot["rows"],
+): ConversationSnapshot["rows"] {
+  const leading = rows.leadingTurnHeader;
+  const first = rows.window[0];
+  if (!leading || !first || first.rowId > leading.rowId) return rows;
+  const next = { ...rows };
+  delete next.leadingTurnHeader;
+  return next;
 }
 
 /**
@@ -1036,7 +1055,7 @@ export class ConversationProjectionStore {
       const window = mergeOlderRows(current.rows.window, result.rows);
       if (window === null) return;
       this.setState({
-        snapshot: { ...current, rows: { ...current.rows, window } },
+        snapshot: { ...current, rows: dropCoveredLeadingTurnHeader({ ...current.rows, window }) },
       });
     } catch (error) {
       // query 只读且可重发：失败不进 error 态，留给下次触发重试。
@@ -1149,7 +1168,10 @@ export class ConversationProjectionStore {
           committed = true;
           this.setState({
             loadingOlder: false,
-            snapshot: { ...current, rows: { ...current.rows, window } },
+            snapshot: {
+              ...current,
+              rows: dropCoveredLeadingTurnHeader({ ...current.rows, window }),
+            },
           });
           // navigator 已经拿到补齐首轮所需的权威 rows，必须在隐藏 rail 前先提交它们。
           logger.debug("[v4-store] 完整问题目录不足两条 query，保留首轮补齐 rows", {
@@ -1180,7 +1202,10 @@ export class ConversationProjectionStore {
       committed = true;
       this.setState({
         loadingOlder: false,
-        snapshot: { ...current, rows: { ...current.rows, window } },
+        snapshot: {
+          ...current,
+          rows: dropCoveredLeadingTurnHeader({ ...current.rows, window }),
+        },
       });
       logger.debug("[v4-store] 完整问题目录历史 rows 补拉完成", {
         loadedRows: window.length,

@@ -196,6 +196,39 @@ function activeEntries(entries: Record<string, unknown>[]) {
   };
 }
 
+type VisibleEditEntry = {
+  id?: string;
+  type?: string;
+  targetId?: string;
+  replacement?: { content?: unknown } | null;
+  message?: { content?: unknown };
+};
+
+/**
+ * 非空的 context_edit 改的是画面也要看见的正文。空替换只让模型省略，失败助手仍留在画面上。
+ *
+ * 必须在 activeEntries() 完成 parentId 链解析之后调用：context_edit 本身是树上正式节点，
+ * 后续消息的 parentId 可能指向它；若在 activeEntries() 之前删除它会导致父链断裂、截断更早历史。
+ */
+export function entriesWithVisibleContextEdits<T extends VisibleEditEntry>(
+  entries: readonly T[],
+): T[] {
+  const edits = new Map<string, unknown>();
+  for (const entry of entries) {
+    if (entry.type !== "context_edit" || !entry.targetId) continue;
+    const replacement = entry.replacement;
+    if (!replacement || !("content" in replacement)) continue;
+    edits.set(entry.targetId, replacement.content);
+  }
+  if (edits.size === 0) return [...entries];
+  return entries.flatMap((entry) => {
+    if (entry.type === "context_edit") return [];
+    const content = entry.id ? edits.get(entry.id) : undefined;
+    if (content === undefined || !entry.message) return [entry];
+    return [{ ...entry, message: { ...entry.message, content } }];
+  });
+}
+
 export function readPiJsonl(
   content: string,
   options?: { settle?: boolean; sessionTitle?: string | null },
@@ -204,7 +237,12 @@ export function readPiJsonl(
   events: PiHostEvent[];
   branchGeneration: number;
 } {
-  const { entries, branchGeneration } = activeEntries(linesOf(content));
+  const { entries: activeBranchEntries, branchGeneration } = activeEntries(linesOf(content));
+  // 紧跟在 activeEntries() 之后应用可见 context_edit：
+  // 1) 不破坏 parentId 回溯链；2) 使冷 JSONL 恢复与 live 树重放表现完全一致。
+  const entries = entriesWithVisibleContextEdits(
+    activeBranchEntries as VisibleEditEntry[],
+  ) as Record<string, unknown>[];
   const now = Date.now();
   let firstAt = 0;
   let headerAt = 0;
@@ -363,15 +401,25 @@ export function readPiJsonl(
       const titleText = visible.trim() ? visible : text;
       if (!firstUser && titleText.trim() && !isControlCommandTitle(titleText))
         firstUser = titleText;
-      endTurn();
-      beginTurn(timestamp);
+      const picodeInput = readPiInputIdentity(message.picodeInput);
+      // 仅当 JSONL 明确记录了真实中途消费的 picodeInput.guided === true 且当前处于活跃轮时，
+      // 留在同一 turnId 中重放，与 live 投影的 turnId/guided/workSegments 完全一致；
+      // 旧 JSONL（缺 guided）与新开轮保持原有分轮行为。
+      if (inTurn && picodeInput?.guided === true) {
+        noteAt(timestamp);
+      } else {
+        endTurn();
+        beginTurn(timestamp);
+        noteAt(timestamp);
+      }
       events.push({
         type: "message_start",
+        ...(timestamp > 0 ? { at: timestamp } : {}),
         message: {
           role: "user",
           content: text,
           id: typeof entry.id === "string" ? entry.id : undefined,
-          picodeInput: readPiInputIdentity(message.picodeInput),
+          picodeInput,
         },
       });
       continue;

@@ -595,3 +595,168 @@ test("分叉来源从 session header 读出，供分支图谱建边", () => {
   // 根会话没有该字段，不能凭空造出一条边。
   assert.equal(readPiJsonl(sample).summary?.parentSession, undefined);
 });
+
+test("cold JSONL replay applies visible non-null context_edit after activeEntries without breaking parentId chain", () => {
+  const jsonl = [
+    JSON.stringify({ type: "session", version: 3, id: "s-ce", timestamp: "2026-01-02T03:00:00.000Z" }),
+    JSON.stringify({
+      type: "message",
+      id: "u1",
+      parentId: null,
+      timestamp: "2026-01-02T03:00:01.000Z",
+      message: { role: "user", content: [{ type: "text", text: "first" }] },
+    }),
+    JSON.stringify({
+      type: "message",
+      id: "a1",
+      parentId: "u1",
+      timestamp: "2026-01-02T03:00:02.000Z",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "toolCall", id: "c1", name: "read", arguments: {} },
+          { type: "toolCall", id: "c2", name: "read", arguments: {} },
+          { type: "text", text: "trimmed tail" },
+        ],
+      },
+    }),
+    JSON.stringify({
+      type: "context_edit",
+      id: "ce1",
+      parentId: "a1",
+      targetId: "a1",
+      replacement: { content: [{ type: "toolCall", id: "c1", name: "read", arguments: {} }] },
+    }),
+    JSON.stringify({
+      type: "message",
+      id: "a-err",
+      parentId: "ce1",
+      timestamp: "2026-01-02T03:00:03.000Z",
+      message: { role: "assistant", content: [{ type: "text", text: "visible error" }] },
+    }),
+    JSON.stringify({
+      type: "context_edit",
+      id: "ce2",
+      parentId: "a-err",
+      targetId: "a-err",
+      replacement: null,
+    }),
+    JSON.stringify({
+      type: "message",
+      id: "u2",
+      parentId: "ce2",
+      timestamp: "2026-01-02T03:00:04.000Z",
+      message: { role: "user", content: [{ type: "text", text: "second" }] },
+    }),
+  ].join("\n");
+
+  const projector = new PiToV4Projector("s-ce", "e1");
+  projector.replay(readPiJsonl(jsonl).events);
+  const rows = projector.getSnapshot().rows.window;
+  assert.deepEqual(
+    rows.filter((row) => row.kind === "userInput").map((row) => row.text),
+    ["first", "second"],
+  );
+  assert.deepEqual(
+    rows.filter((row) => row.kind === "toolCall").map((row) => row.toolCallId),
+    ["c1"],
+  );
+  assert.deepEqual(
+    rows.filter((row) => row.kind === "assistantText").map((row) => row.text),
+    ["visible error"],
+  );
+});
+
+test("cold JSONL replay aligns persisted picodeInput.guided with same turnId, workSegments and timestamps", () => {
+  const jsonl = [
+    JSON.stringify({ type: "session", version: 3, id: "s-guide", timestamp: "2026-01-02T03:00:00.000Z" }),
+    JSON.stringify({
+      type: "message",
+      id: "u1",
+      parentId: null,
+      timestamp: "2026-01-02T03:00:01.000Z",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "start task" }],
+        picodeInput: { sourceCommandId: "cmd-1", clientId: "desktop" },
+      },
+    }),
+    JSON.stringify({
+      type: "message",
+      id: "a1",
+      parentId: "u1",
+      timestamp: "2026-01-02T03:00:04.000Z",
+      message: { role: "assistant", content: [{ type: "text", text: "working 1" }] },
+    }),
+    JSON.stringify({
+      type: "message",
+      id: "u2",
+      parentId: "a1",
+      timestamp: "2026-01-02T03:00:06.000Z",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "steer mid-turn" }],
+        picodeInput: { sourceCommandId: "cmd-2", clientId: "desktop", guided: true },
+      },
+    }),
+    JSON.stringify({
+      type: "message",
+      id: "a2",
+      parentId: "u2",
+      timestamp: "2026-01-02T03:00:11.000Z",
+      message: { role: "assistant", content: [{ type: "text", text: "working 2" }] },
+    }),
+    JSON.stringify({
+      type: "message",
+      id: "u3",
+      parentId: "a2",
+      timestamp: "2026-01-02T03:00:20.000Z",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "next separate turn (legacy without guided flag)" }],
+      },
+    }),
+    JSON.stringify({
+      type: "message",
+      id: "a3",
+      parentId: "u3",
+      timestamp: "2026-01-02T03:00:25.000Z",
+      message: { role: "assistant", content: [{ type: "text", text: "done 3" }] },
+    }),
+  ].join("\n");
+
+  const projector = new PiToV4Projector("s-guide", "e1");
+  projector.replay(readPiJsonl(jsonl).events);
+  const rows = projector.getSnapshot().rows.window;
+  const headers = rows.filter((row) => row.kind === "turnHeader");
+  const users = rows.filter((row) => row.kind === "userInput");
+
+  // u1 与 u2(guided: true) 归同一轮，u3（无 guided 标记/旧格式）另起新轮。
+  assert.equal(headers.length, 2);
+  assert.equal(users.length, 3);
+  assert.equal(users[0]?.turnId, headers[0]?.turnId);
+  assert.equal(users[1]?.turnId, headers[0]?.turnId);
+  assert.equal(users[1]?.guided, true);
+  assert.equal(users[2]?.turnId, headers[1]?.turnId);
+  assert.equal(users[2]?.guided, undefined);
+
+  // workSegments 严格按 JSONL 真实时间戳切分，而不是落到 Date.now()。
+  const t1 = Date.parse("2026-01-02T03:00:01.000Z");
+  const t2 = Date.parse("2026-01-02T03:00:06.000Z");
+  const t3 = Date.parse("2026-01-02T03:00:11.000Z");
+  assert.deepEqual(headers[0]?.workSegments, [
+    {
+      segmentId: `${headers[0]?.turnId}:initial`,
+      startedAt: t1,
+      endedAt: t2,
+      activeMs: 5_000,
+    },
+    {
+      segmentId: "u2",
+      triggerEntityId: "u2",
+      startedAt: t2,
+      endedAt: t3,
+      activeMs: 5_000,
+    },
+  ]);
+});

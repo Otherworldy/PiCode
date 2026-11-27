@@ -177,6 +177,18 @@ export function bindPiInputIdentity(
       void invoke(text, sdkOptions);
       return submission.completion.promise;
     },
+    markGuided(message: object): void {
+      // 仅在运行中轮次真实中途消费时标记 guided: true；同步更新 WeakMap 与消息对象，
+      // 避免 message_end 扩展替换后再 restore 时把 guided 标志覆盖回旧值。
+      const existing = identities.get(message);
+      if (existing) {
+        const guidedIdentity: PiInputIdentity = existing.guided
+          ? existing
+          : { ...existing, guided: true };
+        identities.set(message, guidedIdentity);
+        Object.assign(message, { picodeInput: guidedIdentity });
+      }
+    },
     restore(message: object): void {
       // message_end 替换会删除自定义字段；WeakMap 跟随原消息对象，写盘前恢复权威身份。
       const input = identities.get(message);
@@ -203,6 +215,7 @@ export function readPiInputIdentity(value: unknown): PiInputIdentity | undefined
     ...(intent.success ? { conversationInputIntent: intent.data } : {}),
     sourceCommandId: input.sourceCommandId,
     clientId: input.clientId,
+    ...(input.guided === true ? { guided: true as const } : {}),
     ...(attachments.success ? { attachments: attachments.data } : {}),
   };
 }

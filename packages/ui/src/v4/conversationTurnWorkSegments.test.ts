@@ -215,3 +215,46 @@ test("没有可折叠块的状态行只报整轮时长", () => {
     { running: false, interrupted: false, durationMs: 12_000, toolCount: 0 },
   );
 });
+
+test("尾窗首行就是 guided 输入时仍按 triggerEntityId 绑定自己的分段", () => {
+  // 前一段已被截断尾窗切掉：首行就是 guided 行，若放任回退到 workSegments[0]，
+  // 这一段会拿第一段的工时和状态，视觉上像是整轮还在第一段。
+  const guidedRow: ConversationRow = {
+    rowId: 51,
+    turnId: "t1",
+    createdAt: 6_000,
+    createdAtSeq: 51,
+    kind: "userInput",
+    text: "steer",
+    origin: "realUser",
+    guided: true,
+    entityId: "entry-guided",
+  };
+  const segments = buildConversationTurnWorkSegments({
+    key: "t1",
+    header: header({
+      state: "completedSuccess",
+      endedAt: 9_000,
+      activeMs: 8_000,
+      workSegments: [
+        { segmentId: "s1", startedAt: 1_000, endedAt: 6_000, activeMs: 5_000 },
+        {
+          segmentId: "entry-guided",
+          triggerEntityId: "entry-guided",
+          startedAt: 6_000,
+          endedAt: 9_000,
+          activeMs: 3_000,
+        },
+      ],
+    }),
+    orderedRows: [guidedRow, toolRow(52)],
+    assistantTailRows: [],
+    isRunning: false,
+    isLastTurn: true,
+    isInterrupted: false,
+    timelineOnly: false,
+  });
+
+  assert.equal(segments[0]?.triggerRow?.rowId, 51);
+  assert.equal(segments[0]?.workStatus?.durationMs, 3_000);
+});

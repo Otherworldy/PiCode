@@ -410,8 +410,13 @@ function isConversationFileDrag(dataTransfer: DataTransfer): boolean {
   );
 }
 
-/** 冷快照把长 turn 从中间截断时，只自动再补几窗，避免一打开就把整段历史拉进页面。 */
-const LEADING_TURN_AUTOLOAD_PAGES = 3;
+/**
+ * 开窗自动补拉的统一页数预算。
+ *
+ * 「首轮被截断」与「内容不足一屏」都只消耗这一份预算：两套计数会互相掩护，
+ * 一个长会话刚打开就可能被两边各拉三窗。预算用尽后交给顶部「加载更早消息」入口。
+ */
+const OPENING_AUTOLOAD_PAGES = 3;
 
 /**
  * 单 pane 竖切：订阅 → 渲染 rows → composer 发送 / stop。
@@ -562,8 +567,16 @@ export function SessionPane({
   // 用 shareActive 而非 shareSelectionPanelVisible：进入 configuration 阶段后选择面板已隐藏，
   // 但下游 effect 仍按 shareActive 同步可选行，此时返回空数组会清空用户已勾选的草稿。
   const shareRenderUnits = useMemo(
-    () => (shareActive ? buildConversationTurnRenderUnits(snapshot?.rows.window ?? []) : []),
-    [shareActive, snapshot?.rows.window],
+    () =>
+      shareActive
+        ? buildConversationTurnRenderUnits(
+            snapshot?.rows.window ?? [],
+            snapshot?.rows.leadingTurnHeader
+              ? { leadingTurnHeader: snapshot.rows.leadingTurnHeader }
+              : {},
+          )
+        : [],
+    [shareActive, snapshot?.rows.leadingTurnHeader, snapshot?.rows.window],
   );
   const shareItems = useMemo(
     () =>
@@ -948,8 +961,8 @@ export function SessionPane({
   const assistantPreviewPptxGateRef = useRef(createAssistantPreviewPptxAutoOpenGateState());
   const [assistantPreviewPptxAutoOpenTarget, setAssistantPreviewPptxAutoOpenTarget] =
     useState<AssistantPreviewPptxAutoOpenTarget | null>(null);
-  const autoLoadIncompleteTurnCursorRef = useRef<string | null>(null);
-  const leadingTurnAutoloadRef = useRef({ sessionId: "", pages: 0 });
+  const openingAutoloadCursorRef = useRef<string | null>(null);
+  const openingAutoloadRef = useRef({ sessionId: "", pages: 0 });
   snapshotRef.current = snapshot;
   const handleAutoOpenAssistantPptx = useCallback(
     (request: AssistantPreviewCardsAutoOpenRequest) => {
@@ -3567,34 +3580,44 @@ export function SessionPane({
     });
   }, [handleLoadAllOlder, sessionId, shareActive, snapshot]);
 
-  useEffect(() => {
-    if (leadingTurnAutoloadRef.current.sessionId !== (sessionId ?? "")) {
-      leadingTurnAutoloadRef.current = { sessionId: sessionId ?? "", pages: 0 };
-    }
-    if (
-      !sessionId ||
-      !lease?.store ||
-      !shouldAutoLoadIncompleteLeadingTurn(snapshot, state.loadingOlder) ||
-      leadingTurnAutoloadRef.current.pages >= LEADING_TURN_AUTOLOAD_PAGES
-    ) {
-      return;
-    }
-    const firstRowId = snapshot?.rows.window[0]?.rowId;
-    if (firstRowId === undefined) return;
-    const cursorKey = `${sessionId}:${state.subscriptionId ?? "connecting"}:${firstRowId}`;
-    if (autoLoadIncompleteTurnCursorRef.current === cursorKey) return;
-    autoLoadIncompleteTurnCursorRef.current = cursorKey;
-    leadingTurnAutoloadRef.current.pages += 1;
+  /**
+   * 开窗自动补拉的唯一入口：两个触发条件（首轮被截断 / 内容不足一屏）共用页数预算。
+   * 用游标键去重，同一窗口不因为两个触发器先后到达而重复拉取。
+   */
+  const requestOpeningAutoload = useCallback(
+    (reason: "incompleteLeadingTurn" | "underfilledViewport") => {
+      if (!sessionId || !lease?.store) return;
+      if (openingAutoloadRef.current.sessionId !== sessionId) {
+        openingAutoloadRef.current = { sessionId, pages: 0 };
+      }
+      if (openingAutoloadRef.current.pages >= OPENING_AUTOLOAD_PAGES) return;
+      if (state.loadingOlder || !hasOlderRows(snapshot)) return;
+      const firstRowId = snapshot?.rows.window[0]?.rowId;
+      if (firstRowId === undefined) return;
+      const cursorKey = `${sessionId}:${state.subscriptionId ?? "connecting"}:${firstRowId}`;
+      if (openingAutoloadCursorRef.current === cursorKey) return;
+      openingAutoloadCursorRef.current = cursorKey;
+      openingAutoloadRef.current.pages += 1;
+      logger.debug("[v4-pane] 开窗自动补拉更早行", {
+        firstRowId,
+        pages: openingAutoloadRef.current.pages,
+        reason,
+        sessionId,
+      });
+      void lease.store.loadOlder();
+    },
+    [lease, sessionId, snapshot, state.loadingOlder, state.subscriptionId],
+  );
 
-    // 尾窗可能把这一轮的 header 留在外面。内容不够一屏时滚不到顶，不会触发 loadOlder。
-    // 最多再补 3 窗；更早的记录等用户上滚，避免长会话一打开就把整段历史拉进来。
-    logger.debug("[v4-pane] 冷快照首 turn 不完整，自动补拉更早行", {
-      firstRowId,
-      sessionId,
-      turnId: snapshot?.rows.window[0]?.turnId,
-    });
-    void lease.store.loadOlder();
-  }, [lease, sessionId, snapshot, state.loadingOlder, state.subscriptionId]);
+  useEffect(() => {
+    if (!shouldAutoLoadIncompleteLeadingTurn(snapshot, state.loadingOlder)) return;
+    requestOpeningAutoload("incompleteLeadingTurn");
+  }, [requestOpeningAutoload, snapshot, state.loadingOlder]);
+
+  // 内容不足一屏时没有滚动条、scrollTop 恒为 0，宿主只能靠 timeline 上报的几何事实开门。
+  const handleViewportUnderfilled = useCallback(() => {
+    requestOpeningAutoload("underfilledViewport");
+  }, [requestOpeningAutoload]);
 
   // subscribe ACK 会先把 store 置 live，initial snapshot 稍后才到；只看
   // status 会在无投影窗口提前启用编辑器。正式 session 必须等首个 snapshot 才可输入。
@@ -4666,6 +4689,7 @@ export function SessionPane({
                   scrollToQueryActionRef={timelineScrollToQueryRef}
                   selectionPanelLayoutContainerRef={conversationLayoutContainerRef}
                   rows={timelineSnapshot?.rows.window ?? EMPTY_TIMELINE_ROWS}
+                  leadingTurnHeader={timelineSnapshot?.rows.leadingTurnHeader}
                   pendingGuides={
                     timelineSnapshot
                       ? (pendingGuideProjection?.pendingGuides ?? EMPTY_PENDING_GUIDES)
@@ -4690,6 +4714,7 @@ export function SessionPane({
                   canLoadOlder={timelineSnapshot ? hasOlderRows(timelineSnapshot) : false}
                   loadingOlder={timelineSnapshot ? state.loadingOlder : false}
                   onLoadOlder={handleLoadOlder}
+                  onViewportUnderfilled={handleViewportUnderfilled}
                   bottomDock={conversationBottomDock}
                   hideTurnNavigator={shareActive && shareInSelectionStage}
                   backgroundScrollLocked={resolveConversationShareBackgroundScrollLocked({

@@ -16,7 +16,7 @@ import {
   type WheelEvent as ReactWheelEvent,
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDownIcon } from "lucide-react";
+import { ArrowDownIcon, ChevronUpIcon } from "lucide-react";
 import { TID_V4_TIMELINE, TID_V4_TIMELINE_BOTTOM } from "@picode/shared";
 import type {
   ApiRetryState,
@@ -26,6 +26,7 @@ import type {
   ConversationRowTarget,
   QueueItem,
   SessionPhase,
+  TurnHeaderRow,
 } from "@picode/shared/picode-protocol-v4";
 import { cn } from "@/components/lib/utils.js";
 import { Button } from "@/components/ui/button.js";
@@ -83,6 +84,7 @@ import {
   historyPrefetchTriggerPx,
   initialFollowing,
   isAtBottom,
+  isViewportUnderfilled,
   prependScrollAdjustment,
   prependVirtualAnchorAdjustment,
   reconcileFollowingForContentAnchor,
@@ -253,6 +255,11 @@ function getUnitHeightCacheKey(unit: ConversationTurnRenderUnit | undefined): st
 
 interface ConversationTimelineProps {
   rows: readonly ConversationRow[];
+  /**
+   * 窗口首行所属轮次的 turnHeader（`snapshot.rows.leadingTurnHeader`）。
+   * 严格连续尾窗不再把 header 插进 rows，缺头时靠它补回运行态/工时/用量。
+   */
+  leadingTurnHeader?: TurnHeaderRow;
   /** CLI 权威 queue 中等待 model-step 注入的 guide；只改变 renderer 落位。 */
   pendingGuides?: readonly QueueItem[];
   /** 取消单条待生效 GUIDE（deleteQueueItem command）；只读视图不传。 */
@@ -285,6 +292,12 @@ interface ConversationTimelineProps {
   loadingOlder?: boolean;
   /** 拉取更早一窗历史（接近顶部时自动预取）。 */
   onLoadOlder?: () => Promise<void> | void;
+  /**
+   * 还有更早历史（`canLoadOlder`）但内容不足一屏：滚动条不存在，`onScroll` 永远不会
+   * 触发，压缩后只剩尾窗的会话看起来“分隔线即是开头”。页数预算归宿主所有，
+   * 这里只上报几何事实，不自建推拉条件。
+   */
+  onViewportUnderfilled?: () => void;
   /** 与旧 ChatView 对齐：composer dock 属于同一个滚动视口，sticky 到滚动容器底部。 */
   bottomDock?: ReactNode;
   /** 分享选择面板所在的共享父容器；用于把 dock 的真实位置写入同一坐标系。 */
@@ -350,6 +363,7 @@ interface ConversationTimelineProps {
  */
 function ConversationTimelineImpl({
   rows,
+  leadingTurnHeader,
   pendingGuides = EMPTY_PENDING_GUIDES,
   onCancelPendingGuide,
   apiRetry = null,
@@ -363,6 +377,7 @@ function ConversationTimelineImpl({
   onEdit,
   canLoadOlder = false,
   loadingOlder = false,
+  onViewportUnderfilled,
   onLoadOlder,
   bottomDock,
   selectionPanelLayoutContainerRef,
@@ -396,6 +411,14 @@ function ConversationTimelineImpl({
   // 每次渲染都是新对象，会让 ResizeObserver 在流式输出期间每帧重建。
   const hasHeaderSlot = Boolean(headerSlot);
   const [headerSlotHeight, setHeaderSlotHeight] = useState(0);
+  // 「加载更早消息」兜底入口是欠满视口时唯一的发现路径（触屏没有 wheel），
+  // 它同样占位在虚拟列表上方，必须与 headerSlot 一起计入 scrollMargin。
+  const olderHistorySlotRef = useRef<HTMLDivElement>(null);
+  const [olderHistorySlotHeight, setOlderHistorySlotHeight] = useState(0);
+  // 正在补页时交给顶部既有的 loading 提示，不在这里再挂一个同位置控件：
+  // 两者都贴顶，同时出现会互相遮挡并重复表达同一事实。
+  const hasOlderHistorySlot = canLoadOlder && !loadingOlder;
+  const topSlotHeight = headerSlotHeight + olderHistorySlotHeight;
   useEffect(() => {
     const element = headerSlotRef.current;
     if (!element) {
@@ -412,6 +435,22 @@ function ConversationTimelineImpl({
     observer.observe(element);
     return () => observer.disconnect();
   }, [hasHeaderSlot]);
+  useEffect(() => {
+    const element = olderHistorySlotRef.current;
+    if (!element) {
+      setOlderHistorySlotHeight(0);
+      return;
+    }
+    const sync = () => {
+      const next = element.getBoundingClientRect().height;
+      setOlderHistorySlotHeight((current) => (Math.abs(current - next) < 0.5 ? current : next));
+    };
+    sync();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(sync);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [hasOlderHistorySlot]);
   const [liveNowMs, setLiveNowMs] = useState(() => Date.now());
   // 插件卡片展示模型——同资源替代 + 最近三回合自动展开 + 手动固定；推导结果发布给卡片自己读。
   const pluginUiDerivation = useMemo(() => deriveLogicalUiInstances(rows), [rows]);
@@ -436,9 +475,10 @@ function ConversationTimelineImpl({
     () =>
       buildConversationTurnRenderUnits(rows, {
         sessionPhase,
+        ...(leadingTurnHeader ? { leadingTurnHeader } : {}),
         pluginUiPinResolver,
       }),
-    [pluginUiPinResolver, rows, sessionPhase],
+    [leadingTurnHeader, pluginUiPinResolver, rows, sessionPhase],
   );
   const { virtualizedUnits, liveUnitIndex } = useMemo(
     () => splitConversationTimelineLiveTail(renderUnits),
@@ -501,6 +541,11 @@ function ConversationTimelineImpl({
   // loadOlder 相关值经 ref 读取，保持 handleScroll 稳定引用。
   const loadOlderRef = useRef({ canLoadOlder, loadingOlder, onLoadOlder });
   loadOlderRef.current = { canLoadOlder, loadingOlder, onLoadOlder };
+  // 欠满视口上报也只走 ref：宿主换回调不能重建滚动锚定与虚拟列表。
+  const onViewportUnderfilledRef = useRef(onViewportUnderfilled);
+  onViewportUnderfilledRef.current = onViewportUnderfilled;
+  // 手动补页依赖队列靠后的 saveCurrentScrollMemory，用 ref 透传给较早的输入处理器。
+  const manualLoadOlderRef = useRef<(() => void) | null>(null);
   const followingRef = useRef(initialFollowing());
   const programmaticScrollFrameRef = useRef<number | null>(null);
   const userScrollIntentRef = useRef<{
@@ -646,7 +691,7 @@ function ConversationTimelineImpl({
     // headerSlot（分享导入的只读块）与虚拟列表同处一个滚动容器，
     // 且高度可观。不告知这段偏移，虚拟窗口会按 scrollTop 直接索引 item，
     // 渲染窗口整体偏移一个 header 高度，用户滚到的区域会是空白。
-    scrollMargin: headerSlotHeight,
+    scrollMargin: topSlotHeight,
   });
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item) => {
     return shouldAdjustVirtualizerForItemSizeChange({
@@ -659,6 +704,12 @@ function ConversationTimelineImpl({
   };
   const virtualRows = virtualizer.getVirtualItems();
   const totalSize = virtualizer.getTotalSize();
+  // 全部 turn unit 同时落在虚拟窗口里 = 内容没有超出一屏的候选前提。
+  // 用它把「刚挂载、行高还是估算值」的瞬态挡在欠满补拉之外：长会话永远只有
+  // 一部分 unit 被虚拟化，不会因为首帧估计偏小就白拉一窗历史。
+  const allUnitsRendered = virtualRows.length > 0 && virtualRows.length >= virtualizedUnits.length;
+  const allUnitsRenderedRef = useRef(allUnitsRendered);
+  allUnitsRenderedRef.current = allUnitsRendered;
   const turnNavigatorVirtualItems: ConversationTurnNavigatorVirtualItem[] = useMemo(() => {
     const historyItems = virtualRows.map((row) => ({
       index: row.index,
@@ -739,6 +790,21 @@ function ConversationTimelineImpl({
   const handleWheelCapture = useCallback(
     (event: ReactWheelEvent<HTMLDivElement>) => {
       markUserScrollIntent(timelineWheelScrollIntent(event.deltaY));
+      // 欠满视口时向上滚轮不会产生 scroll 事件（无滚动余量），用户意图只能在这里接住。
+      // 触屏没有 wheel，所以顶部按钮仍是移动端唯一发现路径。
+      if (event.deltaY >= 0) return;
+      const element = scrollRef.current;
+      const loadOlder = loadOlderRef.current;
+      if (!element || !loadOlder.canLoadOlder || loadOlder.loadingOlder) return;
+      if (
+        !isViewportUnderfilled({
+          scrollHeight: element.scrollHeight,
+          clientHeight: element.clientHeight,
+        })
+      ) {
+        return;
+      }
+      manualLoadOlderRef.current?.();
     },
     [markUserScrollIntent],
   );
@@ -1177,6 +1243,71 @@ function ConversationTimelineImpl({
     virtualizer,
   ]);
 
+  /** 记录 prepend 前的虚拟锚点：前插后即使旧 turn 被卸载也能回到原阅读位置。 */
+  const capturePrependAnchor = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element) {
+      pendingPrependVirtualAnchorRef.current = null;
+      return;
+    }
+    const anchorMeasurement = virtualizer.getVirtualItemForOffset(element.scrollTop);
+    const anchorUnit = anchorMeasurement
+      ? virtualizedUnitsRef.current[anchorMeasurement.index]
+      : undefined;
+    pendingPrependVirtualAnchorRef.current =
+      anchorMeasurement && anchorUnit?.key === anchorMeasurement.key
+        ? {
+            key: anchorUnit.key,
+            offsetTop: anchorMeasurement.start - element.scrollTop,
+            start: anchorMeasurement.start,
+          }
+        : null;
+  }, [virtualizer]);
+
+  /**
+   * 用户主动加载更早历史（顶部兜底按钮 / 欠满视口上滚）。
+   * 自动开窗补拉保持贴底；只有用户主动时才解除跟随，否则新前插内容会被
+   * 底部锚定弹回最底，用户看不到刚加载出来的行。
+   */
+  const handleLoadOlderManually = useCallback(() => {
+    const loadOlder = loadOlderRef.current;
+    if (!loadOlder.canLoadOlder || loadOlder.loadingOlder) return;
+    pendingDetachedScrollRestoreRef.current = null;
+    capturePrependAnchor();
+    commitFollowing(false);
+    saveCurrentScrollMemory();
+    logger.debug("[v4-timeline] 用户主动加载更早历史");
+    loadOlder.onLoadOlder?.();
+  }, [capturePrependAnchor, commitFollowing, saveCurrentScrollMemory]);
+  manualLoadOlderRef.current = handleLoadOlderManually;
+
+  // 欠满视口：内容不足一屏 → 没有滚动条、scrollTop 恒为 0，onScroll 永不触发。
+  // 只看几何，不用 scrollTop <= triggerPx（那是两屏预取阈值，会把正常会话狂拉历史）。
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const sync = () => {
+      if (!allUnitsRenderedRef.current) return;
+      const current = loadOlderRef.current;
+      if (!current.canLoadOlder || current.loadingOlder) return;
+      if (
+        !isViewportUnderfilled({
+          scrollHeight: element.scrollHeight,
+          clientHeight: element.clientHeight,
+        })
+      ) {
+        return;
+      }
+      onViewportUnderfilledRef.current?.();
+    };
+    sync();
+    if (typeof ResizeObserver === "undefined") return;
+    // 折叠工具块 / 测高修正会把内容高度往后改，容器尺寸变化也会让“刚好一屏”翻盘。
+    const observer = new ResizeObserver(sync);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [allUnitsRendered, canLoadOlder, loadingOlder, topSlotHeight, totalSize]);
+
   const handleBackToBottom = useCallback(() => {
     pendingDetachedScrollRestoreRef.current = null;
     clearUserScrollIntent();
@@ -1565,7 +1696,7 @@ function ConversationTimelineImpl({
     isContentWidthChanging,
     markLayoutScrollGuard,
     commitFollowing,
-    headerSlotHeight,
+    topSlotHeight,
     pendingGuideKey,
     rowCount,
     rows,
@@ -1723,6 +1854,35 @@ function ConversationTimelineImpl({
               className="relative w-full flex-1 pb-8 [mask-repeat:no-repeat] [-webkit-mask-repeat:no-repeat]"
             >
               {/*
+               * 兜底入口：欠满视口没有滚动条、触屏没有 wheel，自动开窗预算用尽后
+               * 这是唯一能拉到压缩前历史的地方。它与 headerSlot 同处 scrollMargin
+               * 测高区，不能漂到虚拟列表坐标之外。
+               */}
+              {hasOlderHistorySlot ? (
+                <div
+                  ref={olderHistorySlotRef}
+                  data-v4-timeline-older-history-slot="true"
+                  data-v4-timeline-content-column="true"
+                  className={cn(
+                    "relative mx-auto flex w-full shrink-0 justify-center pb-2 pt-1",
+                    contentWidthClassName,
+                    summaryPanelInlineOffsetClassName,
+                  )}
+                >
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-v4-timeline-load-older="true"
+                    onClick={handleLoadOlderManually}
+                    className="rounded-full text-ui-sm text-foreground-subtle hover:text-foreground"
+                  >
+                    <ChevronUpIcon className="size-3.5" aria-hidden="true" />
+                    {intl.formatMessage({ id: "chat.history.loadOlderMessages" })}
+                  </Button>
+                </div>
+              ) : null}
+              {/*
                * headerSlot 必须落在被 mask 的消息层内、并套用与实时消息列相同的宽度类：
                * 放在消息层之外会既比正文宽、又从 sticky composer 下方透出来。
                */}
@@ -1767,7 +1927,7 @@ function ConversationTimelineImpl({
                       // virtual history 的子项通过 absolute 定位，父级 padding 不会缩小
                       // 它们的 containing block；正文响应式内边距必须落在 turn wrapper 自身。
                       className="absolute left-0 top-0 w-full"
-                      style={{ transform: `translateY(${virtualRow.start - headerSlotHeight}px)` }}
+                      style={{ transform: `translateY(${virtualRow.start - topSlotHeight}px)` }}
                     >
                       <ConversationTurnGroup
                         unit={unit}
@@ -1841,7 +2001,10 @@ function ConversationTimelineImpl({
                   summaryPanelInlineOffsetClassName,
                 )}
               >
-                <PluginSectionHost sessionId={rowContext.sessionId ?? undefined} slot="session.inline" />
+                <PluginSectionHost
+                  sessionId={rowContext.sessionId ?? undefined}
+                  slot="session.inline"
+                />
               </div>
             </div>
           )}

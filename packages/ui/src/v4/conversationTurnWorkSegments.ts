@@ -140,9 +140,15 @@ function splitVisualWorkSegments(rows: readonly ConversationRow[]): DraftVisualW
   const segments: DraftVisualWorkSegment[] = [];
   let current: DraftVisualWorkSegment = { orderedRows: [] };
   for (const row of rows) {
-    if (isUserInputRow(row) && row.guided === true && current.orderedRows.length > 0) {
-      segments.push(current);
-      current = { orderedRows: [], triggerRow: row };
+    if (isUserInputRow(row) && row.guided === true) {
+      // 窗口首行就是 guided 输入（前一段已被尾窗截掉）时也必须记 triggerRow：
+      // 否则该段会回退到 workSegments[0]，工时和状态全错到第一段。
+      if (current.orderedRows.length === 0) {
+        current.triggerRow = row;
+      } else {
+        segments.push(current);
+        current = { orderedRows: [], triggerRow: row };
+      }
     }
     current.orderedRows.push(row);
   }

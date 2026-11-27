@@ -75,6 +75,11 @@ export interface ConversationTurnRenderUnit {
 interface BuildConversationTurnRenderUnitsOptions {
   nowMs?: number;
   sessionPhase?: SessionPhase;
+  /**
+   * 介于窗口外的 `window[0].turnId` 的 turnHeader（`rows.leadingTurnHeader`）。
+   * 尾窗保持严格连续后，被截断的轮次靠它拿到权威运行态/工时/用量/文件变更。
+   */
+  leadingTurnHeader?: TurnHeaderRow;
   /** 插件卡片折叠裁决（时间线由推导结果 + 手动状态组装）。 */
   pluginUiPinResolver?: PluginUiRowPinResolver;
 }
@@ -442,6 +447,14 @@ export function buildConversationTurnRenderUnits(
       continue;
     }
     unit.assistantWorkRows.push(row);
+  }
+
+  // 窗外 turnHeader 只补到确实缺 header 的同 turnId 单元，不覆盖行内 header。
+  const leadingTurnHeader = options.leadingTurnHeader;
+  if (leadingTurnHeader) {
+    for (const unit of units) {
+      if (unit.turnId === leadingTurnHeader.turnId && !unit.header) unit.header = leadingTurnHeader;
+    }
   }
 
   const materializedUnits = units.map((unit, index) =>

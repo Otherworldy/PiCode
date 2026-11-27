@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
 import { CommandBridge } from "./command-bridge.js";
 import { HostQueue } from "./host-queue.js";
+import { readPiJsonl } from "./jsonl-history.js";
+import { PiToV4Projector } from "./projector.js";
 import { createSdkSessionFactory } from "./session-factory.js";
 import type { PiHostEvent, PiSessionPort } from "./types.js";
 
@@ -145,6 +147,24 @@ export default function(pi) {
     if (action === "race") {
       assert.equal(calls, 2);
       assert.match(JSON.stringify(owned), /transformed race/);
+      // 原轮在准备期间已结束，SDK 实际发起新轮：绝不能标记 guided: true 粘进上一轮。
+      const raceEvent = owned[0];
+      assert.ok(raceEvent && raceEvent.type === "message_start");
+      assert.equal(raceEvent.message.picodeInput?.guided, undefined);
+      const disk = await readFile(session.sessionFile, "utf8");
+      const replay = new PiToV4Projector("input-handler", "replay");
+      replay.replay(readPiJsonl(disk).events);
+      const replayedHeaders = replay
+        .getSnapshot()
+        .rows.window.filter((row) => row.kind === "turnHeader");
+      const replayedUsers = replay
+        .getSnapshot()
+        .rows.window.filter((row) => row.kind === "userInput");
+      assert.equal(replayedHeaders.length, 2);
+      assert.deepEqual(
+        replayedUsers.map((row) => row.guided === true),
+        [false, false],
+      );
     }
   });
 }
