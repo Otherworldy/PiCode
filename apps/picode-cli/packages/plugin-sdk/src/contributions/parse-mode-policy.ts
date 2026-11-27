@@ -137,6 +137,10 @@ export function parseToolPolicyContribution(input: {
   };
   const readOnly = raw.readOnly === true;
   const denyShell = raw.denyShell === true;
+  const allowShell = raw.allowShell === true;
+  if (allowShell && denyShell) {
+    return invalid("`allowShell` and `denyShell` are mutually exclusive");
+  }
 
   let whenMode: string | undefined;
   if (raw.whenMode !== undefined) {
@@ -163,6 +167,7 @@ export function parseToolPolicyContribution(input: {
     MAX_PATH_PATTERNS,
     CONTRIBUTION_PATH_MAX_CHARS,
   );
+  // `allowShell` 不是收紧项，单独声明它不构成有效策略。
   if (!readOnly && !pathPatterns && !denyShell) {
     return invalid(
       "`readOnly`, `pathPatterns`, or `denyShell` is required; a policy must tighten something",
@@ -175,6 +180,7 @@ export function parseToolPolicyContribution(input: {
     ...(readOnly ? { readOnly: true } : {}),
     tools,
     pathPatterns: pathPatterns ?? [],
+    ...(allowShell ? { allowShell: true } : {}),
     denyShell,
   };
 }

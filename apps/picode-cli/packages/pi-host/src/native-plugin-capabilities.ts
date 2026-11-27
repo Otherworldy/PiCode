@@ -25,24 +25,23 @@ export interface NativePluginCapabilityHostInput {
   isReadOnlyHostTool?: (toolName: string) => boolean;
 }
 
+/** Shell 入口单独裁决：只有显式 `allowShell` 的策略才不约束它们，其余情况一律拒绝。 */
 const SHELL_TOOLS = new Set(["bash", "powershell", "shell", "terminal"]);
 /**
  * 无法证明约束适用的入口：策略生效期间直接拒绝。
  * `js` / `node_repl` / `picode_subagent` 均可在内部绕过路径或只读白名单，必须一并拦截。
+ * Shell 工具不在此集合：它们由 `denyShell` / `allowShell` 单独裁决，
+ * 否则放开终端调研必然连带放开这些隐藏入口。
  */
 const NESTED_TOOL_ENTRIES = new Set([
   "agent",
-  "bash",
   "codemode",
   "delegate",
   "js",
   "node_repl",
   "picode_subagent",
-  "powershell",
-  "shell",
   "subagent",
   "task",
-  "terminal",
   "tool_search",
 ]);
 /** 只读模式默认放行的宿主/Pi 内置只读工具（不含任何写文件、Shell 或子代理入口）。 */
@@ -162,11 +161,15 @@ export class NativePluginCapabilityHost {
     const baseName = toolName.includes("__") ? toolName.split("__").pop()! : toolName;
     const normalizedBase = baseName.toLowerCase();
     for (const { binding, policy } of policies) {
-      // denyShell 独立于 tools 名单：声明了就覆盖所有 shell 入口（大小写不敏感）。
-      if (policy.denyShell && SHELL_TOOLS.has(normalizedBase)) {
-        throw Object.assign(new Error(`${binding.pluginId} denies shell tools`), {
-          code: "plugin_capability_tool_policy",
-        });
+      // Shell 独立于 tools 名单：只有显式 `allowShell` 且未声明 `denyShell` 的策略才不约束它。
+      // 省略 `allowShell` 时保持历史的最严格语义，避免策略悄悄放宽终端。
+      if (SHELL_TOOLS.has(normalizedBase)) {
+        if (policy.denyShell || !policy.allowShell) {
+          throw Object.assign(new Error(`${binding.pluginId} denies shell tools`), {
+            code: "plugin_capability_tool_policy",
+          });
+        }
+        continue;
       }
       if (NESTED_TOOL_ENTRIES.has(normalizedBase)) {
         // 嵌套入口（codemode / node_repl / 子代理）不受工具名约束，无法证明策略适用：直接拒绝。

@@ -173,6 +173,109 @@ describe("native plugin capability host", () => {
     host.dispose();
   });
 
+  it("keeps shell investigation available only for policies that opt in with allowShell", async () => {
+    const host = new NativePluginCapabilityHost({
+      workspacePath: WORKSPACE,
+      bindings: [
+        createBinding({
+          capabilities: ["toolPolicy"],
+          contributions: [
+            {
+              allowShell: true,
+              denyShell: false,
+              id: "plan-readonly",
+              kind: "toolPolicy",
+              pathPatterns: [],
+              readOnly: true,
+              required: true,
+              tools: ["plan_submit"],
+              version: 1,
+              whenMode: "plan",
+            },
+          ],
+        }),
+      ],
+    });
+    host.setActiveMode({ pluginId: "sample@remote", modeId: "plan" });
+
+    // allowShell：终端调研放行，文件写入仍被只读策略拦住。
+    await host.checkToolPolicy("bash", { command: "git status" });
+    await host.checkToolPolicy("powershell", { command: "Get-ChildItem" });
+    await host.checkToolPolicy("read", { path: `${WORKSPACE}/src/app.ts` });
+    await assert.rejects(
+      () => host.checkToolPolicy("write", { file_path: `${WORKSPACE}/src/app.ts` }),
+      /read-only mode blocks tool write/,
+    );
+    // 隐藏的嵌套入口不因放开 shell 而连带放开。
+    await assert.rejects(() => host.checkToolPolicy("codemode", { code: "x" }), /Nested tool/);
+    await assert.rejects(() => host.checkToolPolicy("node_repl", { code: "x" }), /Nested tool/);
+    await assert.rejects(
+      () => host.checkToolPolicy("picode_subagent", { agent: "worker", task: "edit files" }),
+      /Nested tool/,
+    );
+    host.dispose();
+  });
+
+  it("keeps denying shell when another active policy omits allowShell or sets denyShell", async () => {
+    const contributions: PluginContribution[] = [
+      {
+        allowShell: true,
+        denyShell: false,
+        id: "plan-readonly",
+        kind: "toolPolicy",
+        pathPatterns: [],
+        readOnly: true,
+        required: true,
+        tools: ["plan_submit"],
+        version: 1,
+        whenMode: "plan",
+      },
+      {
+        denyShell: true,
+        id: "designs-only",
+        kind: "toolPolicy",
+        pathPatterns: ["designs/*.html"],
+        required: true,
+        tools: ["write", "edit"],
+        version: 1,
+      },
+    ];
+    const host = new NativePluginCapabilityHost({
+      workspacePath: WORKSPACE,
+      bindings: [createBinding({ capabilities: ["toolPolicy"], contributions })],
+    });
+    host.setActiveMode({ pluginId: "sample@remote", modeId: "plan" });
+    // 任一策略收紧 shell 即生效：只收紧不放宽。
+    await assert.rejects(() => host.checkToolPolicy("bash", { command: "ls" }), /denies shell/);
+    host.dispose();
+
+    // 省略 allowShell 时保持历史的最严格语义。
+    const legacyHost = new NativePluginCapabilityHost({
+      workspacePath: WORKSPACE,
+      bindings: [
+        createBinding({
+          capabilities: ["toolPolicy"],
+          contributions: [
+            {
+              denyShell: false,
+              id: "plan-readonly",
+              kind: "toolPolicy",
+              pathPatterns: [],
+              readOnly: true,
+              required: true,
+              tools: ["plan_submit"],
+              version: 1,
+              whenMode: "plan",
+            },
+          ],
+        }),
+      ],
+    });
+    legacyHost.setActiveMode({ pluginId: "sample@remote", modeId: "plan" });
+    await assert.rejects(() => legacyHost.checkToolPolicy("bash", { command: "ls" }), /denies shell/);
+    legacyHost.dispose();
+  });
+
   it("allows verified host-registered ask tools in readOnly mode by exact name without bypassing spoofs or revocation", async () => {
     let askGranted = true;
     const host = new NativePluginCapabilityHost({

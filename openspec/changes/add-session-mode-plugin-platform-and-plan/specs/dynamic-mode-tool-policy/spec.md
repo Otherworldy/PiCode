@@ -12,6 +12,20 @@
 - **THEN** 只读内置工具（`read`/`ls`/`find`/`grep` 等）及白名单工具（`plan_submit`/`plan_progress`）放行
 - **AND** `write`、`edit`、`bash`、`powershell` 与其他未白名单写工具全部以 `plugin_capability_tool_policy` 拒绝
 
+### Requirement: Shell 收紧必须显式声明，`allowShell` 只放宽 Shell
+`kind: "toolPolicy"` SHALL 在省略 `allowShell` 时保持最严格语义（策略生效期间所有 Shell 入口一律拒绝）；只有显式声明 `allowShell: true` 且未声明 `denyShell` 的策略才不约束 Shell，让终端调研回落到会话既有权限闸。`allowShell` 与 `denyShell` 互斥，且单独声明 `allowShell` 不构成有效策略。
+
+#### Scenario: 计划模式保留终端调研
+- **WHEN** 插件声明 `whenMode: "plan"`, `readOnly: true`, `allowShell: true`, `denyShell: false`, `tools: ["plan_submit", "plan_progress"]`，且宿主已激活该 `plan` 模式
+- **THEN** `bash`、`powershell` 等 Shell 入口按会话既有权限闸运行（可执行只读调研命令）
+- **AND** `write`、`edit` 仍以 `plugin_capability_tool_policy` 拒绝
+- **AND** `codemode`、`node_repl`、`js`、`picode_subagent` 等嵌套入口仍以 `Nested tool` 拒绝，不因放开 Shell 而连带放开
+
+#### Scenario: 省略 allowShell 时不放宽 Shell
+- **WHEN** 任意策略生效且该策略未声明 `allowShell`，或声明了 `denyShell: true`
+- **THEN** `bash`、`powershell`、`shell`、`terminal` 以 `plugin_capability_tool_policy` 拒绝
+- **AND** 多个策略共存时任一策略收紧 Shell 即生效，只收紧不放宽
+
 ### Requirement: 嵌套工具与子代理防逃逸
 当任一 `toolPolicy` 处于生效状态时，宿主 SHALL 阻断所有无法证明受路径/只读约束的嵌套入口，包括 `picode_subagent`，并将活跃工具策略下传子会话权限闸。
 
