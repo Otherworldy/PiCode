@@ -1,5 +1,188 @@
 # Changelog
 
+## [5.0.0-beta.1](https://github.com/Otherworldy/PiCode/compare/v4.0.0...v5.0.0-beta.1) (2026-11-27)
+
+### 重大变更与迁移说明
+
+* 移除内置 Goal 模式、内置 Plan 模式、内置 UI 设计（Plannotator 桥接）与内置项目记忆实现，统一收口为 PiCode 原生插件平台能力；历史 Goal / Plan / 记忆会话与旧 `.pi/picode.json` 配置保持只读/导入兼容。
+* `picode-plan`、`picode-ui-design`、`picode-memory`、`picode-process` 与 `picode-ask-me` 已迁移至预置官方原生插件市场（`Otherworldy/PiCode-Plugins`），可在「设置 → 插件 → 市场」按需安装使用。
+* 插件设置页中的原生宿主能力授权按插件全局生效（跨工作区共享），并支持一键「全部授权」。
+
+### 新功能
+
+* 新增受控不可信 HTML 预览帧通道并移除内置 UI 设计模式与 Plannotator 桥接 ([66b6e10](https://github.com/Otherworldy/PiCode/commit/66b6e102c5b38856dbe329b0fc9226281577da51))
+
+* **conversation** show first-token and total step timings ([5c94037](https://github.com/Otherworldy/PiCode/commit/5c9403760df809244eeb84c90ab22972648b8c2e))
+
+* **conversation** show per-step response durations ([7b9d969](https://github.com/Otherworldy/PiCode/commit/7b9d96982b0a2190517a1166671da73c613e9623))
+
+* **goal** move lifecycle into Pi Host and support explicit close ([b197299](https://github.com/Otherworldy/PiCode/commit/b197299893a3b0b5fa499762bb01a80d312e4ec2))
+
+* **models** add configurable context compaction model ([adccc6b](https://github.com/Otherworldy/PiCode/commit/adccc6bc78f716d4d85f1fd1508ad68debf38951))
+
+* **plugin-sdk** toolPolicy 新增 allowShell，让只读模式按需保留终端调研 ([861e901](https://github.com/Otherworldy/PiCode/commit/861e90164f7084172400e822ca5a4c058a988956))
+
+* **plugins** 安装前确认宿主权限并在详情管理授权 ([9c55dc1](https://github.com/Otherworldy/PiCode/commit/9c55dc1a2b8900d9ef2e7dbcae31d6f7b98aaf6f))
+
+* **plugins** 合并插件页并接通 ZCode 插件产物安装 ([f9970d1](https://github.com/Otherworldy/PiCode/commit/f9970d176d1787b932a1de27d4b7327d2cd13360))
+
+* **plugins** 将 .picode-plugin 设为首选清单目录 ([7a9afea](https://github.com/Otherworldy/PiCode/commit/7a9afea27a954dd346679e960a85356b6a9b8d6e))
+
+* **plugins** 将设置页 UI 能力授权统一为 Host 级全局授权并支持一键全部授权 ([f4f5be2](https://github.com/Otherworldy/PiCode/commit/f4f5be299b92289e0f3c6bc46693ec28d5b44801))
+
+* **plugins** 扩展原生插件平台能力 ([a6db063](https://github.com/Otherworldy/PiCode/commit/a6db0633f9cfdf3b78f112aebf3ad864caec258d))
+
+* **plugins** 落地通用会话模式插件平台并移除主仓 Plan 特判 ([493697d](https://github.com/Otherworldy/PiCode/commit/493697d464ff87b78de51a2928f77e56bea9c638))
+  - SDK 与共享协议：完善 kind:"mode"、动态 toolPolicy (whenMode/readOnly)、pi.gui 模式同步与非阻塞 reviewHold API、V4 setPluginSessionMode/activePluginMode 及 listContributions modes[]
+  - Pi Host 与 Bootstrap：实现宿主单点模式裁决、预热/后启用策略动态刷新与 fail-closed 校验、picode_subagent/嵌套入口防逃逸、通用 activeReviewHolds 与结算后 inputRouting 恢复、以及停用/卸载/重载模式清理
+  - UI 与清理：PluginGuiDirectoryStore 接入 modes[] 与 openSurface 事件自动弹出，Composer 动态渲染插件模式与快捷斜杠触发词；移除主仓内置 Plan 开关、Plannotator Plan 特判与 PlanDetailSidePane（保留历史旧会话无崩溃打开与 M2/M3 暂留模式互斥）
+
+* **plugins** 收口原生插件平台剩余扩展点 ([2972c7b](https://github.com/Otherworldy/PiCode/commit/2972c7ba7ee54ddae85b78cd25294a12728944ec))
+  - 实时工具行改用持久化消息归属，修复复用工具 ID 与冷回放同后缀的串行问题
+  - 会话菜单与已安装详情设置页接入生产路径，目录未发布时不列举、不签发实例
+  - 私有存储变更事件按显式订阅投递 revision，写入与读取分别复核授权
+  - 安装、更新与卸载在库存提交后立即结算旧租约，提交后失败同样复核
+  - 授权库存保留会话菜单获批的贡献范围，旧记录回到待复核
+  - 补齐会话历史、选区、工具附页与设置页的夹具、回归与协议校验
+
+* **plugins** 统一原生插件 GUI 平台并移除宿主进程特判 ([f47b03a](https://github.com/Otherworldy/PiCode/commit/f47b03a18e4e8fc239153b981fec7efedad77978))
+  - SDK 与协议：重写 @picode/plugin-sdk native-ui/gui 与 nativePlugin/gui 协议，支持多语言（$i18n/titleI18n/toolLabels/displayNameI18n）、icon/compact/elapsedSince/panel log/active 选中态与 20+ 挂载点
+  - 运行时与加载：在 pi-host 实现 PluginGuiHub、流式环形缓冲、包内 piExtensions（jiti/static 与打包态虚拟模块注入）及诊断日志
+  - 前端容器与样式：以 native-plugin-gui 四类容器替代旧 native-plugin-panel/native-plugin-sections，融入胶囊 inline、满高日志侧栏、ToolLayout 自定义折叠卡与本地化商店列表，同时保留工作区既有后台任务区拆分改动
+  - 清理：移除 pi-process-bridge、backgroundProcessSnapshot 特判、ProjectCatalogDialog 及旧协议路由
+
+* **plugins** 统一原生能力 Host API 通道 ([181993c](https://github.com/Otherworldy/PiCode/commit/181993c8deca26a15d5124c72b0cda0fe16d903b))
+
+* **plugins** 新增分层配置、受限工作区文件写、受控模型补全与长时作业平台原语 ([bda47f0](https://github.com/Otherworldy/PiCode/commit/bda47f0b0c1a69a2d879e4a8e4346b95ac0c7b55))
+
+* **plugins** 新增进度原语与隔离页主题同步并提取移除主仓旧会话待办 ([41abcc8](https://github.com/Otherworldy/PiCode/commit/41abcc8ed604b338a9ffc2826d3411c0c2601afb))
+  - SDK 与原生渲染器新增通用 stepGlyph、text.strikethrough 与 collapsible (section / composerDrawer) 原语，补齐全部递归校验并禁止 collapsible.header 嵌套交互节点
+  - 隔离页面 guiBridge 新增只读 hostAppearance (theme/locale) 实时同步，同时锁定宿主绑定 surfaceId 与 session 边界防止跨表面/跨会话事件泄漏
+  - 移除主仓仅服务于旧 Plannotator 的会话待办 UI（ComposerTodoDrawer、messageStreamTodoModel、PlanStatusSection 及设置页显示待办开关），保留独立工作区待办看板与历史快照只读兼容
+
+* **plugins** 预置 PiCode 官方原生插件市场并支持按作用域静默自动刷新 ([9ae7b1c](https://github.com/Otherworldy/PiCode/commit/9ae7b1c3bef95b4381abdcc616e82857730bd042))
+
+* **plugins** 增加原生插件能力契约与按能力授权 ([d9262b7](https://github.com/Otherworldy/PiCode/commit/d9262b7d7694eb67faf6cb20cc4820a82b082404))
+  - 清单 contributions：11 类能力逐条校验，schemaVersion/版本/重复 id/server 归属分别降级。
+  - 授权：安装树 sha256 绑定、只认官方缓存或校验过摘要的 HTTPS zip、epoch 每次授予/撤销 +1、撤销与卸载在同一把 pluginStorageLock 内落盘，摘要变化变 stale_digest 且不装配。
+  - 管理协议：plugins/capabilities、grantCapabilities、revokeCapabilities 独立协商协议版本，旧壳只得到 supported:false；错 Host/未安装拒绝授权。设置页在插件详情展示状态并支持授权/撤销。
+  - 会话运行：会话级 MCP tap 在 Pi 已建立的同一条连接上发送 picode/* 请求、答复插件反向请求、接收通知，Pi 客户端看不到宿主的 id；能力宿主按绑定仲裁问答、状态/进度、工具门禁与续跑预算，未接线的端口回答 unsupported。
+  - MCP Apps：打开插件页面与页面读写改用会话自己的连接（hostedAccess），旧 Core bridge 只留给旧会话。
+  - 样包 apps/picode-cli/packages/pi-host/test/fixtures/native-capabilities 用真实 stdio MCP 子进程与 Pi 自己的 McpClient 验证同连接问答/状态/目录/门禁。
+
+* **plugins** 支持离线安装本地 ZIP 和插件目录 ([59934c5](https://github.com/Otherworldy/PiCode/commit/59934c5f63ea5ab043996e10a4b8235946a89a8f))
+
+* **ui** refine pending guide message actions ([4412845](https://github.com/Otherworldy/PiCode/commit/4412845d2206f9ce0800fcfb868900f1de662cab))
+
+* **updater** 支持自动更新与测试版通道双开关及发布流水线预发布保护 ([a829717](https://github.com/Otherworldy/PiCode/commit/a82971787c0c55e7a46e41c97e6ccadfd6724c97))
+
+
+### 问题修复
+
+* **browser** 隔离自动化网页弹窗，避免干扰 PiCode ([b6cb385](https://github.com/Otherworldy/PiCode/commit/b6cb3853440afeab869171338a1c711c0f58df70))
+  - 按页签控制权接管 alert/confirm，由所属会话查询和处理
+  - 移除窗口级自动化时间窗，阻止原生弹窗回退并保留手动浏览行为
+  - 完善页签释放、销毁及会话结束时的清理，补充单测和真实 Electron 回归
+
+* **conversation** 连续尾窗与压缩历史保留，对齐 GUIDE 实时/冷重放 ([783dcd2](https://github.com/Otherworldy/PiCode/commit/783dcd2d1dc0e55046865bf6e106f9fa1bd79886))
+  - 协议：rowsWindowSchema 新增可选 leadingTurnHeader，rows.window 恒为严格连续尾窗；apply 的不可变与 mutable 两版 delta reducer 同步维护（upsert 命中即更新，删除越过即清空）。
+  - 下发：wireTailRows 只做 slice(-limit)；新增 extractLeadingTurnHeader 按 window[0].turnId 提取窗外 header；快照组装与批量 hydration 的 16MiB 保守估算都计入该行。
+  - 压缩：contextEventsOf 改走活跃分支 getBranch()，不再用 compaction-pruned 的 buildContextEntries()；entriesWithVisibleContextEdits 下沉到 readPiJsonl 的 activeEntries 之后，一并修掉压缩前历史被抹掉、压缩标记时序倒置、context_edit 删节点导致父链断裂、冷热重放不一致。
+  - 分页：新增欠满视口上报与顶部「加载更早消息」兜底入口（计入 scrollMargin）；与首轮不完整共用同一份开窗补拉预算；用户主动补页时解除吸底并记录 prepend 锚点。
+  - GUIDE：在真实中途消费边界标记 picodeInput.guided，维护 turnHeader.workSegments 并同步 triggerEntityId；冷重放按 guided 保持同一 turnId 并带时间戳，与实时一致。
+
+* **pi-host** 修复子代理结果投递与父任务停止保护 ([515a93c](https://github.com/Otherworldy/PiCode/commit/515a93c5bc9b0b4e02e43f7047aad74d9c3448da))
+
+* **pi-host** 只读模式放行已授权问答工具并保持计划审查挂起运行态 ([ba05c61](https://github.com/Otherworldy/PiCode/commit/ba05c61bf1787677bd1cdec2dafbccf741f9a6fe))
+
+* **plugins** 让插件 MCP 连接过得了 Pi 命名并能按归属撤销 ([490dd3d](https://github.com/Otherworldy/PiCode/commit/490dd3db37aca4e98cd4c4b187c44b2a783b75db))
+  - 连接名 `plugin:<name>:<server>` 会被 Pi 的 `registerMcpServer` 拒绝（`SERVER_NAME` 只接受 `[A-Za-z0-9_-]`），而这个抛错会让整个 MCP extension factory 失败，连正常 server 也装不上。改为 `pluginMcpServerName`：折成下划线并补一段身份哈希。连字符也折掉——Pi 的 `mcpNamespace()` 会把 `-` 当 `_`，保留它等于多一个撞名源；哈希让 `a_b`+`c` 与 `a`+`b_c` 这类折叠后拼写相同的身份仍分得开。同一插件内两个 server 折到同名时记 `plugin_mcp_server_name_conflict`，不再静默覆盖。
+  - 连接名不含来源，而能力装配每次要重读安装记录：两次解析若在归属上漂移，宿主过去只按名字取连接，授权可能挂到别人的进程上。现在归属随 server 一起交给 Pi，由会话侧 tap registry 固定在连接上并跨重连保留；装配要求 `tap.owner === pluginId`，不一致就不装（fail-closed）。非归属者的面板入口同样丢弃。
+  - 撤销不再摘处理器：摘掉后插件下一个请求只能拿到 `Method not found`，与「撤销后回答 `plugin_capability_revoked`」相反。连接同时被标记为已撤销，重连后的新连接照样回答 revoked；失败码进 `error.data.code`，插件不必匹配文案。撤销还会结算该插件已提出的待答项，否则问题一直挂着，既阻塞会话资源重载，用户答完也拿不到回执。
+
+* **plugins** 修复插件启用状态切换未同步刷新运行时与清理在途作业的问题 ([1683746](https://github.com/Otherworldy/PiCode/commit/16837462971abf48a2d4d71f4f6de54df481ef6b))
+
+* **plugins** 修复市场安装预览泄漏内部字段并同步广播插件贡献变更 ([b136041](https://github.com/Otherworldy/PiCode/commit/b136041fc6fdb6a24777a05bcccdab34f9ceca43))
+
+* **plugins** 修复原生插件会话装配、撤销结算与重载归属 ([5d40adb](https://github.com/Otherworldy/PiCode/commit/5d40adb74700c7eadeb000fa6e6400a1cc9dd462))
+
+* **plugins** 修复左侧菜单打开插件面板、配置项国际化及新建会话模式刷新 ([0556cfe](https://github.com/Otherworldy/PiCode/commit/0556cfe6d39ab9d92e439094267e9e0b2fa9a212))
+
+* **plugins** 修同名来源能力串权与撤销漏掉的通知和在途结果 ([4f2c6f3](https://github.com/Otherworldy/PiCode/commit/4f2c6f39a1cf9da23ad543fb0f3b449e798cd202))
+  - 连接名只到 `plugin:<插件名>:<server>`，授权按 `pluginId`（`name@marketplace`）存。两个来源的同名插件撞到同一个连接名时，后到者会接管同一条连接，宿主随后可能把授权挂到别人的进程上。现在按发现顺序把连接名判给先登记者，后到者保留技能/命令但不合并 MCP、不留 UI 面板，并记 `plugin_mcp_namespace_conflict`；`PluginLoadOutcome.mcpServerOwners` 记录归属，能力绑定按归属者过滤，会话侧再保证一个连接名只有一个绑定注册处理器与握手。
+  - 撤销原先只覆盖请求入口：状态/进度/后台工作变更仍继续投影，等待中的问答返回后插件仍能拿到成功回执。现在通知入口同样按当前授权复核，撤销后立即停止投影；反向请求在结果回给插件前再核对一次，旧代次拿到 `plugin_capability_revoked`。
+
+* **plugins** 修原生能力的撤销生效、路径越界与连接复用缺陷 ([b2fcf3b](https://github.com/Otherworldy/PiCode/commit/b2fcf3befd244f2866df0130cea0546813592230))
+  - 撤销在会话内立即生效：能力宿主每个请求前用目标 Host 的授权记录复核 epoch 与能力集合，失败即断开该插件的动态能力；未授予回答 plugin_capability_not_granted，撤销回答 plugin_capability_revoked，不再退化成「方法不存在」。
+  - 工具策略不可绕过：路径参数按路径语义折叠 `..` 并要求仍落在工作区内（此前 `designs/../secret.txt` 与工作区外绝对路径都能过白名单）；策略生效期间拒绝 codemode/node_repl/js/子代理，以及其它 MCP server 的工具（它们能任意读写）。
+  - 单连接复用更可靠：handshake 只启用双方都支持的能力，插件报更高版本则没有动态能力；发送失败不再留下无人处理的 rejection；注册表在连接关闭后换新 tap 并递增代次，重连不会永久 detached；订阅通知经 tap 分发后仍透传给 Pi。
+  - 回合预算按用户回合重置（新输入入队即重置），端口拒绝不消耗预算。
+  - Hosted MCP Apps 接上资源更新通知：实例订阅过的 uri 才投递，关闭时停止监听。
+  - 插件 namespaced server（`plugin:<name>:<server>`）此前被 registerableMcpServers 的字符集过滤掉，插件 MCP 工具从未进入 Pi 会话；现按 Pi 的工具名归一规则放行。
+  - 宿主还不能兑现的 kind（命令/模板/模式/审查/模型目录）在 plugins/capabilities 里报 unsupported，不再显示成「已授权、零行为」。
+  - 规格验证矩阵修正测试文件引用，并标注本次新增的验证项。
+
+* **plugins** 严格门控协商能力并隔离迟到取消 ([449c7ba](https://github.com/Otherworldy/PiCode/commit/449c7ba399c863dc9820b367adbc9abc8741803f))
+
+* **subagents** 修复运行提示与目录刷新 ([754ab15](https://github.com/Otherworldy/PiCode/commit/754ab15ea53f93f8a9761c0d2554aaabdaaf2753))
+
+* **ui** 限制模式切换器说明文案为单行截断并支持悬停完整展示 ([4da7fba](https://github.com/Otherworldy/PiCode/commit/4da7fba931d2a7a88245c4efe9191f66bb1147c6))
+
+* **ui** 修复后台会话活动切回后缺失 ([010036f](https://github.com/Otherworldy/PiCode/commit/010036fc53032e5b5ce6901d3ada488d15fc0c9d))
+
+* **ui** 修复输入框上方插件折叠抽屉透明透字问题 ([41febbf](https://github.com/Otherworldy/PiCode/commit/41febbff65b970654557fd82131a99fbfb7817c4))
+
+* **ui** 支持多插件并发安装状态同时展示与权限确认排队 ([b85b293](https://github.com/Otherworldy/PiCode/commit/b85b293b19bfb598cb4a99083dabe70ff6cfc04f))
+
+
+### 重构
+
+* 彻底移除内置 Goal 模式并保留历史会话只读兼容 ([777c2b7](https://github.com/Otherworldy/PiCode/commit/777c2b77eb8c0f6bfc22cab00671a833a9d6d9ed))
+
+* **memory** 移除主仓内置项目记忆实现并迁移至独立原生插件 ([3ce32b4](https://github.com/Otherworldy/PiCode/commit/3ce32b426d866a1958037de21aa5d0ef5f435e3f))
+
+
+### 文档
+
+* 补充受控不可信 HTML 预览帧规范与开发文档 ([3e34dca](https://github.com/Otherworldy/PiCode/commit/3e34dca8197a461247e0e67c20d846bc7e44b6a2))
+
+* 新增移除内置 Goal 模式规范并同步相关文档 ([9e4674f](https://github.com/Otherworldy/PiCode/commit/9e4674f64706341e2374b02ccd67525a7df495f8))
+
+* **openspec** 归档尾窗/压缩/GUIDE 对齐 change 并落地两份主 spec ([c81c132](https://github.com/Otherworldy/PiCode/commit/c81c132aa1dcb6ba8c39cac7050cc55b16359c64))
+  - openspec/specs/conversation-history-window：严格连续尾窗、窗外 leadingTurnHeader 同步、欠满视口有界补拉与兜底分页入口。
+  - openspec/specs/pi-history-and-guide-projection：压缩后保留完整活跃分支、context_edit 父链安全、GUIDE 实时/冷重放分段一致。
+  - change 目录移入 openspec/changes/archive/2026-11-27-…。
+
+* **plugins** 补充通用会话模式插件平台规范与开发文档 ([94a1a7b](https://github.com/Otherworldy/PiCode/commit/94a1a7b1a10b82c20f7bbb01335bc8bde3356c74))
+
+* **plugins** 补充统一原生插件 GUI 平台设计与能力规范 ([7a11542](https://github.com/Otherworldy/PiCode/commit/7a11542b62d45345f910e9a5ee50cea4cdcd8e73))
+  - 新增 OpenSpec 变更 unify-native-plugin-gui-platform（proposal/design/tasks/4 份 spec delta）
+  - 更新中英文原生插件能力文档与 pi-host / plugin-sdk 边界说明
+  - 标记 backgroundProcessSnapshot / local-ipc-v1 专属管道规范已废弃并移除
+
+* **plugins** 补齐原生插件平台验收记录与规范 ([67b5eb5](https://github.com/Otherworldy/PiCode/commit/67b5eb581ba7988942cf21ca86dc1c51460872f3))
+  - 新增会话历史增量、用户选区、工具附页、私有存储变更事件与设置页的规范与双端 ZIP 验收记录
+  - 记录隔离候选 Agent SHA-256、夹具 ZIP 摘要与仍未发布的能力目录门槛
+  - 更新导航暂存说明、设置验收与 tasks 中的进展描述
+
+* **plugins** 补全原生插件多语言、UI 原语开发指南并标注已替代旧规范 ([6dd6b51](https://github.com/Otherworldy/PiCode/commit/6dd6b512ae14ca87f7b18574fd778220b3361673))
+  - 同步中英文开发指南与 plugin-sdk README：补入 displayNameI18n/descriptionI18n/toolLabels/titleI18n/$i18n 多语言契约、11 种 PluginUiNode 原语（icon/clamp/elapsedSince/button.active/panel log/when 静默等）及 30 个挂载点矩阵
+  - 更新 native-plugin-page/CONTRACT.md：补充已落地的 guiBridge MessagePort 握手规范
+  - 为已由 unify-native-plugin-gui-platform 取代的历史切片规范顶部统一补充迁移/已替代说明
+
+* **plugins** 更新原生插件进度原语规范与会话待办迁出说明 ([09eedd4](https://github.com/Otherworldy/PiCode/commit/09eedd4f6b1ee48dfe1da28c5de3858ea927cf3c))
+
+* **plugins** 新增项目记忆插件化平台原语与迁移 OpenSpec 规范 ([e4e0fce](https://github.com/Otherworldy/PiCode/commit/e4e0fce1d271902bb9d2dbb6b2cb6e864a46b108))
+
+
+### 其他变更
+
+* 修复 Pi 扩展供应商发现、模型目录实时推送与读取排队 ([bc5f283](https://github.com/Otherworldy/PiCode/commit/bc5f283d258b258aefc5b9e710fe0aa4f19f081c))
+
+* 修复外部 Pi 授权后的模型目录刷新 ([08b61d6](https://github.com/Otherworldy/PiCode/commit/08b61d698c55134cb28638d5b3c8de605e345207))
+
+* 增加 Pi 供应商 OAuth 登录与模型设置 ([b6e4135](https://github.com/Otherworldy/PiCode/commit/b6e4135539b789b292199e3b7387f792d6bc6393))
+
 ## [4.0.0](https://github.com/Otherworldy/PiCode/compare/v3.21.1...v4.0.0) (2026-11-14)
 
 ### 新功能
