@@ -1,0 +1,174 @@
+diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
+index fc41fb4..6d17865 100644
+--- a/dist/core/agent-session.js
++++ b/dist/core/agent-session.js
+@@ -3499,17 +3499,33 @@ export class AgentSession {
+                     this.sessionManager.appendLabelChange(summaryId, label);
+                 }
+             }
+-            else if (newLeafId === null) {
+-                // No summary, navigating to root - reset leaf
+-                this.sessionManager.resetLeaf();
+-            }
+             else {
+-                // No summary, navigating to non-root
+-                this.sessionManager.branch(newLeafId);
+-            }
+-            // Attach label to target entry when not summarizing (no summary entry to label)
+-            if (label && !summaryText) {
+-                this.sessionManager.appendLabelChange(targetId, label);
++                const previousLeaf = this.sessionManager.getLeafEntry();
++                const alreadySelected = newLeafId === oldLeafId ||
++                    (previousLeaf?.type === "custom" && previousLeaf.customType === "picode-branch-selection" && previousLeaf.parentId === newLeafId);
++                if (!alreadySelected) {
++                    if (newLeafId === null)
++                        this.sessionManager.resetLeaf();
++                    else
++                        this.sessionManager.branch(newLeafId);
++                }
++                try {
++                    if (label) {
++                        this.sessionManager.appendLabelChange(targetId, label);
++                    }
++                    else if (!alreadySelected) {
++                        // 裸导航只改内存叶节点；把选择和新叶子写在原转录里，关闭后也能恢复。
++                        this.sessionManager.appendCustomEntry("picode-branch-selection", {});
++                    }
++                }
++                catch (error) {
++                    // 落盘不成功时不要发布只在内存里切过的分支。
++                    if (oldLeafId === null)
++                        this.sessionManager.resetLeaf();
++                    else
++                        this.sessionManager.branch(oldLeafId);
++                    throw error;
++                }
+             }
+             // Update finalized context from the canonical session projection.
+             this._refreshFinalizedContext();
+diff --git a/dist/core/auth-storage.d.ts b/dist/core/auth-storage.d.ts
+index 6fffeba..febc343 100644
+--- a/dist/core/auth-storage.d.ts
++++ b/dist/core/auth-storage.d.ts
+@@ -59,7 +59,7 @@ export declare class AuthStorage implements CredentialStore {
+     private readLatestData;
+     read(provider: string, options?: AuthOperationOptions): Promise<Credential | undefined>;
+     modify(provider: string, fn: (current: Credential | undefined) => Promise<Credential | undefined>, options?: AuthOperationOptions): Promise<Credential | undefined>;
+-    delete(provider: string, options?: AuthOperationOptions): Promise<void>;
++    delete(provider: string, options?: AuthOperationOptions, guard?: (current: Credential | undefined) => void): Promise<void>;
+     /** List credential metadata without resolving configured key values. */
+     list(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]>;
+ }
+diff --git a/dist/core/auth-storage.js b/dist/core/auth-storage.js
+index 771c474..62d8e88 100644
+--- a/dist/core/auth-storage.js
++++ b/dist/core/auth-storage.js
+@@ -407,10 +407,11 @@ export class AuthStorage {
+             clearConfigValueCacheEntry(written.key);
+         return result;
+     }
+-    async delete(provider, options) {
++    async delete(provider, options, guard) {
+         let latestData = this.readState.data;
+         await this.storage.withLockAsync(async (content) => {
+             const currentData = this.parseStorageData(content);
++            guard?.(currentData[provider]);
+             delete currentData[provider];
+             latestData = currentData;
+             return { result: undefined, next: JSON.stringify(currentData, null, 2) };
+diff --git a/dist/core/session-manager.d.ts b/dist/core/session-manager.d.ts
+index c042aaf..5884e9b 100644
+--- a/dist/core/session-manager.d.ts
++++ b/dist/core/session-manager.d.ts
+@@ -259,6 +259,8 @@ export declare class SessionManager {
+      * first assistant reply) keeps the prompt on disk if the first turn never completes (#10000).
+      */
+     private _hasConversation;
++    /** Persist setup and custom entries even before the first conversation message. */
++    flush(): void;
+     _persist(entry: SessionEntry): void;
+     private _appendEntry;
+     /** Append a message as child of current leaf, then advance leaf. Returns entry id.
+diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
+index 129679c..86cf49a 100644
+--- a/dist/core/session-manager.js
++++ b/dist/core/session-manager.js
+@@ -1,6 +1,6 @@
+ import { getCurrentSystemMessage, uuidv7, } from "@earendil-works/pi-ai";
+ import { randomUUID } from "crypto";
+-import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readSync, statSync, writeFileSync, } from "fs";
++import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readSync, statSync, unlinkSync, writeFileSync, } from "fs";
+ import { readdir, stat } from "fs/promises";
+ import { basename, join, resolve } from "path";
+ import { createInterface } from "readline";
+@@ -805,22 +805,35 @@ export class SessionManager {
+     _hasConversation() {
+         return this.fileEntries.some((e) => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant"));
+     }
+-    _persist(entry) {
+-        if (!this.persist || !this.sessionFile)
++    /** Persist setup and custom entries even before the first conversation message. */
++    flush() {
++        if (!this.persist || !this.sessionFile || this.flushed)
+             return;
+-        if (!this.flushed) {
+-            if (!this._hasConversation())
+-                return;
+-            const fd = openSync(this.sessionFile, "wx");
++        const fd = openSync(this.sessionFile, "wx");
++        try {
+             try {
+-                for (const e of this.fileEntries) {
+-                    writeFileSync(fd, `${JSON.stringify(e)}\n`);
++                for (const entry of this.fileEntries) {
++                    writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+                 }
+             }
+             finally {
+                 closeSync(fd);
+             }
+-            this.flushed = true;
++        }
++        catch (error) {
++            // 半份新文件会使显式重试一直 EEXIST；这里只删除本次独占创建成功的文件。
++            unlinkSync(this.sessionFile);
++            throw error;
++        }
++        this.flushed = true;
++    }
++    _persist(entry) {
++        if (!this.persist || !this.sessionFile)
++            return;
++        if (!this.flushed) {
++            if (!this._hasConversation())
++                return;
++            this.flush();
+         }
+         else {
+             appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\n`);
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index bb8acdb..3fda58d 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -1,7 +1,7 @@
+ export { type Args, parseArgs } from "./cli/args.ts";
+ export { CONFIG_DIR_NAME, getAgentDir, getDocsPath, getExamplesPath, getPackageDir, getReadmePath, VERSION, } from "./config.ts";
+ export { AgentSession, type AgentSessionConfig, type AgentSessionEvent, type AgentSessionEventListener, type ModelCycleResult, type ParsedSkillBlock, type PromptOptions, parseSkillBlock, type SessionStats, } from "./core/agent-session.ts";
+-export { readStoredCredential } from "./core/auth-storage.ts";
++export { AuthStorage, readStoredCredential } from "./core/auth-storage.ts";
+ export type { CacheWarmingDecision, CacheWarmingStatus } from "./core/cache-warmer.ts";
+ export { type BranchPreparation, type BranchSummaryResult, type CollectEntriesResult, type CompactionResult, type CutPointResult, calculateContextTokens, collectEntriesForBranchSummary, compact, DEFAULT_COMPACTION_SETTINGS, estimateTokens, type FileOperations, findCutPoint, findTurnStartIndex, type GenerateBranchSummaryOptions, generateBranchSummary, generateSummary, generateSummaryWithUsage, getLastAssistantUsage, prepareBranchEntries, serializeConversation, shouldCompact, } from "./core/compaction/index.ts";
+ export { createEventBus, type EventBus, type EventBusController } from "./core/event-bus.ts";
+diff --git a/dist/index.js b/dist/index.js
+index ab5cfcc..09fb05b 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -3,7 +3,7 @@ export { parseArgs } from "./cli/args.js";
+ // Config paths
+ export { CONFIG_DIR_NAME, getAgentDir, getDocsPath, getExamplesPath, getPackageDir, getReadmePath, VERSION, } from "./config.js";
+ export { AgentSession, parseSkillBlock, } from "./core/agent-session.js";
+-export { readStoredCredential } from "./core/auth-storage.js";
++export { AuthStorage, readStoredCredential } from "./core/auth-storage.js";
+ // Compaction
+ export { calculateContextTokens, collectEntriesForBranchSummary, compact, DEFAULT_COMPACTION_SETTINGS, estimateTokens, findCutPoint, findTurnStartIndex, generateBranchSummary, generateSummary, generateSummaryWithUsage, getLastAssistantUsage, prepareBranchEntries, serializeConversation, shouldCompact, } from "./core/compaction/index.js";
+ export { createEventBus } from "./core/event-bus.js";
