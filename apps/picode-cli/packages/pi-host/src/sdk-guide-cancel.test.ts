@@ -87,9 +87,9 @@ for (const profile of ["continuous", "replayable"] as const) {
                     fileName: "guide.png",
                     ref: "guide-image",
                     mime: "image/png",
-                    bytes: 68,
+                    bytes: 70,
                     content:
-                      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jF9sAAAAASUVORK5CYII=",
+                      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
                   },
                 ],
               })

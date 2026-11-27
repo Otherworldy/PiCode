@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { deflate } from "node:zlib";
 import { InMemoryCredentialStore, type ImageContent } from "@earendil-works/pi-ai";
@@ -25,6 +27,14 @@ import { createSdkSessionFactory } from "../../src/session-factory.js";
 
 export const BUDGET = 512 * 1024;
 export const TIMEOUT = { timeout: 60_000 };
+/** 与 pi-sdk 的 readBundledVersion 同源：读实际安装的 SDK manifest，升级时无需改断言。 */
+function installedSdkVersion(): string {
+  const entry = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
+  const manifest = JSON.parse(readFileSync(join(dirname(entry), "..", "package.json"), "utf8")) as {
+    version: string;
+  };
+  return manifest.version;
+}
 export type Block = { type: string; text?: string; data?: string; image_url?: { url: string } };
 type Payload = {
   messages: Array<{ role: string; content: string | Block[]; tool_call_id?: string }>;
@@ -217,7 +227,7 @@ export async function fixture(t: TestContext, replies: Reply[] = [], autoResize 
       sessions.push(port);
       await port.bindUi?.({});
       assert.equal(await port.setModel?.("mock", "image-model", "off"), true);
-      assert.equal(getPiSdkStatus().builtinVersion, "1.5.0");
+      assert.equal(getPiSdkStatus().builtinVersion, installedSdkVersion());
       return port;
     },
     async sdk(extra: InlineExtension[] = []) {
