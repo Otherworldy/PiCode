@@ -141,6 +141,8 @@ describe("V4ComposerModeSwitch plugin session modes", () => {
     expect(zhHtml).toContain('aria-checked="true"');
     expect(zhHtml).toContain("计划模式");
     expect(zhHtml).toContain("先规划方案再动手修改");
+    expect(zhHtml).toContain('title="先规划方案再动手修改"');
+    expect(zhHtml).toContain('class="truncate text-ui-sm text-foreground-subtle"');
     expect(zhHtml).toContain('data-testid="v4-composer-plugin-mode-marker-plan"');
 
     const enHtml = renderModeSwitch({
