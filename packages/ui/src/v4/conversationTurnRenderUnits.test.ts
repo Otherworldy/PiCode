@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ConversationRow } from "@picode/shared/picode-protocol-v4";
+import type { ConversationRow, TurnHeaderRow } from "@picode/shared/picode-protocol-v4";
 import {
   activeWorkingFoldIndex,
   isSeparatelyFoldedFlowItem,
@@ -232,19 +232,19 @@ function said(rowId: number, text = "先看章节"): ConversationRow {
 
 test("only the latest working tool region stays open", () => {
   assert.deepEqual(foldedDefaultsOpen([header("running"), bash(2)]), [true]);
-  assert.deepEqual(
-    foldedDefaultsOpen([header("running"), bash(2), said(3), bash(4)]),
-    [false, true],
-  );
+  assert.deepEqual(foldedDefaultsOpen([header("running"), bash(2), said(3), bash(4)]), [
+    false,
+    true,
+  ]);
   assert.deepEqual(
     foldedDefaultsOpen([header("running"), bash(2), said(3), bash(4), said(5), bash(6)]),
     [false, false, true],
   );
   assert.deepEqual(foldedDefaultsOpen([header("running"), bash(2), said(3)]), [false]);
-  assert.deepEqual(
-    foldedDefaultsOpen([header("completedSuccess"), bash(2), said(3), bash(4)]),
-    [false, false],
-  );
+  assert.deepEqual(foldedDefaultsOpen([header("completedSuccess"), bash(2), said(3), bash(4)]), [
+    false,
+    false,
+  ]);
 });
 
 test("compact status rows stay pinned when folded with tools", () => {
@@ -266,4 +266,102 @@ test("compact status rows stay pinned when folded with tools", () => {
       [true, [5]],
     ],
   );
+});
+
+test("窗外 leadingTurnHeader 补回被截断轮次，且不覆盖行内 header", () => {
+  // 严格连续尾窗只保留最后 60 行；长轮次的 turnHeader 落在窗口外，
+  // 靠 rows.leadingTurnHeader 旁路下发。缺了它这一轮既不算在跑，也没有工时。
+  const toolRow: ConversationRow = {
+    rowId: 61,
+    turnId: "t1",
+    createdAt: 61,
+    createdAtSeq: 61,
+    kind: "toolCall",
+    toolCallId: "c61",
+    toolName: "Read",
+    status: "success",
+    inputText: "{}",
+  };
+  const leadingTurnHeader: TurnHeaderRow = {
+    rowId: 1,
+    turnId: "t1",
+    createdAt: 1,
+    createdAtSeq: 1,
+    kind: "turnHeader",
+    origin: "userInput",
+    executionKind: "agent",
+    state: "running",
+    startedAt: 1,
+  };
+
+  const [unit] = buildConversationTurnRenderUnits([toolRow], { leadingTurnHeader });
+  assert.equal(unit?.header?.rowId, 1);
+  assert.equal(unit?.isRunning, true);
+
+  // 行内已有权威 header 时不得被旁路副本覆盖。
+  const inWindowHeader: ConversationRow = {
+    ...leadingTurnHeader,
+    rowId: 62,
+    state: "completedSuccess",
+    endedAt: 5,
+    activeMs: 4,
+  };
+  const [withInline] = buildConversationTurnRenderUnits([inWindowHeader, toolRow], {
+    leadingTurnHeader,
+  });
+  assert.equal(withInline?.header?.rowId, 62);
+  assert.equal(withInline?.isRunning, false);
+});
+
+test("leadingTurnHeader 不影响其他轮次", () => {
+  const rows: ConversationRow[] = [
+    {
+      rowId: 1,
+      turnId: "t0",
+      createdAt: 1,
+      createdAtSeq: 1,
+      kind: "turnHeader",
+      origin: "userInput",
+      executionKind: "agent",
+      state: "completedSuccess",
+      startedAt: 1,
+      endedAt: 2,
+      activeMs: 1,
+    },
+    {
+      rowId: 2,
+      turnId: "t0",
+      createdAt: 2,
+      createdAtSeq: 2,
+      kind: "assistantText",
+      text: "done",
+      state: "complete",
+    },
+    {
+      rowId: 3,
+      turnId: "t1",
+      createdAt: 3,
+      createdAtSeq: 3,
+      kind: "toolCall",
+      toolCallId: "c3",
+      toolName: "Read",
+      status: "success",
+      inputText: "{}",
+    },
+  ];
+  const leadingTurnHeader: TurnHeaderRow = {
+    rowId: 0,
+    turnId: "t1",
+    createdAt: 0,
+    createdAtSeq: 0,
+    kind: "turnHeader",
+    origin: "userInput",
+    executionKind: "agent",
+    state: "running",
+    startedAt: 0,
+  };
+  const units = buildConversationTurnRenderUnits(rows, { leadingTurnHeader });
+  assert.equal(units.length, 2);
+  assert.equal(units[0]?.header?.rowId, 1);
+  assert.equal(units[1]?.header?.rowId, 0);
 });

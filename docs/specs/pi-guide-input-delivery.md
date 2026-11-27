@@ -12,7 +12,7 @@
 - HostQueue 是 PiCode 已接纳但尚未物化输入的唯一所有者；GUIDE 已交付 SDK 时的条目只是这一输入的权威生命周期事实，不能再被普通 drain、改写、重排或提升重复消费。用户可通过既有 `deleteQueueItem` 撤回尚在 SDK steering queue 中的单条 GUIDE，必须先按 Host 身份同步撤回实际消息，再移除待生效事实；已被 SDK 取走的消息不可撤回。
 - Pi AgentSession 持有执行、输入扩展、模板展开和实际 steering 消费。适配器保留 SDK 的 started/queued/handled 结果，不能把 queued 伪报为已启动新轮。
 - SDK 适配器在实际用户消息对象的交付边界关联 sourceCommandId/clientId；不得按正文匹配，也不得按任意 user message 的到达顺序猜测身份。相同文本、扩展转换、扩展自产输入仍正确关联；身份元数据不能进入用户正文。SDK 在 `agent_settled` 内延后重新调用 prompt 时，沿用该次显式提交身份并等待真实 preflight；扩展自产输入仍隔离。`message_end` 扩展替换用户消息后，在最终 appendMessage 前恢复同一消息对象的 Host provenance。
-- PiToV4Projector 只投影权威事实。消费事件携带稳定身份，正式 userInput 与移除对应 pending guide 在同一批 delta 中发布；用户行保留 sourceCommandId/clientId 和对应附件。
+- PiToV4Projector 只投影权威事实。消费事件携带稳定身份，正式 userInput 与移除对应 pending guide 在同一批 delta 中发布；用户行保留 sourceCommandId/clientId 和对应附件。当消费发生在已经收到过首条用户输入的运行轮内（真实中途引导消费边界，而非提交边界）时，正式 userInput 留在同一 `turnId` 并标记 `guided: true`，同步维护 `turnHeader.workSegments`；`bindPersistedUserEntry` 回写实际 `entryId` 时同步更新对应 `workSegments[].triggerEntityId`。若原轮在准备期间已结束或中止并由 SDK 发起新轮，则不标记 `guided: true`。落盘时仅在实际中途消费写盘边界给 `picodeInput` 附带 `guided: true`，使 JSONL 冷重放重构出一致的 `turnId`、`guided`、用户时间戳（`at`）与 `turnHeader.workSegments`；旧 JSONL 缺 `guided` 字段时保持既有分轮行为。
 - 已交付 SDK 的 GUIDE 在模型错误或中止后仍未消费时继续可见，不由 Host 再次 prompt；它不阻塞后续普通 queued 项的 FIFO 消费，恢复自动消费由普通项启动 SDK 并让 SDK 自行消费已有 GUIDE。SDK 返回 handled 时移除待生效事实、收口命令；明确失败时清理本次 provisional 状态并向发送者返回失败，不丢弃其草稿。
 - 已物化输入的 ledger/live pin 按 sourceCommandId 收口。`message_start` 只证明消费，不证明落盘；等 SessionManager 分配实际 entryId 后更新 userInput.entityId，账本只能在这次 upsert 后标记 promoted 并释放 live pin。保持既有 workspaceIdentity、remoteSessionId 及命令作用域。
 
@@ -40,12 +40,12 @@ sequenceDiagram
   P-->>I: 按 commandId + actual entryId 完成持久化对账
 ```
 
-Desktop `desktop-continuous` 与手机 `web-remote-replayable` 从同一个 Host owner、同一条序列接收结构性 queue/userInput 变化。重新订阅的 snapshot 仍显示尚未消费的 GUIDE；长轮次继续使用既有 wireTailRows 锚点保护。不得用定时器或重发命令掩盖交接缺口。
+Desktop `desktop-continuous` 与手机 `web-remote-replayable` 从同一个 Host owner、同一条序列接收结构性 queue/userInput 变化。重新订阅的 snapshot 仍显示尚未消费的 GUIDE；长轮次使用严格连续尾窗（`rows.window` 为最后 60 行，不向窗口头部插塞非相邻锚点行）加旁路 `rows.leadingTurnHeader`，消费后的 GUIDE 若仍在最新 60 行内立即可见，滑出 60 行后通过 `rows/range` 无空洞连续补拉恢复全部中间内容。不得用定时器或重发命令掩盖交接缺口。
 
 ## 验收场景
 
-1. 真实 SDK 在可控模型流阻塞时接收 GUIDE：ACK 后 pending guide 包含原正文和身份；Host 不重复 drain；释放流后正式用户行恰好一条，pending 同批退出。
-2. 同一运行轮产生超过 60 行后发送 GUIDE，continuous 与 replayable 的实时帧、恢复快照及消费后尾窗均能找到待生效项或正式 userInput。
+1. 真实 SDK 在可控模型流阻塞时接收 GUIDE：ACK 后 pending guide 包含原正文和身份；Host 不重复 drain；释放流后正式用户行恰好一条，pending 同批退出，且实时投影与冷重放均为同一 `turnId` + `guided: true` + `turnHeader.workSegments`。
+2. 同一运行轮产生超过 60 行后发送 GUIDE，continuous 与 replayable 的实时帧、恢复快照及消费后严格连续尾窗均能找到待生效项或最新 60 行内的正式 userInput；`rows.leadingTurnHeader` 携带该轮 `turnHeader`；后续行把首条 userInput 或 GUIDE 推到尾窗之前时，通过 `rows/range` 可无空洞补回全部中间行与两条用户消息。
 3. 模型/附件准备或异步 input handler 跨过原轮次结束：只启动一次新轮，SDK 无孤立 steering 输入。
 4. 多次同文 GUIDE，以及 input handler 转换正文：各命令按稳定身份独立消费，不能误认扩展自产 user message。
 5. SDK input handler 返回 handled：不保留 pending guide，不等待不存在的用户行；保存成功命令事实后终结 admitted input 并解除 live pin。SDK 拒绝或附件失败则清理 provisional 状态并保留发送者可重试草稿。

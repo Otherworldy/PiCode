@@ -15,7 +15,9 @@ import {
   type SessionUsageState,
   type SubagentSettlement,
   type ToolCallRow,
+  type TurnHeaderRow,
   type TurnUsage,
+  type TurnWorkSegment,
 } from "@picode/shared/picode-protocol-v4";
 import { summarizeTurnFileChanges } from "./file-rewind.js";
 import {
@@ -178,6 +180,7 @@ export class PiToV4Projector {
   /** 只为尚未结束的执行保留跨响应的精确路由。 */
   private readonly executingToolRowId = new Map<string, number>();
   private readonly rowIndexById = new Map<number, number>();
+  private turnHasUserInput = false;
   private aborted = false;
   private stopRequested = false;
   /** jsonl 重放中。历史 tool end 不能清掉当前还在等的问卷。 */
@@ -275,6 +278,7 @@ export class PiToV4Projector {
     this.nextRowId = 1;
     this.turnId = "";
     this.productTurnId = "";
+    this.turnHasUserInput = false;
     this.streamingTextRowId = null;
     this.streamingReasoningRowId = null;
     this.resetToolResponse();
@@ -382,7 +386,34 @@ export class PiToV4Projector {
         row.clientId === identity.clientId,
     );
     if (!row || row.entityId === entryId) return [];
-    return this.commit([{ op: "row.upserted", row: { ...row, entityId: entryId } }]);
+    const previousEntityId = row.entityId;
+    const deltas: ConversationDelta[] = [{ op: "row.upserted", row: { ...row, entityId: entryId } }];
+    // 同步更新同轮 turnHeader.workSegments 里的 triggerEntityId（此前使用 provisional row:N），
+    // 否则截断尾窗或刷新后 UI 按 triggerEntityId 查不到对应工作段工时。
+    if (previousEntityId) {
+      const header = this.snapshot.rows.window.find(
+        (candidate): candidate is TurnHeaderRow =>
+          candidate.kind === "turnHeader" &&
+          candidate.turnId === row.turnId &&
+          candidate.workSegments !== undefined,
+      );
+      if (header?.workSegments) {
+        let changed = false;
+        const nextSegments = header.workSegments.map((segment) => {
+          if (segment.triggerEntityId !== previousEntityId) return segment;
+          changed = true;
+          return {
+            ...segment,
+            segmentId: segment.segmentId === previousEntityId ? entryId : segment.segmentId,
+            triggerEntityId: entryId,
+          };
+        });
+        if (changed) {
+          deltas.push({ op: "row.upserted", row: { ...header, workSegments: nextSegments } });
+        }
+      }
+    }
+    return this.commit(deltas);
   }
 
   bindQueuePublish(publish: (deltas: ConversationDelta[]) => void): void {
@@ -954,6 +985,7 @@ export class PiToV4Projector {
     this.aborted = false;
     this.turnId = `turn:${this.nextRowId}`;
     this.productTurnId = this.turnId;
+    this.turnHasUserInput = false;
     this.streamingTextRowId = null;
     this.streamingReasoningRowId = null;
     this.assistantMessageId = undefined;
@@ -1018,6 +1050,48 @@ export class PiToV4Projector {
     this.pendingUserAttachments = attachments?.length ? attachments : undefined;
   }
 
+  private completeWorkSegments(
+    segments: readonly TurnWorkSegment[],
+    endedAt: number,
+  ): TurnWorkSegment[] {
+    return segments.map((segment, index) =>
+      index === segments.length - 1 && segment.endedAt === undefined
+        ? {
+            ...segment,
+            endedAt,
+            activeMs: Math.max(0, endedAt - segment.startedAt),
+          }
+        : segment,
+    );
+  }
+
+  private openGuidedWorkSegment(
+    turnId: string,
+    triggerEntityId: string,
+    startedAt: number,
+  ): ConversationDelta[] {
+    const header = this.snapshot.rows.window.find(
+      (candidate): candidate is TurnHeaderRow =>
+        candidate.kind === "turnHeader" && candidate.turnId === turnId,
+    );
+    if (!header || header.executionKind === "controlOnly") return [];
+    const existingSegments: TurnWorkSegment[] = header.workSegments ?? [
+      {
+        segmentId: `${header.turnId}:initial`,
+        startedAt: header.startedAt,
+      },
+    ];
+    const workSegments: TurnWorkSegment[] = [
+      ...this.completeWorkSegments(existingSegments, startedAt),
+      {
+        segmentId: triggerEntityId,
+        triggerEntityId,
+        startedAt,
+      },
+    ];
+    return [{ op: "row.upserted", row: { ...header, workSegments } }];
+  }
+
   private appendUser(
     text: string,
     messageId?: string,
@@ -1027,18 +1101,34 @@ export class PiToV4Projector {
     this.pendingUserAttachments = undefined;
     text = visibleUserText(text);
     if (!text && !attachments?.length && this.snapshot.control.phase === "draft") return [];
+    // 只有当前轮已开启且消费过首条用户输入后再次消费的 user 消息才是中途引导；
+    // 这样既对齐 live 与 JSONL 冷重放语义，又避免新开轮被误标 guided。
+    const guided = Boolean(this.turnId && this.turnHasUserInput);
+    const turnId = this.turnId || `turn:${this.nextRowId}`;
     const row: ConversationRow = {
-      ...this.base(this.turnId || `turn:${this.nextRowId}`),
+      ...this.base(turnId),
       kind: "userInput",
       text,
       origin: "realUser",
+      ...(guided ? { guided: true as const } : {}),
       ...(identity
         ? { sourceCommandId: identity.sourceCommandId, clientId: identity.clientId }
         : {}),
       ...(attachments?.length ? { attachments } : {}),
     };
     if (messageId) row.entityId = messageId;
-    const deltas: ConversationDelta[] = [{ op: "row.appended", row }];
+    if (this.turnId) this.turnHasUserInput = true;
+    const deltas: ConversationDelta[] = [];
+    if (guided) {
+      deltas.push(
+        ...this.openGuidedWorkSegment(
+          turnId,
+          row.entityId ?? `row:${row.rowId}`,
+          this.stamp ?? row.createdAt,
+        ),
+      );
+    }
+    deltas.push({ op: "row.appended", row });
     const queue = this.snapshot.queue;
     const remaining = identity
       ? queue.items.filter(
@@ -1638,6 +1728,9 @@ export class PiToV4Projector {
             state: "completedSuccess",
             endedAt,
             activeMs: Math.max(0, endedAt - row.startedAt),
+            ...(row.workSegments
+              ? { workSegments: this.completeWorkSegments(row.workSegments, endedAt) }
+              : {}),
           },
         });
       }
@@ -2010,6 +2103,9 @@ export class PiToV4Projector {
             state,
             endedAt,
             activeMs: Math.max(0, endedAt - row.startedAt),
+            ...(row.workSegments
+              ? { workSegments: this.completeWorkSegments(row.workSegments, endedAt) }
+              : {}),
           },
         });
       }
@@ -2075,6 +2171,7 @@ export class PiToV4Projector {
     });
     this.aborted = false;
     this.stopRequested = false;
+    this.turnHasUserInput = false;
     return deltas;
   }
 

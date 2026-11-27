@@ -12,7 +12,7 @@ import {
   zcodeSessionContextCacheUsageSchema,
 } from "../picode-protocol-legacy-types.js";
 import { timestampSchema } from "./core.js";
-import { conversationRowSchema, turnUsageSchema } from "./rows.js";
+import { conversationRowSchema, turnHeaderRowSchema, turnUsageSchema } from "./rows.js";
 import { toolCallDisplaySchema } from "./toolDisplay.js";
 
 import { workspaceHookReviewRequestPayloadSchema } from "./workspace-hook-review.js";
@@ -456,8 +456,11 @@ export type PlanState = z.infer<typeof planStateSchema>;
 
 // ── Snapshot 总览 ──
 export const rowsWindowSchema = z.object({
-  // 尾部窗口，rowId 升序。
+  // 尾部窗口，严格连续，rowId 升序。
   window: z.array(conversationRowSchema),
+  // additive：当 window[0] 所属轮次的 turnHeader 被切在窗口之外时，通过旁路字段携带，
+  // 避免把非相邻行插塞进 rows.window 破坏连续性与 rows/range 分页游标。
+  leadingTurnHeader: turnHeaderRowSchema.optional(),
   // 当前全序行数（截断后会减小；仅用于滚动条估计）。
   totalCount: z.number(),
   // 全序第一行 rowId；window 首行等于它 ⇔ 已到顶（游标分页判定）。

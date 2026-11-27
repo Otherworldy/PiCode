@@ -44,7 +44,7 @@ import {
   type SessionUsageSeed,
   type StableForkCandidateResolution,
 } from "./product-projection.js";
-import { capRowForWire, wireTailRows } from "./projection-rows.js";
+import { capRowForWire, extractLeadingTurnHeader, wireTailRows } from "./projection-rows.js";
 import type { TopicFrameReservation } from "./topic-frame-reservation.js";
 
 interface LogEntry {
@@ -312,11 +312,19 @@ export class ConversationTopicPublisher {
       },
     };
     const limit = PROTOCOL_V4_LIMITS.snapshotTailWindowRows;
-    // 尾窗不裁最后一轮的 header：它是轮次权威边界，不是展示细节。
+    // rows.window 保持严格连续尾窗，窗外前导 turnHeader 走旁路 leadingTurnHeader，
+    // 兼顾权威轮次元数据可见性与 rows/range 无空洞游标分页。
     const window = wireTailRows(visibleRows, limit).map(capRowForWire);
+    const leadingTurnHeader = extractLeadingTurnHeader(visibleRows, window);
+    const nextRows = { ...visibleSnapshot.rows, window };
+    if (leadingTurnHeader) {
+      nextRows.leadingTurnHeader = leadingTurnHeader;
+    } else {
+      delete nextRows.leadingTurnHeader;
+    }
     return {
       ...visibleSnapshot,
-      rows: { ...visibleSnapshot.rows, window },
+      rows: nextRows,
     };
   }
 
@@ -653,6 +661,8 @@ export class ConversationTopicPublisher {
 
       if (finalEvent) this.projection.completeHydrationReplay();
       const snapshot = this.projection.getSnapshot();
+      const wireWindow = wireTailRows(snapshot.rows.window);
+      const leadingTurnHeader = extractLeadingTurnHeader(snapshot.rows.window, wireWindow);
       if (!mustMeasureSnapshot && deltas.length > 0) {
         let wireRowIds: Set<number> | undefined;
         const wireDeltas = deltas.filter((delta) => {
@@ -667,9 +677,12 @@ export class ConversationTopicPublisher {
             delta.op === "embeddedBrowser.open"
           )
             return false;
-          // 尾窗现在含最后一轮的行首锚点，增量可见性判定跟下发窗口同一套规则，
-          // 否则保底行上的 row.upserted 会被当成窗口外行丢掉。
-          wireRowIds ??= new Set(wireTailRows(snapshot.rows.window).map((row) => row.rowId));
+          // 尾窗本身严格连续，旁路 leadingTurnHeader 同样随 wire snapshot 发出，
+          // 命中其 rowId 的 row.upserted 也必须计入保守字节增量。
+          if (wireRowIds === undefined) {
+            wireRowIds = new Set(wireWindow.map((row) => row.rowId));
+            if (leadingTurnHeader) wireRowIds.add(leadingTurnHeader.rowId);
+          }
           const rowId = delta.op === "row.upserted" ? delta.row.rowId : delta.rowId;
           return wireRowIds.has(rowId);
         });
@@ -680,9 +693,10 @@ export class ConversationTopicPublisher {
         }
       }
 
+      const wireRowCount = wireWindow.length + (leadingTurnHeader ? 1 : 0);
       const actionBytesUpperBound = finalEvent
         ? 0
-        : wireTailRows(snapshot.rows.window).length * HYDRATION_ACTION_BYTES_PER_WIRE_ROW;
+        : wireRowCount * HYDRATION_ACTION_BYTES_PER_WIRE_ROW;
       const currentSequenceNumberBytes = hydrationSequenceNumberBytes(snapshot.seq);
       const sequenceNumberGrowth = Math.max(
         0,

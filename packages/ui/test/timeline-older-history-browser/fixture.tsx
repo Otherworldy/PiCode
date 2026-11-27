@@ -1,0 +1,117 @@
+import { createRoot } from "react-dom/client";
+import { ZCodeIntlProvider } from "../../src/i18n/IntlProvider.js";
+import { ServiceProvider } from "../../src/hooks/useServices.js";
+import { TooltipProvider } from "../../src/components/ui/tooltip.js";
+import { DEFAULT_CODE_PREVIEW_SETTINGS } from "../../src/lib/codePreviewSettings.js";
+import { ConversationTimeline } from "../../src/v4/ConversationTimeline.js";
+import type { ConversationRow } from "@picode/shared/picode-protocol-v4";
+
+const query = new URLSearchParams(location.search);
+localStorage.setItem("zcode-locale-preference", query.get("locale") ?? "en-US");
+const scenario = query.get("scenario") ?? "underfilled";
+
+const state = {
+  loads: 0,
+  underfilled: 0,
+};
+(window as any).olderHistoryScenario = state;
+
+function turn(sequence: number, options: { tools: number; reply: string }): ConversationRow[] {
+  const turnId = `turn:${sequence}`;
+  let rowId = sequence * 100;
+  const rows: ConversationRow[] = [
+    {
+      rowId: (rowId += 1),
+      turnId,
+      createdAt: rowId,
+      createdAtSeq: rowId,
+      kind: "turnHeader",
+      origin: "userInput",
+      executionKind: "agent",
+      state: "completedSuccess",
+      startedAt: rowId,
+      endedAt: rowId + 1,
+      activeMs: 1,
+    },
+    {
+      rowId: (rowId += 1),
+      turnId,
+      createdAt: rowId,
+      createdAtSeq: rowId,
+      kind: "userInput",
+      text: `question ${sequence}`,
+      origin: "realUser",
+    },
+  ];
+  for (let index = 0; index < options.tools; index += 1) {
+    rows.push({
+      rowId: (rowId += 1),
+      turnId,
+      createdAt: rowId,
+      createdAtSeq: rowId,
+      kind: "toolCall",
+      toolCallId: `call-${sequence}-${index}`,
+      toolName: "Read",
+      status: "success",
+      inputText: '{"file_path":"hello.txt"}',
+    });
+  }
+  rows.push({
+    rowId: (rowId += 1),
+    turnId,
+    createdAt: rowId,
+    createdAtSeq: rowId,
+    kind: "assistantText",
+    text: options.reply,
+    state: "complete",
+  });
+  return rows;
+}
+
+// underfilled：压缩后尾窗只剩分隔线加一句回复，内容高度不足一屏。
+// tall：同样可以继续上翻，但内容已超一屏，不能触发欠满补拉。
+const rows =
+  scenario === "tall"
+    ? Array.from({ length: 14 }, (_, index) =>
+        turn(index + 1, { tools: 1, reply: `answer ${index + 1}` }),
+      ).flat()
+    : turn(1, { tools: 1, reply: "done" });
+const canLoadOlder = scenario !== "no-older";
+
+// 这个 fixture 不加载 Tailwind，flex/overflow 类名不产生任何布局。被测事实正是
+// 「内容相对视口的高度」，所以直接给滚动容器一个确定的视口高度，等价于真实
+// conversation pane 的 min-h-0 高度约束。
+const style = document.createElement("style");
+style.textContent =
+  'html,body{margin:0;height:100%}[data-v4-timeline-scroll="true"]{height:320px;overflow-y:auto}';
+document.head.append(style);
+
+const services: any = {};
+
+createRoot(document.getElementById("root")!).render(
+  <ServiceProvider services={services}>
+    <ZCodeIntlProvider>
+      <TooltipProvider>
+        <div style={{ height: 320 }}>
+          <ConversationTimeline
+            rows={rows}
+            totalCount={rows.length + 120}
+            sessionKey="older-history"
+            rowContext={{
+              workspacePath: "/workspace",
+              theme: "light",
+              codePreviewSettings: DEFAULT_CODE_PREVIEW_SETTINGS,
+            }}
+            canLoadOlder={canLoadOlder}
+            onLoadOlder={() => {
+              state.loads += 1;
+            }}
+            onViewportUnderfilled={() => {
+              state.underfilled += 1;
+            }}
+          />
+        </div>
+      </TooltipProvider>
+    </ZCodeIntlProvider>
+  </ServiceProvider>,
+);

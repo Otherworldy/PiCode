@@ -138,6 +138,16 @@ for (const profile of ["continuous", "replayable"] as const) {
             entry?.id,
             "live user row must adopt the actual persisted tree entry",
           );
+          assert.equal(
+            row.guided === true,
+            row.sourceCommandId !== "initial",
+            "only mid-turn consumed guides are marked guided live",
+          );
+          assert.equal(
+            entry?.message.picodeInput?.guided === true,
+            row.sourceCommandId !== "initial",
+            "persisted picodeInput.guided matches actual mid-turn consumption",
+          );
           assert.ok(
             batches.some((deltas) =>
               deltas.some(
@@ -146,14 +156,35 @@ for (const profile of ["continuous", "replayable"] as const) {
             ),
           );
         }
+        const liveHeaders = hosted.projector
+          .getSnapshot()
+          .rows.window.filter((row) => row.kind === "turnHeader");
+        assert.equal(liveHeaders.length, 1);
+        assert.equal(liveHeaders[0]?.workSegments?.length, 3);
+        assert.deepEqual(
+          liveHeaders[0]?.workSegments?.slice(1).map((seg) => seg.triggerEntityId),
+          rows.slice(1).map((row) => row.entityId),
+        );
         const replay = new PiToV4Projector(hosted.sessionId, "replay", { profile });
         replay.replay(readPiJsonl(disk).events);
+        const replayedRows = replay.getSnapshot().rows.window;
+        const replayedUsers = replayedRows.filter((row) => row.kind === "userInput");
+        const replayedHeaders = replayedRows.filter((row) => row.kind === "turnHeader");
         assert.deepEqual(
-          replay
-            .getSnapshot()
-            .rows.window.filter((row) => row.kind === "userInput")
-            .map((row) => row.sourceCommandId),
+          replayedUsers.map((row) => row.sourceCommandId),
           ["initial", "g1", "g2"],
+        );
+        assert.deepEqual(
+          replayedUsers.map((row) => row.guided === true),
+          [false, true, true],
+        );
+        // live 与冷重放保持相同的单轮 turnId 与 workSegments 结构。
+        assert.equal(replayedHeaders.length, 1);
+        assert.equal(new Set(replayedUsers.map((row) => row.turnId)).size, 1);
+        assert.equal(replayedHeaders[0]?.workSegments?.length, 3);
+        assert.deepEqual(
+          replayedHeaders[0]?.workSegments?.slice(1).map((seg) => seg.triggerEntityId),
+          replayedUsers.slice(1).map((row) => row.entityId),
         );
       },
     );

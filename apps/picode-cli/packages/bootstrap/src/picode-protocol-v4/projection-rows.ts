@@ -167,48 +167,46 @@ export function buildToolOutput(result: ToolResultPayload, toolCallId: string): 
 }
 
 /**
- * 尾窗保底：最后一轮的 `turnHeader` 与首条 `userInput` 必须随快照下发。
+ * 下发尾窗的唯一定义：严格连续的最后 N 行。
  *
- * `turnHeader` 落在每轮起点，长轮次必然被 60 行尾窗切掉；客户端判断「本轮在跑」读的
- * 是它，裁掉之后运行行整行消失（见 docs/specs/conversation-tail-window-turn-header.md）。
- * 这里只向上补到这两个锚点：更早的历史仍走 rows/range，窗口不做任意扩张。
+ * 原因：以前把更早的 turnHeader / userInput 硬塞到 rows.window 头部会导致轮次内部出现
+ * 不可通过 rows/range 补拉的 rowId 空洞（尤其在含中途 GUIDE 或尾部压缩标记的长轮次里）。
+ * 窗外 turnHeader 改为通过 rows.leadingTurnHeader 旁路字段单独携带，保证 rows.window
+ * 始终严格连续，游标分页（beforeRowId = window[0].rowId）无损。
  */
-export function includeLeadingTurnAnchors(
-  rows: readonly ConversationRow[],
-  tail: readonly ConversationRow[],
-): ConversationRow[] {
-  if (tail.length === 0) return [...tail];
-  const turnId = tail[tail.length - 1]!.turnId;
-  let anchorIndex = -1;
-  for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index]!;
-    if (row.turnId !== turnId) continue;
-    if (row.kind === "turnHeader") {
-      anchorIndex = index;
-      break;
-    }
-    // 还没遇到 header 就先遇到的 userInput 不是首条可见输入：
-    // 冷快照可能从轮中间截断，header 更靠前，继续往前找。
-  }
-  if (anchorIndex < 0) return [...tail];
-  const firstTailRowId = tail[0]!.rowId;
-  const anchors = rows
-    .slice(anchorIndex)
-    .filter(
-      (row) =>
-        row.rowId < firstTailRowId &&
-        row.turnId === turnId &&
-        (row.kind === "turnHeader" || row.kind === "userInput"),
-    );
-  return anchors.length === 0 ? [...tail] : [...anchors, ...tail];
-}
-
-/** 下发尾窗的唯一定义：最后 N 行，外加最后一轮的行首锚点。 */
 export function wireTailRows(
   rows: readonly ConversationRow[],
   limit: number = PROTOCOL_V4_LIMITS.snapshotTailWindowRows,
 ): ConversationRow[] {
-  return includeLeadingTurnAnchors(rows, rows.length <= limit ? rows : rows.slice(-limit));
+  return rows.length <= limit ? [...rows] : rows.slice(-limit);
+}
+
+/**
+ * 提取窗外前导轮次的 turnHeader（仅当 window[0] 所属 turnId 的 turnHeader 落在 window[0] 之前）。
+ *
+ * 作用域覆盖 window[0].turnId 而不仅限最后一轮：
+ * - 单轮 > limit 行时，window[0].turnId === 最后一轮，首帧即带完整 running/工时/用量/文件变更；
+ * - 新轮开启后、旧截断轮仍位于窗口顶部时，旧轮的 usage/fileChanges/workSegments 也不会丢失。
+ */
+export function extractLeadingTurnHeader(
+  visibleRows: readonly ConversationRow[],
+  window: readonly ConversationRow[],
+): TurnHeaderRow | undefined {
+  const firstWindowRow = window[0];
+  if (!firstWindowRow) return undefined;
+  const leadingTurnId = firstWindowRow.turnId;
+  for (const row of window) {
+    if (row.turnId !== leadingTurnId) break;
+    if (row.kind === "turnHeader") return undefined;
+  }
+  for (let index = visibleRows.length - 1; index >= 0; index -= 1) {
+    const row = visibleRows[index]!;
+    if (row.rowId >= firstWindowRow.rowId) continue;
+    if (row.turnId === leadingTurnId && row.kind === "turnHeader") {
+      return row;
+    }
+  }
+  return undefined;
 }
 
 /**
