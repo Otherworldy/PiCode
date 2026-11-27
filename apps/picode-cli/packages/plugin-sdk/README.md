@@ -38,7 +38,7 @@ export const manifest = definePluginManifest({
 ```
 
 在同包 Pi Extension 中通过 `getPluginGui(pi)` 取得当前插件、工作区与会话隔离句柄（`publishState`、`pushStream`、`onCall`、`openSurface`、`requestInteraction`、`invalidateWorkspace`、`readConfig`、`withWorkspaceFileLock`、`completeModel`、`getActiveMode`、`onModeChange`、`requestModeChange`、`beginReviewHold`、`settleReviewHold`）。
-插件亦可声明 `kind: "mode"` 会话模式（支持多语言标题/描述、`icon`、`exclusiveGroup`、`slashCommand`）、按模式动态生效的 `kind: "toolPolicy"`（`whenMode`、`readOnly`、`denyShell`、`pathPatterns`）、在隔离 `page` 上通过 `capabilities: ["platform.untrusted-html-preview"]` 与 `page.previewBridge` 加载离线 HTML 沙箱预览帧，以及在 `workspace` 贡献上声明 `plugin.config.read/write`、带 `pathPrefixes` 约束的 `workspace.files.read/write`（如 `{ "id": "workspace.files.write", "pathPrefixes": [".pi/memory"] }`）、`app.models.read`、`app.models.complete` 与 `"execution": "job"` 长时异步动作。
+插件亦可声明 `kind: "mode"` 会话模式（支持多语言标题/描述、`icon`、`exclusiveGroup`、`slashCommand`）、按模式动态生效的 `kind: "toolPolicy"`（`whenMode`、`readOnly`、`denyShell`、`allowShell`、`pathPatterns`；省略 `allowShell` 时策略生效期间 Shell 一律拒绝，显式 `allowShell: true` 才让终端回落到会话既有权限闸，与 `denyShell` 互斥）、在隔离 `page` 上通过 `capabilities: ["platform.untrusted-html-preview"]` 与 `page.previewBridge` 加载离线 HTML 沙箱预览帧，以及在 `workspace` 贡献上声明 `plugin.config.read/write`、带 `pathPrefixes` 约束的 `workspace.files.read/write`（如 `{ "id": "workspace.files.write", "pathPrefixes": [".pi/memory"] }`）、`app.models.read`、`app.models.complete` 与 `"execution": "job"` 长时异步动作。
 
 ## 声明式节点（`PluginUiNode`）
 

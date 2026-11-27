@@ -242,6 +242,64 @@ describe("mode and dynamic toolPolicy contributions", () => {
     }
   });
 
+  it("parses allowShell so a readOnly policy can keep terminal investigation", () => {
+    const parsed = parsePluginContributions({
+      raw: {
+        schemaVersion: 1,
+        entries: [
+          { id: "plan-mode", kind: "mode", modeId: "plan", title: "Plan" },
+          {
+            id: "plan-readonly",
+            kind: "toolPolicy",
+            whenMode: "plan",
+            readOnly: true,
+            allowShell: true,
+            tools: ["plan_submit"],
+          },
+        ],
+      },
+    });
+    assert.deepEqual(parsed.issues, []);
+    const policy = parsed.contributions[1];
+    assert.equal(policy?.kind, "toolPolicy");
+    if (policy?.kind === "toolPolicy") {
+      assert.equal(policy.readOnly, true);
+      assert.equal(policy.allowShell, true);
+      assert.equal(policy.denyShell, false);
+    }
+  });
+
+  it("rejects allowShell together with denyShell and rejects allowShell alone as the only tightening", () => {
+    const conflicting = parsePluginContributions({
+      raw: {
+        schemaVersion: 1,
+        entries: [
+          {
+            id: "guard",
+            kind: "toolPolicy",
+            readOnly: true,
+            allowShell: true,
+            denyShell: true,
+            tools: ["plan_submit"],
+          },
+        ],
+      },
+    });
+    assert.equal(conflicting.contributions.length, 0);
+    assert.match(conflicting.issues[0]?.message ?? "", /mutually exclusive/u);
+
+    const onlyAllowShell = parsePluginContributions({
+      raw: {
+        schemaVersion: 1,
+        entries: [
+          { id: "guard", kind: "toolPolicy", allowShell: true, tools: ["plan_submit"] },
+        ],
+      },
+    });
+    assert.equal(onlyAllowShell.contributions.length, 0);
+    assert.match(onlyAllowShell.issues[0]?.message ?? "", /must tighten something/u);
+  });
+
   it("rejects duplicate modeId and dangling toolPolicy.whenMode references", () => {
     const parsed = parsePluginContributions({
       raw: {

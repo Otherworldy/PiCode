@@ -109,6 +109,12 @@ export interface PluginToolPolicyContribution extends PluginContributionBase {
   readOnly?: boolean;
   tools: readonly string[];
   pathPatterns: readonly string[];
+  /**
+   * 显式声明本策略不收紧 Shell，Shell 回落到会话既有权限闸（用户授权/cowork 模式）。
+   * 省略时保持最严格语义：策略生效期间所有 Shell 入口一律拒绝，避免策略悄悄放宽 Shell。
+   * 与 `denyShell` 互斥。
+   */
+  allowShell?: boolean;
   denyShell: boolean;
 }
 

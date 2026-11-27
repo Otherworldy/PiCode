@@ -9,7 +9,7 @@
 非目标（V1 明确不给）：
 
 - 不复刻 Pi 扩展 API，不恢复 `.cjs` Agent 加载器，不开放 Pi 事件总线。
-- 不给运行时工具替换；`toolPolicy` 只收紧，不能替换实现或放宽审批。
+- 不给运行时工具替换；`toolPolicy` 只收紧，不能替换实现或放宽审批。Shell 默认随策略收紧（省略 `allowShell` 即拒绝所有 Shell 入口），只有声明式 `allowShell: true` 且未声明 `denyShell` 的策略才让 Bash 等终端入口回落到会话既有权限闸，供只读调研使用；`codemode` / `node_repl` / `js` / `picode_subagent` 不因放开 Shell 而连带放开。
 - 不给任意 TUI/worker/API 注入、通用 KV、原始模型请求/headers、密钥容器、包管理控制。
 - 不把能力授权描述成 OS 沙箱。插件进程以运行宿主的用户身份运行，拥有该用户已有的文件/进程/网络权限。
 - 不再在宿主内为特定插件硬编码桥接或私有管道（如已废弃的 `pi-process-bridge` / `local-ipc-v1`）；同包 Pi Extension 通过 `.picode-plugin/plugin.json` 的 `piExtensions` 声明并由宿主注入隔离的本插件 GUI Bridge 句柄。
