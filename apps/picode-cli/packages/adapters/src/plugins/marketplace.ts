@@ -78,6 +78,9 @@ const GIT_CLONE_MAX_ATTEMPTS = 3;
 const GIT_COMMAND_TIMEOUT_MS = 90_000;
 const GIT_CLONE_RETRY_DELAY_MS = 1_000;
 const MARKETPLACE_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+const RESERVED_DEFAULT_MARKETPLACE_IDS = new Set(
+  DEFAULT_PLUGIN_MARKETPLACES.map((marketplace) => marketplace.id),
+);
 const SOURCE_SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const UNSUPPORTED_MANIFEST_FIELDS = ["channels", "lspServers", "outputStyles", "settings"] as const;
 
@@ -376,9 +379,13 @@ export async function addMarketplace(input: {
       signal: operationSignal,
     });
     throwIfPluginOperationAborted(operationSignal);
-    if (isOfficialMarketplaceId(loaded.manifest.name) && loaded.manifest.name !== input.trustedId) {
+    if (
+      (isOfficialMarketplaceId(loaded.manifest.name) ||
+        RESERVED_DEFAULT_MARKETPLACE_IDS.has(loaded.manifest.name)) &&
+      loaded.manifest.name !== input.trustedId
+    ) {
       throw new Error(
-        `Cannot add a marketplace named "${loaded.manifest.name}": that id is reserved for the official marketplace.`,
+        `Cannot add a marketplace named "${loaded.manifest.name}": that id is reserved for an official marketplace.`,
       );
     }
     // picode-local 只由本机导入写入（没有 marketplace 目录，也没有已知来源）；
@@ -394,11 +401,12 @@ export async function addMarketplace(input: {
       );
     }
     if (
-      input.trustedId === ZCODE_OFFICIAL_PLUGIN_MARKETPLACE &&
-      loaded.manifest.name !== ZCODE_OFFICIAL_PLUGIN_MARKETPLACE
+      input.trustedId &&
+      RESERVED_DEFAULT_MARKETPLACE_IDS.has(input.trustedId) &&
+      loaded.manifest.name !== input.trustedId
     ) {
       throw new Error(
-        `Official marketplace source must provide ${ZCODE_OFFICIAL_PLUGIN_MARKETPLACE}, received ${loaded.manifest.name}`,
+        `Official marketplace source must provide ${input.trustedId}, received ${loaded.manifest.name}`,
       );
     }
     const persistedManifest =

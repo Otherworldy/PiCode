@@ -7,6 +7,7 @@ export interface DefaultPluginMarketplace {
   lastUpdated?: string;
 }
 
+export const PICODE_OFFICIAL_PLUGIN_MARKETPLACE_ID = "picode-plugins-official";
 export const ZCODE_OFFICIAL_PLUGIN_MARKETPLACE_ID = "zcode-plugins-official";
 
 /** Settings 三类资源发现共用；Bootstrap 单测与官方 definition 的 defaultEnabled 机械对照。 */
@@ -31,7 +32,16 @@ export const DEFAULT_ENABLED_OFFICIAL_PLUGIN_IDS: ReadonlySet<string> = new Set(
 
 export const DEFAULT_PLUGIN_MARKETPLACES: DefaultPluginMarketplace[] = [
   {
-    // PiCode 官方唯一市场：本地 seed 分片与 CDN 分片在 Agent storage 内合并。
+    // PiCode 官方原生插件市场：托管于 Otherworldy/PiCode-Plugins，提供带 SHA-256 校验的原生插件 ZIP 产物。
+    id: PICODE_OFFICIAL_PLUGIN_MARKETPLACE_ID,
+    source: "https://raw.githubusercontent.com/Otherworldy/PiCode-Plugins/main/marketplace.json",
+    name: "PiCode Official Plugins",
+    description:
+      "Official PiCode native plugins: Plan Mode, UI Design, Workspace Memory, Background Processes, and Ask Me.",
+    pluginCount: 0,
+  },
+  {
+    // 兼容官方市场：本地 seed 分片与 CDN 分片在 Agent storage 内合并。
     // CDN manifest 的 name 必须与该 canonical id 一致。
     id: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE_ID,
     source: "https://cdn-zcode.z.ai/zcode/official-plugin/marketplace.json",
@@ -41,8 +51,11 @@ export const DEFAULT_PLUGIN_MARKETPLACES: DefaultPluginMarketplace[] = [
   },
 ];
 
-// 商店「公开」分段只有一个 PiCode 官方市场 id，内置与 CDN 不再拆分身份。
-export const PUBLIC_STORE_MARKETPLACE_IDS = [ZCODE_OFFICIAL_PLUGIN_MARKETPLACE_ID] as const;
+// 商店「公开」分段包含 PiCode 官方原生插件市场与既有内置/CDN 市场。
+export const PUBLIC_STORE_MARKETPLACE_IDS = [
+  PICODE_OFFICIAL_PLUGIN_MARKETPLACE_ID,
+  ZCODE_OFFICIAL_PLUGIN_MARKETPLACE_ID,
+] as const;
 
 export function isPublicStoreMarketplaceId(id: string): boolean {
   return (PUBLIC_STORE_MARKETPLACE_IDS as readonly string[]).includes(id);
