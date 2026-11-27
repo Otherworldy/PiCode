@@ -182,10 +182,15 @@ function V4ComposerModeSwitchImpl({
                   name={pluginMode.icon}
                   className="mt-0.5 size-4.5 shrink-0"
                 />
-                <span className="flex min-w-0 flex-col gap-0.5">
-                  <span>{title}</span>
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="truncate">{title}</span>
                   {description && (
-                    <span className="text-ui-sm text-foreground-subtle">{description}</span>
+                    <span
+                      title={description}
+                      className="truncate text-ui-sm text-foreground-subtle"
+                    >
+                      {description}
+                    </span>
                   )}
                 </span>
               </DropdownMenuCheckboxItem>
