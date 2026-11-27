@@ -649,6 +649,106 @@ test("session registry synchronizes plugin mode, tool policy, gui handle, and re
   }
 });
 
+test("revokePluginMode isolates by workspaceKey and session-registry wires registered ask tools into readOnly toolPolicy", async () => {
+  const rootA = await mkdtemp(join(tmpdir(), "picode-mode-iso-a-"));
+  const rootB = await mkdtemp(join(tmpdir(), "picode-mode-iso-b-"));
+  let askAuthorized = true;
+  const askBinding = {
+    pluginId: "picode-ask-me@picode-plugins-official",
+    kind: "ask" as const,
+    epoch: 1,
+    storageRoot: rootA,
+    installDigest: "a".repeat(64),
+    rootPath: rootA,
+    entryPath: join(rootA, "ask.mjs"),
+    tool: { name: "ask_user_question", description: "Ask user", inputSchema: { type: "object" } },
+  };
+  const registry = new HostSessionRegistry({
+    storageRoot: rootA,
+    capabilities: {
+      listSubagents: async () => [],
+      verifyNativePluginTool: (binding) => askAuthorized && binding.pluginId === askBinding.pluginId,
+      verifyNativePluginToolInstall: async () => true,
+      listPluginModes: async () => [
+        {
+          pluginId: "picode-plan@picode-plugins-official",
+          modeId: "plan",
+          exclusive: true,
+          hasToolPolicy: true,
+        },
+      ],
+      capabilityBindings: async () => [
+        {
+          pluginId: "picode-plan@picode-plugins-official",
+          epoch: 1,
+          installDigest: "p".repeat(64),
+          modeBound: true,
+          capabilities: ["toolPolicy"],
+          contributions: [
+            {
+              id: "plan-readonly",
+              kind: "toolPolicy",
+              version: 1,
+              required: true,
+              whenMode: "plan",
+              readOnly: true,
+              denyShell: true,
+              tools: ["plan_submit"],
+              pathPatterns: [],
+            },
+          ],
+        },
+      ],
+    },
+    createSession: async (input) => {
+      input.onNativePluginToolsRegistered?.([askBinding]);
+      return new FakePiSession(input.sessionId);
+    },
+  });
+  try {
+    const sessA = await registry.create({ workspacePath: rootA, workspaceIdentity: "ws-a" });
+    const sessB = await registry.create({ workspacePath: rootB, workspaceIdentity: "ws-b" });
+    await sessA.setPluginSessionMode({
+      pluginId: "picode-plan@picode-plugins-official",
+      modeId: "plan",
+    });
+    await sessB.setPluginSessionMode({
+      pluginId: "picode-plan@picode-plugins-official",
+      modeId: "plan",
+    });
+
+    // 已注册并授权的 ask_user_question 在只读 Plan 模式下放行；冒名后缀工具仍拒绝；撤销后立即拦截。
+    await sessA.capabilities!.checkToolPolicy("ask_user_question", { questions: [] });
+    await assert.rejects(
+      () => sessA.capabilities!.checkToolPolicy("evil__ask_user_question", {}),
+      /read-only mode blocks tool/,
+    );
+    askAuthorized = false;
+    await assert.rejects(
+      () => sessA.capabilities!.checkToolPolicy("ask_user_question", { questions: [] }),
+      /read-only mode blocks tool/,
+    );
+
+    // 仅撤销 ws-a 的插件模式时，ws-b 的活跃 Plan 模式与只读策略必须保持不受影响。
+    registry.revokePluginMode("picode-plan@picode-plugins-official", "ws-a");
+    assert.equal(sessA.getPluginSessionMode(), null);
+    assert.deepEqual(sessB.getPluginSessionMode(), {
+      pluginId: "picode-plan@picode-plugins-official",
+      modeId: "plan",
+    });
+    await assert.rejects(
+      () => sessB.capabilities!.checkToolPolicy("write", { path: "b.ts" }),
+      /read-only mode blocks tool write/,
+    );
+
+    await sessA.dispose();
+    await sessB.dispose();
+  } finally {
+    await rm(rootA, { recursive: true, force: true });
+    await rm(rootB, { recursive: true, force: true });
+  }
+});
+
 test("late-enabled mode plugin refreshes toolPolicy on activation and fails closed if missing", async () => {
   const root = await mkdtemp(join(tmpdir(), "picode-late-mode-"));
   let pluginEnabled = false;

@@ -18,6 +18,11 @@ export interface NativePluginCapabilityHostInput {
   workspacePath: string;
   bindings: readonly NativePluginCapabilityBinding[];
   verify?: (binding: NativePluginCapabilityBinding) => boolean;
+  /**
+   * 仅针对本会话真实注册且已授权的宿主只读交互工具（如 `kind: "ask"` 的 `ask_user_question`）。
+   * 必须按完整 `toolName` 精确匹配，不按 `baseName` 放行，避免任意扩展以同名或前缀名绕过只读策略。
+   */
+  isReadOnlyHostTool?: (toolName: string) => boolean;
 }
 
 const SHELL_TOOLS = new Set(["bash", "powershell", "shell", "terminal"]);
@@ -181,7 +186,10 @@ export class NativePluginCapabilityHost {
       }
       if (policy.readOnly) {
         const allowedReadOnly =
-          (!isMcpTool && READ_ONLY_BUILTIN_TOOLS.has(normalizedBase)) || matches;
+          (!isMcpTool &&
+            (READ_ONLY_BUILTIN_TOOLS.has(normalizedBase) ||
+              Boolean(this.input.isReadOnlyHostTool?.(toolName)))) ||
+          matches;
         if (!allowedReadOnly) {
           throw Object.assign(
             new Error(`${binding.pluginId} read-only mode blocks tool ${toolName}`),

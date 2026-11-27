@@ -1977,16 +1977,17 @@ export class PiToV4Projector {
         -20,
       );
     }
+    // 模型报错不能收成 completedSuccess。通知和任务列表只看 phase，
+    // 收成成功会让失败也走完成提醒。用户中断仍算 interrupted。
+    const failed = Boolean(presented) && !this.aborted;
     // 审查还开着。header 继续 running。停止键也留着，避免时间线在工作中、输入框却是发送。
-    const holdPlanReview = this.hasReviewHoldForTurn(this.turnId) && !this.aborted;
-    if (this.aborted) {
+    // 若同轮发生模型失败或用户中断，不再维持审查挂起，避免 control.phase="error" 与 turnHeader="running" 分裂。
+    const holdPlanReview = this.hasReviewHoldForTurn(this.turnId) && !this.aborted && !failed;
+    if (this.aborted || failed) {
       for (const [key, entry] of [...this.activeReviewHolds.entries()]) {
         if (entry.turnId === this.turnId) this.activeReviewHolds.delete(key);
       }
     }
-    // 模型报错不能收成 completedSuccess。通知和任务列表只看 phase，
-    // 收成成功会让失败也走完成提醒。用户中断仍算 interrupted。
-    const failed = Boolean(presented) && !this.aborted;
     const state = this.aborted ? "completedInterrupted" : failed ? "failed" : "completedSuccess";
     const failureLines = this.retryFailures.map(
       (failure) => `${failure.attempt}. ${failure.message}`,
