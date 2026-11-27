@@ -74,6 +74,17 @@ export function PluginUiCapabilityRow({
         >
           {intl.formatMessage({ id: uiCapabilityDescriptionId(entry.id) })}
         </p>
+        {entry.pathPrefixes?.length ? (
+          <p
+            className="text-ui-xs text-foreground-subtle"
+            data-testid={`plugin-ui-capability-path-prefixes-${entry.id}`}
+          >
+            {intl.formatMessage(
+              { id: "settings.plugins.uiCapability.pathPrefixes" },
+              { paths: entry.pathPrefixes.join(", ") },
+            )}
+          </p>
+        ) : null}
       </div>
       {canGrant && !blocked ? (
         <Button

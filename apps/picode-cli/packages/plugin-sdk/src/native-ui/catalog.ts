@@ -66,13 +66,17 @@ export interface PluginUiCatalog {
 export const PLUGIN_UI_PROJECTS_LIST_CAPABILITY = "projects.list";
 export const PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY = "plugin.settings.read";
 export const PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY = "plugin.settings.write";
+export const PLUGIN_UI_PLUGIN_CONFIG_READ_CAPABILITY = "plugin.config.read";
+export const PLUGIN_UI_PLUGIN_CONFIG_WRITE_CAPABILITY = "plugin.config.write";
 export const PLUGIN_UI_SESSION_PANEL_RUN_CAPABILITY = "session.panel.run";
 export const PLUGIN_UI_SETTINGS_SECTION_VIEW_CAPABILITY = "settings.section.view";
 export const PLUGIN_UI_SETTINGS_SECTION_RUN_CAPABILITY = "settings.section.run";
 export const PLUGIN_UI_APP_MODELS_READ_CAPABILITY = "app.models.read";
+export const PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY = "app.models.complete";
 export const PLUGIN_UI_WORKSPACE_SECTION_VIEW_CAPABILITY = "workspace.section.view";
 export const PLUGIN_UI_WORKSPACE_SECTION_RUN_CAPABILITY = "workspace.section.run";
 export const PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY = "workspace.files.read";
+export const PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY = "workspace.files.write";
 export const PLUGIN_UI_WORKSPACE_TODOS_READ_CAPABILITY = "workspace.todos.read";
 export const PLUGIN_UI_WORKSPACE_TODOS_COMPLETE_CAPABILITY = "workspace.todos.complete";
 export const PLUGIN_UI_WORKSPACE_AUTOMATIONS_READ_CAPABILITY = "workspace.automations.read";
@@ -159,6 +163,7 @@ type CapabilitySource = Pick<PluginUiCapabilityDescriptor, "access" | "id" | "sc
 const CAPABILITY_SOURCES: readonly CapabilitySource[] = [
   { access: "read", id: "app.client.read", scope: "app", supported: true },
   { access: "read", id: PLUGIN_UI_APP_MODELS_READ_CAPABILITY, scope: "app", supported: true },
+  { access: "write", id: PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY, scope: "workspace", supported: true },
   { access: "read", id: "app.settings.read", scope: "app", supported: true },
   { access: "write", id: "app.settings.write", scope: "app", supported: true },
   { access: "read", id: PLUGIN_UI_SETTINGS_SECTION_VIEW_CAPABILITY, scope: "app", supported: true },
@@ -166,6 +171,7 @@ const CAPABILITY_SOURCES: readonly CapabilitySource[] = [
   { access: "read", id: "projects.read", scope: "workspace", supported: true },
   { access: "read", id: PLUGIN_UI_PROJECTS_LIST_CAPABILITY, scope: "workspace", supported: true },
   { access: "read", id: PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY, scope: "workspace", supported: true },
+  { access: "write", id: PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY, scope: "workspace", supported: true },
   { access: "read", id: PLUGIN_UI_WORKSPACE_TODOS_READ_CAPABILITY, scope: "workspace", supported: true },
   { access: "write", id: PLUGIN_UI_WORKSPACE_TODOS_COMPLETE_CAPABILITY, scope: "workspace", supported: true },
   { access: "read", id: PLUGIN_UI_WORKSPACE_AUTOMATIONS_READ_CAPABILITY, scope: "workspace", supported: true },
@@ -178,6 +184,8 @@ const CAPABILITY_SOURCES: readonly CapabilitySource[] = [
   { access: "read", id: PLUGIN_UI_PLATFORM_UNTRUSTED_HTML_PREVIEW_CAPABILITY, scope: "workspace", supported: true },
   { access: "read", id: PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY, scope: "workspace", supported: true },
   { access: "write", id: PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY, scope: "workspace", supported: true },
+  { access: "read", id: PLUGIN_UI_PLUGIN_CONFIG_READ_CAPABILITY, scope: "workspace", supported: true },
+  { access: "write", id: PLUGIN_UI_PLUGIN_CONFIG_WRITE_CAPABILITY, scope: "workspace", supported: true },
   { access: "read", id: "workspace.selection.read", scope: "resource", supported: true },
   { access: "read", id: "session.list", scope: "workspace", supported: true },
   { access: "write", id: "session.create", scope: "workspace" },

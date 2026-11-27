@@ -22,6 +22,7 @@ export interface PluginUiCapabilityReview {
   available: boolean;
   required: boolean;
   contributionIds: string[];
+  pathPrefixes?: string[];
 }
 
 /**
@@ -107,10 +108,11 @@ async function readDeclaredCapabilities(rootPath: string): Promise<{
     hasPiExtensions: piExtensions.length > 0,
     // 显式投影：审查只要能力身份与可用性，不把宿主内部字段（如读写等级）带进预览。
     uiCapabilities: projectDeclaredUiCapabilities(contributions).declarations.map(
-      ({ available, contributionIds, id, required, scope, version }) => ({
+      ({ available, contributionIds, id, pathPrefixes, required, scope, version }) => ({
         available,
         contributionIds,
         id,
+        ...(pathPrefixes ? { pathPrefixes } : {}),
         required,
         scope,
         version,

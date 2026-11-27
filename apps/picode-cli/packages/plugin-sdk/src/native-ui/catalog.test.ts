@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   buildPluginUiCatalog,
+  PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY,
+  PLUGIN_UI_APP_MODELS_READ_CAPABILITY,
   PLUGIN_UI_CAPABILITY_IDS,
   PLUGIN_UI_CATALOG,
   PLUGIN_UI_CONTAINER_KINDS,
@@ -12,6 +14,8 @@ import {
   PLUGIN_UI_PLATFORM_COPY_TEXT_CAPABILITY,
   PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY,
   PLUGIN_UI_PLATFORM_SELECT_FILE_CAPABILITY,
+  PLUGIN_UI_PLUGIN_CONFIG_READ_CAPABILITY,
+  PLUGIN_UI_PLUGIN_CONFIG_WRITE_CAPABILITY,
   PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY,
   PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY,
   PLUGIN_UI_PROJECTS_LIST_CAPABILITY,
@@ -20,6 +24,7 @@ import {
   PLUGIN_UI_SESSION_HISTORY_CHANGED_EVENT,
   PLUGIN_UI_SESSION_PANEL_RUN_CAPABILITY,
   PLUGIN_UI_SLOT_IDS,
+  PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY,
   PLUGIN_UI_WORKSPACE_TODOS_COMPLETE_CAPABILITY,
   getPluginUiCapability,
   getPluginUiEvent,
@@ -109,6 +114,19 @@ describe("native plugin gui catalog", () => {
     assert.equal(getPluginUiCapability(PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY)?.scope, "workspace");
     assert.equal(getPluginUiCapability(PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY)?.supported, true);
     assert.equal(getPluginUiCapability(PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY)?.supported, true);
+    assert.equal(getPluginUiCapability(PLUGIN_UI_PLUGIN_CONFIG_READ_CAPABILITY)?.supported, true);
+    assert.equal(getPluginUiCapability(PLUGIN_UI_PLUGIN_CONFIG_READ_CAPABILITY)?.scope, "workspace");
+    assert.equal(getPluginUiCapability(PLUGIN_UI_PLUGIN_CONFIG_READ_CAPABILITY)?.access, "read");
+    assert.equal(getPluginUiCapability(PLUGIN_UI_PLUGIN_CONFIG_WRITE_CAPABILITY)?.supported, true);
+    assert.equal(getPluginUiCapability(PLUGIN_UI_PLUGIN_CONFIG_WRITE_CAPABILITY)?.scope, "workspace");
+    assert.equal(getPluginUiCapability(PLUGIN_UI_PLUGIN_CONFIG_WRITE_CAPABILITY)?.access, "write");
+    assert.equal(getPluginUiCapability(PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY)?.supported, true);
+    assert.equal(getPluginUiCapability(PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY)?.scope, "workspace");
+    assert.equal(getPluginUiCapability(PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY)?.access, "write");
+    assert.equal(getPluginUiCapability(PLUGIN_UI_APP_MODELS_READ_CAPABILITY)?.scope, "app");
+    assert.equal(getPluginUiCapability(PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY)?.supported, true);
+    assert.equal(getPluginUiCapability(PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY)?.scope, "workspace");
+    assert.equal(getPluginUiCapability(PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY)?.access, "write");
     assert.equal(getPluginUiCapability(PLUGIN_UI_SESSION_PANEL_RUN_CAPABILITY)?.supported, true);
     assert.equal(getPluginUiCapability("session.selection.read")?.supported, true);
     assert.equal(getPluginUiEvent(PLUGIN_UI_SESSION_HISTORY_CHANGED_EVENT)?.supported, true);

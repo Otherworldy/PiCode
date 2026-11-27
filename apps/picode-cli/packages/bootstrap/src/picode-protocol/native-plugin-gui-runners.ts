@@ -11,6 +11,7 @@ import {
 import {
   NativePluginUiRunner,
   type NativePluginBinding,
+  type NativePluginModelCompletionGate,
   type NativePluginUiRunnerBinding,
   type NativePluginUiRunnerResourceLease,
   type NativePluginUiRunnerResourcePort,
@@ -40,6 +41,7 @@ export interface NativePluginGuiWorkspaceRef {
 }
 
 export interface NativePluginGuiRunnerPorts {
+  modelGate?: NativePluginModelCompletionGate;
   readHostPreferences?: NativePluginHostPreferencesReader;
   readWorkspaceGit?(workspace: NativePluginGuiWorkspaceRef, input: unknown, signal: AbortSignal): Promise<unknown>;
   readWorkspaceFiles?(workspace: NativePluginGuiWorkspaceRef, input: unknown, signal: AbortSignal): Promise<ZCodeNativePluginWorkspaceFilesResult>;
@@ -63,7 +65,15 @@ export interface WorkspaceRunnerHandle {
   workspaceKey: string;
   viewId: string;
   runner: {
-    call(input: { action: string; commandId: string; input?: unknown; workspaceDir?: string; sessionId?: string }): Promise<unknown>;
+    call(input: {
+      action: string;
+      commandId: string;
+      input?: unknown;
+      workspaceDir?: string;
+      sessionId?: string;
+      signal?: AbortSignal;
+      timeoutMs?: number;
+    }): Promise<unknown>;
     dispose(): Promise<void>;
   };
   bindings: NativePluginBinding[];
@@ -73,6 +83,7 @@ export async function ensureGuiWorkspaceRunner(input: {
   runners: Map<string, WorkspaceRunnerHandle>;
   runtime: NativePluginRuntimeAuthority;
   runnerPorts?: NativePluginGuiRunnerPorts;
+  onWorkspaceFilesWritten?: () => void;
   attachmentId: string;
   workspaceKey: string;
   workspace: NativePluginGuiWorkspaceRef;
@@ -177,10 +188,16 @@ export async function ensureGuiWorkspaceRunner(input: {
     }
 
     try {
+      // 工作区作用域绑定排在前，确保混合 app.models.read 时 primary 仍是 workspace 绑定。
+      bindings.sort((left, right) => {
+        if (left.scope.kind === right.scope.kind) return 0;
+        return left.scope.kind === "app" ? 1 : -1;
+      });
       const rtRunner = await createNativePluginRuntimeUiRunner({
         bindings,
         contributionId: input.contribution.id,
         owner: input.runtime,
+        ...(ports?.modelGate ? { modelGate: ports.modelGate } : {}),
         ...(ports?.readHostPreferences ? { readHostPreferences: ports.readHostPreferences } : {}),
         ...(ports?.readSessionHistory ? { readSessionHistory: ports.readSessionHistory } : {}),
         ...(ports?.readSessionContent ? { readSessionContent: ports.readSessionContent } : {}),
@@ -199,7 +216,26 @@ export async function ensureGuiWorkspaceRunner(input: {
             }
           : {}),
         ...(sectionReads.length > 0 ? { workspaceSectionReads: sectionReads } : {}),
-        ...(input.contribution.scope === "workspace" ? { pluginPrivateStorage: { workspacePath: input.workspace.workspacePath, ...(input.workspace.workspaceIdentity ? { workspaceIdentity: input.workspace.workspaceIdentity } : {}) } } : {}),
+        ...(input.onWorkspaceFilesWritten ? { onWorkspaceFilesWritten: input.onWorkspaceFilesWritten } : {}),
+        ...(input.contribution.scope === "workspace"
+          ? {
+              pluginPrivateStorage: {
+                workspacePath: input.workspace.workspacePath,
+                ...(input.workspace.workspaceIdentity
+                  ? { workspaceIdentity: input.workspace.workspaceIdentity }
+                  : {}),
+              },
+              scopedWorkspaceTarget: {
+                workspacePath: input.workspace.workspacePath,
+                ...(input.workspace.workspaceIdentity
+                  ? { workspaceIdentity: input.workspace.workspaceIdentity }
+                  : {}),
+                ...(input.workspace.remoteSessionId
+                  ? { remoteSessionId: input.workspace.remoteSessionId }
+                  : {}),
+              },
+            }
+          : {}),
       });
       const settingsLease =
         input.contribution.subscriptions.includes("app.settings.changed") &&
@@ -212,7 +248,11 @@ export async function ensureGuiWorkspaceRunner(input: {
         workspaceKey: input.workspaceKey,
         viewId: input.viewId,
         runner: {
-          call: (req) => rtRunner.runner.invoke(req.action, req.input),
+          call: (req) =>
+            rtRunner.runner.invoke(req.action, req.input, {
+              ...(req.signal ? { signal: req.signal } : {}),
+              ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+            }),
           dispose: async () => {
             settingsLease?.release();
             await rtRunner.dispose();
@@ -273,7 +313,11 @@ export async function ensureGuiWorkspaceRunner(input: {
     workspaceKey: input.workspaceKey,
     viewId: input.viewId,
     runner: {
-      call: (req) => runner.invoke(req.action, req.input),
+      call: (req) =>
+        runner.invoke(req.action, req.input, {
+          ...(req.signal ? { signal: req.signal } : {}),
+          ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+        }),
       dispose: () => runner.dispose(),
     },
     bindings: [],

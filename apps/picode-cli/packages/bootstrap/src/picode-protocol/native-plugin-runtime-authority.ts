@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   isPluginUiContribution,
+  PLUGIN_UI_APP_MODELS_READ_CAPABILITY,
   type Logger,
   type PluginContribution,
   type PluginToolLabelEntry,
@@ -65,6 +66,14 @@ function declaresBindingScope(
   binding: NativePluginBinding,
 ): boolean {
   if (contribution.scope === binding.scope.kind) return true;
+  if (
+    contribution.scope === "workspace" &&
+    binding.scope.kind === "app" &&
+    binding.target.family === "capability" &&
+    binding.target.id === PLUGIN_UI_APP_MODELS_READ_CAPABILITY
+  ) {
+    return true;
+  }
   if (contribution.scope !== "workspace" || binding.scope.kind !== "session") return false;
   if (contribution.slot !== SESSION_ROW_WRITE_SLOT && contribution.slot !== "session.row.badge") {
     return false;

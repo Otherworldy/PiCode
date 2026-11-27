@@ -909,4 +909,99 @@ describe("ui capability state resolution", () => {
       "unsupported",
     );
   });
+
+  it("persists pathPrefixes on grants and invalidates when prefixes expand or change", async () => {
+    const storageRoot = await tempDir("picode-ui-prefix-grants-");
+    const installRoot = await tempDir("picode-ui-prefix-install-");
+    await makeInstallTree(installRoot, { "plugin.json": '{"name":"sample"}' });
+    const record = zipRecord({ installPath: installRoot });
+    const writeGrantReq: PluginUiCapabilityGrantRequest = {
+      id: "workspace.files.write",
+      pathPrefixes: [".pi/memory/", "./.pi/memory"],
+      scope: "workspace",
+      version: 1,
+    };
+    const granted = await grantPluginCapabilities({
+      storageRoot,
+      target: {
+        officialMarketplace: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+        record,
+        rootPath: installRoot,
+      },
+      ui: uiGrantInput(record, installRoot, [writeGrantReq], "/workspace-a"),
+    });
+    const grant = granted.record.ui;
+    assert.ok(grant);
+    assert.deepEqual(grant.capabilities[0]?.pathPrefixes, [".pi/memory"]);
+
+    // Reloaded from disk preserves pathPrefixes
+    const persisted = readPluginCapabilityGrants(storageRoot).plugins[PLUGIN_ID]?.ui;
+    assert.deepEqual(persisted?.capabilities[0]?.pathPrefixes, [".pi/memory"]);
+
+    const base = {
+      eligible: true,
+      grant: persisted,
+      installDigest: grant.installDigest,
+      installIdentity: grant.installIdentity,
+      workspaceKey: "/workspace-a",
+    };
+
+    assert.equal(
+      resolvePluginUiCapabilityStates({
+        ...base,
+        declarations: [
+          {
+            access: "write",
+            available: true,
+            contributionIds: ["pane"],
+            id: "workspace.files.write",
+            pathPrefixes: [".pi/memory"],
+            required: true,
+            scope: "workspace",
+            version: 1,
+          },
+        ],
+      })[0]?.state,
+      "granted",
+    );
+
+    // Expanding pathPrefixes invalidates existing grant -> review_required
+    assert.equal(
+      resolvePluginUiCapabilityStates({
+        ...base,
+        declarations: [
+          {
+            access: "write",
+            available: true,
+            contributionIds: ["pane"],
+            id: "workspace.files.write",
+            pathPrefixes: [".pi/memory", "docs"],
+            required: true,
+            scope: "workspace",
+            version: 1,
+          },
+        ],
+      })[0]?.state,
+      "review_required",
+    );
+
+    // Rejects grant without pathPrefixes for workspace.files.write
+    await assert.rejects(
+      grantPluginCapabilities({
+        storageRoot,
+        target: {
+          officialMarketplace: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+          record,
+          rootPath: installRoot,
+        },
+        ui: uiGrantInput(
+          record,
+          installRoot,
+          [{ id: "workspace.files.write", scope: "workspace", version: 1 }],
+          "/workspace-a",
+        ),
+      }),
+      /pathPrefixes/u,
+    );
+  });
 });

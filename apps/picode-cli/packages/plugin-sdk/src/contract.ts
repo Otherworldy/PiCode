@@ -6,6 +6,7 @@ import {
 import type {
   PluginUiActionDeclaration,
   PluginUiBindable,
+  PluginUiCapabilityConstraint,
   PluginUiRendererDeclaration,
 } from "./native-ui/wire.js";
 
@@ -153,6 +154,7 @@ export interface PluginUiContribution extends PluginContributionBase {
   fallback?: PluginUiRendererDeclaration;
   actions: PluginUiActionDeclaration[];
   capabilities: string[];
+  capabilityConstraints?: Record<string, PluginUiCapabilityConstraint>;
   subscriptions: string[];
 }
 

@@ -63,4 +63,23 @@ describe("plugin ui capability labels", () => {
       expect(viewDescription).not.toContain(locale.osUser);
     }
   });
+
+  it("provides non-empty localized labels and descriptions for layered config, scoped file write, and model capabilities", () => {
+    const newCaps = [
+      "plugin.config.read",
+      "plugin.config.write",
+      "workspace.files.write",
+      "app.models.read",
+      "app.models.complete",
+    ];
+    for (const locale of LOCALES) {
+      expect(locale.messages["settings.plugins.uiCapability.pathPrefixes"]).toContain("{paths}");
+      for (const capId of newCaps) {
+        const labelId = uiCapabilityLabelId(capId);
+        const descId = uiCapabilityDescriptionId(capId);
+        expect(locale.messages[labelId], `${locale.name} ${labelId}`).toBeTruthy();
+        expect(locale.messages[descId], `${locale.name} ${descId}`).toBeTruthy();
+      }
+    }
+  });
 });

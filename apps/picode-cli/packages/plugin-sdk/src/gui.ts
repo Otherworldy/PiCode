@@ -8,6 +8,7 @@ import type {
   PluginUiActionDeclaration,
   PluginUiBindable,
   PluginUiButtonTone,
+  PluginUiCapabilitySpec,
   PluginUiFormField,
   PluginUiGapSize,
   PluginUiLocalizedText,
@@ -72,6 +73,8 @@ export interface PluginGuiBaseHandle {
   ): () => void;
   openSurface(surfaceId: string, params?: Record<string, unknown>): void;
   closeSurface(surfaceId: string): void;
+  /** 广播本插件工作区级轻量失效信号（不包含大正文，通知桌面与配对手机端按需重拉）。 */
+  invalidateWorkspace(): void;
 }
 
 export interface PluginSessionModeRef {
@@ -86,12 +89,41 @@ export interface PluginReviewHoldOptions {
   modeId?: string;
 }
 
+export type PluginConfigSource = "default" | "user" | "workspace";
+
+export interface PluginGuiConfigSnapshot {
+  values: Record<string, string | number | boolean>;
+  sources: Record<string, PluginConfigSource>;
+}
+
+export interface PluginGuiModelCompleteRequest {
+  providerId: string;
+  modelId: string;
+  prompt: string;
+  system?: string;
+}
+
+export interface PluginGuiModelCompleteResult {
+  text: string;
+  providerId: string;
+  modelId: string;
+}
+
 export interface PluginGuiSessionHandle extends PluginGuiBaseHandle {
   readonly sessionId: string;
   requestInteraction(
     request: PluginGuiInteractionRequest,
     signal?: AbortSignal,
   ): Promise<PluginGuiInteractionResponse>;
+  /** 读取本插件在当前工作区生效的非敏感分层配置（User 默认 + Workspace 覆盖）；无需额外授权。 */
+  readConfig(): Promise<PluginGuiConfigSnapshot>;
+  /** 在宿主工作区文件锁内执行写入操作（与 runner 的 `workspace.files.write` 串行互斥）。 */
+  withWorkspaceFileLock<T>(fn: () => Promise<T>): Promise<T>;
+  /** 受同一 `app.models.complete` 工作区授权与并发/速率闸门约束的单轮文本补全。 */
+  completeModel(
+    request: PluginGuiModelCompleteRequest,
+    signal?: AbortSignal,
+  ): Promise<PluginGuiModelCompleteResult>;
   /** 读取当前会话的宿主权威插件模式（可能属于自身、其他插件或 null）。 */
   getActiveMode(): PluginSessionModeRef | null;
   /** 订阅本插件模式的激活/退出变化；仅本插件模式激活时 `active === true`。 */
@@ -208,7 +240,7 @@ export interface DefinePluginGuiSurfaceInput {
   runner?: string;
   required?: boolean;
   actions?: PluginUiActionDeclaration[];
-  capabilities?: string[];
+  capabilities?: PluginUiCapabilitySpec[];
   subscriptions?: string[];
   view?: PluginUiNode;
   page?: PluginUiPage;

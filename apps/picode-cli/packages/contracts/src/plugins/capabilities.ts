@@ -79,11 +79,12 @@ export type PluginUiCapabilityTrustState =
   | "unsupported"
   | "untrusted_source";
 
-/** Renderer 可提交的授权申请：只描述能力身份，不含任何可信摘要。 */
+/** Renderer 可提交的授权申请：只描述能力身份与路径前缀约束，不含任何可信摘要。 */
 export interface PluginUiCapabilityGrantRequest {
   id: string;
   version: number;
   scope: PluginUiScopeKind;
+  pathPrefixes?: string[];
 }
 
 /** 已持久化的单条授权：绑定目标工作区，所以换工作区要重新批准。 */

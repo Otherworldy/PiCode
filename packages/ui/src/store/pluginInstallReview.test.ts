@@ -183,6 +183,27 @@ describe("install review grant plan", () => {
       collectGrantPlan([review({ capabilities: ["prompt"], unsupportedCapabilities: ["prompt"] })]),
     ).toEqual([]);
   });
+
+  it("preserves pathPrefixes in collectGrantPlan when declared on uiCapabilities", () => {
+    const plan = collectGrantPlan([
+      review({
+        uiCapabilities: [
+          {
+            available: true,
+            contributionIds: ["memory-pane"],
+            id: "workspace.files.write",
+            pathPrefixes: [".pi/memory"],
+            required: true,
+            scope: "workspace",
+            version: 1,
+          },
+        ],
+      }),
+    ]);
+    expect(plan[0]?.uiCapabilities).toEqual([
+      { id: "workspace.files.write", pathPrefixes: [".pi/memory"], scope: "workspace", version: 1 },
+    ]);
+  });
 });
 
 describe("install then grant", () => {

@@ -115,6 +115,32 @@ export {
   type NativePluginCapabilityHostInput,
 } from "./native-plugin-capabilities.js";
 export {
+  createSystemPromptCoalesceExtension,
+  PICODE_COALESCED_SECTIONS_MARKER,
+} from "./system-prompt-coalesce.js";
+export {
+  NativePluginModelCompleteError,
+  NativePluginModelCompletionGate,
+  PLUGIN_MODEL_COMPLETE_LIMITS,
+  type NativePluginModelCompleteErrorCode,
+  type NativePluginModelCompletionGateOptions,
+} from "./native-plugin-model-complete.js";
+export {
+  SCOPED_WORKSPACE_FILE_LIMITS,
+  ScopedWorkspaceFileError,
+  assertMatchesAllowedPrefixes,
+  executeScopedWorkspaceRead,
+  executeScopedWorkspaceWrite,
+  normalizeScopedRelativePath,
+  withScopedWorkspaceFileLock,
+  type ScopedWorkspaceFileErrorCode,
+  type ScopedWorkspaceListEntry,
+  type ScopedWorkspaceReadFile,
+  type ScopedWorkspaceTarget,
+  type ScopedWorkspaceWriteConflict,
+  type ScopedWorkspaceWriteResult,
+} from "./scoped-workspace-files.js";
+export {
   NativePluginAuthority,
   type AttachmentIssueInput,
   type NativePluginAuthoritySource,

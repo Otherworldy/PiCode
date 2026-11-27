@@ -42,6 +42,7 @@ import { createSubagentResultDelivery } from "./subagent-result-delivery.js";
 import { readPiContextUsage } from "./context-breakdown.js";
 import { createPermissionExtension } from "./permission-gate.js";
 import { createImageIngestionExtension, type SessionImageDiagnostic } from "./image-ingestion.js";
+import { createSystemPromptCoalesceExtension } from "./system-prompt-coalesce.js";
 import {
   createRequestDiagnosticsExtension,
   type RequestDiagnostic,
@@ -634,6 +635,7 @@ export function createSdkSessionFactory(
                 }),
               ]
             : []),
+          createSystemPromptCoalesceExtension(),
         ],
         ...(sshProjectSystemPrompt !== undefined
           ? { systemPromptOverride: () => sshProjectSystemPrompt }

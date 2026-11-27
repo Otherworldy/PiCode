@@ -3111,6 +3111,7 @@ export const zcodePluginUiCapabilityReviewSchema = z
     available: z.boolean(),
     required: z.boolean(),
     contributionIds: z.array(nonEmptyString),
+    pathPrefixes: z.array(nonEmptyString).max(16).optional(),
   })
   .strict();
 export type ZCodePluginUiCapabilityReview = z.infer<typeof zcodePluginUiCapabilityReviewSchema>;
@@ -3343,12 +3344,13 @@ export type ZCodePluginUiCapabilityTrustState = z.infer<
   typeof zcodePluginUiCapabilityTrustStateSchema
 >;
 
-/** Renderer 可提交的 UI 能力申请：只描述能力身份，不含任何可信摘要。 */
+/** Renderer 可提交的 UI 能力申请：只描述能力身份与路径约束，不含任何可信摘要。 */
 export const zcodePluginUiCapabilityRequestSchema = z
   .object({
     id: nonEmptyString,
     version: z.number().int().positive(),
     scope: zcodePluginUiCapabilityScopeSchema,
+    pathPrefixes: z.array(nonEmptyString).max(16).optional(),
   })
   .strict();
 export type ZCodePluginUiCapabilityRequest = z.infer<typeof zcodePluginUiCapabilityRequestSchema>;
@@ -3361,6 +3363,7 @@ export const zcodePluginUiCapabilityEntrySchema = z
     available: z.boolean(),
     required: z.boolean(),
     contributionIds: z.array(nonEmptyString),
+    pathPrefixes: z.array(nonEmptyString).max(16).optional(),
     state: zcodePluginUiCapabilityTrustStateSchema,
   })
   .strict();

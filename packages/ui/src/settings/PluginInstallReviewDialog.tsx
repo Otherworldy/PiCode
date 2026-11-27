@@ -132,6 +132,17 @@ export function PluginInstallReviewDialog({
                         <p className="text-ui-xs text-foreground-subtle">
                           {intl.formatMessage({ id: uiCapabilityDescriptionId(capability.id) })}
                         </p>
+                        {capability.pathPrefixes?.length ? (
+                          <p
+                            className="text-ui-xs text-foreground-subtle"
+                            data-testid="picode-plugin-install-review-ui-capability-path-prefixes"
+                          >
+                            {intl.formatMessage(
+                              { id: "settings.plugins.uiCapability.pathPrefixes" },
+                              { paths: capability.pathPrefixes.join(", ") },
+                            )}
+                          </p>
+                        ) : null}
                         {/* 未在宿主实现的能力不得被说成可用，也不能因为可以授权就假装能运行。 */}
                         {capability.available ? null : (
                           <p

@@ -314,4 +314,107 @@ describe("native plugin gui contribution parsing", () => {
     assert.equal(outsideSurface.contribution, null);
     assert.ok(outsideSurface.issues.some((issue) => issue.message.includes("page.entry")));
   });
+
+  it("parses workspace.files.write with normalized pathPrefixes and optional pathPrefixes on workspace.files.read", () => {
+    const valid = parse({
+      actions: [
+        {
+          access: "write",
+          execution: "job",
+          id: "consolidate",
+          requires: ["workspace.files.read", "workspace.files.write", "app.models.complete"],
+          title: "Consolidate",
+        },
+      ],
+      capabilities: [
+        { id: "workspace.files.read", pathPrefixes: ["./.pi/memory/", ".pi/picode.json", ".pi/memory"] },
+        { id: "workspace.files.write", pathPrefixes: ["./.pi/memory/"] },
+        "plugin.config.read",
+        "plugin.config.write",
+        "app.models.read",
+        "app.models.complete",
+      ],
+      id: "memory-pane",
+      kind: "ui",
+      page: { entry: "ui/index.html" },
+      renderer: "page",
+      runner: "runner/index.mjs",
+      scope: "workspace",
+      slot: "workspace.sidePane.tab",
+      version: 1,
+    });
+    assert.deepEqual(valid.issues, []);
+    assert.deepEqual(valid.contribution?.capabilityConstraints, {
+      "workspace.files.read": { pathPrefixes: [".pi/memory", ".pi/picode.json"] },
+      "workspace.files.write": { pathPrefixes: [".pi/memory"] },
+    });
+    assert.equal(valid.contribution?.actions[0]?.execution, "job");
+
+    // workspace.files.write without pathPrefixes is rejected
+    assert.match(
+      issueMessages({
+        actions: [],
+        capabilities: ["workspace.files.write"],
+        id: "bad-write-1",
+        kind: "ui",
+        page: { entry: "ui/index.html" },
+        renderer: "page",
+        scope: "workspace",
+        slot: "workspace.sidePane.tab",
+        version: 1,
+      })[0] ?? "",
+      /pathPrefixes/u,
+    );
+
+    // Unsafe prefixes (.., ., .git, Windows reserved names, unsupported capability constraints) are rejected
+    for (const badPrefixes of [[], ["."], ["./"], ["../secret"], [".git/hooks"], [".pi/nul.md"], ["a\\b"]]) {
+      assert.equal(
+        parse({
+          actions: [],
+          capabilities: [{ id: "workspace.files.write", pathPrefixes: badPrefixes }],
+          id: "bad-write-2",
+          kind: "ui",
+          page: { entry: "ui/index.html" },
+          renderer: "page",
+          scope: "workspace",
+          slot: "workspace.sidePane.tab",
+          version: 1,
+        }).contribution,
+        null,
+        JSON.stringify(badPrefixes),
+      );
+    }
+
+    // pathPrefixes on unrelated capability is rejected
+    assert.match(
+      issueMessages({
+        actions: [],
+        capabilities: [{ id: "plugin.config.read", pathPrefixes: [".pi/memory"] }],
+        id: "bad-constraint",
+        kind: "ui",
+        page: { entry: "ui/index.html" },
+        renderer: "page",
+        scope: "workspace",
+        slot: "workspace.sidePane.tab",
+        version: 1,
+      })[0] ?? "",
+      /does not support `pathPrefixes`/u,
+    );
+
+    // Invalid action execution mode is rejected
+    assert.match(
+      issueMessages({
+        actions: [{ access: "read", execution: "background", id: "run", requires: [], title: "Run" }],
+        capabilities: [],
+        id: "bad-exec",
+        kind: "ui",
+        page: { entry: "ui/index.html" },
+        renderer: "page",
+        scope: "workspace",
+        slot: "workspace.sidePane.tab",
+        version: 1,
+      })[0] ?? "",
+      /execution/u,
+    );
+  });
 });

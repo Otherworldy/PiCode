@@ -31,7 +31,12 @@ import {
 } from "@picode/shared";
 import type { ZCodeApp, ZCodeAppOptions } from "../app/types.js";
 import type { V4InteractionRegistry } from "../picode-protocol-v4/interaction-registry.js";
-import type { HostSessionRegistry, PluginGuiHub, ZCodeModelStreamPort } from "@picode/pi-host";
+import type {
+  HostSessionRegistry,
+  NativePluginModelCompletionGate,
+  PluginGuiHub,
+  ZCodeModelStreamPort,
+} from "@picode/pi-host";
 import type { ConversationV4Gateway } from "../picode-protocol-v4/v4-gateway.js";
 import type { SessionResidentPool, SessionResidentPoolOptions } from "./session-resident-pool.js";
 import type { NativePluginRuntimeAuthority } from "./native-plugin-runtime-authority.js";
@@ -150,6 +155,8 @@ export interface ZCodeProtocolAgentServerContext {
   nativePluginRuntime?: NativePluginRuntimeAuthority;
   /** 统一原生插件 GUI 中枢：连接会话内 Pi Extension 与跨端表面。 */
   pluginGuiHub?: PluginGuiHub;
+  /** 受控单轮后台模型补全闸门：runner 与 Pi Extension 共用同一并发/速率/撤权边界。 */
+  nativePluginModelGate?: NativePluginModelCompletionGate;
   /**
    * 原生插件历史更新 owner（3.3 增量切面）：本进程唯一，装配换代时释放。
    * 没有它时历史更新通知整体不接（读取与其它能力不受影响）。

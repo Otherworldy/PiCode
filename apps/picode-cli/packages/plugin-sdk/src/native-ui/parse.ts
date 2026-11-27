@@ -4,19 +4,15 @@ import {
   getPluginUiCapability,
   getPluginUiEvent,
   getPluginUiSlot,
+  PLUGIN_UI_APP_MODELS_READ_CAPABILITY,
   PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY,
   PLUGIN_UI_PLATFORM_SELECT_FILE_CAPABILITY,
   PLUGIN_UI_PLATFORM_UNTRUSTED_HTML_PREVIEW_CAPABILITY,
-  PLUGIN_UI_RENDERER_KINDS,
   PLUGIN_UI_SCOPE_KINDS,
-  type PluginUiRendererKind,
   type PluginUiScopeKind,
 } from "./catalog.js";
+import { parseCapabilitySpec } from "./capability-constraints.js";
 import {
-  isPageEntry,
-  isPreviewBridgeEntry,
-  isPreviewBridgeInsideEntry,
-  isRunnerEntry,
   parseBadge,
   parseI18nMap,
   parseIcon,
@@ -24,8 +20,9 @@ import {
   parseSurfaceId,
   parseTargetSurfaceId,
   parseToolNames,
+  isRunnerEntry,
 } from "./parse-metadata.js";
-import { parseViewNode } from "./parse-view.js";
+import { parseRendererDeclaration, parseRendererName } from "./parse-renderer.js";
 import {
   boundedText,
   fail,
@@ -36,7 +33,12 @@ import {
   type ParseState,
   type PluginUiIssue,
 } from "./parse-state.js";
-import type { PluginUiActionDeclaration, PluginUiRendererDeclaration } from "./wire.js";
+import type {
+  PluginUiActionDeclaration,
+  PluginUiActionExecution,
+  PluginUiCapabilityConstraint,
+  PluginUiRendererDeclaration,
+} from "./wire.js";
 
 export { PLUGIN_UI_LIMITS } from "./parse-state.js";
 export type { PluginUiIssue } from "./parse-state.js";
@@ -78,14 +80,21 @@ export function parsePluginUiContribution(input: PluginUiParseInput): PluginUiPa
     return { contribution: null, issues: state.issues };
   }
 
-  const capabilities = parseCapabilities(raw.capabilities, slot.id, slot.container, raw.renderer, scope, state);
+  const { ids: capabilities, constraints: capabilityConstraints } = parseCapabilities(
+    raw.capabilities,
+    slot.id,
+    slot.container,
+    raw.renderer,
+    scope,
+    state,
+  );
   const subscriptions = parseSubscriptions(raw.subscriptions, scope, state);
   const actions = parseActions(raw.actions, capabilities, state);
   if (hasErrors(state)) return { contribution: null, issues: state.issues };
 
   const versionSupported = input.declaredVersion <= input.hostVersion;
-  let primary: PluginUiRendererDeclaration | undefined;
-  let primaryRenderer: PluginUiRendererKind | undefined;
+  let primary: ReturnType<typeof parseRendererDeclaration> extends infer R ? Exclude<R, null> | undefined : undefined;
+  let primaryRenderer: ReturnType<typeof parseRendererName> extends infer R ? Exclude<R, null> | undefined : undefined;
   if (versionSupported) {
     const renderer = parseRendererName(raw.renderer, state);
     if (!renderer) return { contribution: null, issues: state.issues };
@@ -148,6 +157,7 @@ export function parsePluginUiContribution(input: PluginUiParseInput): PluginUiPa
       ...(fallback ? { fallback } : {}),
       actions,
       capabilities,
+      ...(Object.keys(capabilityConstraints).length > 0 ? { capabilityConstraints } : {}),
       id: typeof raw.id === "string" ? raw.id : "",
       kind: "ui",
       required: raw.required !== false,
@@ -195,6 +205,12 @@ function acceptsCapabilityScope(input: {
   ) {
     return true;
   }
+  if (
+    input.entryScope === "workspace" &&
+    input.capabilityId === PLUGIN_UI_APP_MODELS_READ_CAPABILITY
+  ) {
+    return true;
+  }
   return SESSION_ROW_SLOTS.has(input.slot) && input.entryScope === "workspace" && input.capabilityScope === "session";
 }
 
@@ -205,34 +221,55 @@ function parseCapabilities(
   renderer: unknown,
   scope: PluginUiScopeKind,
   state: ParseState,
-): string[] {
-  if (raw === undefined) return [];
+): { ids: string[]; constraints: Record<string, PluginUiCapabilityConstraint> } {
+  if (raw === undefined) return { ids: [], constraints: {} };
   if (!Array.isArray(raw)) {
     fail(state, "`capabilities` must be an array");
-    return [];
+    return { ids: [], constraints: {} };
   }
   if (raw.length > PLUGIN_UI_LIMITS.maxCapabilities) {
     fail(state, `\`capabilities\` must contain at most ${PLUGIN_UI_LIMITS.maxCapabilities} items`);
-    return [];
+    return { ids: [], constraints: {} };
   }
   const ids: string[] = [];
+  const constraints: Record<string, PluginUiCapabilityConstraint> = {};
   for (const value of raw) {
-    const id = typeof value === "string" ? value.trim() : "";
-    const capability = getPluginUiCapability(id);
+    const spec = parseCapabilitySpec(value);
+    if (!spec.ok) {
+      if (spec.id && !getPluginUiCapability(spec.id)) {
+        fail(state, `unknown capability "${spec.id}"`);
+      } else {
+        fail(state, spec.reason);
+      }
+      continue;
+    }
+    const capability = getPluginUiCapability(spec.id);
     if (!capability) {
-      fail(state, `unknown capability "${id}"`);
+      fail(state, `unknown capability "${spec.id}"`);
       continue;
     }
-    if (!acceptsCapabilityScope({ capabilityId: id, capabilityScope: capability.scope, container, entryScope: scope, renderer, slot })) {
-      fail(state, `capability "${id}" is not scoped to "${scope}"`);
+    if (
+      !acceptsCapabilityScope({
+        capabilityId: spec.id,
+        capabilityScope: capability.scope,
+        container,
+        entryScope: scope,
+        renderer,
+        slot,
+      })
+    ) {
+      fail(state, `capability "${spec.id}" is not scoped to "${scope}"`);
       continue;
     }
-    if (!ids.includes(id)) {
-      ids.push(id);
-      if (capability.access === "write") state.writeCapabilities.add(id);
+    if (ids.includes(spec.id)) {
+      fail(state, `duplicate capability "${spec.id}"`);
+      continue;
     }
+    ids.push(spec.id);
+    if (spec.pathPrefixes) constraints[spec.id] = { pathPrefixes: spec.pathPrefixes };
+    if (capability.access === "write") state.writeCapabilities.add(spec.id);
   }
-  return ids;
+  return { ids, constraints };
 }
 
 function parseSubscriptions(raw: unknown, scope: PluginUiScopeKind, state: ParseState): string[] {
@@ -304,6 +341,14 @@ function parseActions(raw: unknown, capabilities: readonly string[], state: Pars
       fail(state, `write action "${id}" with host requires needs at least one write capability`);
       return;
     }
+    let execution: PluginUiActionExecution | undefined;
+    if (value.execution !== undefined) {
+      if (value.execution !== "sync" && value.execution !== "job") {
+        fail(state, `action "${id}" \`execution\` must be "sync" or "job"`);
+        return;
+      }
+      execution = value.execution;
+    }
     state.declaredActions.add(id);
     actions.push({
       access,
@@ -312,6 +357,7 @@ function parseActions(raw: unknown, capabilities: readonly string[], state: Pars
       title,
       ...(titleI18n ? { titleI18n } : {}),
       ...(value.gesture === true ? { gesture: true } : {}),
+      ...(execution ? { execution } : {}),
     });
   });
   return actions;
@@ -335,79 +381,3 @@ function parseActionRequires(raw: unknown, actionId: string, capabilities: reado
   return ids;
 }
 
-function parseRendererName(value: unknown, state: ParseState, path = ""): PluginUiRendererKind | null {
-  if (typeof value === "string" && (PLUGIN_UI_RENDERER_KINDS as readonly string[]).includes(value)) {
-    return value as PluginUiRendererKind;
-  }
-  fail(state, `\`${path}renderer\` must be one of ${PLUGIN_UI_RENDERER_KINDS.join(", ")}`);
-  return null;
-}
-
-function parseRendererDeclaration(input: {
-  capabilities: readonly string[];
-  renderer: PluginUiRendererKind;
-  raw: Record<string, unknown>;
-  path: string;
-  slot: string;
-  slotRenderers: readonly PluginUiRendererKind[];
-  state: ParseState;
-}): PluginUiRendererDeclaration | null {
-  const { capabilities, raw, renderer, path, slot, slotRenderers, state } = input;
-  if (!slotRenderers.includes(renderer)) {
-    fail(state, `\`${path}renderer\` "${renderer}" is not allowed in this slot`);
-    return null;
-  }
-  if (renderer === "native") {
-    if (raw.page !== undefined) {
-      fail(state, `\`${path}page\` is only allowed with renderer "page"`);
-      return null;
-    }
-    if (raw.view === undefined) {
-      fail(state, `\`${path}view\` is required for renderer "native"`);
-      return null;
-    }
-    const node = parseViewNode(raw.view, `${path}view`, state, slot);
-    return node ? { renderer: "native", view: node } : null;
-  }
-  if (raw.view !== undefined) {
-    fail(state, `\`${path}view\` is only allowed with renderer "native"`);
-    return null;
-  }
-  if (!isRecord(raw.page)) {
-    fail(state, `\`${path}page\` must be an object with \`entry\``);
-    return null;
-  }
-  const entry = typeof raw.page.entry === "string" ? raw.page.entry.trim() : "";
-  if (!isPageEntry(entry)) {
-    fail(state, `\`${path}page.entry\` must be a plugin-relative \`.html\` path without \`..\``);
-    return null;
-  }
-  let previewBridge: string | undefined;
-  if (raw.page.previewBridge !== undefined) {
-    if (!capabilities.includes(PLUGIN_UI_PLATFORM_UNTRUSTED_HTML_PREVIEW_CAPABILITY)) {
-      fail(
-        state,
-        `\`${path}page.previewBridge\` requires declaring capability "${PLUGIN_UI_PLATFORM_UNTRUSTED_HTML_PREVIEW_CAPABILITY}"`,
-      );
-      return null;
-    }
-    const candidate =
-      typeof raw.page.previewBridge === "string" ? raw.page.previewBridge.trim() : "";
-    if (!isPreviewBridgeEntry(candidate)) {
-      fail(
-        state,
-        `\`${path}page.previewBridge\` must be a plugin-relative \`.js\` path without \`..\``,
-      );
-      return null;
-    }
-    if (!isPreviewBridgeInsideEntry(entry, candidate)) {
-      fail(
-        state,
-        `\`${path}page.previewBridge\` must reside inside the directory of \`${path}page.entry\``,
-      );
-      return null;
-    }
-    previewBridge = candidate;
-  }
-  return { page: { entry, ...(previewBridge ? { previewBridge } : {}) }, renderer: "page" };
-}

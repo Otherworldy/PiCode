@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type {
   PluginGuiCallHandler,
+  PluginGuiConfigSnapshot,
   PluginGuiInteractionRequest,
   PluginGuiInteractionResponse,
+  PluginGuiModelCompleteRequest,
+  PluginGuiModelCompleteResult,
   PluginGuiSessionHandle,
   PluginGuiWorkspaceHandle,
   PluginModeChangeListener,
@@ -48,6 +51,7 @@ export interface HubHandleHost {
   pushStream(input: { pluginId: string; streamId: string; workspaceKey: string; sessionId?: string; chunk: string }): void;
   clearStream(input: { pluginId: string; streamId: string; workspaceKey: string; sessionId?: string }): void;
   emit(workspaceKey: string, event: ZCodeNativePluginGuiEvent): void;
+  invalidateWorkspace(input: { pluginId: string; workspaceKey: string }): number;
   getSessionController(workspaceKey: string, sessionId: string): PluginGuiSessionController | undefined;
   addModeListener(
     workspaceKey: string,
@@ -59,7 +63,17 @@ export interface HubHandleHost {
 
 export function createSessionHandle(
   host: HubHandleHost,
-  input: { pluginId: string; workspaceKey: string; sessionId: string },
+  input: {
+    pluginId: string;
+    workspaceKey: string;
+    sessionId: string;
+    readConfig?: () => Promise<PluginGuiConfigSnapshot>;
+    withWorkspaceFileLock?: <T>(fn: () => Promise<T>) => Promise<T>;
+    completeModel?: (
+      request: PluginGuiModelCompleteRequest,
+      signal?: AbortSignal,
+    ) => Promise<PluginGuiModelCompleteResult>;
+  },
 ): { handle: PluginGuiSessionHandle; dispose: () => void } {
   const ownedCalls = new Set<string>();
   const ownedInteractions = new Set<string>();
@@ -124,6 +138,11 @@ export function createSessionHandle(
         });
       }
     },
+    invalidateWorkspace: () => {
+      if (!disposed) {
+        host.invalidateWorkspace({ pluginId: input.pluginId, workspaceKey: input.workspaceKey });
+      }
+    },
     requestInteraction: (request: PluginGuiInteractionRequest, signal?: AbortSignal) => {
       assertActive();
       const interactionId = request.interactionId?.trim() || `int:${randomUUID()}`;
@@ -177,6 +196,24 @@ export function createSessionHandle(
           interaction: dto,
         });
       });
+    },
+    readConfig: async () => {
+      if (disposed || !input.readConfig) return { values: {}, sources: {} };
+      return input.readConfig();
+    },
+    withWorkspaceFileLock: async <T>(fn: () => Promise<T>): Promise<T> => {
+      assertActive();
+      if (!input.withWorkspaceFileLock) return fn();
+      return input.withWorkspaceFileLock(fn);
+    },
+    completeModel: async (request, signal) => {
+      assertActive();
+      if (!input.completeModel) {
+        throw Object.assign(new Error("Model completion is unavailable"), {
+          code: "capability_denied",
+        });
+      }
+      return input.completeModel(request, signal);
     },
     getActiveMode: () => {
       if (disposed) return null;
@@ -286,6 +323,11 @@ export function createWorkspaceHandle(
     closeSurface: (surfaceId) => {
       if (!disposed) {
         host.emit(input.workspaceKey, { type: "closeSurface", pluginId: input.pluginId, surfaceId });
+      }
+    },
+    invalidateWorkspace: () => {
+      if (!disposed) {
+        host.invalidateWorkspace({ pluginId: input.pluginId, workspaceKey: input.workspaceKey });
       }
     },
   };

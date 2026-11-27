@@ -1,6 +1,9 @@
 import type {
   PluginGuiCallResult,
+  PluginGuiConfigSnapshot,
   PluginGuiFrozenContext,
+  PluginGuiModelCompleteRequest,
+  PluginGuiModelCompleteResult,
   PluginGuiSessionHandle,
   PluginGuiWorkspaceHandle,
   PluginModeChangeListener,
@@ -59,6 +62,7 @@ export class PluginGuiHub implements HubHandleHost {
   >();
   private readonly eventLog: Array<{ seq: number; workspaceKey: string; event: ZCodeNativePluginGuiEvent }> = [];
   private readonly listeners = new Set<(seq: number, workspaceKey: string, event: ZCodeNativePluginGuiEvent) => void>();
+  private readonly workspaceRevisions = new Map<string, number>();
   private eventSeq = 0;
 
   constructor() {
@@ -76,6 +80,12 @@ export class PluginGuiHub implements HubHandleHost {
     pluginId: string;
     workspaceKey: string;
     sessionId: string;
+    readConfig?: () => Promise<PluginGuiConfigSnapshot>;
+    withWorkspaceFileLock?: <T>(fn: () => Promise<T>) => Promise<T>;
+    completeModel?: (
+      request: PluginGuiModelCompleteRequest,
+      signal?: AbortSignal,
+    ) => Promise<PluginGuiModelCompleteResult>;
   }): { handle: PluginGuiSessionHandle; dispose: () => void } {
     return createSessionHandle(this, input);
   }
@@ -125,6 +135,19 @@ export class PluginGuiHub implements HubHandleHost {
 
   clearStream(input: { pluginId: string; streamId: string; workspaceKey: string; sessionId?: string }): void {
     this.streamStore.clear(input);
+  }
+
+  invalidateWorkspace(input: { pluginId: string; workspaceKey: string }): number {
+    const key = `${input.pluginId}\u0001${input.workspaceKey}`;
+    const revision = (this.workspaceRevisions.get(key) ?? 0) + 1;
+    this.workspaceRevisions.set(key, revision);
+    this.emit(input.workspaceKey, {
+      type: "workspaceInvalidated",
+      pluginId: input.pluginId,
+      workspaceKey: input.workspaceKey,
+      revision,
+    });
+    return revision;
   }
 
   readSurfaceSnapshot(input: {

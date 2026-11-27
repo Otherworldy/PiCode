@@ -1,3 +1,4 @@
+import type { ZCodeNativePluginGuiEvent } from "@picode/shared";
 import { NATIVE_PLUGIN_PAGE_PREVIEW_MAX_BYTES } from "@picode/shared";
 import type { IDisposable } from "@picode/rpc";
 import {
@@ -8,6 +9,7 @@ import {
   type NativePluginPageGuiBridgeConfig,
   type NativePluginPageHostSettingsPort,
 } from "../contract.js";
+import { createGuiBridgeJobsHelper } from "./guiBridgeJobs.js";
 
 export interface NativePluginPageHostAppearance {
   theme: "light" | "dark";
@@ -55,6 +57,12 @@ export function createNativePluginPageGuiBridge(input: {
       dispose();
     }
   };
+  const jobs = createGuiBridgeJobsHelper({
+    binding,
+    config,
+    isDisposed: () => disposed,
+    post,
+  });
 
   const subscribeSurface = async (surfaceId: string, sinceStateRevision?: number, sinceStreamWatermark?: string) => {
     subscribedSurfaceId = surfaceId;
@@ -205,12 +213,15 @@ export function createNativePluginPageGuiBridge(input: {
             });
           },
         );
+      return;
     }
+    jobs.handleMessage(data);
   };
 
   function dispose() {
     if (disposed) return;
     disposed = true;
+    jobs.clear();
     const p = port;
     port = null;
     if (p) {
@@ -269,9 +280,12 @@ export function createNativePluginPageGuiBridge(input: {
       if (config.service.onGuiEvent) {
         const matchesSession = (eventSessionId: string | undefined) =>
           config.sessionId ? eventSessionId === config.sessionId : !eventSessionId;
-        eventSub = config.service.onGuiEvent(binding.scopeKey)((packet) => {
+        let lastSequence = 0;
+        let latestWorkspaceRevision = 0;
+        let pollingGap = false;
+
+        const dispatchEvent = (ev: ZCodeNativePluginGuiEvent) => {
           if (disposed) return;
-          const ev = packet.event;
           if (ev.type === "state" && ev.pluginId === binding.pluginId) {
             if (!matchesSession(ev.sessionId)) return;
             if (ev.surfaceId !== config.surfaceId) return;
@@ -290,7 +304,68 @@ export function createNativePluginPageGuiBridge(input: {
               reset: ev.reset,
               chunk: ev.chunk,
             });
+          } else if (
+            ev.type === "workspaceInvalidated" &&
+            ev.pluginId === binding.pluginId &&
+            ev.workspaceKey === binding.scopeKey &&
+            ev.revision > latestWorkspaceRevision
+          ) {
+            latestWorkspaceRevision = ev.revision;
+            post({
+              type: "guiWorkspaceInvalidated",
+              revision: ev.revision,
+            });
+          } else if (
+            ev.type === "jobUpdated" &&
+            ev.pluginId === binding.pluginId &&
+            ev.workspaceKey === binding.scopeKey &&
+            matchesSession(ev.sessionId)
+          ) {
+            jobs.trackJob(ev.job);
+            post({
+              type: "guiJobUpdated",
+              job: ev.job,
+            });
           }
+        };
+
+        eventSub = config.service.onGuiEvent(binding.scopeKey)((packet) => {
+          if (disposed) return;
+          if (packet.sequence > lastSequence + 1 && lastSequence > 0 && !pollingGap) {
+            const gapSince = lastSequence;
+            pollingGap = true;
+            lastSequence = packet.sequence;
+            void config.service
+              .request({
+                kind: "pollEvents",
+                workspace: config.workspace,
+                ...(config.sessionId ? { sessionId: config.sessionId } : {}),
+                sinceSequence: gapSince,
+              })
+              .then((batch) => {
+                if (disposed || batch.status !== "events") return;
+                lastSequence = Math.max(lastSequence, batch.sequence);
+                if (batch.reset) {
+                  if (subscribedSurfaceId) void subscribeSurface(subscribedSurfaceId);
+                  const nextRevision = Math.max(latestWorkspaceRevision + 1, batch.sequence);
+                  latestWorkspaceRevision = nextRevision;
+                  post({ type: "guiWorkspaceInvalidated", revision: nextRevision });
+                  void jobs.recoverTrackedJobs();
+                  return;
+                }
+                for (const replayed of batch.events) {
+                  dispatchEvent(replayed);
+                }
+                dispatchEvent(packet.event);
+              })
+              .catch(() => undefined)
+              .finally(() => {
+                pollingGap = false;
+              });
+            return;
+          }
+          lastSequence = Math.max(lastSequence, packet.sequence);
+          dispatchEvent(packet.event);
         });
       }
     },

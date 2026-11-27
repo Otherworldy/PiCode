@@ -335,6 +335,9 @@ export function PluginCapabilityPanel({
                     {
                       request: {
                         id: entry.id,
+                        ...(entry.pathPrefixes?.length
+                          ? { pathPrefixes: [...entry.pathPrefixes] }
+                          : {}),
                         scope: entry.scope,
                         version: entry.version,
                       },

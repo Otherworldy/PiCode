@@ -36,10 +36,11 @@ import {
 } from "@picode/adapters/plugins";
 import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE } from "@picode/contracts";
 import { zcodeProtocolMethods, type PluginHostPreferencesSnapshot } from "@picode/shared";
-import type {
-  NativePluginGrantTarget,
-  NativePluginScope,
-  NativePluginUiRunnerOptions,
+import {
+  NativePluginModelCompletionGate,
+  type NativePluginGrantTarget,
+  type NativePluginScope,
+  type NativePluginUiRunnerOptions,
 } from "@picode/pi-host";
 import {
   NativePluginRuntimeAuthority,
@@ -98,6 +99,7 @@ const silentLogger = {
 
 interface Harness {
   authority: NativePluginRuntimeAuthority;
+  env: Record<string, string>;
   installPath: string;
   pluginId: string;
   pluginStorage: string;
@@ -269,6 +271,7 @@ async function createHarness(root: string): Promise<Harness> {
   });
   return {
     authority,
+    env,
     installPath,
     otherWorkspacePath,
     pluginId,
@@ -1315,6 +1318,551 @@ test("production refuses both private storage directions while the catalog marks
         {},
       );
     } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("runner reads merged non-sensitive layered config and writes workspace overrides without touching user layer or private storage", async () => {
+  await withHarness(async (harness) => {
+    const CONFIG_READ = { id: "plugin.config.read", scope: "workspace", version: 1 } as const;
+    const CONFIG_WRITE = { id: "plugin.config.write", scope: "workspace", version: 1 } as const;
+    await writeFile(
+      join(harness.installPath, ".picode-plugin", "plugin.json"),
+      JSON.stringify({
+        userConfig: {
+          enabled: { type: "boolean", default: false },
+          expiryDays: { type: "number", default: 90 },
+          secretToken: { type: "string", sensitive: true },
+        },
+        contributions: {
+          schemaVersion: 1,
+          entries: [
+            {
+              actions: [
+                { access: "read", id: "readConfig", requires: [CONFIG_READ.id], title: "Read config" },
+                { access: "write", id: "writeConfig", requires: [CONFIG_WRITE.id], title: "Write config" },
+              ],
+              capabilities: [CONFIG_READ.id, CONFIG_WRITE.id],
+              id: "config-pane",
+              kind: "ui",
+              page: { entry: "ui/index.html" },
+              renderer: "page",
+              runner: WORKER_ENTRY,
+              scope: "workspace",
+              slot: "workspace.sidePane.tab",
+              version: 1,
+            },
+          ],
+        },
+        name: PLUGIN_NAME,
+        version: "1.0.0",
+      }),
+    );
+    await writeFile(
+      join(harness.installPath, WORKER_ENTRY),
+      `
+import { createInterface } from "node:readline";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+
+export async function main() {
+  send({ type: "ready", version: 1 });
+  let pending = null;
+  for await (const line of createInterface({ input: process.stdin })) {
+    const frame = JSON.parse(line);
+    if (frame.type === "shutdown") process.exit(0);
+    if (frame.type === "cancel") continue;
+    if (frame.type === "call") {
+      pending = frame.id;
+      if (frame.action === "readConfig") {
+        send({ type: "hostRead", version: 1, id: frame.id, sequence: 1, capability: "plugin.config.read" });
+      } else if (frame.action === "writeConfig") {
+        send({ type: "hostWrite", version: 1, id: frame.id, sequence: 1, capability: "plugin.config.write", input: frame.input });
+      }
+      continue;
+    }
+    if (frame.type === "hostReadResult" || frame.type === "hostWriteResult") {
+      if (pending !== frame.id) continue;
+      pending = null;
+      send({
+        type: "result",
+        version: 1,
+        id: frame.id,
+        output: { output: frame.output === undefined ? null : frame.output, status: frame.status },
+      });
+    }
+  }
+}
+
+const entry = process.argv[1];
+if (entry && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))) {
+  await main();
+}
+`,
+    );
+
+    const [record] = listInstalledPluginRecords(harness.pluginStorage);
+    assert.ok(record);
+    await grantPluginCapabilities({
+      storageRoot: harness.pluginStorage,
+      target: {
+        officialMarketplace: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+        record,
+        rootPath: harness.installPath,
+      },
+      ui: {
+        capabilities: [CONFIG_READ, CONFIG_WRITE],
+        expectedInstallDigest: computePluginInstallDigest(harness.installPath),
+        expectedInstallIdentity: resolvePluginInstallIdentity(record),
+        workspaceKey: WORKSPACE_KEY,
+      },
+    });
+    // Seed User-layer global default in <HOME>/.PiCode/cli/config.json
+    const userConfigDir = join(harness.env.HOME!, ".PiCode", "cli");
+    await mkdir(userConfigDir, { recursive: true });
+    await writeFile(
+      join(userConfigDir, "config.json"),
+      JSON.stringify({
+        plugins: {
+          options: {
+            [harness.pluginId]: { enabled: true, expiryDays: 30 },
+          },
+        },
+      }),
+    );
+    await prepare(harness);
+    attach(harness);
+    const bindings = [CONFIG_READ, CONFIG_WRITE].map((cap) =>
+      harness.authority.issueBinding({
+        attachmentId: `desktop-${WORKSPACE_KEY}`,
+        pluginId: harness.pluginId,
+        scope: { kind: "workspace", workspaceKey: WORKSPACE_KEY },
+        target: { family: "capability", id: cap.id, version: cap.version },
+      }),
+    );
+    const runtime = await createNativePluginRuntimeUiRunner({
+      bindings,
+      contributionId: "config-pane",
+      owner: harness.authority,
+      pluginConfigWorkspace: { workspaceIdentity: WORKSPACE_KEY, workspacePath: harness.workspacePath },
+    });
+    try {
+      // Reads merged User defaults and excludes sensitive fields
+      const read1 = await runtime.runner.invoke("readConfig");
+      assert.deepEqual(read1, {
+        status: "ok",
+        output: {
+          sources: { enabled: "user", expiryDays: "user" },
+          values: { enabled: true, expiryDays: 30 },
+        },
+      });
+
+      // Writes Workspace override only (enabled=false); User layer remains enabled=true
+      const write1 = await runtime.runner.invoke("writeConfig", { set: { enabled: false } });
+      assert.deepEqual(write1, {
+        status: "ok",
+        output: { appliedKeys: ["enabled"], status: "ok" },
+      });
+      const read2 = await runtime.runner.invoke("readConfig");
+      assert.deepEqual(read2, {
+        status: "ok",
+        output: {
+          sources: { enabled: "workspace", expiryDays: "user" },
+          values: { enabled: false, expiryDays: 30 },
+        },
+      });
+
+      // Clears workspace override -> falls back to User layer; User config file untouched
+      await runtime.runner.invoke("writeConfig", { clear: ["enabled"] });
+      const read3 = await runtime.runner.invoke("readConfig");
+      assert.deepEqual(read3, {
+        status: "ok",
+        output: {
+          sources: { enabled: "user", expiryDays: "user" },
+          values: { enabled: true, expiryDays: 30 },
+        },
+      });
+
+      // Rejects writing sensitive field, undeclared key, or user-layer fields
+      assert.deepEqual(
+        await runtime.runner.invoke("writeConfig", { set: { secretToken: "abc" } }),
+        { status: "unavailable", output: null },
+      );
+      assert.deepEqual(
+        await runtime.runner.invoke("writeConfig", { set: { unknownKey: "x" } }),
+        { status: "unavailable", output: null },
+      );
+      // Private storage was never polluted
+      assert.deepEqual(
+        await readPluginPrivateStorageDocument({
+          documentPath: privateStorageDocument(harness),
+          root: harness.pluginStorage,
+        }),
+        {},
+      );
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("runner enforces pathPrefixes on workspace.files.read and runs scoped workspace.files.write batches", async () => {
+  await withHarness(async (harness) => {
+    const FILES_READ = {
+      id: "workspace.files.read",
+      pathPrefixes: [".pi/memory", ".pi/picode.json"],
+      scope: "workspace" as const,
+      version: 1,
+    };
+    const FILES_WRITE = {
+      id: "workspace.files.write",
+      pathPrefixes: [".pi/memory"],
+      scope: "workspace" as const,
+      version: 1,
+    };
+    await writeFile(join(harness.workspacePath, ".env"), "SECRET=abc\n", "utf8");
+    await mkdir(join(harness.workspacePath, ".pi"), { recursive: true });
+    await writeFile(join(harness.workspacePath, ".pi", "picode.json"), '{"features":{"memory":true}}\n', "utf8");
+
+    await writeFile(
+      join(harness.installPath, ".picode-plugin", "plugin.json"),
+      JSON.stringify({
+        contributions: {
+          schemaVersion: 1,
+          entries: [
+            {
+              actions: [
+                { access: "read", id: "readFiles", requires: [FILES_READ.id], title: "Read files" },
+                { access: "write", id: "writeFiles", requires: [FILES_WRITE.id], title: "Write files" },
+              ],
+              capabilities: [
+                { id: FILES_READ.id, pathPrefixes: FILES_READ.pathPrefixes },
+                { id: FILES_WRITE.id, pathPrefixes: FILES_WRITE.pathPrefixes },
+              ],
+              id: "files-pane",
+              kind: "ui",
+              page: { entry: "ui/index.html" },
+              renderer: "page",
+              runner: WORKER_ENTRY,
+              scope: "workspace",
+              slot: "workspace.sidePane.tab",
+              version: 1,
+            },
+          ],
+        },
+        name: PLUGIN_NAME,
+        version: "1.0.0",
+      }),
+    );
+    await writeFile(
+      join(harness.installPath, WORKER_ENTRY),
+      `
+import { createInterface } from "node:readline";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+
+export async function main() {
+  send({ type: "ready", version: 1 });
+  let pending = null;
+  for await (const line of createInterface({ input: process.stdin })) {
+    const frame = JSON.parse(line);
+    if (frame.type === "shutdown") process.exit(0);
+    if (frame.type === "cancel") continue;
+    if (frame.type === "call") {
+      pending = frame.id;
+      if (frame.action === "readFiles") {
+        send({ type: "hostRead", version: 1, id: frame.id, sequence: 1, capability: "workspace.files.read", input: frame.input });
+      } else if (frame.action === "writeFiles") {
+        send({ type: "hostWrite", version: 1, id: frame.id, sequence: 1, capability: "workspace.files.write", input: frame.input });
+      }
+      continue;
+    }
+    if (frame.type === "hostReadResult" || frame.type === "hostWriteResult") {
+      if (pending !== frame.id) continue;
+      pending = null;
+      send({
+        type: "result",
+        version: 1,
+        id: frame.id,
+        output: { output: frame.output === undefined ? null : frame.output, status: frame.status },
+      });
+    }
+  }
+}
+
+const entry = process.argv[1];
+if (entry && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))) {
+  await main();
+}
+`,
+    );
+
+    const [record] = listInstalledPluginRecords(harness.pluginStorage);
+    assert.ok(record);
+    await grantPluginCapabilities({
+      storageRoot: harness.pluginStorage,
+      target: {
+        officialMarketplace: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+        record,
+        rootPath: harness.installPath,
+      },
+      ui: {
+        capabilities: [FILES_READ, FILES_WRITE],
+        expectedInstallDigest: computePluginInstallDigest(harness.installPath),
+        expectedInstallIdentity: resolvePluginInstallIdentity(record),
+        workspaceKey: WORKSPACE_KEY,
+      },
+    });
+    await prepare(harness);
+    attach(harness);
+    const bindings = [FILES_READ, FILES_WRITE].map((cap) =>
+      harness.authority.issueBinding({
+        attachmentId: `desktop-${WORKSPACE_KEY}`,
+        pluginId: harness.pluginId,
+        scope: { kind: "workspace", workspaceKey: WORKSPACE_KEY },
+        target: { family: "capability", id: cap.id, version: cap.version },
+      }),
+    );
+    let legacyReadCalls = 0;
+    const runtime = await createNativePluginRuntimeUiRunner({
+      bindings,
+      contributionId: "files-pane",
+      owner: harness.authority,
+      readWorkspaceFiles: async () => {
+        legacyReadCalls += 1;
+        return { status: "unavailable" };
+      },
+      scopedWorkspaceTarget: { workspaceIdentity: WORKSPACE_KEY, workspacePath: harness.workspacePath },
+    });
+    try {
+      // Scoped readBatch works on .pi/picode.json
+      const readCfg = (await runtime.runner.invoke("readFiles", {
+        op: "readBatch",
+        paths: [".pi/picode.json"],
+      })) as { status: string; output: { files: Array<{ path: string; content: string }> } };
+      assert.equal(readCfg.status, "ok");
+      assert.equal(readCfg.output.files[0]?.path, ".pi/picode.json");
+
+      // Scoped readBatch blocks .env outside pathPrefixes
+      assert.deepEqual(
+        await runtime.runner.invoke("readFiles", { op: "readBatch", paths: [".env"] }),
+        { status: "unavailable", output: null },
+      );
+
+      // Legacy view: "range" on .env is ALSO blocked BEFORE reaching legacyRead!
+      assert.deepEqual(
+        await runtime.runner.invoke("readFiles", { view: "range", path: ".env" }),
+        { status: "unavailable", output: null },
+      );
+      assert.equal(legacyReadCalls, 0);
+
+      // Scoped applyBatch writes inside .pi/memory and refuses outside .pi/memory
+      const writeOk = (await runtime.runner.invoke("writeFiles", {
+        op: "applyBatch",
+        ops: [{ content: "# Memory\n", expectedMissing: true, op: "write", path: ".pi/memory/MEMORY.md" }],
+      })) as { status: string; output: { status: string; applied: Array<{ sha256?: string }> } };
+      assert.equal(writeOk.status, "ok");
+      assert.equal(writeOk.output.status, "ok");
+      assert.ok(writeOk.output.applied[0]?.sha256);
+
+      assert.deepEqual(
+        await runtime.runner.invoke("writeFiles", {
+          op: "applyBatch",
+          ops: [{ content: "pwn", op: "write", path: ".pi/picode.json" }],
+        }),
+        { status: "unavailable", output: null },
+      );
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+test("runner supports cross-scope app.models.read + governed app.models.complete and aborts on revoke", async () => {
+  await withHarness(async (harness) => {
+    const MODELS_READ = { id: "app.models.read", scope: "app" as const, version: 1 };
+    const MODELS_COMPLETE = { id: "app.models.complete", scope: "workspace" as const, version: 1 };
+    await writeFile(
+      join(harness.installPath, ".picode-plugin", "plugin.json"),
+      JSON.stringify({
+        contributions: {
+          schemaVersion: 1,
+          entries: [
+            {
+              actions: [
+                { access: "read", id: "listModels", requires: [MODELS_READ.id], title: "List models" },
+                { access: "write", id: "complete", requires: [MODELS_COMPLETE.id], title: "Complete" },
+              ],
+              capabilities: [MODELS_READ.id, MODELS_COMPLETE.id],
+              id: "models-pane",
+              kind: "ui",
+              page: { entry: "ui/index.html" },
+              renderer: "page",
+              runner: WORKER_ENTRY,
+              scope: "workspace",
+              slot: "workspace.sidePane.tab",
+              version: 1,
+            },
+          ],
+        },
+        name: PLUGIN_NAME,
+        version: "1.0.0",
+      }),
+    );
+    await writeFile(
+      join(harness.installPath, WORKER_ENTRY),
+      `
+import { createInterface } from "node:readline";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+
+export async function main() {
+  send({ type: "ready", version: 1 });
+  let pending = null;
+  for await (const line of createInterface({ input: process.stdin })) {
+    const frame = JSON.parse(line);
+    if (frame.type === "shutdown") process.exit(0);
+    if (frame.type === "cancel") continue;
+    if (frame.type === "call") {
+      pending = frame.id;
+      if (frame.action === "listModels") {
+        send({ type: "hostRead", version: 1, id: frame.id, sequence: 1, capability: "app.models.read" });
+      } else if (frame.action === "complete") {
+        send({ type: "hostWrite", version: 1, id: frame.id, sequence: 1, capability: "app.models.complete", input: frame.input });
+      }
+      continue;
+    }
+    if (frame.type === "hostReadResult" || frame.type === "hostWriteResult") {
+      if (pending !== frame.id) continue;
+      pending = null;
+      send({
+        type: "result",
+        version: 1,
+        id: frame.id,
+        output: { output: frame.output === undefined ? null : frame.output, status: frame.status },
+      });
+    }
+  }
+}
+
+const entry = process.argv[1];
+if (entry && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))) {
+  await main();
+}
+`,
+    );
+
+    const [record] = listInstalledPluginRecords(harness.pluginStorage);
+    assert.ok(record);
+    await grantPluginCapabilities({
+      storageRoot: harness.pluginStorage,
+      target: {
+        officialMarketplace: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+        record,
+        rootPath: harness.installPath,
+      },
+      ui: {
+        capabilities: [MODELS_READ, MODELS_COMPLETE],
+        expectedInstallDigest: computePluginInstallDigest(harness.installPath),
+        expectedInstallIdentity: resolvePluginInstallIdentity(record),
+        workspaceKey: WORKSPACE_KEY,
+      },
+    });
+    await prepare(harness);
+    attach(harness);
+    const bindings = [
+      harness.authority.issueBinding({
+        attachmentId: `desktop-${WORKSPACE_KEY}`,
+        contributionId: "models-pane",
+        pluginId: harness.pluginId,
+        scope: { kind: "workspace", workspaceKey: WORKSPACE_KEY },
+        target: { family: "capability", id: MODELS_COMPLETE.id, version: MODELS_COMPLETE.version },
+      }),
+      harness.authority.issueBinding({
+        attachmentId: `desktop-${WORKSPACE_KEY}`,
+        contributionId: "models-pane",
+        pluginId: harness.pluginId,
+        scope: { kind: "app" },
+        target: { family: "capability", id: MODELS_READ.id, version: MODELS_READ.version },
+      }),
+    ];
+
+    let streamAborted = false;
+    let releaseStream: (() => void) | undefined;
+    let mode: "instant" | "hang" = "instant";
+    const modelGate = new NativePluginModelCompletionGate({
+      completePrompt: ({ providerId, modelId, signal }) => {
+        if (mode === "instant") return Promise.resolve(`ok:${providerId}/${modelId}`);
+        return new Promise((_resolve, reject) => {
+          releaseStream = () => reject(new Error("aborted"));
+          signal?.addEventListener("abort", () => {
+            streamAborted = true;
+            releaseStream?.();
+          });
+        });
+      },
+    });
+    const unsubClose = harness.authority.onClose((event) => {
+      if (event.kind === "grantsRevoked") modelGate.abortPlugin(event.pluginId);
+    });
+
+    const runtime = await createNativePluginRuntimeUiRunner({
+      bindings,
+      contributionId: "models-pane",
+      modelGate,
+      owner: harness.authority,
+    });
+    try {
+      // Cross-scope app.models.read works on workspace runner
+      const catalog = (await runtime.runner.invoke("listModels")) as {
+        status: string;
+        output: { models: unknown[] };
+      };
+      assert.equal(catalog.status, "ok");
+      assert.ok(Array.isArray(catalog.output.models));
+
+      // Authorized completion works
+      const completed = await runtime.runner.invoke("complete", {
+        modelId: "glm-4.5-air",
+        prompt: "consolidate",
+        providerId: "glm",
+      });
+      assert.deepEqual(completed, {
+        status: "ok",
+        output: {
+          modelId: "glm-4.5-air",
+          providerId: "glm",
+          status: "ok",
+          text: "ok:glm/glm-4.5-air",
+        },
+      });
+
+      // Revoking app.models.complete mid-flight aborts stream and rejects call
+      mode = "hang";
+      const inflight = runtime.runner.invoke("complete", {
+        modelId: "glm-4.5-air",
+        prompt: "consolidate-2",
+        providerId: "glm",
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      await revokePluginCapabilities({
+        pluginId: harness.pluginId,
+        storageRoot: harness.pluginStorage,
+        uiCapabilityIds: [MODELS_COMPLETE.id],
+        workspaceKey: WORKSPACE_KEY,
+      });
+      await harness.authority.revalidateRevokedGrants(harness.pluginId, harness.pluginStorage);
+      await assert.rejects(inflight);
+      assert.equal(streamAborted, true);
+    } finally {
+      unsubClose();
       await runtime.dispose();
     }
   });

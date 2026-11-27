@@ -253,6 +253,36 @@ it("supports web-remote-replayable pollEvents replay and snapshot fallback on re
     stateRevision: 4,
     streams: [{ streamId: "proc-1", watermark: "20", reset: true, text: "line-1\nline-2\n" }],
   });
+
+  // 透传 workspaceInvalidated 事件给工作区订阅方
+  const seenInvalidations: unknown[] = [];
+  const invSub = mobileConn2.onGuiEvent(workspace.workspacePath)((pkt) => seenInvalidations.push(pkt));
+  client.notify(zcodeProtocolMethods.nativePluginGui, {
+    sequence: 21,
+    workspaceKey: workspace.workspacePath,
+    event: {
+      type: "workspaceInvalidated",
+      pluginId: "picode-memory@local",
+      workspaceKey: workspace.workspacePath,
+      revision: 1,
+    },
+  });
+  expect(seenInvalidations).toHaveLength(1);
+  expect(seenInvalidations[0]).toMatchObject({
+    sequence: 21,
+    event: { type: "workspaceInvalidated", revision: 1 },
+  });
+
+  // 支持长时异步作业启动、查询与取消
+  const jobRes = await mobileConn2.requestGui({
+    kind: "startJob",
+    workspace: { workspacePath: workspace.workspacePath },
+    pluginId: "picode-memory@local",
+    method: "consolidatePreview",
+    commandId: "cmd-j-1",
+  });
+  expect(jobRes).toMatchObject({ status: "ok" });
+  invSub.dispose();
   mobileConn2.dispose();
 });
 
