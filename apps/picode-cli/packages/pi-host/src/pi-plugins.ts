@@ -135,6 +135,7 @@ export async function zcodePluginLoaderExtras(
   cwd: string,
   agentDir: string,
   skillPaths: string[],
+  switchRoot?: string,
 ): Promise<{
   plan: ZcodePluginSessionPlan;
   loader: {
@@ -143,7 +144,7 @@ export async function zcodePluginLoaderExtras(
     additionalPromptTemplatePaths?: string[];
   };
 }> {
-  const plan = await planZcodePluginSession(cwd, agentDir);
+  const plan = await planZcodePluginSession(cwd, agentDir, switchRoot);
   return {
     plan,
     loader: {

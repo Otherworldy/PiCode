@@ -7,9 +7,17 @@ import { createProvider, type AuthInteraction, type OAuthCredential } from "@ear
 import { AuthStorage, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createDelegateProvider } from "./model-delegate.js";
 import { refreshPiModelAvailability } from "./pi-model-availability.js";
+import {
+  attachPiModelCatalogObserver,
+  markPiExtensionProvidersLoaded,
+  subscribePiModelCatalogChanges,
+  waitPiExtensionWarmupIfRunning,
+  warmProductionExtensionProviders,
+} from "./pi-model-catalog-sync.js";
 import { createPiOAuthCredentialStore } from "./pi-oauth-credential-store.js";
 import { createPiProviderAuthAdapter } from "./pi-provider-auth.js";
 import { PiToV4Projector } from "./projector.js";
+import { warmExtensionProvidersIntoRuntime } from "./session-factory.js";
 import type { TestContext } from "node:test";
 
 const providerId = "oauth-test";
@@ -250,4 +258,140 @@ test("an API key written by a second store after OAuth preflight survives both m
     code: "no-stored-oauth",
   });
   assert.deepEqual(await otherStore.read(providerId), { type: "api_key", key: "concurrent-key" });
+});
+
+test("attachPiModelCatalogObserver emits on runtime catalog changes and warmup is idempotent", async (t) => {
+  const { store, otherStore } = await fixture(t);
+  const runtime = await ModelRuntime.create({
+    credentials: store.credentials,
+    modelsPath: null,
+    refreshOnCreate: false,
+    allowModelNetwork: false,
+  });
+  attachPiModelCatalogObserver(runtime);
+  attachPiModelCatalogObserver(runtime);
+
+  let notifications = 0;
+  const unsubscribe = subscribePiModelCatalogChanges(() => {
+    notifications += 1;
+  });
+  t.after(unsubscribe);
+
+  await otherStore.modify(providerId, async () => credential);
+  register(runtime, async () => assert.fail("unexpected login"));
+  await runtime.refresh({ allowNetwork: false });
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  assert.ok(notifications >= 1);
+
+  const settled = notifications;
+  await runtime.getAvailable();
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  assert.equal(notifications, settled);
+
+  runtime.unregisterProvider(providerId);
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  assert.ok(notifications > settled);
+
+  let runs = 0;
+  const gate = Promise.withResolvers<void>();
+  warmProductionExtensionProviders({
+    agentDir: "/tmp/agent-a",
+    cwd: "/tmp/ws-a",
+    run: async () => {
+      runs += 1;
+      await gate.promise;
+    },
+  });
+  warmProductionExtensionProviders({
+    agentDir: "/tmp/agent-a",
+    cwd: "/tmp/ws-a",
+    run: async () => {
+      runs += 1;
+    },
+  });
+  const waiting = waitPiExtensionWarmupIfRunning("/tmp/agent-a", "/tmp/ws-a");
+  gate.resolve();
+  await waiting;
+  assert.equal(runs, 1);
+
+  markPiExtensionProvidersLoaded("/tmp/agent-a", "/tmp/ws-b");
+  warmProductionExtensionProviders({
+    agentDir: "/tmp/agent-a",
+    cwd: "/tmp/ws-b",
+    run: async () => {
+      runs += 1;
+    },
+  });
+  await waitPiExtensionWarmupIfRunning("/tmp/agent-a", "/tmp/ws-b");
+  assert.equal(runs, 1);
+});
+
+test("warmExtensionProvidersIntoRuntime registers enabled extensions, skips disabled ones, and never fires session_start", async (t) => {
+  const base = process.platform === "win32" ? "D:/tmp" : tmpdir();
+  await mkdir(base, { recursive: true });
+  const root = await mkdtemp(join(base, "picode-ext-warm-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const agentDir = join(root, "agent");
+  const cwd = join(root, "workspace");
+  const extDir = join(agentDir, "extensions");
+  const switchRoot = join(root, "switches");
+  await mkdir(extDir, { recursive: true });
+  await mkdir(cwd, { recursive: true });
+  await mkdir(switchRoot, { recursive: true });
+  const markerFile = join(root, "session-start-marker.txt");
+  await writeFile(
+    join(extDir, "enabled-ext.js"),
+    `import { writeFileSync } from "node:fs";
+export default function (pi) {
+  pi.on("session_start", () => { writeFileSync(${JSON.stringify(markerFile)}, "ran"); });
+  pi.registerProvider("ext-enabled", {
+    name: "Enabled Ext",
+    baseUrl: "https://enabled.invalid/v1",
+    api: "openai-completions",
+    models: [{ id: "ext-model", name: "Ext Model", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 2048 }],
+    oauth: { name: "Enabled OAuth", login: async () => { throw new Error("unused"); }, refreshToken: async (c) => c, getApiKey: (c) => c.access },
+  });
+}
+`,
+  );
+  await writeFile(
+    join(extDir, "disabled-ext.js"),
+    `export default function (pi) {
+  pi.registerProvider("ext-disabled", {
+    name: "Disabled Ext",
+    baseUrl: "https://disabled.invalid/v1",
+    api: "openai-completions",
+    models: [{ id: "disabled-model", name: "Disabled Model", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 2048 }],
+  });
+}
+`,
+  );
+  await writeFile(
+    join(switchRoot, "pi-plugin-switches.json"),
+    JSON.stringify({ "ext:user:extensions/disabled-ext.js": false }),
+  );
+  const store = createPiOAuthCredentialStore(join(agentDir, "auth.json"));
+  const runtime = await ModelRuntime.create({
+    credentials: store.credentials,
+    modelsPath: null,
+    refreshOnCreate: false,
+    allowModelNetwork: false,
+  });
+  attachPiModelCatalogObserver(runtime);
+  let notifications = 0;
+  const stop = subscribePiModelCatalogChanges(() => {
+    notifications += 1;
+  });
+  t.after(stop);
+
+  await warmExtensionProvidersIntoRuntime({ runtime, cwd, agentDir, switchRoot });
+  await new Promise((resolve) => setTimeout(resolve, 45));
+
+  assert.ok(runtime.getProviders().some((provider) => provider.id === "ext-enabled"));
+  assert.equal(
+    runtime.getProviders().some((provider) => provider.id === "ext-disabled"),
+    false,
+  );
+  await assert.rejects(() => readFile(markerFile, "utf8"));
+  assert.ok(notifications >= 1);
 });

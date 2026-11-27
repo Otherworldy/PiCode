@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, Check, Copy, ExternalLink } from "lucide-react";
 import type { ZCodePiProviderAuthStatus, ZCodePiProviderAuthViewEvent } from "@picode/shared";
 import { Button } from "@/components/ui/button.js";
@@ -84,11 +84,14 @@ export function PiProviderAuthSection({
   workspacePath,
   workspaceIdentity,
   refreshCatalog,
+  catalogSyncRevision,
   onProvidersLoaded,
 }: {
   workspacePath: string;
   workspaceIdentity?: string;
   refreshCatalog: () => void;
+  /** Host 目录因后台扩展预注册或运行时刷新发生变化时递增，用于刷新 OAuth 供应商列表。 */
+  catalogSyncRevision?: number;
   /** 仅用于设置页顶部汇总，不在此重复请求 Pi 认证状态。 */
   onProvidersLoaded?: (providers: readonly ZCodePiProviderAuthStatus[]) => void;
 }) {
@@ -115,9 +118,24 @@ export function PiProviderAuthSection({
   const guided = Boolean(view.busy && activeProvider);
   const notice = view.notice;
 
+  const lastSyncedRevisionRef = useRef(catalogSyncRevision ?? 0);
+
   useEffect(() => {
     if (view.providers) onProvidersLoaded?.(view.providers);
   }, [onProvidersLoaded, view.providers]);
+
+  useEffect(() => {
+    if (
+      !actions ||
+      catalogSyncRevision === undefined ||
+      catalogSyncRevision <= lastSyncedRevisionRef.current ||
+      view.busy
+    ) {
+      return;
+    }
+    lastSyncedRevisionRef.current = catalogSyncRevision;
+    void actions.load();
+  }, [actions, catalogSyncRevision, view.busy]);
 
   const openExternal = (rawUrl: string, label: string) => {
     const url = httpsUrl(rawUrl);

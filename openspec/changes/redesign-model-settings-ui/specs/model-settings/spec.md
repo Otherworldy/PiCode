@@ -88,10 +88,29 @@ The Pi runtime SHALL reevaluate registered providers against the Pi credential s
 
 #### Scenario: External Pi CLI login or logout
 - **GIVEN** the Desktop local Host has already registered the provider and shares its Pi agent directory with the Pi CLI
-- **WHEN** the user signs in or out in the CLI and opens model settings or returns focus to the Desktop window
+- **WHEN** the user signs in or out in the CLI and opens model settings, returns focus to the Desktop window, or switches from settings back to the workspace chat view
 - **THEN** the relevant settings or chat view requests a fresh catalog through its existing Host route and reflects the new availability
 - **AND** the settings model picker and provider list use the same response, retaining any manually configured entries
 - **AND** this refresh does not start sessions, load extensions, or request a network model catalog
+
+### Requirement: Warm extension providers in the background
+
+The Pi runtime SHALL non-blockingly pre-register enabled Pi extension providers in the background when catalog reads or provider authentication lists run before a session opens in a workspace. Pre-registration MUST NOT block initial read responses or run `session_start` hooks.
+
+#### Scenario: Extension provider discovery before opening a session
+- **GIVEN** a workspace agent process has not yet opened a Pi session and has an enabled Pi extension that registers an OAuth provider
+- **WHEN** the user opens model settings or reads the workspace presentation
+- **THEN** the initial read completes without waiting for extension loading
+- **AND** once background extension registration completes, the runtime emits a catalog update notification with the newly registered provider and its available models
+
+### Requirement: Push runtime catalog updates and bypass serial queueing
+
+The CLI server SHALL emit a monotonic `pi/modelCatalogChanged` notification whenever the runtime's available or registered catalog changes, and the protocol transport SHALL execute `workspace/readPresentation` outside the session serial queue.
+
+#### Scenario: Runtime refresh or concurrent presentation read
+- **WHEN** a session extension refresh, background warmup, or credential change updates the runtime catalog, or `workspace/readPresentation` runs while session loading occupies the serial queue
+- **THEN** `workspace/readPresentation` completes without waiting behind queued session requests
+- **AND** active Desktop chat selectors, settings lists, and OAuth provider lists update from the pushed snapshot without switching sessions or allowing stale reads to overwrite newer snapshots
 
 ### Requirement: Keep the layout honest about host capability
 

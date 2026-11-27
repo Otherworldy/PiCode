@@ -18,12 +18,17 @@ import {
   savePiPluginUpdateCheck,
   searchPiPackageCatalog,
   setPiPluginEnabled,
+  subscribePiModelCatalogChanges,
   updatePiPlugin,
+  workspaceKey,
   writePiPluginConfig,
 } from "@picode/pi-host";
 import {
+  ZCODE_WORKSPACE_IDENTITY_ENV,
+  zcodePiModelCatalogChangedNotificationSchema,
   zcodePiModelsMutateParamsSchema,
   zcodePiPluginsParamsSchema,
+  zcodeProtocolNotifications,
   zcodeProviderTestModelConnectivityParamsSchema,
   zcodeWorkspaceReadPresentationParamsSchema,
   type ZCodeWorkspaceRef,
@@ -43,7 +48,10 @@ export async function readWorkspacePresentation(
   rawParams: unknown,
 ) {
   const params = parseParams(zcodeWorkspaceReadPresentationParamsSchema, rawParams);
-  const catalog = await listPiCatalog({ refreshAvailability: true }).catch(() => null);
+  const catalog = await listPiCatalog({
+    refreshAvailability: true,
+    extensionCwd: params.workspace.workspacePath,
+  }).catch(() => null);
   return {
     workspace: params.workspace,
     mode: "build" as const,
@@ -64,10 +72,70 @@ export async function readWorkspacePresentation(
   };
 }
 
+export function createPiModelCatalogNotificationBridge(
+  context: Pick<ZCodeProtocolAgentServerContext, "deps" | "notify">,
+): () => void {
+  let catalogSeq = 0;
+  let disposed = false;
+  let inFlight = false;
+  let pending = false;
+
+  const push = async () => {
+    if (disposed) return;
+    if (inFlight) {
+      pending = true;
+      return;
+    }
+    inFlight = true;
+    try {
+      do {
+        pending = false;
+        const catalog = await listPiCatalog({ refreshAvailability: false }).catch(() => null);
+        if (disposed || !catalog) continue;
+        const workspacePath = context.deps.cwd || process.cwd();
+        const workspaceIdentity =
+          (context.deps.env ?? process.env)[ZCODE_WORKSPACE_IDENTITY_ENV]?.trim() || undefined;
+        const workspace = {
+          workspacePath,
+          ...(workspaceIdentity ? { workspaceIdentity } : {}),
+          workspaceKey: workspaceKey(workspaceIdentity, workspacePath),
+        };
+        catalogSeq += 1;
+        const payload = zcodePiModelCatalogChangedNotificationSchema.safeParse({
+          workspace,
+          catalogSeq,
+          models: catalog.models,
+          ...(catalog.defaultProvider ? { defaultProvider: catalog.defaultProvider } : {}),
+          ...(catalog.defaultModel ? { defaultModel: catalog.defaultModel } : {}),
+          ...(catalog.defaultThought ? { defaultThought: catalog.defaultThought } : {}),
+        });
+        if (payload.success) {
+          context.notify({
+            method: zcodeProtocolNotifications.piModelCatalogChanged,
+            params: payload.data,
+          });
+        }
+      } while (pending && !disposed);
+    } finally {
+      inFlight = false;
+    }
+  };
+
+  const unsubscribe = subscribePiModelCatalogChanges(() => {
+    void push();
+  });
+
+  return () => {
+    disposed = true;
+    unsubscribe();
+  };
+}
+
 export async function mutatePiModels(rawParams: unknown) {
   const params = parseParams(zcodePiModelsMutateParamsSchema, rawParams);
   return mutatePiCatalog({
     action: params.action,
+    ...(params.workspace?.workspacePath ? { extensionCwd: params.workspace.workspacePath } : {}),
     ...(params.provider ? { provider: params.provider } : {}),
     ...(params.providerId ? { providerId: params.providerId } : {}),
     ...(params.defaultProvider ? { defaultProvider: params.defaultProvider } : {}),
@@ -85,9 +153,7 @@ export async function mutatePiModels(rawParams: unknown) {
     ...(params.compactionProvider !== undefined
       ? { compactionProvider: params.compactionProvider }
       : {}),
-    ...(params.compactionModel !== undefined
-      ? { compactionModel: params.compactionModel }
-      : {}),
+    ...(params.compactionModel !== undefined ? { compactionModel: params.compactionModel } : {}),
   });
 }
 

@@ -17,3 +17,4 @@
 - [x] 3.2 Run affected package tests, `pnpm typecheck`, `pnpm lint`, and `pnpm architecture:check --changed`. Resolve regressions introduced by this change.
 - [x] 3.3 Project configured providers and runtime-available models into both the model picker and searchable provider list, preserve configuration-only CRUD, and cover OAuth login/logout visibility in Desktop E2E.
 - [x] 3.4 Recheck registered provider availability on catalog reads, refresh Desktop views on window focus, and cover external OAuth login/logout and failure recovery.
+- [x] 3.5 Warm extension providers in the background, push monotonic `pi/modelCatalogChanged` notifications from runtime changes, bypass FIFO for `workspace/readPresentation`, and sync Settings and Chat UI without switching sessions.

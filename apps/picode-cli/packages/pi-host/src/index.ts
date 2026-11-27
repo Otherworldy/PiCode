@@ -55,6 +55,7 @@ export {
   listPiCatalog,
   mutatePiCatalog,
 } from "./session-factory.js";
+export { subscribePiModelCatalogChanges } from "./pi-model-catalog-sync.js";
 export { createPiProviderAuthOperations } from "./pi-provider-auth-operations.js";
 export { summarizeSessionTitleContent } from "./session-title-live.js";
 export { ensurePiSdk, getPiSdkStatus } from "./pi-sdk.js";
@@ -164,10 +165,7 @@ export {
   type NativePluginOwnerLease,
   type NativePluginScope,
 } from "./native-plugin-authority-contract.js";
-export {
-  NativePluginUiRunner,
-  type NativePluginUiRunnerState,
-} from "./native-plugin-ui-runner.js";
+export { NativePluginUiRunner, type NativePluginUiRunnerState } from "./native-plugin-ui-runner.js";
 export {
   findNativePluginUiAction,
   pluginRunnerError,

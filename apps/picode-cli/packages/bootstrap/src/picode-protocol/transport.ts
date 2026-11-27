@@ -302,8 +302,18 @@ export class ZCodeProtocolNdjsonConnection {
       return;
     }
     // 授权操作由独立的 workspace owner 管理，取消不能等待会话队列。
-    if ("id" in message && "method" in message && message.method === zcodeProtocolMethods.piProviderAuth) {
-      void this.handleMessage(message).catch(() => this.fail(new Error("Pi provider auth transport failed")));
+    // workspace/readPresentation 是纯只读目录读取，也不能被长耗时会话索引或加载阻塞。
+    if (
+      "id" in message &&
+      "method" in message &&
+      (message.method === zcodeProtocolMethods.piProviderAuth ||
+        message.method === zcodeProtocolMethods.workspaceReadPresentation)
+    ) {
+      const label =
+        message.method === zcodeProtocolMethods.piProviderAuth
+          ? "Pi provider auth transport failed"
+          : "Workspace presentation transport failed";
+      void this.handleMessage(message).catch(() => this.fail(new Error(label)));
       return;
     }
     const directoryRead =
@@ -434,7 +444,9 @@ export class ZCodeProtocolNdjsonConnection {
         (message.method === zcodeProtocolMethods.nativePluginPage &&
           typeof message.params === "object" &&
           message.params !== null &&
-          ["read", "configureSettingsPage"].includes(String((message.params as { kind?: unknown }).kind))) ||
+          ["read", "configureSettingsPage"].includes(
+            String((message.params as { kind?: unknown }).kind),
+          )) ||
         isNativePluginPageSettings(message) ||
         isSettingsCatalogRead(message))
     );

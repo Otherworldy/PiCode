@@ -4,6 +4,7 @@ import type {
   ZCodePiModelsMutateResult,
   ZCodePiProviderAuthStatus,
 } from "@picode/shared";
+import { useOptionalServices } from "@/hooks/useServices.js";
 import { useZCodeSessionService } from "@/hooks/usePiCodeSessionService.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { toast } from "@/components/ui/toast.js";
@@ -51,12 +52,14 @@ export function PiModelCatalogSection({
 }) {
   const { intl } = useZCodeIntl();
   const session = useZCodeSessionService();
+  const modelSelectionService = useOptionalServices()?.modelSelectionService ?? null;
   const [view, setView] = useState<CatalogView | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [activeTab, setActiveTab] = useState<ModelSectionTab>("defaultModel");
   const [editing, setEditing] = useState<ProviderDraft | null>(null);
   const [providerQuery, setProviderQuery] = useState("");
+  const [catalogSyncRevision, setCatalogSyncRevision] = useState(0);
   const [authProviders, setAuthProviders] = useState<readonly ZCodePiProviderAuthStatus[] | null>(
     null,
   );
@@ -99,10 +102,23 @@ export function PiModelCatalogSection({
 
   useEffect(() => {
     if (!showProviderAuth || !workspacePath || busy) return;
-    const onFocus = () => void load(true);
+    const onFocus = () => {
+      void load(true);
+      setCatalogSyncRevision((revision) => revision + 1);
+    };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [busy, load, showProviderAuth, workspacePath]);
+
+  useEffect(() => {
+    if (!modelSelectionService) return;
+    const subscription = modelSelectionService.onDidChange(() => {
+      if (busy) return;
+      void load(true);
+      setCatalogSyncRevision((revision) => revision + 1);
+    });
+    return () => subscription.dispose();
+  }, [busy, load, modelSelectionService]);
 
   const mutate = useCallback(
     async (params: ZCodePiModelsMutateParams) => {
@@ -352,6 +368,7 @@ export function PiModelCatalogSection({
                 workspacePath={workspacePath}
                 workspaceIdentity={workspaceIdentity}
                 refreshCatalog={load}
+                catalogSyncRevision={catalogSyncRevision}
                 onProvidersLoaded={setAuthProviders}
               />
             ) : null

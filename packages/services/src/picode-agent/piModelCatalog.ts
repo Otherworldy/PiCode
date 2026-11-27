@@ -66,7 +66,9 @@ export function toPiModelSelectionView(catalog: PiModelCatalogSnapshot): ModelSe
   const preferredThought =
     catalog.defaultThought && preferredThoughts.includes(catalog.defaultThought)
       ? catalog.defaultThought
-      : (preferredThoughts.includes("medium") ? "medium" : preferredThoughts[0]);
+      : preferredThoughts.includes("medium")
+        ? "medium"
+        : preferredThoughts[0];
   return {
     revision,
     providers,
@@ -104,7 +106,13 @@ export const onDidChangePiModelCatalog: Event<ModelSelectionView> = changed.even
 
 function withSelection(
   view: ModelSelectionView,
-  input?: { selection: { providerId: string; modelId: string; options?: { reasoningLevel?: string } } | null },
+  input?: {
+    selection: {
+      providerId: string;
+      modelId: string;
+      options?: { reasoningLevel?: string };
+    } | null;
+  },
 ): ModelSelectionView {
   if (!input) return view;
   const selection = input.selection;
@@ -127,6 +135,43 @@ function withSelection(
       providerId: selection.providerId,
       modelId: selection.modelId,
       ...(options ? { options } : {}),
+    },
+  };
+}
+
+export function createPiModelCatalogCoordinator(
+  publish: (catalog: PiModelCatalogSnapshot) => ModelSelectionView | null = publishPiModelCatalog,
+) {
+  const epochByWorkspaceKey = new Map<string, number>();
+  const seqByClient = new WeakMap<object, number>();
+
+  return {
+    beginPresentationRead(workspaceKey: string): number {
+      const nextEpoch = (epochByWorkspaceKey.get(workspaceKey) ?? 0) + 1;
+      epochByWorkspaceKey.set(workspaceKey, nextEpoch);
+      return nextEpoch;
+    },
+    commitPresentationRead(
+      workspaceKey: string,
+      requestEpoch: number,
+      catalog: PiModelCatalogSnapshot,
+    ): boolean {
+      if (epochByWorkspaceKey.get(workspaceKey) !== requestEpoch) return false;
+      publish(catalog);
+      return true;
+    },
+    acceptCatalogPush(
+      workspaceKey: string,
+      client: object,
+      catalogSeq: number,
+      catalog: PiModelCatalogSnapshot,
+    ): boolean {
+      const previousSeq = seqByClient.get(client) ?? 0;
+      if (catalogSeq <= previousSeq) return false;
+      seqByClient.set(client, catalogSeq);
+      epochByWorkspaceKey.set(workspaceKey, (epochByWorkspaceKey.get(workspaceKey) ?? 0) + 1);
+      publish(catalog);
+      return true;
     },
   };
 }

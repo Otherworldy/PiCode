@@ -81,6 +81,9 @@ try {
       const focusAfterExternalCredentialChange = async (isConnected) => {
         await direct('document.dispatchEvent(new CustomEvent("fixture-external-credential-change", { detail: ' + isConnected + ' })); window.dispatchEvent(new Event("focus"))');
       };
+      const pushRuntimeCatalogChange = async (isConnected) => {
+        await direct('document.dispatchEvent(new CustomEvent("fixture-runtime-catalog-push", { detail: ' + isConnected + ' }))');
+      };
       await text('Available models');
       await text('fixture-model');
       await clickTestId('pi-thought-high');
@@ -161,7 +164,15 @@ try {
       await wait('!document.body.innerText.includes("fixture-oauth-model")');
       await wait('[...document.querySelectorAll("[data-testid]")].some(n => n.dataset.testid === "pi-provider-more-fixture")');
       await text('fixture-model');
-      process.stdout.write('Electron model settings passed: summary, model picker, provider list, OAuth dialog, cancel, login, OAuth model visibility, logout removal, external credential focus refresh.\\n');
+      const beforePushLogin = await readRefreshCount();
+      await pushRuntimeCatalogChange(true);
+      await wait('Number(document.querySelector("#root").dataset.refreshes) > ' + beforePushLogin);
+      await text('fixture-oauth-model');
+      const beforePushLogout = await readRefreshCount();
+      await pushRuntimeCatalogChange(false);
+      await wait('Number(document.querySelector("#root").dataset.refreshes) > ' + beforePushLogout);
+      await wait('!document.body.innerText.includes("fixture-oauth-model")');
+      process.stdout.write('Electron model settings passed: summary, model picker, provider list, OAuth dialog, cancel, login, OAuth model visibility, logout removal, external credential focus refresh, runtime catalog push refresh.\\n');
       app.exit(0);
     }).catch((error) => { process.stderr.write(String(error) + '\\n'); app.exit(1); });
   `,

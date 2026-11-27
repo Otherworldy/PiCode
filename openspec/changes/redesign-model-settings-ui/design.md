@@ -73,6 +73,25 @@ Settings get / workspace presentation -> Pi ModelRuntime availability check
                                          `-> workspace presentation and chat picker
 ```
 
+## Extension warmup, live catalog push, and FIFO bypass
+
+1. **Non-blocking extension provider warmup:** When `listPiCatalog`, `mutatePiCatalog`, or `createProductionPiProviderAuth` runs for a workspace before any session has opened, `pi-host` triggers a single idempotent background `DefaultResourceLoader` pass (excluding disabled extensions via `zcodePluginLoaderExtras`, skipping skills/prompts/themes/context files, and without firing `session_start`) and flushes queued `registerProvider` / `registerNativeProvider` / `registerVirtualModel` registrations onto `productionRuntime`. If a session already loaded extensions for that `(agentDir, cwd)`, warmup is skipped.
+2. **Runtime observation & monotonic push:** `pi-host` observes `ModelRuntime` provider/refresh/credential mutations and emits a debounced change callback whenever the registered providers or available models fingerprint changes. The CLI protocol server assigns a strictly increasing `catalogSeq` and sends `pi/modelCatalogChanged` (carrying only non-sensitive model/default metadata) without re-running `refreshPiModelAvailability`.
+3. **Host projection & stale guards:** `picodeAgentService` consumes `pi/modelCatalogChanged` (accepting only higher `catalogSeq` per workspace) and guards `readWorkspacePresentation` with a per-workspace monotonic request/change generation so slow concurrent reads cannot overwrite newer pushed or read snapshots. Updating `piModelCatalog` fires `IModelSelectionService.onDidChange`, keeping Desktop chat (`desktop-continuous`) and mobile/replayable clients (`web-remote-replayable`) synchronized.
+4. **Transport bypass & UI sync:** `workspace/readPresentation` bypasses both the serial FIFO queue and `lastQueuedMessageStarted` in `transport.ts` so slow session index/load operations do not stall catalog display. `App.tsx` also refreshes on `isWorkspaceVisible` transitions from `false` to `true` (settings -> chat in the same window), and `PiModelCatalogSection` / `PiProviderAuthSection` subscribe to `modelSelectionService.onDidChange` to reflect background updates without reopening settings.
+
+```text
+Extension warmup / session_start refresh -> ModelRuntime mutation -> catalog observer (fingerprint + 25ms debounce)
+                                                                           |
+  workspace/readPresentation (FIFO bypass)                                 v
+                     |                                     pi/modelCatalogChanged (catalogSeq)
+                     v                                                     |
+             picodeAgentService (per-workspace monotonic seq guard) <------+
+                     |
+                     v
+       publishPiModelCatalog -> IModelSelectionService.onDidChange -> Chat Composer & Settings UI
+```
+
 ## Migration Plan
 
 No data migration. The UI keeps reading and writing the same requests; rollback restores the previous section layout without touching stored settings.
