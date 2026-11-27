@@ -108,6 +108,11 @@ export interface PluginManagementState {
     marketplace: string | null,
     pluginService: IPluginManagementService,
   ) => Promise<boolean>;
+  /** 静默后台自动刷新单个默认市场：不占用可见 operationId，失败仅记日志不覆盖界面错误态。 */
+  autoRefreshMarketplace: (
+    marketplace: string,
+    pluginService: IPluginManagementService,
+  ) => Promise<boolean>;
   removeMarketplace: (
     marketplace: string,
     pluginService: IPluginManagementService,
@@ -361,6 +366,68 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
       return false;
     }
     return succeeded;
+  },
+
+  async autoRefreshMarketplace(marketplace, pluginService) {
+    const current = get();
+    const { workspacePath, workspaceIdentity, remoteSessionId, configScope, contextGeneration } =
+      current;
+    if (!workspacePath) return false;
+    if (current.pluginService && current.pluginService !== pluginService) return false;
+    if (typeof pluginService.updatePluginMarketplace !== "function") return false;
+    const isCurrentContext = (): boolean => {
+      const state = get();
+      return state.contextGeneration === contextGeneration && state.pluginService === pluginService;
+    };
+    const target = toWorkspaceTarget({ workspacePath, workspaceIdentity, remoteSessionId });
+    try {
+      const result = await pluginService.updatePluginMarketplace({
+        ...target,
+        marketplace,
+      });
+      const blockingDiagnostic = result?.diagnostics?.find(
+        (diagnostic) => diagnostic.severity === "error",
+      );
+      if (blockingDiagnostic) {
+        // 静默自动刷新遇到错误直接放弃回写，既不覆盖可见错误态，也不触发多余列表重拉。
+        logger.warn("[plugins] auto marketplace refresh failed", {
+          marketplace,
+          message: blockingDiagnostic.message,
+        });
+        return false;
+      }
+      if (!isCurrentContext()) return false;
+      // 静默回填最新目录快照：不递增 readGeneration，避免打断并发的用户 describePlugin/validateSource；
+      // 回读失败时仅记 warn，绝不覆盖界面已有错误态或清掉当前列表。
+      const [listResult, overviewResult] = await Promise.all([
+        pluginService.listPlugins({
+          ...target,
+          ...(configScope ? { configScope } : {}),
+        }),
+        pluginService.getPluginsOverview({
+          ...target,
+          ...(configScope ? { configScope } : {}),
+        }),
+      ]);
+      if (!isCurrentContext()) return false;
+      set({
+        plugins: listResult.plugins,
+        marketplaces: overviewResult.marketplaces,
+        marketplaceAvailabilityKnown: true,
+        availablePlugins: overviewResult.availablePlugins,
+        installedPlugins: overviewResult.installedPlugins,
+        restorableBuiltins: overviewResult.restorableBuiltins,
+        diagnostics: [...listResult.diagnostics, ...overviewResult.diagnostics],
+        loading: false,
+      });
+      return true;
+    } catch (error) {
+      logger.warn("[plugins] auto marketplace refresh failed", {
+        marketplace,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
   },
 
   async removeMarketplace(marketplace, pluginService) {

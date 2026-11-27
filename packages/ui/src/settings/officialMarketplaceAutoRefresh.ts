@@ -39,15 +39,23 @@ function shouldAutoRefreshMarketplace(params: {
 export function claimMarketplaceAutoRefresh(
   marketplaceId: string,
   lastUpdated: string | undefined,
+  scopeKey = "",
   now: number = Date.now(),
 ): boolean {
+  // 按 Host/目标作用域隔离节流键，避免本地刷新后 10 分钟内切到远端工作区吞掉远端首次拉取。
+  const key = `${scopeKey}\u0000${marketplaceId}`;
   const shouldRefresh = shouldAutoRefreshMarketplace({
     lastUpdated,
-    lastAttemptAt: lastAttemptAtByMarketplace.get(marketplaceId),
+    lastAttemptAt: lastAttemptAtByMarketplace.get(key),
     now,
   });
   if (shouldRefresh) {
-    lastAttemptAtByMarketplace.set(marketplaceId, now);
+    lastAttemptAtByMarketplace.set(key, now);
   }
   return shouldRefresh;
+}
+
+/** 测试辅助：清理模块级节流占位记录。 */
+export function resetMarketplaceAutoRefreshStateForTests(): void {
+  lastAttemptAtByMarketplace.clear();
 }

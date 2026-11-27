@@ -17,9 +17,11 @@ import { PluginInventoryView } from "./PluginInventoryView.js";
 import type { PluginStoreActions } from "./PluginStoreCard.js";
 import { PluginStoreSourcesDialog } from "./PluginStoreSourcesDialog.js";
 import { PluginUninstallConfirmDialog } from "./PluginUninstallConfirmDialog.js";
+import { claimMarketplaceAutoRefresh } from "./officialMarketplaceAutoRefresh.js";
 import {
   buildStoreItems,
   canUpdatePluginItem,
+  isPublicStoreMarketplaceId,
   resolvePluginDisplayName,
   resolvePluginStoreDetail,
   type StorePluginItem,
@@ -86,6 +88,7 @@ export function PiCodePluginStoreView({
     describePlugin,
     addMarketplace,
     updateMarketplace,
+    autoRefreshMarketplace,
     removeMarketplace,
     previewPluginInstall,
     previewLocalPluginInstall,
@@ -179,6 +182,22 @@ export function PiCodePluginStoreView({
   useEffect(() => {
     if (!detail?.info) describe();
   }, [describe, detail?.info]);
+
+  const autoRefreshScopeKey = localDesktopHost
+    ? "local"
+    : `remote:${resolution.remoteSessionId ?? workspaceIdentity ?? workspacePath}`;
+
+  useEffect(() => {
+    if (!ready || inventory.loading) return;
+    for (const source of marketplaces) {
+      if (
+        isPublicStoreMarketplaceId(source.id) &&
+        claimMarketplaceAutoRefresh(source.id, source.lastUpdated, autoRefreshScopeKey)
+      ) {
+        void autoRefreshMarketplace(source.id, pluginService);
+      }
+    }
+  }, [autoRefreshMarketplace, autoRefreshScopeKey, inventory.loading, marketplaces, pluginService, ready]);
 
   useEffect(() => {
     if (!initialTarget || !ready) return;

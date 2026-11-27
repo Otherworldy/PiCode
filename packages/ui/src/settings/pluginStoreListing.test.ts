@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE_ID as official } from "@picode/shared";
+import {
+  PICODE_OFFICIAL_PLUGIN_MARKETPLACE_ID as picodeOfficial,
+  ZCODE_OFFICIAL_PLUGIN_MARKETPLACE_ID as official,
+} from "@picode/shared";
 import {
   buildStoreItems,
   canUpdatePluginItem,
+  isPublicStoreMarketplaceId,
   resolveItemDescription,
   resolveItemDisplayName,
+  sortMarketplaceSources,
   storeItemMatches,
 } from "./pluginStoreListing.js";
 const base = {
@@ -108,5 +113,42 @@ describe("PiCode managed inventory", () => {
     expect(resolveItemDisplayName(item!, "en-US")).toBe("Background Processes");
     expect(resolveItemDescription(item!, "en-US")).toBe("Manage background shell processes.");
     expect(storeItemMatches(item!, "后台", "zh-CN")).toBe(true);
+  });
+
+  it("treats picode-plugins-official as a public official marketplace ranked first", () => {
+    expect(isPublicStoreMarketplaceId(picodeOfficial)).toBe(true);
+    expect(isPublicStoreMarketplaceId(official)).toBe(true);
+
+    const sorted = sortMarketplaceSources(
+      [
+        {
+          id: "custom-team",
+          name: "Custom Team",
+          source: { source: "url", url: "https://example.test/marketplace.json" },
+          lastUpdated: "2026-11-27T12:00:00.000Z",
+          pluginCount: 3,
+        },
+        {
+          id: official,
+          name: official,
+          source: {
+            source: "url",
+            url: "https://cdn-zcode.z.ai/zcode/official-plugin/marketplace.json",
+          },
+          pluginCount: 10,
+        },
+        {
+          id: picodeOfficial,
+          name: "PiCode Official Plugins",
+          source: {
+            source: "url",
+            url: "https://raw.githubusercontent.com/Otherworldy/PiCode-Plugins/main/marketplace.json",
+          },
+          pluginCount: 5,
+        },
+      ],
+      "zh-CN",
+    );
+    expect(sorted.map((item) => item.id)).toEqual([picodeOfficial, official, "custom-team"]);
   });
 });

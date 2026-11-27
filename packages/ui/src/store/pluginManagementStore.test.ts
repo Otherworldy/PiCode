@@ -34,6 +34,9 @@ function service(id: string) {
   const addPluginMarketplace = vi.fn(async () => {
     throw new Error("Invalid marketplace");
   });
+  const updatePluginMarketplace = vi.fn<IPluginManagementService["updatePluginMarketplace"]>(
+    async () => ({ diagnostics: [] }) as never,
+  );
   const describePlugin = vi.fn(async () => ({ components: [] }) as ZCodePluginsDescribeResult);
   const updatePlugin = vi.fn(async () => ({ diagnostics: [] }) as never);
   const uninstallPlugin = vi.fn<IPluginManagementService["uninstallPlugin"]>(async () => ({
@@ -43,6 +46,7 @@ function service(id: string) {
   const api = {
     getPluginsOverview,
     addPluginMarketplace,
+    updatePluginMarketplace,
     describePlugin,
     updatePlugin,
     uninstallPlugin,
@@ -53,6 +57,7 @@ function service(id: string) {
     api,
     getPluginsOverview,
     addPluginMarketplace,
+    updatePluginMarketplace,
     describePlugin,
     updatePlugin,
     uninstallPlugin,
@@ -229,5 +234,56 @@ describe("plugin inventory Host ownership", () => {
     await earlier;
     expect(store.getState().installedPlugins.map((plugin) => plugin.enabled)).toEqual([false]);
     expect(current.getPluginsOverview).toHaveBeenCalledTimes(3);
+  });
+
+  it("autoRefreshMarketplace stays silent on failure and never clobbers visible error or operationId", async () => {
+    const current = service("picode-plugins-official");
+    await open(current.api, "attachment-A");
+    current.updatePluginMarketplace.mockResolvedValueOnce({
+      diagnostics: [{ code: "network_error", message: "offline", severity: "error" }],
+    } as never);
+    const ok = await store.getState().autoRefreshMarketplace("picode-plugins-official", current.api);
+    expect(ok).toBe(false);
+    expect(store.getState().error).toBeNull();
+    expect(store.getState().operationId).toBeNull();
+    // 失败时不再额外重拉 overview，避免触发 list fallback 写入可见错误。
+    expect(current.getPluginsOverview).toHaveBeenCalledOnce();
+  });
+
+  it("autoRefreshMarketplace updates inventory without advancing readGeneration or cancelling concurrent describePlugin", async () => {
+    const current = service("picode-plugins-official");
+    await open(current.api, "attachment-A");
+    const describeGate = Promise.withResolvers<ZCodePluginsDescribeResult>();
+    current.describePlugin.mockReturnValueOnce(describeGate.promise);
+    const readGenBefore = store.getState().readGeneration;
+
+    const describePromise = store
+      .getState()
+      .describePlugin("picode-plan@picode-plugins-official", "picode-plan", "picode-plugins-official", current.api);
+    const refreshed = await store
+      .getState()
+      .autoRefreshMarketplace("picode-plugins-official", current.api);
+    expect(refreshed).toBe(true);
+    expect(store.getState().readGeneration).toBe(readGenBefore);
+
+    describeGate.resolve({ components: [] } as ZCodePluginsDescribeResult);
+    await describePromise;
+    expect(store.getState().describeCache["picode-plan@picode-plugins-official"]?.status).toBe(
+      "loaded",
+    );
+  });
+
+  it("autoRefreshMarketplace discards late updates after Host context changes", async () => {
+    const hostA = service("picode-plugins-official");
+    const hostB = service("other-market");
+    await open(hostA.api, "attachment-A");
+    const refreshGate = Promise.withResolvers<{ diagnostics: [] }>();
+    hostA.updatePluginMarketplace.mockReturnValueOnce(refreshGate.promise as never);
+
+    const pending = store.getState().autoRefreshMarketplace("picode-plugins-official", hostA.api);
+    await open(hostB.api, "attachment-B");
+    refreshGate.resolve({ diagnostics: [] });
+    expect(await pending).toBe(false);
+    expect(store.getState().marketplaces.map((m) => m.id)).toEqual(["other-market"]);
   });
 });
