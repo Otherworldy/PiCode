@@ -1,9 +1,11 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
-  compareNumericVersions,
+  compareAppUpdateVersions,
   githubLatestReleaseUrl,
+  githubReleasesListUrl,
   readGitHubLatestRelease,
+  readGitHubReleases,
   selectReleaseAsset,
   type AppUpdateErrorCode,
   type AppUpdateInstallKind,
@@ -13,6 +15,10 @@ import {
 import { AppUpdateAborted, downloadReleaseAsset } from "./downloadReleaseAsset.js";
 
 const PROGRESS_INTERVAL_MS = 200;
+
+export interface AppUpdatePreferences {
+  includePrereleaseUpdates?: boolean;
+}
 
 export interface AppUpdateControllerDeps {
   currentVersion: string;
@@ -24,6 +30,7 @@ export interface AppUpdateControllerDeps {
   downloadImpl?: typeof downloadReleaseAsset;
   installImpl: (filePath: string) => Promise<AppUpdateInstallKind>;
   fileExists?: (filePath: string) => boolean;
+  readUpdatePreferences?: () => Promise<AppUpdatePreferences> | AppUpdatePreferences;
   now?: () => number;
   broadcast?: (snapshot: AppUpdateSnapshot) => void;
 }
@@ -36,6 +43,8 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
   let abort: AbortController | undefined;
   let downloadOperation: Promise<AppUpdateSnapshot> | null = null;
   let lastProgressAt = 0;
+  let lastIncludePrerelease: boolean | null = null;
+  let readyDownloadChannel: boolean | null = null;
   const fileExists = deps.fileExists ?? existsSync;
   let snapshot: AppUpdateSnapshot = {
     phase: "idle",
@@ -58,24 +67,63 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
     return snapshot;
   };
 
+  const syncChannel = (includePrerelease: boolean): void => {
+    const normalized = Boolean(includePrerelease);
+    // 正在安装时绝不打断，也不提前改写 lastIncludePrerelease，避免安装失败后滞留旧通道快照且无法再次同步。
+    if (snapshot.phase === "installing") {
+      return;
+    }
+    if (lastIncludePrerelease !== null && lastIncludePrerelease === normalized) {
+      return;
+    }
+    lastIncludePrerelease = normalized;
+    generation += 1;
+    abort?.abort();
+    abort = undefined;
+    // 立即解除旧通道下载 Promise 引用，防止旧下载异步退出前吞掉新通道的 downloadAndInstall 点击。
+    downloadOperation = null;
+    assetUrl = undefined;
+    assetSize = 0;
+    filePath = undefined;
+    readyDownloadChannel = null;
+    if (snapshot.phase !== "idle") {
+      publish({ phase: "idle", currentVersion: deps.currentVersion });
+    }
+  };
+
   const check = async (): Promise<AppUpdateSnapshot> => {
+    generation += 1;
+    const currentGeneration = generation;
+    let includePrerelease = false;
+    try {
+      includePrerelease = Boolean((await deps.readUpdatePreferences?.())?.includePrereleaseUpdates);
+    } catch {
+      includePrerelease = false;
+    }
+    if (currentGeneration !== generation) return snapshot;
+    lastIncludePrerelease = includePrerelease;
+    // 只有同通道的已下载包才允许复用，防止从测试版切回正式版后仍恢复旧测试版安装包。
     const readyDownload =
-      snapshot.phase === "downloaded" && filePath && fileExists(filePath)
+      snapshot.phase === "downloaded" &&
+      filePath &&
+      readyDownloadChannel === includePrerelease &&
+      fileExists(filePath)
         ? {
             snapshot: { ...snapshot },
             filePath,
             assetUrl,
             assetSize,
+            channel: readyDownloadChannel,
           }
         : undefined;
-    generation += 1;
-    const currentGeneration = generation;
     if (!readyDownload) {
       abort?.abort();
       abort = undefined;
+      downloadOperation = null;
       assetUrl = undefined;
       assetSize = 0;
       filePath = undefined;
+      readyDownloadChannel = null;
       publish({ phase: "checking", currentVersion: deps.currentVersion });
     }
     const restoreReadyDownload = (): AppUpdateSnapshot | undefined => {
@@ -83,11 +131,15 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
       assetUrl = readyDownload.assetUrl;
       assetSize = readyDownload.assetSize;
       filePath = readyDownload.filePath;
+      readyDownloadChannel = readyDownload.channel;
       publish(readyDownload.snapshot);
       return snapshot;
     };
     try {
-      const response = await (deps.fetchImpl ?? fetch)(githubLatestReleaseUrl(deps.repository), {
+      const requestUrl = includePrerelease
+        ? githubReleasesListUrl(deps.repository)
+        : githubLatestReleaseUrl(deps.repository);
+      const response = await (deps.fetchImpl ?? fetch)(requestUrl, {
         headers: {
           Accept: "application/vnd.github+json",
           "User-Agent": "PiCode",
@@ -97,14 +149,29 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
       if (currentGeneration !== generation) return snapshot;
       if (response.status === 404) return restoreReadyDownload() ?? fail("no-release");
       if (!response.ok) return restoreReadyDownload() ?? fail("network");
-      const release = readGitHubLatestRelease(await response.json());
+      const payload: unknown = await response.json();
       if (currentGeneration !== generation) return snapshot;
-      if (!release) return restoreReadyDownload() ?? fail("network");
-      if (compareNumericVersions(deps.currentVersion, release.version) >= 0) {
+      const release = includePrerelease
+        ? readGitHubReleases(payload, { includePrerelease: true })
+        : readGitHubLatestRelease(payload);
+      // 正式版通道双保险：即使上游意外返回 prerelease 也按无正式版跳过。
+      if (!release || (!includePrerelease && release.isPrerelease)) {
+        // 测试版通道读列表为空（无任何非草稿发布）属于 no-release，而非网络异常。
+        return (
+          restoreReadyDownload() ??
+          fail(
+            (includePrerelease && Array.isArray(payload)) || release?.isPrerelease
+              ? "no-release"
+              : "network",
+          )
+        );
+      }
+      if (compareAppUpdateVersions(deps.currentVersion, release.version) >= 0) {
         publish({
           phase: "upToDate",
           currentVersion: deps.currentVersion,
           latestVersion: release.version,
+          isPrerelease: release.isPrerelease,
         });
         return snapshot;
       }
@@ -114,6 +181,7 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
           phase: "error",
           currentVersion: deps.currentVersion,
           latestVersion: release.version,
+          isPrerelease: release.isPrerelease,
           notes: release.notes,
           errorCode: "no-asset",
         });
@@ -132,6 +200,7 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
         phase: "available",
         currentVersion: deps.currentVersion,
         latestVersion: release.version,
+        isPrerelease: release.isPrerelease,
         notes: release.notes,
         assetName: asset.name,
       });
@@ -147,13 +216,19 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
   const downloadAndInstall = (): Promise<AppUpdateSnapshot> => startTransfer(true);
 
   const startTransfer = (installAfterDownload: boolean): Promise<AppUpdateSnapshot> => {
-    const operation = (downloadOperation ??= runDownloadAndInstall(installAfterDownload).finally(
-      () => {
-        downloadOperation = null;
-      },
-    ));
-    if (!installAfterDownload) return operation;
-    return operation.then((result) => {
+    let currentOp: Promise<AppUpdateSnapshot>;
+    if (downloadOperation) {
+      currentOp = downloadOperation;
+    } else {
+      currentOp = runDownloadAndInstall(installAfterDownload).finally(() => {
+        if (downloadOperation === currentOp) {
+          downloadOperation = null;
+        }
+      });
+      downloadOperation = currentOp;
+    }
+    if (!installAfterDownload) return currentOp;
+    return currentOp.then((result) => {
       if (result.phase !== "downloaded" || !filePath || result.installKind) return result;
       return installDownloaded(filePath, generation);
     });
@@ -213,6 +288,7 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
       return fail("download-failed");
     }
     if (currentGeneration !== generation) return snapshot;
+    readyDownloadChannel = lastIncludePrerelease;
     publish({
       ...snapshot,
       phase: "downloaded",
@@ -244,6 +320,7 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
     check,
     download,
     downloadAndInstall,
+    syncChannel,
   };
 }
 

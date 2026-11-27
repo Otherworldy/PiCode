@@ -16,11 +16,19 @@ const ACTIVE_PHASES = new Set<AppUpdateSnapshot["phase"]>([
 ]);
 
 /** 定时检查只下载，不安装。进行中的检查、下载或安装不会被下一轮打断。已下载的版本仍会复查，版本没变就不会重新下载。 */
-export async function pollAppUpdate(target: AppUpdatePollTarget): Promise<void> {
+export async function pollAppUpdate(
+  target: AppUpdatePollTarget,
+  options: {
+    shouldAutoCheck?: () => boolean | Promise<boolean>;
+  } = {},
+): Promise<void> {
+  if (options.shouldAutoCheck && !(await options.shouldAutoCheck())) return;
   const phase = target.snapshot().phase;
   if (ACTIVE_PHASES.has(phase)) return;
   const checked = await target.check();
   if (checked.phase === "available") {
+    // 防止在 check 期间用户关闭自动检查开关后仍触发后台自动下载。
+    if (options.shouldAutoCheck && !(await options.shouldAutoCheck())) return;
     await target.download();
   }
 }
@@ -30,6 +38,7 @@ export function startAppUpdateScheduler(
   options: {
     initialDelayMs?: number;
     intervalMs?: number;
+    shouldAutoCheck?: () => boolean | Promise<boolean>;
     scheduleTimeout?: (callback: () => void, delayMs: number) => () => void;
     scheduleInterval?: (callback: () => void, delayMs: number) => () => void;
   } = {},
@@ -39,7 +48,10 @@ export function startAppUpdateScheduler(
   const run = () => {
     if (disposed || running) return;
     running = true;
-    void pollAppUpdate(target).finally(() => {
+    // 将 disposed 合并进门禁，确保 stopScheduler() 后即使在途 check() 返回 available 也不会触发后台下载。
+    const shouldAutoCheck = async () =>
+      !disposed && (options.shouldAutoCheck ? await options.shouldAutoCheck() : true);
+    void pollAppUpdate(target, { shouldAutoCheck }).finally(() => {
       running = false;
     });
   };

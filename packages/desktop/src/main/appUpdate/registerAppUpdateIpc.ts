@@ -9,19 +9,48 @@ import { showInstallSplash } from "./installSplash.js";
 import { readWorkspacePackageVersion, resolveDesktopProductVersion } from "./productVersion.js";
 import { createUpdateFetch, type UpdateNetworkSettings } from "./proxyFetch.js";
 
+export interface AppUpdateIpcHandle {
+  syncPreferences: (patch: {
+    autoCheckAppUpdates?: boolean;
+    includePrereleaseUpdates?: boolean;
+  }) => void;
+}
+
 export function registerAppUpdateIpc(options: {
   logger: { info: (...args: unknown[]) => void; warn: (...args: unknown[]) => void };
   quit: () => void;
   /** 应用内设置的界面语言：小窗文案跟它走，不用系统语言，否则会出现界面中文/小窗英文。 */
   getLocale?: () => string;
   readNetworkSettings?: () => Promise<UpdateNetworkSettings>;
-}): void {
+  readUpdatePreferences?: () => Promise<{
+    autoCheckAppUpdates: boolean;
+    includePrereleaseUpdates: boolean;
+  }>;
+}): AppUpdateIpcHandle {
+  let stopScheduler: (() => void) | null = null;
+  let explicitAutoCheckOverride: boolean | null = null;
+
+  const readUpdatePreferences = async () => {
+    try {
+      const prefs = await options.readUpdatePreferences?.();
+      return {
+        autoCheckAppUpdates: explicitAutoCheckOverride ?? prefs?.autoCheckAppUpdates ?? true,
+        includePrereleaseUpdates: prefs?.includePrereleaseUpdates ?? false,
+      };
+    } catch {
+      return {
+        autoCheckAppUpdates: explicitAutoCheckOverride ?? true,
+        includePrereleaseUpdates: false,
+      };
+    }
+  };
   const fetchImpl: typeof fetch = async (input, init) => {
     const settings = (await options.readNetworkSettings?.()) ?? {};
     return createUpdateFetch(settings)(input, init);
   };
   const controller = createAppUpdateController({
     fetchImpl,
+    readUpdatePreferences,
     currentVersion: resolveDesktopProductVersion({
       packageVersion: app.isPackaged ? undefined : readWorkspacePackageVersion(import.meta.dirname),
       metadataVersion: readBuildMetadata()?.appVersion,
@@ -80,8 +109,27 @@ export function registerAppUpdateIpc(options: {
     });
   };
 
+  const reconcileScheduler = (enabled: boolean) => {
+    if (!app.isPackaged) return;
+    if (enabled) {
+      if (!stopScheduler) {
+        stopScheduler = startAppUpdateScheduler(controller, {
+          shouldAutoCheck: async () => (await readUpdatePreferences()).autoCheckAppUpdates,
+        });
+      }
+      return;
+    }
+    if (stopScheduler) {
+      stopScheduler();
+      stopScheduler = null;
+    }
+  };
+
   if (app.isPackaged) {
-    startAppUpdateScheduler(controller);
+    void readUpdatePreferences().then((prefs) => {
+      if (explicitAutoCheckOverride !== null) return;
+      reconcileScheduler(prefs.autoCheckAppUpdates);
+    });
   }
 
   ipcMain.handle(PlatformChannels.GetAppUpdateState, () => controller.snapshot());
@@ -95,4 +143,22 @@ export function registerAppUpdateIpc(options: {
     logResult("install", snapshot);
     return snapshot;
   });
+
+  return {
+    syncPreferences(patch) {
+      if (typeof patch.autoCheckAppUpdates === "boolean") {
+        explicitAutoCheckOverride = patch.autoCheckAppUpdates;
+        reconcileScheduler(patch.autoCheckAppUpdates);
+        options.logger.info("[app-update] autoCheckAppUpdates synced", {
+          autoCheckAppUpdates: patch.autoCheckAppUpdates,
+        });
+      }
+      if (typeof patch.includePrereleaseUpdates === "boolean") {
+        controller.syncChannel(patch.includePrereleaseUpdates);
+        options.logger.info("[app-update] includePrereleaseUpdates synced", {
+          includePrereleaseUpdates: patch.includePrereleaseUpdates,
+        });
+      }
+    },
+  };
 }

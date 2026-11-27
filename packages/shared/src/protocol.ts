@@ -391,6 +391,10 @@ export interface AppSettings {
   nativeSearchEnhancementsEnabled?: boolean;
   /** 新建或冷恢复 Session 是否启用 Memory；默认关闭。 */
   memoryEnabled?: boolean;
+  /** 桌面端是否自动后台检查并下载应用更新；默认开启。关闭后仅支持手动点击检查更新。 */
+  autoCheckAppUpdates?: boolean;
+  /** 桌面端检查应用更新时是否包含测试版本（prerelease，如 beta/rc）；默认关闭。 */
+  includePrereleaseUpdates?: boolean;
   /** 上次关闭时的完整 workspace 会话（含本地与远端 workspace） */
   lastWorkspaceSession?: PersistedWorkspaceSessionEntry[];
   /** 上次关闭时激活的 tab 索引 */

@@ -43,4 +43,19 @@ describe("desktop pet app settings", () => {
     const patched = appSettingsPatchSchema.parse({ memoryEnabled: false }) as Record<string, unknown>;
     expect(patched.memoryEnabled).toBe(false);
   });
+
+  it("defaults autoCheckAppUpdates=true and includePrereleaseUpdates=false and accepts patches", () => {
+    const defaults = appSettingsSchema.parse({});
+    expect(defaults.autoCheckAppUpdates).toBe(true);
+    expect(defaults.includePrereleaseUpdates).toBe(false);
+
+    const patch = appSettingsPatchSchema.parse({
+      autoCheckAppUpdates: false,
+      includePrereleaseUpdates: true,
+    });
+    expect(patch).toEqual({
+      autoCheckAppUpdates: false,
+      includePrereleaseUpdates: true,
+    });
+  });
 });
