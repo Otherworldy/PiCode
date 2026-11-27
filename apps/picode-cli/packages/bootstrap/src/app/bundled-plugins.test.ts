@@ -202,3 +202,52 @@ test("rewrites only the canonical official runtime manifest when both files exis
     code: "ZCODE_PLUGIN_SEED_INVALID_MANIFEST",
   });
 });
+
+test("reuses an already usable cache immediately on lock contention without blocking 15s", async (t) => {
+  const storageRoot = await createTempRoot(t);
+  const files: Record<string, string> = {
+    [PICODE_PLUGIN_MANIFEST_PATH]: JSON.stringify({ name, description: "v1" }),
+    "dist/mcp/server.js": "// v1\n",
+  };
+  mockSeaSeed(t, files);
+  assert.deepEqual(resolveOfficialPluginRoots({ storageRoot }), []);
+
+  // 模拟另一进程持有锁且缓存待刷新（hash 变化），但本地已有完整可用旧缓存。
+  files[PICODE_PLUGIN_MANIFEST_PATH] = JSON.stringify({ name, description: "v2" });
+  const cacheRoot = join(storageRoot, "cache", marketplace, name, version);
+  const lockRoot = `${cacheRoot}.seed-lock`;
+  await mkdir(lockRoot, { recursive: true });
+  await writeFile(join(lockRoot, "owner.json"), JSON.stringify({ pid: process.pid }));
+
+  const warn = t.mock.fn<Logger["warn"]>();
+  const logger: Logger = { warn, info() {}, debug() {}, error() {}, child: () => logger };
+  const startedAt = Date.now();
+  assert.deepEqual(resolveOfficialPluginRoots({ logger, storageRoot }), []);
+  const elapsedMs = Date.now() - startedAt;
+  assert.ok(elapsedMs < 2_000, `expected fast degradation under lock contention, got ${elapsedMs}ms`);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.equal(warn.mock.calls[0].arguments[1]?.errorCode, "ZCODE_PLUGIN_SEED_LOCK_TIMEOUT");
+
+  // 冷却期内同摘要再次调用直接跳过争用锁，既不阻塞也不重复刷警告。
+  assert.deepEqual(resolveOfficialPluginRoots({ logger, storageRoot }), []);
+  assert.equal(warn.mock.callCount(), 1);
+});
+
+test("skips acquiring the seed lock when current cache and runtime manifest already match", async (t) => {
+  const storageRoot = await createTempRoot(t);
+  mockSeaSeed(t, {
+    [PICODE_PLUGIN_MANIFEST_PATH]: JSON.stringify({ name, mcpServers: { server: {} } }),
+    "dist/mcp/server.js": "// fixture\n",
+  });
+  assert.deepEqual(resolveOfficialPluginRoots({ storageRoot }), []);
+
+  // 故意放置一个活跃的锁目录：既然缓存摘要与 runtime 清单已一致，快路径不应被锁阻塞或告警。
+  const lockRoot = `${join(storageRoot, "cache", marketplace, name, version)}.seed-lock`;
+  await mkdir(lockRoot, { recursive: true });
+  await writeFile(join(lockRoot, "owner.json"), JSON.stringify({ pid: process.pid }));
+  const warn = t.mock.fn<Logger["warn"]>();
+  const logger: Logger = { warn, info() {}, debug() {}, error() {}, child: () => logger };
+
+  assert.deepEqual(resolveOfficialPluginRoots({ logger, storageRoot }), []);
+  assert.equal(warn.mock.callCount(), 0);
+});

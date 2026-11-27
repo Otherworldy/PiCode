@@ -100,6 +100,38 @@ export function readOfficialPluginManifest(rootPath: string, pluginName: string)
   return { currentContents, manifest, manifestPath, mcpServers };
 }
 
+export function isOfficialPluginRuntimeManifestCurrent(input: {
+  pluginName: string;
+  rootPath: string;
+  runtimeRootPath?: string;
+}): boolean {
+  try {
+    const { currentContents, manifest, mcpServers } = readOfficialPluginManifest(
+      input.rootPath,
+      input.pluginName,
+    );
+    if (mcpServers === undefined) return true;
+    const hostPrefixArgs = officialPluginHostPrefixArgs();
+    if (!hostPrefixArgs) return true;
+    for (const mcpServer of Object.values(mcpServers)) {
+      const mcpServerEnv = isRecord(mcpServer.env) ? mcpServer.env : {};
+      mcpServer.command = process.execPath;
+      mcpServer.args = [
+        ...hostPrefixArgs,
+        join(input.runtimeRootPath ?? input.rootPath, ...MCP_SERVER_RELATIVE_PATH),
+      ];
+      mcpServer.env = {
+        ...mcpServerEnv,
+        ELECTRON_RUN_AS_NODE: "1",
+        [ZCODE_PLUGIN_ID_ENV_KEY]: `${input.pluginName}@${ZCODE_OFFICIAL_PLUGIN_MARKETPLACE}`,
+      };
+    }
+    return `${JSON.stringify(manifest, null, 2)}\n` === currentContents;
+  } catch {
+    return false;
+  }
+}
+
 export function writeOfficialPluginRuntimeManifest(input: OfficialRuntimeManifestInput): void {
   const { currentContents, manifest, manifestPath, mcpServers } = readOfficialPluginManifest(
     input.rootPath,

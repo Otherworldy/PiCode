@@ -31,6 +31,7 @@ import {
 import {
   findOfficialPluginManifestPath,
   InvalidOfficialPluginManifestError,
+  isOfficialPluginRuntimeManifestCurrent,
   OFFICIAL_PLUGIN_MANIFEST_PATHS,
   readOfficialPluginManifest,
   writeOfficialPluginRuntimeManifest,
@@ -44,7 +45,12 @@ const OFFICIAL_PLUGIN_MARKETPLACE = ZCODE_OFFICIAL_PLUGIN_MARKETPLACE;
 const SEA_PLUGIN_ASSET_PREFIX = "zcode-official-plugins/";
 const SEA_PLUGIN_MANIFEST_ASSET_KEY = `${SEA_PLUGIN_ASSET_PREFIX}manifest.json`;
 const SEED_MARKER_FILE = ".zcode-plugin-seed.json";
-const SEED_LOCK_TOTAL_BUDGET_MS = 15_000;
+// 同步 seed 等锁上限必须远低于 15s 协议请求超时，避免并发启动时直接触发主进程看门狗强杀。
+const SEED_LOCK_TOTAL_BUDGET_MS = 4_000;
+// 目标版本已有完整可用缓存时，刷新只是锦上添花；遇锁争用快速降级，不阻塞 Node 事件循环。
+const USABLE_SEED_LOCK_WAIT_MS = 100;
+const USABLE_DEGRADED_COOLDOWN_MS = 60_000;
+const usableSeedDegradedUntil = new Map<string, number>();
 
 const includedTopLevelPaths = new Set([
   ".mcp.json",
@@ -136,6 +142,32 @@ function seedBundledOfficialPlugins(input: {
       failedSeeds.push(plugin.definition);
       continue;
     }
+    if (
+      isSeedCurrent(targetRoot, plugin) &&
+      isOfficialPluginRuntimeManifestCurrent({
+        pluginName: plugin.definition.name,
+        rootPath: targetRoot,
+      }) &&
+      !existsSync(`${targetRoot}.backup`)
+    ) {
+      continue;
+    }
+
+    const alreadyUsable = isSeedUsable(targetRoot, plugin.definition);
+    const cooldownKey = `${targetRoot}\0${plugin.hash}`;
+    if (alreadyUsable && (usableSeedDegradedUntil.get(cooldownKey) ?? 0) > Date.now()) {
+      failedSeeds.push(plugin.definition);
+      continue;
+    }
+
+    const remainingBudgetMs = Math.max(0, seedLockDeadlineAt - Date.now());
+    const lockTimeoutMs = alreadyUsable
+      ? Math.min(USABLE_SEED_LOCK_WAIT_MS, remainingBudgetMs)
+      : remainingBudgetMs;
+    const pluginRetryBudget = alreadyUsable
+      ? createOfficialPluginCacheRetryBudget({ durationMs: 0 })
+      : retryBudget;
+
     try {
       withOfficialPluginSeedLock(
         targetRoot,
@@ -146,17 +178,18 @@ function seedBundledOfficialPlugins(input: {
           if (isSeedCurrent(targetRoot, plugin)) {
             const manifestWritten = tryWriteOfficialPluginRuntimeManifest({
               pluginName: plugin.definition.name,
-              retryBudget,
+              retryBudget: pluginRetryBudget,
               rootPath: targetRoot,
             });
             if (manifestWritten) {
-              cleanupLegacySeedBackup(targetRoot, retryBudget);
+              cleanupLegacySeedBackup(targetRoot, pluginRetryBudget);
+              usableSeedDegradedUntil.delete(cooldownKey);
               return;
             }
           }
 
           const temporaryRoot = `${targetRoot}.tmp-${process.pid}-${Date.now()}`;
-          removeOfficialPluginCacheDirectory(temporaryRoot, retryBudget);
+          removeOfficialPluginCacheDirectory(temporaryRoot, pluginRetryBudget);
           mkdirSync(temporaryRoot, { recursive: true });
 
           try {
@@ -176,7 +209,7 @@ function seedBundledOfficialPlugins(input: {
             // 清单解析或重写失败时不得移动旧缓存；MCP 参数仍需指向发布后的目录。
             writeOfficialPluginRuntimeManifest({
               pluginName: plugin.definition.name,
-              retryBudget,
+              retryBudget: pluginRetryBudget,
               rootPath: temporaryRoot,
               runtimeRootPath: targetRoot,
             });
@@ -184,17 +217,18 @@ function seedBundledOfficialPlugins(input: {
               join(temporaryRoot, SEED_MARKER_FILE),
               JSON.stringify(seedMarker(source, plugin), null, 2),
             );
-            replaceSeedRoot(temporaryRoot, targetRoot, plugin, retryBudget);
+            replaceSeedRoot(temporaryRoot, targetRoot, plugin, pluginRetryBudget);
+            usableSeedDegradedUntil.delete(cooldownKey);
           } catch (error) {
             try {
-              removeOfficialPluginCacheDirectory(temporaryRoot, retryBudget);
+              removeOfficialPluginCacheDirectory(temporaryRoot, pluginRetryBudget);
             } catch {
               // 临时目录清理失败不能覆盖真正的 seed 错误；目录名唯一，不会污染后续加载。
             }
             throw error;
           }
         },
-        { timeoutMs: Math.max(0, seedLockDeadlineAt - Date.now()) },
+        { timeoutMs: lockTimeoutMs },
       );
     } catch (error) {
       if (
@@ -210,6 +244,13 @@ function seedBundledOfficialPlugins(input: {
         // 完整时降级；目标缺失或仍旧时继续抛错，不能掩盖真实缓存损坏。
         (isNotFoundFsError(error) && isSeedCurrent(targetRoot, plugin))
       ) {
+        if (
+          alreadyUsable &&
+          (isTransientOfficialPluginCacheFsError(error) ||
+            isOfficialPluginSeedLockTimeoutError(error))
+        ) {
+          usableSeedDegradedUntil.set(cooldownKey, Date.now() + USABLE_DEGRADED_COOLDOWN_MS);
+        }
         warnCacheDegraded(input.logger, {
           error,
           operation: "seed_plugin",

@@ -87,6 +87,20 @@ describe("PiPluginsSection reload hint", () => {
       expect(html).toContain("text-ui-sm text-foreground-subtle");
     },
   );
+  it("does not report loading when rpcReady is false", () => {
+    const html = renderToStaticMarkup(
+      <ZCodeIntlProvider>
+        <PiPluginsSection
+          workspacePath="/workspace"
+          scope="user"
+          searchQuery=""
+          renderInventory={({ loading }) => <span>{String(loading)}</span>}
+        />
+      </ZCodeIntlProvider>,
+    );
+    expect(html).toContain("<span>false</span>");
+  });
+
   it("explains all four mutation types in both languages", () => {
     expect(zhCN["settings.plugins.pi.reloadHint"]).toContain("安装、卸载、更新或启停");
     expect(enUS["settings.plugins.pi.reloadHint"]).toContain(

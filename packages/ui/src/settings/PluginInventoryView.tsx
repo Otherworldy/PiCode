@@ -324,13 +324,15 @@ export function PluginInventoryView({
                                 // Pi 的加载态只由 Pi 自己决定，不能被 PiCode 目标就绪情况影响。
                                 (native ? nativeLoading : pi.loading)
                                   ? "settings.plugins.marketplace.catalogLoading"
-                                  : native && catalogUnavailable && !nativeInstalled.length
-                                    ? "settings.plugins.picode.inventoryUnknown"
-                                    : needle
-                                      ? "settings.plugins.store.searchEmpty"
-                                      : native
-                                        ? "settings.plugins.picode.manageEmpty"
-                                        : "settings.plugins.pi.empty",
+                                  : !ready && ((native && !nativeInstalled.length) || (!native && !pi.count))
+                                    ? "settings.plugins.picode.targetUnavailable"
+                                    : native && catalogUnavailable && !nativeInstalled.length
+                                      ? "settings.plugins.picode.inventoryUnknown"
+                                      : needle
+                                        ? "settings.plugins.store.searchEmpty"
+                                        : native
+                                          ? "settings.plugins.picode.manageEmpty"
+                                          : "settings.plugins.pi.empty",
                               )
                             )}
                             {native ? (

@@ -114,6 +114,14 @@ describe("Pi availability", () => {
     expect(text).toContain(enUS["settings.plugins.pi.empty"]);
     expect(text).not.toContain(enUS["settings.plugins.marketplace.catalogLoading"]);
   });
+
+  it("shows target unavailable instead of catalog loading or empty when ready is false", () => {
+    for (const kind of ["picode", "pi"] as const) {
+      const text = render({ kind, view: "installed", ready: false });
+      expect(text).toContain(enUS["settings.plugins.picode.targetUnavailable"]);
+      expect(text).not.toContain(enUS["settings.plugins.marketplace.catalogLoading"]);
+    }
+  });
 });
 
 describe("concurrent plugin install card states", () => {
