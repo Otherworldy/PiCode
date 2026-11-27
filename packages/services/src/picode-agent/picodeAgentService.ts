@@ -5,8 +5,14 @@ import {
   type NativePluginAttachmentRuntimePolicy,
   type NativePluginCatalogChangeEvent,
 } from "./nativePluginAttachment.js";
-import { respondToNativePluginHostPreferencesRequest, respondToNativePluginHostPreferencesWrite } from "./nativePluginHostPreferences.js";
-import { respondToNativePluginWorkspaceGitRequest, type NativePluginWorkspaceGitReader } from "./nativePluginWorkspaceGit.js";
+import {
+  respondToNativePluginHostPreferencesRequest,
+  respondToNativePluginHostPreferencesWrite,
+} from "./nativePluginHostPreferences.js";
+import {
+  respondToNativePluginWorkspaceGitRequest,
+  type NativePluginWorkspaceGitReader,
+} from "./nativePluginWorkspaceGit.js";
 import {
   respondToNativePluginWorkspaceFilesReadRequest,
   type NativePluginWorkspaceFilesReader,
@@ -38,7 +44,10 @@ import {
   type NativePluginSessionMetadataWritePort,
 } from "./nativePluginSessionMetadataWrite.js";
 import { ensureAppDataDir } from "@picode/shared/node";
-import { publishPiModelCatalog } from "#src/picode-agent/piModelCatalog.js";
+import {
+  createPiModelCatalogCoordinator,
+  publishPiModelCatalog,
+} from "#src/picode-agent/piModelCatalog.js";
 import { zcodeMcpUiSamplingResultSchema } from "@picode/shared";
 import { MCP_APPS_SAMPLING_TRANSPORT_TIMEOUT_MS } from "@picode/shared/mcp-apps";
 import { requestPluginReferenceCatalog } from "#src/picode-agent/pluginReferenceCatalogRequest.js";
@@ -139,6 +148,7 @@ import {
   zcodeStateUpdatedNotificationSchema,
   zcodeUserInputRequestParamsSchema,
   zcodeWorkspacePresentationSchema,
+  zcodePiModelCatalogChangedNotificationSchema,
   zcodePiModelsMutateResultSchema,
   zcodePiPluginsResultSchema,
   zcodeWorkspaceCancelGenerateTextResultSchema,
@@ -333,7 +343,10 @@ import { TaskIndexRepo } from "#src/session/taskIndexRepo.js";
 import { ZCodeAgentMcpStatusModeUnsupportedError } from "#src/picode-agent/picodeAgentErrors.js";
 import { ZCodeAgentProcessManager } from "./picodeAgentProcessManager.js";
 import type { ZCodeAgentProcessManagerOptions } from "./picodeAgentProcessManager.js";
-import type { PluginHostPreferencesSnapshotReader, PluginHostPreferencesWriter } from "#src/setting/pluginHostPreferences.js";
+import type {
+  PluginHostPreferencesSnapshotReader,
+  PluginHostPreferencesWriter,
+} from "#src/setting/pluginHostPreferences.js";
 import type { IOffPeakTaskService } from "#src/session/offPeakTask.js";
 import {
   ZCodeProtocolRequestTimeoutError,
@@ -1274,6 +1287,7 @@ export function createZCodeAgentService(
     PendingSessionRuntimePreferencesRequest
   >();
   const activeClientsByWorkspaceKey = new Map<string, ActiveWorkspaceClient>();
+  const piModelCatalogCoordinator = createPiModelCatalogCoordinator();
   const interactionPreferenceSyncByWorkspaceKey = new Map<string, Promise<void>>();
   let latestAppRuntimePreferences: ZCodeAgentAppRuntimePreferences | undefined;
   const waitingWorkspaceStartups = new Map<string, WaitingWorkspaceStartup>();
@@ -2023,6 +2037,40 @@ export function createZCodeAgentService(
           if (pending?.client === client) cancelProviderRuntimeHeaders(key, pending);
           return;
         }
+        if (message.method === zcodeProtocolNotifications.piModelCatalogChanged) {
+          const parsed = zcodePiModelCatalogChangedNotificationSchema.safeParse(message.params);
+          if (!parsed.success) {
+            logger.warn(undefined, "丢弃无效 PiCode Protocol pi/modelCatalogChanged 通知", {
+              issues: parsed.error.issues.map((issue) => ({
+                code: issue.code,
+                message: issue.message,
+                path: issue.path.join("."),
+              })),
+            });
+            return;
+          }
+          const expectedWorkspaceKey = resolveWorkspaceKey(workspace);
+          if (
+            resolveWorkspaceKey(parsed.data.workspace) !== expectedWorkspaceKey ||
+            activeClientsByWorkspaceKey.get(expectedWorkspaceKey)?.client !== client
+          ) {
+            return;
+          }
+          piModelCatalogCoordinator.acceptCatalogPush(
+            expectedWorkspaceKey,
+            client,
+            parsed.data.catalogSeq,
+            {
+              models: parsed.data.models,
+              ...(parsed.data.defaultProvider
+                ? { defaultProvider: parsed.data.defaultProvider }
+                : {}),
+              ...(parsed.data.defaultModel ? { defaultModel: parsed.data.defaultModel } : {}),
+              ...(parsed.data.defaultThought ? { defaultThought: parsed.data.defaultThought } : {}),
+            },
+          );
+          return;
+        }
         if (message.method === zcodeProtocolNotifications.pluginOperationProgress) {
           const parsed = zcodePluginOperationProgressNotificationSchema.safeParse(message.params);
           if (parsed.success) {
@@ -2228,7 +2276,11 @@ export function createZCodeAgentService(
         if (request.method === zcodeProtocolMethods.nativePluginWriteHostPreferences) {
           const write = options?.writePluginHostPreferences;
           void respondToNativePluginHostPreferencesWrite({
-            client, requestId: request.id, params: request.params, workspace, ...(write ? { write } : {}),
+            client,
+            requestId: request.id,
+            params: request.params,
+            workspace,
+            ...(write ? { write } : {}),
           });
           return;
         }
@@ -3936,8 +3988,10 @@ export function createZCodeAgentService(
 
     async readWorkspacePresentation(params: ZCodeAgentReadWorkspacePresentationParams) {
       const startedAt = Date.now();
+      const targetWorkspaceKey = resolveWorkspaceKey(params);
+      const requestEpoch = piModelCatalogCoordinator.beginPresentationRead(targetWorkspaceKey);
       logger.info(undefined, "开始请求 PiCode Protocol workspace/readPresentation", {
-        workspaceKey: resolveWorkspaceKey(params),
+        workspaceKey: targetWorkspaceKey,
         workspacePath: params.workspacePath,
       });
       try {
@@ -3990,7 +4044,7 @@ export function createZCodeAgentService(
           workspacePath: params.workspacePath,
         });
         if (presentation.models) {
-          publishPiModelCatalog({
+          piModelCatalogCoordinator.commitPresentationRead(targetWorkspaceKey, requestEpoch, {
             models: presentation.models,
             ...(presentation.defaultProvider
               ? { defaultProvider: presentation.defaultProvider }

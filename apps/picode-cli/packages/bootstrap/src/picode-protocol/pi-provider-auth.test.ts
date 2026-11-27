@@ -98,3 +98,46 @@ it("acknowledges the operation before prompting and cancels despite an occupied 
     await transport.waitForClose();
   }
 });
+
+it("executes workspace/readPresentation immediately even when multiple session requests occupy the FIFO queue", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const unblock = Promise.withResolvers<void>();
+  const received: Record<string, unknown>[] = [];
+  const transport = new ZCodeProtocolNdjsonConnection({
+    input,
+    output,
+    async handleMessage(message) {
+      if (!("id" in message && "method" in message)) return;
+      if (message.method === "session/send" || message.method === "session/read") {
+        await unblock.promise;
+      }
+      return { id: message.id, result: { method: message.method } };
+    },
+  });
+  output.on("data", (chunk: Buffer) => {
+    for (const line of chunk.toString().trim().split("\n")) received.push(JSON.parse(line));
+  });
+  const send = (...messages: unknown[]) =>
+    input.write(messages.map((message) => JSON.stringify(message)).join("\n") + "\n");
+  transport.start();
+  try {
+    send(
+      { id: 1, method: "session/send" },
+      { id: 2, method: "session/read" },
+      {
+        id: 3,
+        method: zcodeProtocolMethods.workspaceReadPresentation,
+        params: { workspace: { workspacePath: "/fixture", workspaceKey: "/fixture" } },
+      },
+    );
+    await setImmediate();
+    expect(received).toEqual([
+      { id: 3, result: { method: zcodeProtocolMethods.workspaceReadPresentation } },
+    ]);
+  } finally {
+    unblock.resolve();
+    input.end();
+    await transport.waitForClose();
+  }
+});

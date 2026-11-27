@@ -14,7 +14,9 @@ import {
 
 export function createProtocolPiProviderAuth(
   emit: (event: ZCodePiProviderAuthEvent) => void,
-  createAdapter = createProductionPiProviderAuth,
+  createAdapter: () => ReturnType<
+    typeof createProductionPiProviderAuth
+  > = createProductionPiProviderAuth,
 ) {
   let adapter: ReturnType<typeof createProductionPiProviderAuth> | undefined;
   function getAdapter() {

@@ -218,6 +218,7 @@ export const zcodeProtocolNotifications = {
   storageStartup: "startup/storageState",
   providerRuntimeHeadersCancelled: "interaction/providerRuntimeHeadersCancelled",
   pluginOperationProgress: "plugins/operationProgress",
+  piModelCatalogChanged: "pi/modelCatalogChanged",
 } as const;
 
 /** 启动控制面独立于 task stream；数据库身份不可携带路径/凭据。 */
@@ -1923,6 +1924,19 @@ export const zcodeWorkspacePresentationSchema = z
   })
   .strict();
 export type ZCodeWorkspacePresentation = z.infer<typeof zcodeWorkspacePresentationSchema>;
+export const zcodePiModelCatalogChangedNotificationSchema = z
+  .object({
+    workspace: zcodeWorkspaceRefSchema,
+    catalogSeq: z.number().int().positive(),
+    models: z.array(zcodePiCatalogModelSchema),
+    defaultProvider: z.string().min(1).optional(),
+    defaultModel: z.string().min(1).optional(),
+    defaultThought: z.string().min(1).optional(),
+  })
+  .strict();
+export type ZCodePiModelCatalogChangedNotification = z.infer<
+  typeof zcodePiModelCatalogChangedNotificationSchema
+>;
 const zcodePiProviderModelDraftSchema = z
   .object({
     id: z.string().min(1),

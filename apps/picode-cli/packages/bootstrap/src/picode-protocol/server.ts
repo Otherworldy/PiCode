@@ -90,12 +90,14 @@ import { createSessionContentSource } from "../picode-protocol-v4/plugin-session
 import { PluginSessionHistoryError } from "../picode-protocol-v4/plugin-session-history.js";
 import { createProtocolNativePluginPage } from "./native-plugin-page.js";
 import { createProtocolNativePluginPlatformSelection } from "./native-plugin-platform-selection.js";
-import { createNativePluginProjectsPageReader, createNativePluginProjectsReader } from "./native-plugin-projects.js";
 import {
-  createNativePluginHostPreferencesReader,
-} from "./native-plugin-host-preferences.js";
+  createNativePluginProjectsPageReader,
+  createNativePluginProjectsReader,
+} from "./native-plugin-projects.js";
+import { createNativePluginHostPreferencesReader } from "./native-plugin-host-preferences.js";
 import { summarizeSessionTitle } from "./session-title-summary.js";
 import {
+  createPiModelCatalogNotificationBridge,
   mutatePiModels,
   mutatePiPlugins,
   readWorkspacePresentation,
@@ -177,6 +179,7 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  createProductionPiProviderAuth,
   createSdkSessionFactory,
   ensurePiSdk,
   getPiSdkStatus,
@@ -302,9 +305,8 @@ export class ZCodeProtocolAgentServer {
 
   private messageSink?: (message: ZCodeProtocolOutboundMessage) => void;
   private clientDisconnectError?: Error;
-  private readonly piProviderAuth = createProtocolPiProviderAuth((params) => {
-    this.messageSink?.({ method: zcodeProtocolMethods.piProviderAuthEvent, params });
-  });
+  private readonly piProviderAuth: ReturnType<typeof createProtocolPiProviderAuth>;
+  private stopPiModelCatalogSync?: () => void;
   /**
    * 原生插件客户端附件：只由 Desktop Host 的私有 stdio 帧调用，不注册成 MessagePort
    * channel，Renderer 与插件页面都拿不到这个入口。
@@ -350,6 +352,12 @@ export class ZCodeProtocolAgentServer {
   private nextClientRequestId = 1;
 
   constructor(deps: ZCodeProtocolAgentDependencies) {
+    this.piProviderAuth = createProtocolPiProviderAuth(
+      (params) => {
+        this.messageSink?.({ method: zcodeProtocolMethods.piProviderAuthEvent, params });
+      },
+      () => createProductionPiProviderAuth(deps.cwd),
+    );
     const historySource = deps.sessionStore;
     const listSelectionInputs = historySource?.listSessionInputs?.bind(historySource);
     const nativePluginModelGate = new NativePluginModelCompletionGate({ logger: this.logger });
@@ -589,8 +597,8 @@ export class ZCodeProtocolAgentServer {
       else if (event.kind === "pluginDisabled") {
         nativePluginModelGate.abortPlugin(event.pluginId);
         this.context?.piHost?.revokePluginMode?.(event.pluginId, event.workspaceKey);
-      }
-      else if (event.kind === "attachment") nativePluginModelGate.abortAttachment(event.attachmentId);
+      } else if (event.kind === "attachment")
+        nativePluginModelGate.abortAttachment(event.attachmentId);
       else if (event.kind === "session") nativePluginModelGate.abortSession(event);
       else if (event.kind === "dispose") nativePluginModelGate.abortAll();
     });
@@ -620,12 +628,13 @@ export class ZCodeProtocolAgentServer {
       piHost: new HostSessionRegistry({
         capabilities,
         pluginGuiHub: this.pluginGuiHub,
-        resolveDeclarativeCommand: (cwd, text) => resolveZCodeCustomCommandPrompt(text, {
-          declarativeOnly: true,
-          env: resolvedDeps.env,
-          logger: this.logger,
-          workingDirectory: cwd,
-        }),
+        resolveDeclarativeCommand: (cwd, text) =>
+          resolveZCodeCustomCommandPrompt(text, {
+            declarativeOnly: true,
+            env: resolvedDeps.env,
+            logger: this.logger,
+            workingDirectory: cwd,
+          }),
         storageRoot: join(ensureAppDataDir(homedir())),
         onConversationOpenTiming: (timing) => {
           this.logger?.info(
@@ -718,6 +727,7 @@ export class ZCodeProtocolAgentServer {
         targetCount: sessionResidentTargetCount,
       },
     );
+    this.stopPiModelCatalogSync = createPiModelCatalogNotificationBridge(this.context);
   }
 
   get hasPiHost(): boolean {
@@ -783,6 +793,8 @@ export class ZCodeProtocolAgentServer {
 
   disconnectClient(error: Error): void {
     this.clientDisconnectError = error;
+    this.stopPiModelCatalogSync?.();
+    this.stopPiModelCatalogSync = undefined;
     this.piProviderAuth.disconnect();
     this.nativePluginModelGate.abortAll();
     void this.nativePluginPage.dispose();

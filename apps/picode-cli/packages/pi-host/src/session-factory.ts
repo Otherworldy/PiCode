@@ -1,6 +1,6 @@
 import type { NativePluginToolBinding } from "@picode/contracts";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type {
   CreateAgentSessionOptions,
   CreateAgentSessionResult,
@@ -8,6 +8,12 @@ import type {
   ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
 import { refreshPiModelAvailability } from "./pi-model-availability.js";
+import {
+  attachPiModelCatalogObserver,
+  markPiExtensionProvidersLoaded,
+  waitPiExtensionWarmupIfRunning,
+  warmProductionExtensionProviders,
+} from "./pi-model-catalog-sync.js";
 import { createPiOAuthCredentialStore } from "./pi-oauth-credential-store.js";
 import { createPiProviderAuthAdapter } from "./pi-provider-auth.js";
 import { ensurePiSdk, piCoding } from "./pi-sdk.js";
@@ -128,10 +134,12 @@ async function createIsolatedRuntime(delegate: DelegateProvider): Promise<ModelR
   return runtime;
 }
 
-let productionRuntime: Promise<{
-  runtime: ModelRuntime;
-  store: ReturnType<typeof createPiOAuthCredentialStore>;
-}> | undefined;
+let productionRuntime:
+  | Promise<{
+      runtime: ModelRuntime;
+      store: ReturnType<typeof createPiOAuthCredentialStore>;
+    }>
+  | undefined;
 
 function getProductionModelRuntimeResources() {
   productionRuntime ??= ensurePiSdk().then(async () => {
@@ -140,6 +148,7 @@ function getProductionModelRuntimeResources() {
     await alignStoredModelApi(agentDir);
     const store = createPiOAuthCredentialStore(join(agentDir, "auth.json"));
     const runtime = await coding.ModelRuntime.create({ credentials: store.credentials });
+    attachPiModelCatalogObserver(runtime);
     return { runtime, store };
   });
   return productionRuntime;
@@ -149,11 +158,105 @@ async function getProductionModelRuntime(): Promise<ModelRuntime> {
   return (await getProductionModelRuntimeResources()).runtime;
 }
 
-export async function createProductionPiProviderAuth() {
+export async function warmExtensionProvidersIntoRuntime(input: {
+  runtime: ModelRuntime;
+  cwd: string;
+  agentDir: string;
+  switchRoot?: string;
+}): Promise<void> {
+  await ensurePiSdk();
+  const coding = piCoding();
+  const settingsManager = coding.SettingsManager.create(input.cwd, input.agentDir);
+  const loader = createSessionResourceLoader(
+    {
+      cwd: input.cwd,
+      agentDir: input.agentDir,
+      settingsManager,
+      extensionFactories: [],
+      noSkills: true,
+      noPromptTemplates: true,
+      noThemes: true,
+      noContextFiles: true,
+    },
+    () => zcodePluginLoaderExtras(input.cwd, input.agentDir, [], input.switchRoot),
+  );
+  await loader.reload();
+  const loadedExtensions = loader.getExtensions();
+  const enabledPaths = new Set(
+    loadedExtensions.extensions.flatMap((extension) => [
+      extension.path,
+      extension.resolvedPath,
+      resolve(extension.resolvedPath),
+    ]),
+  );
+  const isEnabledEntry = (extensionPath: string) =>
+    enabledPaths.has(extensionPath) || enabledPaths.has(resolve(extensionPath));
+  const extensionRuntime = loadedExtensions.runtime as unknown as {
+    pendingProviderRegistrations?: Array<{
+      name: string;
+      config: unknown;
+      extensionPath: string;
+    }>;
+    pendingNativeProviderRegistrations?: Array<{ provider: unknown; extensionPath: string }>;
+    pendingVirtualModelRegistrations?: Array<{ definition: unknown; extensionPath: string }>;
+  };
+  for (const entry of extensionRuntime.pendingProviderRegistrations ?? []) {
+    if (!isEnabledEntry(entry.extensionPath)) continue;
+    try {
+      input.runtime.registerProvider(entry.name, entry.config as never);
+    } catch (error) {
+      console.warn("pi-host failed to warm extension provider", {
+        providerId: entry.name,
+        extensionPath: entry.extensionPath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  for (const entry of extensionRuntime.pendingNativeProviderRegistrations ?? []) {
+    if (!isEnabledEntry(entry.extensionPath)) continue;
+    try {
+      input.runtime.registerNativeProvider(entry.provider as never);
+    } catch (error) {
+      console.warn("pi-host failed to warm native extension provider", {
+        extensionPath: entry.extensionPath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  for (const entry of extensionRuntime.pendingVirtualModelRegistrations ?? []) {
+    if (!isEnabledEntry(entry.extensionPath)) continue;
+    try {
+      input.runtime.registerVirtualModel(entry.definition as never);
+    } catch (error) {
+      console.warn("pi-host failed to warm extension virtual model", {
+        extensionPath: entry.extensionPath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+}
+
+function scheduleProductionExtensionWarmup(runtime: ModelRuntime, extensionCwd?: string): void {
+  const cwd = extensionCwd?.trim();
+  if (!cwd || readProcessSshRemoteSpec(cwd)) return;
+  const agentDir = piCoding().getAgentDir();
+  warmProductionExtensionProviders({
+    agentDir,
+    cwd,
+    run: () => warmExtensionProvidersIntoRuntime({ runtime, cwd, agentDir }),
+  });
+}
+
+export async function createProductionPiProviderAuth(extensionCwd?: string) {
   const { runtime, store } = await getProductionModelRuntimeResources();
+  scheduleProductionExtensionWarmup(runtime, extensionCwd);
   const coding = piCoding();
   const settings = coding.SettingsManager.create(process.cwd(), coding.getAgentDir());
-  return createPiProviderAuthAdapter(runtime, { getDeviceId: () => settings.getOrCreateDeviceId() }, store);
+  return createPiProviderAuthAdapter(
+    runtime,
+    { getDeviceId: () => settings.getOrCreateDeviceId() },
+    store,
+  );
 }
 
 /**
@@ -213,7 +316,10 @@ function catalogContextWindow(model: { contextWindow?: number }): number | undef
   return Math.floor(value);
 }
 
-export async function listPiCatalog(options?: { refreshAvailability?: boolean }): Promise<{
+export async function listPiCatalog(options?: {
+  refreshAvailability?: boolean;
+  extensionCwd?: string;
+}): Promise<{
   models: Array<{
     providerId: string;
     modelId: string;
@@ -226,6 +332,7 @@ export async function listPiCatalog(options?: { refreshAvailability?: boolean })
   defaultThought?: string;
 }> {
   const runtime = await getProductionModelRuntime();
+  scheduleProductionExtensionWarmup(runtime, options?.extensionCwd);
   if (options?.refreshAvailability) await refreshPiModelAvailability(runtime);
   const settings = piCoding().SettingsManager.create(process.cwd(), piCoding().getAgentDir());
   return {
@@ -245,8 +352,9 @@ export async function listPiCatalog(options?: { refreshAvailability?: boolean })
   };
 }
 
-async function listPiAvailableModelEntries(refreshAvailability: boolean) {
+async function listPiAvailableModelEntries(refreshAvailability: boolean, extensionCwd?: string) {
   const runtime = await getProductionModelRuntime();
+  scheduleProductionExtensionWarmup(runtime, extensionCwd);
   if (refreshAvailability) await refreshPiModelAvailability(runtime);
   return runtime.getAvailableSnapshot().map((model) => ({
     providerId: model.provider,
@@ -269,6 +377,7 @@ export type PiModelsAction = "get" | "upsert" | "delete" | "setDefault" | "disco
 
 export async function mutatePiCatalog(input: {
   action: PiModelsAction;
+  extensionCwd?: string;
   provider?: PiProviderDraft;
   providerId?: string;
   defaultProvider?: string;
@@ -308,9 +417,13 @@ export async function mutatePiCatalog(input: {
     if (input.action === "upsert" || input.action === "delete") {
       await notifyCompactionModelCatalogChanged(agentDir);
     }
-    const availableModels = input.action === "discover"
-      ? undefined
-      : await listPiAvailableModelEntries(input.action === "get").catch(() => undefined);
+    const availableModels =
+      input.action === "discover"
+        ? undefined
+        : await listPiAvailableModelEntries(
+            input.action === "get",
+            input.action === "get" ? input.extensionCwd : undefined,
+          ).catch(() => undefined);
     return {
       ...view,
       ...(availableModels ? { availableModels } : {}),
@@ -547,34 +660,43 @@ export function createSdkSessionFactory(
             },
           },
           ...(runNativePluginTool
-            ? [{
-                name: "picode-native-plugin-tools",
-                hidden: true,
-                factory: (pi: ExtensionAPI) => {
-                  pi.on("session_start", () => {
-                    const names = new Set(pi.getAllTools().map((tool) => tool.name));
-                    const registered: typeof nativeTools = [];
-                    for (const binding of nativeTools) {
-                      const { name, description, inputSchema } = binding.tool;
-                      // Pi 在 session_start 前尚未绑定工具目录，不能在 factory 阶段查重。
-                      if (names.has(name)) continue;
-                      pi.registerTool({
-                        name,
-                        label: name,
-                        description,
-                        parameters: inputSchema as Parameters<ExtensionAPI["registerTool"]>[0]["parameters"],
-                        execute: async (callId, args, signal) => ({
-                          content: [{ type: "text", text: await runNativePluginTool(binding, args, callId, signal) }],
-                          details: {},
-                        }),
-                      });
-                      names.add(name);
-                      registered.push(binding);
-                    }
-                    input.onNativePluginToolsRegistered?.(registered);
-                  });
+            ? [
+                {
+                  name: "picode-native-plugin-tools",
+                  hidden: true,
+                  factory: (pi: ExtensionAPI) => {
+                    pi.on("session_start", () => {
+                      const names = new Set(pi.getAllTools().map((tool) => tool.name));
+                      const registered: typeof nativeTools = [];
+                      for (const binding of nativeTools) {
+                        const { name, description, inputSchema } = binding.tool;
+                        // Pi 在 session_start 前尚未绑定工具目录，不能在 factory 阶段查重。
+                        if (names.has(name)) continue;
+                        pi.registerTool({
+                          name,
+                          label: name,
+                          description,
+                          parameters: inputSchema as Parameters<
+                            ExtensionAPI["registerTool"]
+                          >[0]["parameters"],
+                          execute: async (callId, args, signal) => ({
+                            content: [
+                              {
+                                type: "text",
+                                text: await runNativePluginTool(binding, args, callId, signal),
+                              },
+                            ],
+                            details: {},
+                          }),
+                        });
+                        names.add(name);
+                        registered.push(binding);
+                      }
+                      input.onNativePluginToolsRegistered?.(registered);
+                    });
+                  },
                 },
-              }]
+              ]
             : []),
           {
             name: "picode-plugin-mode-prompt",
@@ -640,7 +762,7 @@ export function createSdkSessionFactory(
       },
       async () => {
         if (runNativePluginTool) {
-          nativeTools = await options.capabilities?.nativePluginTools?.(input.cwd) ?? [];
+          nativeTools = (await options.capabilities?.nativePluginTools?.(input.cwd)) ?? [];
         }
         const prevDispose = disposePackageExtensions;
         disposePackageExtensions = undefined;
@@ -687,7 +809,13 @@ export function createSdkSessionFactory(
           : { loader: { additionalSkillPaths: skillPaths } };
       },
     );
+    if (!isolated && input.loadExtensions && !ssh) {
+      await waitPiExtensionWarmupIfRunning(agentDir, input.cwd);
+    }
     await resourceLoader.reload();
+    if (!isolated && input.loadExtensions && !ssh) {
+      markPiExtensionProvidersLoaded(agentDir, input.cwd);
+    }
     // 本地不塞 read/bash/grep/find。Pi 自己有，扩展（pi-fff）才能按原名换掉。
     // SSH 必须换成远端读写，否则这些工具打到本机盘。
     const sshTools = ssh ? piCoding().createCodingTools(input.cwd, sshCodingToolOptions(ssh)) : [];
@@ -868,11 +996,17 @@ export function createSdkSessionFactory(
       const entryId = appendMessage(message);
       if ((message.role === "assistant" || message.role === "user") && hasWrittenSessionFile()) {
         const picodeInput = readPiInputIdentity((message as { picodeInput?: unknown }).picodeInput);
-        const toolCallIds = message.role === "assistant"
-          ? message.content.filter((part) => part.type === "toolCall").map((call) => call.id)
-          : undefined;
+        const toolCallIds =
+          message.role === "assistant"
+            ? message.content.filter((part) => part.type === "toolCall").map((call) => call.id)
+            : undefined;
         for (const listener of persistedListeners)
-          listener({ role: message.role, entryId, ...(picodeInput ? { picodeInput } : {}), toolCallIds });
+          listener({
+            role: message.role,
+            entryId,
+            ...(picodeInput ? { picodeInput } : {}),
+            toolCallIds,
+          });
       }
       return entryId;
     };

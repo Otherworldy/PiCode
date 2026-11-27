@@ -204,9 +204,12 @@ export function App({
     workspaceIdentity,
     workspaceRpcTarget.remoteTarget,
   );
+  const wasWorkspaceVisibleRef = useRef(isWorkspaceVisible);
   useEffect(() => {
+    const wasVisible = wasWorkspaceVisibleRef.current;
+    wasWorkspaceVisibleRef.current = isWorkspaceVisible;
     if (!isDesktop || !isWorkspaceVisible || isRemoteTarget || !workspaceAbsPath) return;
-    const onFocus = () => {
+    const readCatalog = () => {
       // Host 会把 presentation 目录发布到 Composer 订阅的模型选择服务。
       void zcodeSessionService
         .readWorkspacePresentation({
@@ -215,8 +218,12 @@ export function App({
         })
         .catch(() => undefined);
     };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    if (!wasVisible) {
+      // 同窗口内从设置页返回聊天页不会触发 window focus，补一次后台同步。
+      readCatalog();
+    }
+    window.addEventListener("focus", readCatalog);
+    return () => window.removeEventListener("focus", readCatalog);
   }, [
     isDesktop,
     isRemoteTarget,

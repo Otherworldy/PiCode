@@ -1,6 +1,12 @@
 import { createRoot } from "react-dom/client";
 import { Emitter } from "@picode/rpc";
-import type { IServiceAccessor, IZCodeAgentService, IZCodeSessionService } from "@picode/services";
+import type {
+  IModelSelectionService,
+  IServiceAccessor,
+  IZCodeAgentService,
+  IZCodeSessionService,
+  ModelSelectionView,
+} from "@picode/services";
 import type {
   IPlatformService,
   ZCodePiModelsMutateParams,
@@ -15,6 +21,7 @@ import { PiModelCatalogSection } from "@/settings/PiModelCatalogSection.js";
 const root = document.querySelector("#root")!;
 const workspace = { workspacePath: "/fixture", workspaceKey: "/fixture" };
 const events = new Emitter<ZCodePiProviderAuthViewEvent>();
+const modelSelectionChanged = new Emitter<ModelSelectionView>();
 let connected = false;
 let refreshes = 0;
 let modelId = "fixture-model";
@@ -22,6 +29,16 @@ let thought = "medium";
 
 document.addEventListener("fixture-external-credential-change", (event) => {
   if (event instanceof CustomEvent) connected = event.detail === true;
+});
+
+document.addEventListener("fixture-runtime-catalog-push", (event) => {
+  if (event instanceof CustomEvent) {
+    connected = event.detail === true;
+    modelSelectionChanged.fire({
+      revision: refreshes + 1,
+      providers: [],
+    } as unknown as ModelSelectionView);
+  }
 });
 
 function fixtureModel(id: string, name: string) {
@@ -146,8 +163,16 @@ const agent = {
   },
 } as unknown as Pick<IZCodeAgentService, "requestPiProviderAuth" | "onPiProviderAuthEvent">;
 
+const modelSelectionService = {
+  async getView() {
+    return { revision: refreshes + 1, providers: [] } as unknown as ModelSelectionView;
+  },
+  onDidChange: modelSelectionChanged.event,
+} as IModelSelectionService;
+
 const platform = { openExternal() {} } as IPlatformService;
 const services = {
+  modelSelectionService,
   zcodeAgentService: agent,
   zcodeSessionService: session,
 } as unknown as IServiceAccessor;
