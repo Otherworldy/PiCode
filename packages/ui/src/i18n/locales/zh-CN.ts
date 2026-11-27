@@ -1700,6 +1700,14 @@ const zhCN: Record<string, string> = {
   "settings.about.viewOnGithub": "在 GitHub 上查看",
   "settings.about.retry": "重试",
   "settings.about.readyToInstall": "安装包已下载完成，准备安装",
+  "settings.about.autoCheckUpdates": "自动检查并下载更新",
+  "settings.about.autoCheckUpdatesDescription":
+    "开启后会在后台定时检查并自动下载新版本；关闭后仅在手动点击「检查更新」时检查，不会触发自动更新。",
+  "settings.about.includePrerelease": "接收测试版本更新",
+  "settings.about.includePrereleaseDescription":
+    "开启后可检测到测试版（如 Beta、RC）更新；关闭时仅接收正式版本更新。",
+  "settings.about.prereleaseBadge": "测试版",
+  "settings.about.updateSettingFailed": "保存更新设置失败，请重试",
   "appUpdate.action": "更新",
   "appUpdate.restartTitle": "更新需要重启应用",
   "appUpdate.openTitle": "更新已准备好",
@@ -1729,7 +1737,7 @@ const zhCN: Record<string, string> = {
     "PiCode 会退出并在后台完成安装，然后自动重新打开。如果系统要求授权，确认一次即可。",
   "settings.about.openedHint": "已打开安装盘。把 PiCode 拖到应用程序文件夹后重新打开。",
   "settings.about.relaunchHint": "新版本已替换当前 AppImage，正在重新打开。",
-  "settings.about.error.noRelease": "还没有可安装的正式版本。",
+  "settings.about.error.noRelease": "还没有可安装的发布版本。",
   "settings.about.error.network": "检查更新失败，请稍后重试。",
   "settings.about.error.noAsset": "这个版本没有适合当前系统的安装包。",
   "settings.about.error.unpackaged": "开发模式不能安装更新。",

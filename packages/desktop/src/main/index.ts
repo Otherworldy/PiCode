@@ -182,7 +182,10 @@ import { resolveCanonicalWslTarget } from "./desktopWslTargetResolver.js";
 import { setBrowserUseGuestWebContentsIdsProvider } from "./resourceManagerWindow.js";
 import { createDesktopHelpConfigReader } from "./desktopHelpConfig.js";
 import { registerPlatformIpcHandlers } from "./desktopMainIpcPlatform.js";
-import { registerAppUpdateIpc } from "./appUpdate/registerAppUpdateIpc.js";
+import {
+  registerAppUpdateIpc,
+  type AppUpdateIpcHandle,
+} from "./appUpdate/registerAppUpdateIpc.js";
 import {
   loadCliMcpFromUserDirectory,
   migrateLegacyCommonMcp,
@@ -250,6 +253,7 @@ let closeToTrayOnWindows = true;
 // powerSaveBlocker("prevent-app-suspension")，阻止系统闲置休眠（防不了合盖/手动睡眠）。
 // 不再绑定闲时任务活跃计数——设置页「常规」与 Automations 入口镜像同一配置。
 let keepAwakeWhileRunning = false;
+let appUpdateIpcHandle: AppUpdateIpcHandle | null = null;
 let powerSaveBlockerId: number | null = null;
 function reconcileKeepAwakeBlocker(): void {
   const shouldBlock = keepAwakeWhileRunning;
@@ -848,6 +852,21 @@ function syncImmediateAppSettings(patch: Partial<AppSettings>) {
     // 落盘已完成（useSettings.update 先 await settingService.update 再走本通道），
     // 这里重建应用菜单 accelerator，并通知所有窗口刷新设置快照。
     rebuildMenu();
+    for (const win of getApplicationWindowsExcludingCuaIndicator()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(PlatformChannels.SettingsChanged);
+      }
+    }
+  }
+
+  if (
+    typeof patch.autoCheckAppUpdates === "boolean" ||
+    typeof patch.includePrereleaseUpdates === "boolean"
+  ) {
+    appUpdateIpcHandle?.syncPreferences({
+      autoCheckAppUpdates: patch.autoCheckAppUpdates,
+      includePrereleaseUpdates: patch.includePrereleaseUpdates,
+    });
     for (const win of getApplicationWindowsExcludingCuaIndicator()) {
       if (!win.isDestroyed()) {
         win.webContents.send(PlatformChannels.SettingsChanged);
@@ -1530,7 +1549,7 @@ app.whenReady().then(async () => {
     logger,
   });
 
-  registerAppUpdateIpc({
+  appUpdateIpcHandle = registerAppUpdateIpc({
     logger,
     quit: () => {
       void prepareAppQuit("app-update").finally(() => {
@@ -1545,6 +1564,13 @@ app.whenReady().then(async () => {
         httpProxy: settings.httpProxy,
         httpProxyNoProxy: settings.httpProxyNoProxy,
         httpProxyCaCertPath: settings.httpProxyCaCertPath,
+      };
+    },
+    readUpdatePreferences: async () => {
+      const settings = await mainSettingService.get();
+      return {
+        autoCheckAppUpdates: settings.autoCheckAppUpdates ?? true,
+        includePrereleaseUpdates: settings.includePrereleaseUpdates ?? false,
       };
     },
   });

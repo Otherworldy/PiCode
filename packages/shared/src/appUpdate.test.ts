@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  compareAppUpdateVersions,
   compareNumericVersions,
+  githubReleasesListUrl,
   readGitHubLatestRelease,
+  readGitHubReleases,
   selectReleaseAsset,
   type ReleaseAssetCandidate,
 } from "./appUpdate.js";
@@ -55,8 +58,51 @@ describe("app update release selection", () => {
     });
     expect(release).toEqual({
       version: "v3.14.4",
+      isPrerelease: false,
       notes: "notes",
       assets: [{ name: "ok.exe", url: "https://example.com/ok.exe", size: 4 }],
     });
+  });
+
+  it("compares full SemVer versions including prereleases", () => {
+    expect(compareAppUpdateVersions("4.0.0", "v5.0.0-beta.1")).toBeLessThan(0);
+    expect(compareAppUpdateVersions("5.0.0-beta.1", "v5.0.0-beta.2")).toBeLessThan(0);
+    expect(compareAppUpdateVersions("5.0.0-beta.2", "v5.0.0-beta.10")).toBeLessThan(0);
+    expect(compareAppUpdateVersions("5.0.0-beta.10", "v5.0.0")).toBeLessThan(0);
+    expect(compareAppUpdateVersions("5.0.0-beta.1", "v4.0.0")).toBeGreaterThan(0);
+  });
+
+  it("filters drafts and selects the highest release by channel", () => {
+    const releases = [
+      { tag_name: "v5.0.1-alpha.1", draft: true, prerelease: true, body: "draft", assets: [] },
+      { tag_name: "v5.0.0-beta.2", draft: false, prerelease: true, body: "beta2", assets: [] },
+      { tag_name: "v5.0.0-beta.1", draft: false, prerelease: true, body: "beta1", assets: [] },
+      { tag_name: "v4.0.0", draft: false, prerelease: false, body: "stable", assets: [] },
+    ];
+
+    expect(githubReleasesListUrl("Otherworldy/PiCode")).toBe(
+      "https://api.github.com/repos/Otherworldy/PiCode/releases?per_page=20",
+    );
+    expect(readGitHubReleases(releases, { includePrerelease: false })).toEqual({
+      version: "v4.0.0",
+      isPrerelease: false,
+      notes: "stable",
+      assets: [],
+    });
+    expect(readGitHubReleases(releases, { includePrerelease: true })).toEqual({
+      version: "v5.0.0-beta.2",
+      isPrerelease: true,
+      notes: "beta2",
+      assets: [],
+    });
+    expect(
+      readGitHubReleases(
+        [
+          { tag_name: "v5.0.0-beta.2", draft: false, prerelease: true, body: "beta2", assets: [] },
+          { tag_name: "v5.0.0", draft: false, prerelease: false, body: "ga", assets: [] },
+        ],
+        { includePrerelease: true },
+      )?.version,
+    ).toBe("v5.0.0");
   });
 });

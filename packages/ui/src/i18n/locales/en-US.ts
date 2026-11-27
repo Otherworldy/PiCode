@@ -1820,6 +1820,14 @@ const enUS: Record<string, string> = {
   "settings.about.viewOnGithub": "View on GitHub",
   "settings.about.retry": "Retry",
   "settings.about.readyToInstall": "Installer downloaded, ready to install",
+  "settings.about.autoCheckUpdates": "Automatically check and download updates",
+  "settings.about.autoCheckUpdatesDescription":
+    "Check for updates in the background and download them automatically. When off, updates are only checked when you click Check for updates.",
+  "settings.about.includePrerelease": "Receive prerelease updates",
+  "settings.about.includePrereleaseDescription":
+    "Include beta and release candidate builds when checking for updates. When off, only stable releases are offered.",
+  "settings.about.prereleaseBadge": "Prerelease",
+  "settings.about.updateSettingFailed": "Failed to save update preference. Please try again.",
   "appUpdate.action": "Update",
   "appUpdate.restartTitle": "Restart required to update",
   "appUpdate.openTitle": "Update ready",

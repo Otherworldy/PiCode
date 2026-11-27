@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- 关于页各分区共享同一份版本/环境快照，拆文件会把状态外置成 props 传递。 */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -10,55 +10,126 @@ import {
   RefreshCw,
   Sparkles,
 } from "lucide-react";
-import { ZCODE_VERSION, type AppUpdateSnapshot } from "@picode/shared";
+import {
+  ZCODE_VERSION,
+  type AppUpdateErrorCode,
+  type AppUpdateSnapshot,
+} from "@picode/shared";
 import piLogoUrl from "@/assets/pi_logo.svg";
 import { Button } from "@/components/ui/button.js";
+import { Switch } from "@/components/ui/switch.js";
 import { toast } from "@/components/ui/toast.js";
 import { cn } from "@/components/lib/utils.js";
 import { usePlatform } from "@/hooks/usePlatform.js";
+import { useSettings } from "@/hooks/useSettingService.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { SettingsGroupCard, SettingsRow } from "@/settings/SettingsPageParts.js";
-import { StatusDot, type StatusDotTone } from "@/settings/StatusDot.js";
+import { StatusDot } from "@/settings/StatusDot.js";
 
 const GITHUB_REPO_URL = "https://github.com/Otherworldy/PiCode";
 const LICENSE_URL = "https://github.com/Otherworldy/PiCode/blob/main/LICENSE";
 
+// AppUpdateErrorCode 使用 kebab-case，而词条键使用 camelCase；直接拼接会导致除 network/unpackaged 外全部回退裸 key。
+const APP_UPDATE_ERROR_MESSAGE_IDS: Record<AppUpdateErrorCode, string> = {
+  "no-release": "settings.about.error.noRelease",
+  network: "settings.about.error.network",
+  "no-asset": "settings.about.error.noAsset",
+  unpackaged: "settings.about.error.unpackaged",
+  "download-failed": "settings.about.error.downloadFailed",
+  "install-failed": "settings.about.error.installFailed",
+};
+
+export function resolveAppUpdateErrorMessageId(errorCode: AppUpdateErrorCode): string {
+  return APP_UPDATE_ERROR_MESSAGE_IDS[errorCode] ?? "settings.about.error.network";
+}
+
+export function shouldAutoCheckAppUpdateOnMount(input: {
+  autoCheckAppUpdates: boolean;
+  phase?: AppUpdateSnapshot["phase"];
+}): boolean {
+  // 关闭「自动检查并下载更新」时，进入关于页不自动请求远端，仅由用户点击「检查更新」触发。
+  if (!input.autoCheckAppUpdates) return false;
+  // 重新进入本页或后台正在检查时不要重复发起检查：会作废正在进行的检查/下载。
+  return (
+    input.phase !== "checking" &&
+    input.phase !== "downloading" &&
+    input.phase !== "installing" &&
+    input.phase !== "downloaded"
+  );
+}
+
 export function AboutSettingsSection() {
   const { intl } = useZCodeIntl();
   const platform = usePlatform();
+  const { settings, loading: settingsLoading, update: updateSettings } = useSettings();
   const { getAppUpdateState, checkAppUpdate, onAppUpdateStateChanged, downloadAppUpdate } =
     platform;
   const canUpdate = typeof checkAppUpdate === "function";
   const [snapshot, setSnapshot] = useState<AppUpdateSnapshot | null>(null);
+  const [initialPhase, setInitialPhase] = useState<AppUpdateSnapshot["phase"] | undefined>(
+    undefined,
+  );
+  const [snapshotLoaded, setSnapshotLoaded] = useState(false);
+  const [savingPreference, setSavingPreference] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const autoCheckedOnMountRef = useRef(false);
+
+  const autoCheckAppUpdates = settings?.autoCheckAppUpdates ?? true;
+  const includePrereleaseUpdates = settings?.includePrereleaseUpdates ?? false;
 
   useEffect(() => {
-    if (!canUpdate || !getAppUpdateState || !checkAppUpdate) return;
+    if (!canUpdate || !getAppUpdateState) return;
     let cancelled = false;
     const apply = (next: AppUpdateSnapshot) => {
       if (!cancelled) setSnapshot(next);
     };
     const dispose = onAppUpdateStateChanged?.(apply);
     void (async () => {
-      const current = await getAppUpdateState();
-      if (cancelled) return;
-      apply(current);
-      // 重新进入本页时不要再检查：检查会作废正在进行的下载，进度就丢了。
-      if (
-        current.phase === "downloading" ||
-        current.phase === "installing" ||
-        current.phase === "downloaded"
-      ) {
-        return;
+      try {
+        const current = await getAppUpdateState();
+        if (cancelled) return;
+        setInitialPhase(current.phase);
+        apply(current);
+      } finally {
+        if (!cancelled) setSnapshotLoaded(true);
       }
-      const checked = await checkAppUpdate();
-      if (!cancelled) apply(checked);
     })();
     return () => {
       cancelled = true;
       dispose?.();
     };
-  }, [canUpdate, getAppUpdateState, checkAppUpdate, onAppUpdateStateChanged]);
+  }, [canUpdate, getAppUpdateState, onAppUpdateStateChanged]);
+
+  useEffect(() => {
+    if (!canUpdate || !checkAppUpdate || !snapshotLoaded || settingsLoading) return;
+    if (autoCheckedOnMountRef.current) return;
+    autoCheckedOnMountRef.current = true;
+    if (!shouldAutoCheckAppUpdateOnMount({ autoCheckAppUpdates, phase: initialPhase })) {
+      return;
+    }
+    let cancelled = false;
+    void checkAppUpdate().then((checked) => {
+      if (!cancelled) setSnapshot(checked);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [autoCheckAppUpdates, canUpdate, checkAppUpdate, initialPhase, settingsLoading, snapshotLoaded]);
+
+  const handleToggleUpdatePreference = async (
+    key: "autoCheckAppUpdates" | "includePrereleaseUpdates",
+    checked: boolean,
+  ) => {
+    if (savingPreference) return;
+    setSavingPreference(key);
+    try {
+      await updateSettings({ [key]: checked });
+    } catch {
+      toast(intl.formatMessage({ id: "settings.about.updateSettingFailed" }));
+    } finally {
+      setSavingPreference(null);
+    }
+  };
 
   const version = snapshot?.currentVersion || ZCODE_VERSION;
   const isChecking = snapshot?.phase === "checking";
@@ -165,6 +236,46 @@ export function AboutSettingsSection() {
       {/* Release Notes 卡片 */}
       {snapshot?.notes ? (
         <ReleaseNotesCard notes={snapshot.notes} version={snapshot.latestVersion} />
+      ) : null}
+
+      {/* 桌面端更新偏好设置 */}
+      {canUpdate ? (
+        <div className="space-y-2">
+          <SettingsGroupCard>
+            <SettingsRow
+              label={intl.formatMessage({ id: "settings.about.autoCheckUpdates" })}
+              description={intl.formatMessage({ id: "settings.about.autoCheckUpdatesDescription" })}
+              control={
+                <Switch
+                  data-testid="about-auto-check-updates-switch"
+                  aria-label={intl.formatMessage({ id: "settings.about.autoCheckUpdates" })}
+                  checked={autoCheckAppUpdates}
+                  disabled={settingsLoading || savingPreference !== null}
+                  onCheckedChange={(checked) =>
+                    void handleToggleUpdatePreference("autoCheckAppUpdates", checked)
+                  }
+                />
+              }
+            />
+            <SettingsRow
+              label={intl.formatMessage({ id: "settings.about.includePrerelease" })}
+              description={intl.formatMessage({
+                id: "settings.about.includePrereleaseDescription",
+              })}
+              control={
+                <Switch
+                  data-testid="about-include-prerelease-switch"
+                  aria-label={intl.formatMessage({ id: "settings.about.includePrerelease" })}
+                  checked={includePrereleaseUpdates}
+                  disabled={settingsLoading || savingPreference !== null || isInstalling}
+                  onCheckedChange={(checked) =>
+                    void handleToggleUpdatePreference("includePrereleaseUpdates", checked)
+                  }
+                />
+              }
+            />
+          </SettingsGroupCard>
+        </div>
       ) : null}
 
       {/* 基础详情与信息 */}
@@ -303,10 +414,11 @@ function UpdateStatusBadge({
   }
 
   if (snapshot.phase === "error") {
+    const errorMessageId = resolveAppUpdateErrorMessageId(snapshot.errorCode ?? "network");
     return (
       <span className="inline-flex items-center gap-1.5 rounded-full border border-red-500/20 bg-red-500/10 px-2.5 py-0.5 text-ui-xs font-medium text-red-600 dark:text-red-400">
         <StatusDot tone="red" />
-        <span>{intl.formatMessage({ id: "settings.about.error.network" })}</span>
+        <span>{intl.formatMessage({ id: errorMessageId })}</span>
       </span>
     );
   }
@@ -355,9 +467,18 @@ function UpdateActionCard({
               <h3 className="text-ui-base font-semibold text-foreground">
                 {intl.formatMessage({ id: "settings.about.available" }, { version: latest })}
               </h3>
-              <span className="rounded-full bg-primary/15 px-2 py-0.5 text-ui-xs font-semibold text-primary">
-                New
-              </span>
+              {snapshot.isPrerelease ? (
+                <span
+                  data-testid="about-prerelease-badge"
+                  className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-ui-xs font-medium text-amber-600 dark:text-amber-400"
+                >
+                  {intl.formatMessage({ id: "settings.about.prereleaseBadge" })}
+                </span>
+              ) : (
+                <span className="rounded-full bg-primary/15 px-2 py-0.5 text-ui-xs font-semibold text-primary">
+                  New
+                </span>
+              )}
             </div>
             <p className="text-ui-sm text-foreground-subtle">
               {snapshot.assetName ? (
@@ -418,19 +539,18 @@ function UpdateErrorCard({
   canRetry,
   onRetry,
 }: {
-  errorCode: string;
+  errorCode: AppUpdateErrorCode;
   canRetry: boolean;
   onRetry: () => void;
 }) {
   const { intl } = useZCodeIntl();
+  const messageId = resolveAppUpdateErrorMessageId(errorCode);
 
   return (
     <div className="flex items-center justify-between gap-3 rounded-xl border border-destructive/25 bg-destructive/5 p-4 text-ui-base">
       <div className="flex items-center gap-2.5 text-destructive">
         <AlertCircle className="size-4 shrink-0" />
-        <span className="text-ui-sm">
-          {intl.formatMessage({ id: `settings.about.error.${errorCode}` })}
-        </span>
+        <span className="text-ui-sm">{intl.formatMessage({ id: messageId })}</span>
       </div>
       {canRetry ? (
         <Button type="button" variant="outline" size="sm" onClick={onRetry} className="shrink-0">

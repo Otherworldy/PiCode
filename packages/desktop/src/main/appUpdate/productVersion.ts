@@ -32,7 +32,8 @@ export function readWorkspacePackageVersion(startDir: string): string | undefine
           name?: string;
           version?: string;
         };
-        if (parsed.name === "zcode" && isProductVersion(parsed.version)) {
+        // 仓库根 package.json 已由 zcode 更名为 picode；保留 zcode 兼容避免历史分支回退。
+        if ((parsed.name === "picode" || parsed.name === "zcode") && isProductVersion(parsed.version)) {
           return parsed.version.trim();
         }
       } catch {

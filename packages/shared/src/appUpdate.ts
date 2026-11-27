@@ -1,3 +1,5 @@
+import { compareSemverVersions } from "./forceUpdate.js";
+
 /** 桌面「关于」页检查的公开 GitHub 仓库。 */
 export const APP_UPDATE_GITHUB_REPOSITORY = "Otherworldy/PiCode";
 
@@ -26,6 +28,8 @@ export interface AppUpdateSnapshot {
   phase: AppUpdatePhase;
   currentVersion: string;
   latestVersion?: string;
+  /** 候选发布是否为测试版本（GitHub Release prerelease）。 */
+  isPrerelease?: boolean;
   notes?: string;
   assetName?: string;
   receivedBytes?: number;
@@ -47,6 +51,7 @@ export interface AppUpdateRuntime {
 
 export interface GitHubLatestRelease {
   version: string;
+  isPrerelease: boolean;
   notes: string;
   assets: ReleaseAssetCandidate[];
 }
@@ -61,6 +66,18 @@ export function githubLatestReleaseUrl(repository = APP_UPDATE_GITHUB_REPOSITORY
   return `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`;
 }
 
+export function githubReleasesListUrl(
+  repository = APP_UPDATE_GITHUB_REPOSITORY,
+  perPage = 20,
+): string {
+  const [owner, repo] = repository.split("/");
+  if (!owner || !repo) {
+    throw new Error(`Invalid GitHub repository: ${repository}`);
+  }
+  const normalizedPerPage = Math.max(1, Math.min(100, Math.floor(perPage)));
+  return `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases?per_page=${normalizedPerPage}`;
+}
+
 export function compareNumericVersions(left: string, right: string): number {
   const a = numericParts(left);
   const b = numericParts(right);
@@ -72,9 +89,19 @@ export function compareNumericVersions(left: string, right: string): number {
   return 0;
 }
 
+/**
+ * 完整 SemVer 版本比较（支持 prerelease，如 5.0.0 > 5.0.0-beta.2 > 5.0.0-beta.1 > 4.0.0）。
+ * 非标准版本号兜底回落纯数字比较，避免异常标签导致比较崩溃。
+ */
+export function compareAppUpdateVersions(left: string, right: string): number {
+  const semver = compareSemverVersions(left, right);
+  return semver !== null ? semver : compareNumericVersions(left, right);
+}
+
 export function readGitHubLatestRelease(payload: unknown): GitHubLatestRelease | null {
   if (!payload || typeof payload !== "object") return null;
   const record = payload as Record<string, unknown>;
+  if (record.draft === true) return null;
   if (typeof record.tag_name !== "string" || record.tag_name.trim().length === 0) return null;
   const notes = typeof record.body === "string" ? record.body.slice(0, NOTES_LIMIT) : "";
   const assets = Array.isArray(record.assets)
@@ -89,7 +116,30 @@ export function readGitHubLatestRelease(payload: unknown): GitHubLatestRelease |
         return [{ name: item.name, url: item.browser_download_url, size }];
       })
     : [];
-  return { version: record.tag_name.trim(), notes, assets };
+  return {
+    version: record.tag_name.trim(),
+    isPrerelease: record.prerelease === true,
+    notes,
+    assets,
+  };
+}
+
+/** 从 GitHub Releases 列表中按通道筛选并选出 SemVer 最高的发布（始终忽略 draft）。 */
+export function readGitHubReleases(
+  payload: unknown,
+  options: { includePrerelease: boolean },
+): GitHubLatestRelease | null {
+  if (!Array.isArray(payload)) return null;
+  let best: GitHubLatestRelease | null = null;
+  for (const item of payload) {
+    const parsed = readGitHubLatestRelease(item);
+    if (!parsed) continue;
+    if (!options.includePrerelease && parsed.isPrerelease) continue;
+    if (!best || compareAppUpdateVersions(parsed.version, best.version) > 0) {
+      best = parsed;
+    }
+  }
+  return best;
 }
 
 export function selectReleaseAsset(

@@ -127,12 +127,20 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          # 剥离 +build 元数据后再判断 "-"：如 v5.0.0-beta.1、v5.0.0-rc.1 必须标为 prerelease，
+          # 避免 GitHub 将其设为 Latest 误推给关闭测试版更新开关的正式版用户。
+          CORE_TAG="${TAG%%+*}"
+          PRERELEASE_FLAG="--prerelease=false"
+          if [[ "$CORE_TAG" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" \
               --title "$TAG" \
               --notes-file release-notes.md \
+              "$PRERELEASE_FLAG" \
               --draft
           fi
           gh release upload "$TAG" release-assets/* --clobber
           # 重跑也要覆盖旧说明。只在 create 时写一次会把上一版的固定文案留下。
-          gh release edit "$TAG" --notes-file release-notes.md --draft=false
+          gh release edit "$TAG" --notes-file release-notes.md "$PRERELEASE_FLAG" --draft=false
