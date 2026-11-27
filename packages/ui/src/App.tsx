@@ -1180,6 +1180,7 @@ export function App({
           setPluginDialogRequest(request);
           return;
         }
+        setWorkspaceMainView("chat");
         setIsTerminalOpen(true);
         setRequestedBottomPluginTab({ pluginId: request.pluginId, surfaceId: request.surfaceId });
         return;
@@ -1189,6 +1190,8 @@ export function App({
           setPluginDialogRequest(request);
           return;
         }
+        // 右侧边栏仅在 chat 主视图展示；若当前停留在其他主视图（如 plugin-main / automations），先切回 chat。
+        setWorkspaceMainView("chat");
         handleOpenPluginGuiSidePane({
           pluginId: request.pluginId,
           contributionId: request.surfaceId,
@@ -1217,6 +1220,7 @@ export function App({
   return (
     <PluginGuiDirectoryProvider
       activeSessionId={activeTaskId ?? undefined}
+      isVisible={isWorkspaceVisible}
       onOpenSurface={handleOpenPluginGuiSurface}
       workspace={pluginDirectoryWorkspace}
     >

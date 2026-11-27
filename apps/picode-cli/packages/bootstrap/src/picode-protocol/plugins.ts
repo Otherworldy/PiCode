@@ -336,7 +336,7 @@ export async function setPluginEnabled(
   const wKey = toWorkspaceKey(params.workspace);
   const targetWorkspaceKey = params.scope === "workspace" ? wKey : undefined;
   if (!result.enabled) {
-    context.piHost?.revokePluginMode?.(result.plugin.id);
+    context.piHost?.revokePluginMode?.(result.plugin.id, targetWorkspaceKey);
     await context.nativePluginRuntime?.notifyPluginDisabled(result.plugin.id, targetWorkspaceKey);
     await context.nativePluginRuntime?.invalidate([result.plugin.id], targetWorkspaceKey);
   } else {

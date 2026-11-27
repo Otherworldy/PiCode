@@ -173,6 +173,10 @@ export class NativePluginRuntimeAuthority implements NativePluginAuthoritySource
       ensureWorkspaceLease: (workspaceKey) => {
         this.ensureScopeLease({ kind: "workspace", workspaceKey }, "host:workspace");
       },
+      onGenerationRemoved: ({ pluginId, workspaceKey }) => {
+        // 跨进程禁用/卸载后，工作区进程在重装配发现代次消失时同步清理本工作区的 runner/job 与模式。
+        void this.notifyClose({ kind: "pluginDisabled", pluginId, workspaceKey });
+      },
     });
     this.ensureScopeLease({ kind: "app" }, "host:app");
   }

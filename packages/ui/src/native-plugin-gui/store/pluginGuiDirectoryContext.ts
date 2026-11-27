@@ -38,6 +38,7 @@ export interface PluginGuiDirectoryValue {
   modes?: readonly PluginGuiModeDescriptor[];
   toolLabels?: Readonly<Record<string, PluginGuiToolLabel>>;
   loading: boolean;
+  loadFailed?: boolean;
   surfaces: Readonly<Record<string, PluginGuiSurfaceSnapshot>>;
   activePageBudget: readonly string[];
   touchPageBudget: (pageKey: string) => void;

@@ -3,7 +3,6 @@ import {
   isRemoteWorkspaceIdentity,
   zcodeNativePluginAttachmentParamsSchema,
   zcodeNativePluginAttachmentResultSchema,
-  zcodeNativePluginGuiEventSchema,
   zcodeNativePluginGuiParamsSchema,
   zcodeNativePluginGuiResultSchema,
   zcodeNativePluginGuiTargetSchema,
@@ -20,50 +19,46 @@ import {
   type ZCodeNativePluginPageTarget,
   type ZCodeWorkspaceRef,
 } from "@picode/shared";
-import { z } from "zod";
 import type { NativePluginGuiEventPacket } from "../native-plugin-gui.js";
 import type { IZCodeAgentService } from "./picodeAgent.js";
 import type { ZCodeProtocolClient } from "./picodeProtocolClient.js";
 import { createNativePluginPageOperations } from "./nativePluginAttachmentPage.js";
-import { readWorkspaceRef, workspaceKeyOf } from "./nativePluginAttachmentScope.js";
+import {
+  guiNotificationParamsSchema,
+  nativePluginCatalogChangeEvents,
+  subscribeNativePluginGuiRefreshSignals,
+  withNativePluginAttachment,
+  workspaceKeyOf,
+  type NativePluginAttachmentClientKind,
+  type NativePluginAttachmentOutcome,
+  type NativePluginAttachmentRuntimePolicy,
+  type NativePluginCatalogChangeEvent,
+} from "./nativePluginAttachmentScope.js";
 import {
   createNativePluginSelectionAttestation,
   type NativePluginSelectionAttestationMethods,
 } from "./nativePluginSelectionAttestation.js";
 
+export {
+  nativePluginCatalogChangeEvents,
+  withNativePluginAttachment,
+  type NativePluginAttachmentClientKind,
+  type NativePluginAttachmentOutcome,
+  type NativePluginAttachmentRuntimePolicy,
+  type NativePluginCatalogChangeEvent,
+};
+
 /** 由 `createZCodeAgentService` 注册：按工作区打开实际 owner CLI client。 */
 export const nativePluginAttachmentClients = new WeakMap<
   IZCodeAgentService,
-  ((workspace: ZCodeWorkspaceRef) => Promise<ZCodeProtocolClient>) & { hostPreferencesWrite?: true }
+  ((
+    workspace: ZCodeWorkspaceRef,
+    runtimePolicy?: NativePluginAttachmentRuntimePolicy,
+  ) => Promise<ZCodeProtocolClient>) & { hostPreferencesWrite?: true }
 >();
 
-export type NativePluginAttachmentClientKind = "desktop" | "mobile" | "web";
-
-type NativePluginAttachmentErrorCode = Extract<
-  ZCodeNativePluginAttachmentResult,
-  { status: "error" }
->["code"];
-
-export type NativePluginAttachmentOutcome =
-  | { status: "attached"; hostId?: string }
-  | { status: "error"; code: NativePluginAttachmentErrorCode };
-
-type PageControlResult = Exclude<
-  ZCodeNativePluginPageResult,
-  { status: "resource" | "previewGone" }
->;
-type PageDeliveryResult = Extract<
-  ZCodeNativePluginPageResult,
-  { status: "resource" | "previewGone" }
->;
 const GUI_UNAVAILABLE = "Plugin GUI bridge is unavailable";
 const NATIVE_PLUGIN_REQUEST_TIMEOUT_MS = 15_000;
-
-const guiNotificationParamsSchema = z.strictObject({
-  sequence: z.number().int().nonnegative(),
-  workspaceKey: z.string().min(1).max(4096),
-  event: zcodeNativePluginGuiEventSchema,
-});
 
 export interface NativePluginAttachmentFacade extends NativePluginSelectionAttestationMethods {
   readonly attachmentId: string;
@@ -72,7 +67,9 @@ export interface NativePluginAttachmentFacade extends NativePluginSelectionAttes
   attachWorkspace(workspace: ZCodeWorkspaceRef): Promise<NativePluginAttachmentOutcome>;
   requestGui(target: ZCodeNativePluginGuiTarget): Promise<ZCodeNativePluginGuiResult>;
   onGuiEvent(workspaceKey: string): Event<NativePluginGuiEventPacket>;
-  requestPage(target: ZCodeNativePluginPageTarget): Promise<PageControlResult>;
+  requestPage(
+    target: ZCodeNativePluginPageTarget,
+  ): Promise<Exclude<ZCodeNativePluginPageResult, { status: "resource" | "previewGone" }>>;
   requestPageSettings(
     workspace: ZCodeNativePluginPageTarget["workspace"],
     operation:
@@ -85,35 +82,8 @@ export interface NativePluginAttachmentFacade extends NativePluginSelectionAttes
   readPageResource(
     workspace: ZCodeNativePluginPageTarget["workspace"],
     request: ZCodeNativePluginPageRead | ZCodeNativePluginPageReadPreview,
-  ): Promise<PageDeliveryResult | undefined>;
+  ): Promise<Extract<ZCodeNativePluginPageResult, { status: "resource" | "previewGone" }> | undefined>;
   dispose(): void;
-}
-
-export function withNativePluginAttachment<T extends object>(
-  service: T,
-  facade: Pick<NativePluginAttachmentFacade, "attachWorkspace">,
-  onOutcome?: (workspace: ZCodeWorkspaceRef, outcome: NativePluginAttachmentOutcome) => void,
-): T {
-  return new Proxy(service, {
-    get(target, property, receiver) {
-      const value = Reflect.get(target, property, receiver) as unknown;
-      if (typeof value !== "function") return value;
-      return (...args: unknown[]) => {
-        const shouldAttach =
-          property === "listPlugins" ||
-          property === "getPluginsOverview" ||
-          property === "getPluginCapabilities";
-        const workspace = shouldAttach ? readWorkspaceRef(args[0]) : undefined;
-        if (workspace) {
-          void facade
-            .attachWorkspace(workspace)
-            .then((outcome) => onOutcome?.(workspace, outcome))
-            .catch(() => undefined);
-        }
-        return (value as (...callArgs: unknown[]) => unknown).apply(target, args);
-      };
-    },
-  });
 }
 
 export function createNativePluginAttachment(input: {
@@ -127,11 +97,27 @@ export function createNativePluginAttachment(input: {
     string,
     { client: ZCodeProtocolClient; workspace: ZCodeWorkspaceRef }
   >();
+  // 按 `runtimePolicy\0workspaceKey` 隔离在途 outcome，避免被动 `existing-only` 失败污染显式 `start-if-needed`。
   const outcomes = new Map<string, Promise<NativePluginAttachmentOutcome>>();
   const closeSubscriptions = new Map<ZCodeProtocolClient, { dispose(): void }>();
   const notifSubscriptions = new Map<ZCodeProtocolClient, { dispose(): void }>();
+  const guiSubscriberCounts = new Map<string, number>();
   const guiEmitter = new Emitter<NativePluginGuiEventPacket>();
   let disposed = false;
+
+  const outcomeKeyOf = (key: string, policy: NativePluginAttachmentRuntimePolicy) =>
+    `${policy}\u0000${key}`;
+  const clearWorkspaceOutcomes = (key: string) => {
+    outcomes.delete(outcomeKeyOf(key, "existing-only"));
+    outcomes.delete(outcomeKeyOf(key, "start-if-needed"));
+  };
+  const disposeRefreshSignals = subscribeNativePluginGuiRefreshSignals({
+    base: input.base,
+    isDisposed: () => disposed,
+    listTargetWorkspaceKeys: () => new Set([...guiSubscriberCounts.keys(), ...registrations.keys()]),
+    hasSubscribedWorkspace: (wKey) => guiSubscriberCounts.has(wKey) || registrations.has(wKey),
+    emit: (packet) => guiEmitter.fire(packet),
+  });
 
   async function send(
     client: ZCodeProtocolClient,
@@ -159,7 +145,10 @@ export function createNativePluginAttachment(input: {
     return parsed.success ? parsed.data : undefined;
   }
 
-  async function attach(workspace: ZCodeWorkspaceRef): Promise<NativePluginAttachmentOutcome> {
+  async function attach(
+    workspace: ZCodeWorkspaceRef,
+    runtimePolicy: NativePluginAttachmentRuntimePolicy,
+  ): Promise<NativePluginAttachmentOutcome> {
     const key = workspaceKeyOf(workspace);
     if (disposed) return { status: "error", code: "invalid-operation" };
     if (
@@ -172,7 +161,7 @@ export function createNativePluginAttachment(input: {
     const previous = registrations.get(key);
     let client: ZCodeProtocolClient;
     try {
-      client = previous?.client ?? (await open(workspace));
+      client = previous?.client ?? (await open(workspace, runtimePolicy));
     } catch {
       return { status: "error", code: "attachment-failed" };
     }
@@ -196,7 +185,7 @@ export function createNativePluginAttachment(input: {
           for (const [trackedKey, entry] of registrations) {
             if (entry.client === client) {
               registrations.delete(trackedKey);
-              outcomes.delete(trackedKey);
+              clearWorkspaceOutcomes(trackedKey);
             }
           }
         }),
@@ -259,12 +248,38 @@ export function createNativePluginAttachment(input: {
     timeout: pageTimeout,
   });
 
+  function attachWithPolicy(
+    workspace: ZCodeWorkspaceRef,
+    runtimePolicy: NativePluginAttachmentRuntimePolicy,
+  ): Promise<NativePluginAttachmentOutcome> {
+    if (disposed) return Promise.resolve({ status: "error", code: "invalid-operation" });
+    const key = workspaceKeyOf(workspace);
+    const cacheKey = outcomeKeyOf(key, runtimePolicy);
+    // 已有附着成功时优先复用另一策略的成功结论；失败的 existing-only 绝不能污染 start-if-needed。
+    const shared =
+      outcomes.get(cacheKey) ??
+      (registrations.has(key)
+        ? outcomes.get(
+            outcomeKeyOf(key, runtimePolicy === "existing-only" ? "start-if-needed" : "existing-only"),
+          )
+        : undefined);
+    if (shared) return shared;
+    const outcome = attach(workspace, runtimePolicy).then((result) => {
+      if (result.status === "error" && result.code !== "unsupported-scope") {
+        if (outcomes.get(cacheKey) === outcome) outcomes.delete(cacheKey);
+      }
+      return result;
+    });
+    outcomes.set(cacheKey, outcome);
+    return outcome;
+  }
+
   const pageOps = createNativePluginPageOperations({
     connectionAttachmentId: input.attachmentId,
     connectionGeneration: input.connectionGeneration,
     pageTimeout,
     isDisposed: () => disposed,
-    attachWorkspace: (workspace) => facade.attachWorkspace(workspace),
+    attachWorkspace: (workspace) => attachWithPolicy(workspace, "start-if-needed"),
     withPageOwner,
   });
 
@@ -273,18 +288,7 @@ export function createNativePluginAttachment(input: {
     clientKind: input.clientKind,
     connectionGeneration: input.connectionGeneration,
     attachWorkspace(workspace) {
-      if (disposed) return Promise.resolve({ status: "error", code: "invalid-operation" });
-      const key = workspaceKeyOf(workspace);
-      const existing = outcomes.get(key);
-      if (existing) return existing;
-      const outcome = attach(workspace).then((result) => {
-        if (result.status === "error" && result.code !== "unsupported-scope") {
-          if (outcomes.get(key) === outcome) outcomes.delete(key);
-        }
-        return result;
-      });
-      outcomes.set(key, outcome);
-      return outcome;
+      return attachWithPolicy(workspace, "existing-only");
     },
     async requestGui(rawTarget) {
       const target = zcodeNativePluginGuiTargetSchema.safeParse(rawTarget);
@@ -299,7 +303,8 @@ export function createNativePluginAttachment(input: {
         workspaceKey: key,
         ...(ws.workspaceIdentity ? { workspaceIdentity: ws.workspaceIdentity } : {}),
       };
-      const outcome = await facade.attachWorkspace(workspaceRef);
+      // 活跃工作区的 GUI 目录/表面请求按需拉起只读 CLI，避免新建会话页在进程未预热前丢失模式与插件入口。
+      const outcome = await attachWithPolicy(workspaceRef, "start-if-needed");
       if (outcome.status !== "attached" || disposed) throw new Error(GUI_UNAVAILABLE);
       const owner = registrations.get(key);
       if (!owner || owner.client.isDisposed) throw new Error(GUI_UNAVAILABLE);
@@ -324,10 +329,20 @@ export function createNativePluginAttachment(input: {
       return result;
     },
     onGuiEvent(wKey) {
-      return (listener) =>
-        guiEmitter.event((packet) => {
+      return (listener) => {
+        guiSubscriberCounts.set(wKey, (guiSubscriberCounts.get(wKey) ?? 0) + 1);
+        const sub = guiEmitter.event((packet) => {
           if (packet.workspaceKey === wKey) listener(packet);
         });
+        return {
+          dispose() {
+            sub.dispose();
+            const next = (guiSubscriberCounts.get(wKey) ?? 1) - 1;
+            if (next <= 0) guiSubscriberCounts.delete(wKey);
+            else guiSubscriberCounts.set(wKey, next);
+          },
+        };
+      };
     },
     requestPage(rawTarget) {
       return pageOps.requestPage(rawTarget);
@@ -350,6 +365,8 @@ export function createNativePluginAttachment(input: {
     dispose() {
       if (disposed) return;
       disposed = true;
+      disposeRefreshSignals();
+      guiSubscriberCounts.clear();
       outcomes.clear();
       for (const { client, workspace } of registrations.values()) {
         const params = detachParams(workspace);

@@ -236,7 +236,9 @@ export function PluginActionItems({
           <DropdownMenuItem
             data-testid={`plugin-action:${entry.pluginId}/${entry.contributionId}`}
             key={`${entry.pluginId}:${entry.contributionId}`}
-            onSelect={(event) => trigger(entry, (event as unknown as Event).isTrusted !== false)}
+            // Radix DropdownMenuItem 的 onSelect 传入内部合成 CustomEvent，其 isTrusted 恒为 false；
+            // 与 customMenuItems / CommandItem 保持一致直接按菜单用户选择触发。
+            onSelect={() => trigger(entry, true)}
           >
             <PluginUiIcon className="size-4 shrink-0 text-foreground-subtle" name={entry.icon} />
             <span className="min-w-0 flex-1 truncate">
@@ -255,7 +257,8 @@ export function PluginActionItems({
           <ContextMenuItem
             data-testid={`plugin-action:${entry.pluginId}/${entry.contributionId}`}
             key={`${entry.pluginId}:${entry.contributionId}`}
-            onSelect={(event) => trigger(entry, (event as unknown as Event).isTrusted !== false)}
+            // Radix ContextMenuItem 的 onSelect 同样是合成 CustomEvent（isTrusted 恒为 false）。
+            onSelect={() => trigger(entry, true)}
           >
             <PluginUiIcon className="size-4 shrink-0 text-foreground-subtle" name={entry.icon} />
             <span className="min-w-0 flex-1 truncate">

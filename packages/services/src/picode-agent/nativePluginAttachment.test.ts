@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import {
   createNativePluginAttachment,
   nativePluginAttachmentClients,
+  nativePluginCatalogChangeEvents,
   withNativePluginAttachment,
 } from "./nativePluginAttachment.js";
 import type { IZCodeAgentService } from "./picodeAgent.js";
@@ -858,4 +859,90 @@ it("answers unattested when a selection frame fails or never reaches the CLI", a
     }),
   ).toEqual({ status: "rejected", reason: "instance-not-attested" });
   facade.dispose();
+});
+
+it("starts read-only client for requestGui without letting existing-only failure poison it", async () => {
+  const client = fakeClient((_params, method) =>
+    method === zcodeProtocolMethods.nativePluginGui
+      ? { status: "contributions", contributions: [], modes: [] }
+      : { status: "ok" },
+  );
+  const policies: Array<string | undefined> = [];
+  const base = {} as IZCodeAgentService;
+  nativePluginAttachmentClients.set(base, async (_ws, policy) => {
+    policies.push(policy);
+    if (policy === "existing-only") throw new Error("runtime unavailable");
+    return client.client;
+  });
+  const facade = createNativePluginAttachment({
+    attachmentId: "desktop-new-session",
+    base,
+    clientKind: "desktop",
+    connectionGeneration: 1,
+  });
+
+  // 被动 attachWorkspace 走 existing-only 失败（新建会话页尚未预热进程），绝不阻塞随后的 requestGui。
+  const [passive, gui] = await Promise.all([
+    facade.attachWorkspace(workspace),
+    facade.requestGui({
+      kind: "listContributions",
+      workspace: { workspacePath: workspace.workspacePath },
+    }),
+  ]);
+  expect(passive).toEqual({ status: "error", code: "attachment-failed" });
+  expect(gui).toEqual({ status: "contributions", contributions: [], modes: [] });
+  expect(policies).toEqual(["existing-only", "start-if-needed"]);
+  facade.dispose();
+});
+
+it("forwards cross-process plugin catalog changes and runtime available lifecycle as sequence 0 contributionsChanged", async () => {
+  const catalogEmitter = new Emitter<{ workspaceKey?: string }>();
+  const lifecycleEmitter = new Emitter<{ workspaceKey: string; workspacePath: string; state: "available" | "unavailable" }>();
+  const base = {
+    onAgentRuntimeLifecycle: (listener: (ev: { workspaceKey: string; workspacePath: string; state: "available" | "unavailable" }) => void) =>
+      lifecycleEmitter.event(listener),
+  } as unknown as IZCodeAgentService;
+  nativePluginCatalogChangeEvents.set(base, catalogEmitter.event);
+
+  const facade = createNativePluginAttachment({
+    attachmentId: "desktop-events",
+    base,
+    clientKind: "desktop",
+    connectionGeneration: 1,
+  });
+  const eventsA: Array<{ sequence: number; workspaceKey: string; event: { type: string } }> = [];
+  const eventsB: Array<{ sequence: number; workspaceKey: string; event: { type: string } }> = [];
+  const subA = facade.onGuiEvent("/ws-a")((p) => eventsA.push(p));
+  const subB = facade.onGuiEvent("/ws-b")((p) => eventsB.push(p));
+
+  // 全局（user scope）插件安装/启用：同时通知所有已订阅工作区。
+  catalogEmitter.fire({});
+  expect(eventsA).toEqual([
+    { sequence: 0, workspaceKey: "/ws-a", event: { type: "contributionsChanged", workspaceKey: "/ws-a" } },
+  ]);
+  expect(eventsB).toEqual([
+    { sequence: 0, workspaceKey: "/ws-b", event: { type: "contributionsChanged", workspaceKey: "/ws-b" } },
+  ]);
+
+  // 工作区作用域变更只通知对应工作区。
+  catalogEmitter.fire({ workspaceKey: "/ws-a" });
+  expect(eventsA).toHaveLength(2);
+  expect(eventsB).toHaveLength(1);
+
+  // 运行时就绪通知触发对应工作区目录刷新；unavailable 不触发。
+  lifecycleEmitter.fire({ workspaceKey: "/ws-b", workspacePath: "/ws-b", state: "unavailable" });
+  expect(eventsB).toHaveLength(1);
+  lifecycleEmitter.fire({ workspaceKey: "/ws-b", workspacePath: "/ws-b", state: "available" });
+  expect(eventsB).toHaveLength(2);
+
+  subA.dispose();
+  subB.dispose();
+  facade.dispose();
+  // dispose 后不再投递任何事件。
+  catalogEmitter.fire({});
+  lifecycleEmitter.fire({ workspaceKey: "/ws-a", workspacePath: "/ws-a", state: "available" });
+  expect(eventsA).toHaveLength(2);
+  expect(eventsB).toHaveLength(2);
+  catalogEmitter.dispose();
+  lifecycleEmitter.dispose();
 });

@@ -9,7 +9,11 @@ import {
   resolvePluginInstallIdentity,
   writePluginCapabilityGrants,
 } from "@picode/adapters/plugins";
-import { zcodePluginsInstallResultSchema, zcodeProtocolMethods } from "@picode/shared";
+import {
+  zcodePluginsInstallResultSchema,
+  zcodePluginsListResultSchema,
+  zcodeProtocolMethods,
+} from "@picode/shared";
 import { ZCodeProtocolAgentServer } from "./server.js";
 import type { ZCodeProtocolAgentServerContext } from "./server-types.js";
 
@@ -803,6 +807,17 @@ test("marketplace plugins/install preview and commit conform to strict protocol 
       },
       name: "ext-demo",
       piExtensions: ["extensions/index.mjs"],
+      userConfig: {
+        enabled: {
+          default: false,
+          description: "Demo description",
+          descriptionI18n: { "en-US": "Demo description", "zh-CN": "示例说明" },
+          title: "Enable Demo",
+          titleI18n: { "en-US": "Enable Demo", "zh-CN": "启用示例" },
+          type: "boolean",
+          unexpectedAdapterNoise: "must-be-stripped",
+        },
+      },
       version: "0.1.0",
     }),
   );
@@ -861,4 +876,17 @@ test("marketplace plugins/install preview and commit conform to strict protocol 
   assert.equal(parsedCommit.diagnostics.filter((d) => d.severity === "error").length, 0);
   assert.equal(parsedCommit.installedPlugins[0]?.id, "ext-demo@demo-market");
   assert.deepEqual(changedEvents, [host.workspacePath]);
+
+  // plugins/list 返回的 userConfig 必须保留 titleI18n/descriptionI18n、剥离未声明键并通过 strict schema。
+  const listed = (await host.call(zcodeProtocolMethods.pluginsList, {})) as { result: unknown };
+  const parsedList = zcodePluginsListResultSchema.parse(listed.result);
+  const installedDemo = parsedList.plugins.find((p) => p.id === "ext-demo@demo-market");
+  assert.deepEqual(installedDemo?.userConfig?.enabled, {
+    default: false,
+    description: "Demo description",
+    descriptionI18n: { "en-US": "Demo description", "zh-CN": "示例说明" },
+    title: "Enable Demo",
+    titleI18n: { "en-US": "Enable Demo", "zh-CN": "启用示例" },
+    type: "boolean",
+  });
 });

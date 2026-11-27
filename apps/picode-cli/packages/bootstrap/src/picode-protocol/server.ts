@@ -586,6 +586,10 @@ export class ZCodeProtocolAgentServer {
       : undefined;
     nativePluginRuntime?.onClose((event) => {
       if (event.kind === "grantsRevoked") nativePluginModelGate.abortPlugin(event.pluginId);
+      else if (event.kind === "pluginDisabled") {
+        nativePluginModelGate.abortPlugin(event.pluginId);
+        this.context?.piHost?.revokePluginMode?.(event.pluginId, event.workspaceKey);
+      }
       else if (event.kind === "attachment") nativePluginModelGate.abortAttachment(event.attachmentId);
       else if (event.kind === "session") nativePluginModelGate.abortSession(event);
       else if (event.kind === "dispose") nativePluginModelGate.abortAll();

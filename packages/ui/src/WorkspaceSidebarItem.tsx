@@ -959,11 +959,14 @@ export const WorkspaceSidebarItem = memo(function WorkspaceSidebarItem({
                           </DropdownMenuTrigger>
                         </ControlHintTooltip>
                         <DropdownMenuContent align="end" onClick={handleActionMenuClick}>
-                          <PluginActionItems
-                            mode="dropdownItems"
-                            onAfterTrigger={() => setWorkspaceActionMenuOpen(false)}
-                            slot="workspace.menu"
-                          />
+                          {/* PluginGuiDirectoryProvider 仅绑定当前激活的本地工作区；非激活/远端工作区行不挂载，避免误开当前激活工作区的面板。 */}
+                          {isActiveWorkspace && !isRemoteWorkspace ? (
+                            <PluginActionItems
+                              mode="dropdownItems"
+                              onAfterTrigger={() => setWorkspaceActionMenuOpen(false)}
+                              slot="workspace.menu"
+                            />
+                          ) : null}
                           <RemoteSyncMenuItems
                             canSyncSkills={showRemoteSkillSyncAction}
                             canSyncMcp={showRemoteSkillSyncAction}
