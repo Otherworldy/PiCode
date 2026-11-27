@@ -6,7 +6,6 @@ import {
   PLUGIN_CAPABILITY_GRANTS_VERSION,
   PLUGIN_UI_CAPABILITY_GRANT_VERSION,
   PLUGIN_UI_GRANT_HOST_WIDE_KEY,
-  pluginUiGrantMatchesWorkspace,
   requiresPathPrefixConstraint,
   samePathPrefixes,
   supportsPathPrefixConstraint,
@@ -379,8 +378,9 @@ export async function grantPluginCapabilities(input: {
 
 /**
  * 把本次申请合并进成形状授权。
- * 同一安装实例 + 同一摘要下的其他工作区授权必须继续保留；换实例或换内容才从空开始。
- * `app` 作用域的条目记成 Host 级 key，否则记成请求目标工作区。
+ * 插件设置页的授权语义是 Host 级全局授权：批准后对整个 Host 所有本地工作区生效
+ *（记为 `PLUGIN_UI_GRANT_HOST_WIDE_KEY`），同时清理该能力 ID 在历史工作区上的旧条目与撤销标记。
+ * 换安装实例或换内容摘要才从空开始。
  */
 function mergeUiGrant(input: {
   epoch: number;
@@ -424,16 +424,14 @@ function mergeUiGrant(input: {
     }
     return {
       capability: pathPrefixes ? { ...capability, pathPrefixes } : capability,
-      workspaceKey: resolveGrantWorkspaceKey(capability.id, input.requested.workspaceKey),
+      workspaceKey: PLUGIN_UI_GRANT_HOST_WIDE_KEY,
     };
   });
-  // 只替换本次显式申请的 (ID, 工作区)；其他工作区的条目原样留着。
-  const replaced = new Set(
-    requested.map(({ capability, workspaceKey }) => grantItemKey(capability.id, workspaceKey)),
-  );
+  // 按能力 ID 全局替换：清掉同 ID 在旧版本中遗留的工作区级条目，收敛成一条全局条目。
+  const replacedIds = new Set(requested.map(({ capability }) => capability.id));
   const merged = new Map(
     carryOver
-      .filter((item) => !replaced.has(grantItemKey(item.id, item.workspaceKey)))
+      .filter((item) => !replacedIds.has(item.id))
       .map((item) => [grantItemKey(item.id, item.workspaceKey), item] as const),
   );
   for (const { capability, workspaceKey } of requested) {
@@ -455,28 +453,18 @@ function mergeUiGrant(input: {
     ...(readPluginSourceSha(input.record.source)
       ? { artifactDigest: readPluginSourceSha(input.record.source) }
       : {}),
-    // 重新授权清掉这一目标的撤销标记：否则已批准的能力会被读成「已撤销」。
+    // 重新授权清掉该能力 ID 的全部撤销标记（含历史逐工作区残留）：否则已批准的能力会被读成「已撤销」。
     revoked: (carried && previous ? previous.revoked : []).filter(
-      (entry) => !replaced.has(grantItemKey(entry.id, entry.workspaceKey)),
+      (entry) => !replacedIds.has(entry.id),
     ),
     sourceKind: input.sourceKind,
     version: PLUGIN_UI_CAPABILITY_GRANT_VERSION,
   };
 }
 
-/** `(能力 ID, 工作区)` 的唯一键：同一 Host 上各工作区的授权互不覆盖。 */
+/** 条目唯一键（兼容历史文件中可能并存的旧工作区条目）。 */
 function grantItemKey(id: string, workspaceKey: string): string {
   return `${workspaceKey}\u0000${id}`;
-}
-
-/**
- * 条目绑定的工作区。`app` 作用域来自公开目录而不是请求参数：
- * 调用方不能把 Host 级能力写小成单个工作区，也不能反向扩大。
- */
-function resolveGrantWorkspaceKey(capabilityId: string, workspaceKey: string): string {
-  return getPluginUiCapability(capabilityId)?.scope === "app"
-    ? PLUGIN_UI_GRANT_HOST_WIDE_KEY
-    : workspaceKey;
 }
 
 /**
@@ -548,9 +536,8 @@ export async function revokePluginCapabilities(input: {
 }
 
 /**
- * 撤销成形状授权：只删除指向该目标的条目（以及 Host 级 `app` 项），
- * 其他工作区的同 ID 授权保留；被撤销的 (ID, 工作区) 留在 `revoked` 里，
- * 详情要显示「已撤销」而不是「从未申请」。
+ * 撤销成形状授权：全局结算该能力 ID（同时清掉历史工作区残留），
+ * 并在 `revoked` 中记为 Host 级 `workspaceKey: ""`，避免其他工作区继续持有旧授权。
  */
 function revokeUiGrant(input: {
   epoch: number;
@@ -559,22 +546,17 @@ function revokeUiGrant(input: {
   ui: PluginUiCapabilityGrantRecord;
   workspaceKey: string | undefined;
 }): PluginUiCapabilityGrantRecord {
-  const inScope = (item: PluginUiCapabilityGrantItem): boolean =>
-    input.workspaceKey === undefined ||
-    pluginUiGrantMatchesWorkspace(item.workspaceKey, input.workspaceKey);
   const removed = input.ui.capabilities.filter(
-    (item) => (input.revokeAll || input.ids?.includes(item.id) === true) && inScope(item),
+    (item) => input.revokeAll || input.ids?.includes(item.id) === true,
   );
-  const removedKeys = new Set(removed.map((item) => grantItemKey(item.id, item.workspaceKey)));
+  const removedIds = new Set(removed.map((item) => item.id));
   return {
     ...input.ui,
-    capabilities: input.ui.capabilities.filter(
-      (item) => !removedKeys.has(grantItemKey(item.id, item.workspaceKey)),
-    ),
+    capabilities: input.ui.capabilities.filter((item) => !removedIds.has(item.id)),
     epoch: input.epoch,
     revoked: mergeUiRevocations(
-      input.ui.revoked,
-      removed.map(({ id, workspaceKey }) => ({ id, workspaceKey })),
+      input.ui.revoked.filter((entry) => !removedIds.has(entry.id)),
+      [...removedIds].map((id) => ({ id, workspaceKey: PLUGIN_UI_GRANT_HOST_WIDE_KEY })),
     ),
   };
 }
@@ -612,6 +594,17 @@ export function resolvePluginUiCapabilityStates(input: {
   }));
 }
 
+function matchesDeclarationContract(
+  item: PluginUiCapabilityGrantItem,
+  declaration: PluginUiCapabilityDeclaration,
+): boolean {
+  return (
+    item.version === declaration.version &&
+    item.scope === declaration.scope &&
+    samePathPrefixes(item.pathPrefixes, declaration.pathPrefixes)
+  );
+}
+
 function resolveUiCapabilityState(input: {
   declaration: PluginUiCapabilityDeclaration;
   eligible: boolean;
@@ -624,19 +617,40 @@ function resolveUiCapabilityState(input: {
   // 公开目录不认识的 ID 不可授权：不给未发布的契约发权限。
   if (!getPluginUiCapability(declaration.id)) return "unsupported";
   if (!input.eligible) return "untrusted_source";
-  // 同一能力可以在多个工作区分别获批，必须先匹配目标再比较授权声明。
-  const item = input.grant?.capabilities.find(
+  const candidates = (input.grant?.capabilities ?? []).filter(
+    (entry) => entry.id === declaration.id,
+  );
+  // 优先读取全局条目（""），其次读取当前工作区或历史其它工作区有效授权（向后兼容旧文件）。
+  const globalItem = candidates.find(
+    (entry) => entry.workspaceKey === PLUGIN_UI_GRANT_HOST_WIDE_KEY,
+  );
+  const exactItem = candidates.find((entry) => entry.workspaceKey === input.workspaceKey);
+  const revokedForTarget = input.grant?.revoked.some(
     (entry) =>
       entry.id === declaration.id &&
-      pluginUiGrantMatchesWorkspace(entry.workspaceKey, input.workspaceKey),
+      (entry.workspaceKey === PLUGIN_UI_GRANT_HOST_WIDE_KEY ||
+        entry.workspaceKey === input.workspaceKey),
   );
+  if (globalItem) {
+    if (!matchesDeclarationContract(globalItem, declaration)) return "review_required";
+    if (
+      !input.installIdentity ||
+      !input.installDigest ||
+      input.grant?.installIdentity !== input.installIdentity ||
+      input.grant?.installDigest !== input.installDigest
+    ) {
+      return "review_required";
+    }
+    return "granted";
+  }
+  if (revokedForTarget) return "revoked";
+  const item =
+    exactItem ??
+    candidates.find((entry) => matchesDeclarationContract(entry, declaration)) ??
+    candidates[0];
   if (item) {
     // 目录升版、作用域或路径前缀约束变化后，旧批准仍只适用于旧契约。
-    if (
-      item.version !== declaration.version ||
-      item.scope !== declaration.scope ||
-      !samePathPrefixes(item.pathPrefixes, declaration.pathPrefixes)
-    ) {
+    if (!matchesDeclarationContract(item, declaration)) {
       return "review_required";
     }
     if (
@@ -649,12 +663,6 @@ function resolveUiCapabilityState(input: {
     }
     return "granted";
   }
-  const revoked = input.grant?.revoked.some(
-    (entry) =>
-      entry.id === declaration.id &&
-      pluginUiGrantMatchesWorkspace(entry.workspaceKey, input.workspaceKey),
-  );
-  if (revoked) return "revoked";
   return "pending";
 }
 

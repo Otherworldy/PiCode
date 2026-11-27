@@ -244,7 +244,7 @@ describe("plugin ui capability grants", () => {
         version,
         workspaceKey,
       })),
-      [{ id: "session.read", scope: "session", version: 1, workspaceKey: "/workspace-a" }],
+      [{ id: "session.read", scope: "session", version: 1, workspaceKey: "" }],
     );
     assert.equal(result.record.epoch, 0);
     // 只写 shaped 不推进 kind 级 epoch；成形状授权用自己的代次。
@@ -366,7 +366,7 @@ describe("plugin ui capability grants", () => {
     );
   });
 
-  it("keeps grants for several workspace identities on the same host side by side", async () => {
+  it("persists shaped grants host-wide across workspaces and revokes globally", async () => {
     const storageRoot = await tempDir("picode-ui-grants-workspace-");
     const installRoot = await tempDir("picode-ui-grants-workspace-install-");
     await makeInstallTree(installRoot, { "plugin.json": '{"name":"sample"}' });
@@ -386,13 +386,12 @@ describe("plugin ui capability grants", () => {
       target,
       ui: uiGrantInput(record, installRoot, [READ, INPUT], "/workspace-b"),
     });
-    // 同一能力在不同目标各自授权，查询也要命中对应工作区，而不是第一个同名条目。
+    // 所有在插件设置页授出的 UI 能力均按 Host 全局保存（""），同一能力不留多条工作区重复项。
     assert.deepEqual(
       second.record.ui?.capabilities.map((item) => [item.id, item.workspaceKey]),
       [
-        ["session.read", "/workspace-a"],
-        ["session.read", "/workspace-b"],
-        ["session.input", "/workspace-b"],
+        ["session.read", ""],
+        ["session.input", ""],
       ],
     );
     assert.equal(second.record.epoch, 0);
@@ -413,14 +412,18 @@ describe("plugin ui capability grants", () => {
       }).map(({ declaration: item, state }) => [item.id, state]);
     assert.deepEqual(stateIn("/workspace-a"), [
       ["session.read", "granted"],
-      ["session.input", "pending"],
+      ["session.input", "granted"],
     ]);
     assert.deepEqual(stateIn("/workspace-b"), [
       ["session.read", "granted"],
       ["session.input", "granted"],
     ]);
+    assert.deepEqual(stateIn("/workspace-c"), [
+      ["session.read", "granted"],
+      ["session.input", "granted"],
+    ]);
 
-    // 撤销一个目标只清掉该目标，另一个工作区的授权继续有效。
+    // 撤销在所有工作区同步生效，防止另一工作区保留旧授权。
     const revoked = await revokePluginCapabilities({
       pluginId: PLUGIN_ID,
       storageRoot,
@@ -437,13 +440,92 @@ describe("plugin ui capability grants", () => {
         workspaceKey,
       }).map(({ declaration: item, state }) => [item.id, state]);
     assert.deepEqual(afterRevoke("/workspace-a"), [
-      ["session.read", "granted"],
-      ["session.input", "pending"],
+      ["session.read", "revoked"],
+      ["session.input", "revoked"],
     ]);
     assert.deepEqual(afterRevoke("/workspace-b"), [
       ["session.read", "revoked"],
       ["session.input", "revoked"],
     ]);
+  });
+
+  it("treats legacy per-workspace grant records as globally granted and converges on next write", async () => {
+    const storageRoot = await tempDir("picode-ui-grants-legacy-global-");
+    const installRoot = await tempDir("picode-ui-grants-legacy-global-install-");
+    await makeInstallTree(installRoot, { "plugin.json": '{"name":"sample"}' });
+    const record = zipRecord({ installPath: installRoot });
+    const digest = computePluginInstallDigest(installRoot);
+    const identity = resolvePluginInstallIdentity(record);
+    await writePluginCapabilityGrants(storageRoot, {
+      version: 1,
+      plugins: {
+        [PLUGIN_ID]: {
+          capabilities: [],
+          epoch: 0,
+          grantedAt: "2026-01-01T00:00:00.000Z",
+          installDigest: digest,
+          marketplace: "remote",
+          name: "sample",
+          pluginId: PLUGIN_ID,
+          scope: "user",
+          sourceKind: "zip",
+          ui: {
+            capabilities: [
+              {
+                grantedAt: "2026-01-01T00:00:00.000Z",
+                id: READ.id,
+                scope: READ.scope,
+                version: READ.version,
+                workspaceKey: "/workspace-a",
+              },
+              {
+                grantedAt: "2026-01-01T00:00:00.000Z",
+                id: READ.id,
+                scope: READ.scope,
+                version: READ.version,
+                workspaceKey: "/workspace-b",
+              },
+            ],
+            epoch: 2,
+            grantedAt: "2026-01-01T00:00:00.000Z",
+            installDigest: digest,
+            installIdentity: identity,
+            revoked: [],
+            sourceKind: "zip",
+            version: 1,
+          },
+        },
+      },
+    });
+    const loaded = readPluginCapabilityGrants(storageRoot).plugins[PLUGIN_ID]?.ui;
+    assert.ok(loaded);
+    const declared = [declaration({ id: READ.id, scope: "session" })];
+    // 在尚未有任何授权记录的工作区 C，同样继承历史同实例已批准的能力。
+    assert.equal(
+      resolvePluginUiCapabilityStates({
+        declarations: declared,
+        eligible: true,
+        grant: loaded,
+        installDigest: digest,
+        installIdentity: identity,
+        workspaceKey: "/workspace-c",
+      })[0]?.state,
+      "granted",
+    );
+    // 重新授予或撤销后，旧的多工作区残留条目收敛成单条 Host 全局记录。
+    const regranted = await grantPluginCapabilities({
+      storageRoot,
+      target: {
+        officialMarketplace: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+        record,
+        rootPath: installRoot,
+      },
+      ui: uiGrantInput(record, installRoot, [READ], "/workspace-c"),
+    });
+    assert.deepEqual(
+      regranted.record.ui?.capabilities.map((item) => [item.id, item.workspaceKey]),
+      [[READ.id, ""]],
+    );
   });
 
   it("treats app-scoped capabilities as host-wide and keeps them out of one workspace", async () => {
@@ -588,7 +670,7 @@ describe("plugin ui capability grants", () => {
       ["session.read"],
     );
     assert.deepEqual(partial.record?.ui?.revoked, [
-      { id: "session.input", workspaceKey: "/workspace-a" },
+      { id: "session.input", workspaceKey: "" },
     ]);
     assert.deepEqual(partial.record?.capabilities, ["ask"]);
     // 只撤 shaped 不推进 kind 级 epoch；shaped 自己的代次前进一代。
@@ -614,8 +696,8 @@ describe("plugin ui capability grants", () => {
     assert.deepEqual(cleared.record?.capabilities, []);
     assert.deepEqual(cleared.record?.ui?.capabilities, []);
     assert.deepEqual(cleared.record?.ui?.revoked, [
-      { id: "session.input", workspaceKey: "/workspace-a" },
-      { id: "session.read", workspaceKey: "/workspace-a" },
+      { id: "session.input", workspaceKey: "" },
+      { id: "session.read", workspaceKey: "" },
     ]);
     assert.equal(cleared.record?.epoch, 2);
     assert.equal(cleared.record?.ui?.epoch, 3);
@@ -631,7 +713,7 @@ describe("plugin ui capability grants", () => {
       ui: uiGrantInput(record, installRoot, [INPUT], "/workspace-a"),
     });
     assert.deepEqual(regranted.record.ui?.revoked, [
-      { id: "session.read", workspaceKey: "/workspace-a" },
+      { id: "session.read", workspaceKey: "" },
     ]);
     assert.deepEqual(
       regranted.record.ui?.capabilities.map((item) => item.id),
@@ -888,10 +970,10 @@ describe("ui capability state resolution", () => {
       })[0]?.state,
       "review_required",
     );
-    // 同一插件在另一个工作区查看时没有对该目标生效的授权。
+    // 同一插件在另一个工作区查看时同样享有 Host 级全局授权。
     assert.equal(
       resolvePluginUiCapabilityStates({ ...base, workspaceKey: "/workspace-b" })[0]?.state,
-      "pending",
+      "granted",
     );
     // 来源不合格或目录不认识的 ID 分别给出明确状态。
     assert.equal(

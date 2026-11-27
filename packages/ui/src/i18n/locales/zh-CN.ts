@@ -3980,7 +3980,7 @@ const zhCN: Record<string, string> = {
   "settings.plugins.detail.mcpServers": "MCP 服务器",
   "settings.plugins.capability.title": "宿主能力",
   "settings.plugins.capability.description":
-    "能力由宿主逐项授权，安装与启用不会自动获得。授权绑定当前安装内容，插件更新后需重新确认。",
+    "能力在设置中按插件全局授权，一次授权对所有工作区生效；安装与启用不会自动获得。授权绑定当前安装内容，插件更新后需重新确认。",
   "settings.plugins.capability.state.granted": "已授权",
   "settings.plugins.capability.state.pending": "未授权",
   "settings.plugins.capability.state.stale": "需重新确认",
@@ -3992,6 +3992,7 @@ const zhCN: Record<string, string> = {
   "settings.plugins.capability.localHostOnly":
     "原生 UI 能力授权只在本机 Desktop 上办理。这个目标继续沿用现有能力授权与安装管理。",
   "settings.plugins.capability.grant": "授权",
+  "settings.plugins.capability.grantAll": "全部授权",
   "settings.plugins.capability.revoke": "撤销",
   "settings.plugins.capability.working": "处理中…",
   "settings.plugins.capability.epoch": "授权代次 {epoch}",
@@ -4039,8 +4040,8 @@ const zhCN: Record<string, string> = {
   "settings.plugins.uiCapability.title": "原生 UI 能力权限",
   "settings.plugins.uiCapability.contract": "v{version}",
   "settings.plugins.uiCapability.scope.app": "整个应用",
-  "settings.plugins.uiCapability.scope.workspace": "当前工作区",
-  "settings.plugins.uiCapability.scope.session": "当前会话",
+  "settings.plugins.uiCapability.scope.workspace": "工作区范围",
+  "settings.plugins.uiCapability.scope.session": "会话范围",
   "settings.plugins.uiCapability.scope.resource": "用户选中的内容",
   "settings.plugins.uiCapability.state.granted": "已授权",
   "settings.plugins.uiCapability.state.pending": "未授权",

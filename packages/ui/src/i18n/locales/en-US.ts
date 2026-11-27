@@ -4252,7 +4252,7 @@ const enUS: Record<string, string> = {
   "settings.plugins.detail.mcpServers": "MCP servers",
   "settings.plugins.capability.title": "Host capabilities",
   "settings.plugins.capability.description":
-    "Capabilities are granted one by one and are never implied by installing or enabling a plugin. A grant is bound to the installed content, so an update needs a fresh confirmation.",
+    "Capabilities are granted globally per plugin across all workspaces and are never implied by installing or enabling a plugin. A grant is bound to the installed content, so an update needs a fresh confirmation.",
   "settings.plugins.capability.state.granted": "Granted",
   "settings.plugins.capability.state.pending": "Not granted",
   "settings.plugins.capability.state.stale": "Needs confirmation",
@@ -4265,6 +4265,7 @@ const enUS: Record<string, string> = {
   "settings.plugins.capability.localHostOnly":
     "Native UI capability grants can only be reviewed on the local Desktop. This target keeps the existing capability grants and install management.",
   "settings.plugins.capability.grant": "Grant",
+  "settings.plugins.capability.grantAll": "Grant all",
   "settings.plugins.capability.revoke": "Revoke",
   "settings.plugins.capability.working": "Working…",
   "settings.plugins.capability.epoch": "Grant epoch {epoch}",

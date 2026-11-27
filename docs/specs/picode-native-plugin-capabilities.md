@@ -85,12 +85,12 @@ CLI 与既有协议调用保留原入口。Host 持有库存和授权，设置�
 - `plugins/install` 与 `plugins/installLocal` 同样按 `protocolVersion` 协商：缺省或 `1` 的回应形状与旧宿主一致；`2` 在每个 `installedPlugins` 条目上追加该次安装实际落盘的 `installIdentity`。设置页的「安装并授权」必须用这个回执里的身份提交授权，不得在安装后再读一次最新身份；回执与授权之间发生同内容重装（不同代次）时，宿主按旧身份拒绝，不静默重绑到新实例。
 - 不带 `protocolVersion` 或带 `1` 的调用拿到与旧宿主完全一致的形状：kind 级语义、枚举与已保存记录都不变。不认识的版本返回 `protocol_version_unsupported`，不按低版本假装成功。v2 形状的字段在 v1 回应中不出现，v1 请求携带 `uiCapabilities` 直接拒绝。
 - v2 授权以能力 ID 为单位：`{ id, version, scope }` 必须在公开目录中，版本与作用域必须与目录一致，且必须是本插件 `kind: "ui"` 条目声明过的；任一不满足拒绝整次授权。
-- 每条授权额外绑定宿主推导的**安装实例身份**与安装树摘要，以及目标工作区 key（`workspaceIdentity?.trim() || workspacePath`）。v2 授权必须同时提交 `expectedInstallDigest` 与 `expectedInstallIdentity`：宿主在同一把 `pluginStorageLock` 内从当前安装记录重算摘要和实例身份并精确比对，任一缺失或不匹配都拒绝整次授权，绝不按最新身份静默重绑。安装实例身份来自安装记录里的持久**安装代次**：`installed_plugins.json` 的两个写入点（市场安装、本机导入）在每次真正写入记录时生成一个新代次，因此同内容、同一毫秒内的再次导入或替换也会换身份，旧批准变为待复核。读取安装记录的路径只读：没有代次的旧记录按记录字段（id/来源/版本/安装路径/安装与更新时间）推导同一身份且不写盘，未被改写的记录保持身份；旧记录下一次被真实写入时才获得代次。
+- 每条授权额外绑定宿主推导的**安装实例身份**与安装树摘要（v2 请求仍附带发起所在的工作区上下文，以便在 `pluginStorageLock` 内解析与广播）。v2 授权必须同时提交 `expectedInstallDigest` 与 `expectedInstallIdentity`：宿主在同一把 `pluginStorageLock` 内从当前安装记录重算摘要和实例身份并精确比对，任一缺失或不匹配都拒绝整次授权，绝不按最新身份静默重绑。安装实例身份来自安装记录里的持久**安装代次**：`installed_plugins.json` 的两个写入点（市场安装、本机导入）在每次真正写入记录时生成一个新代次，因此同内容、同一毫秒内的再次导入或替换也会换身份，旧批准变为待复核。读取安装记录的路径只读：没有代次的旧记录按记录字段（id/来源/版本/安装路径/安装与更新时间）推导同一身份且不写盘，未被改写的记录保持身份；旧记录下一次被真实写入时才获得代次。
 - 成形状授权使用独立的 `ui.epoch`，与 kind 级 `epoch` 分开递增：只授予或撤销 shaped 能力不改 legacy epoch，已装配的 `ask`/`status` 会话绑定继续有效；只改 legacy 也不改 `ui.epoch`。同一次写入可以同时改两边，但各自只增一次，并在同一把 `pluginStorageLock` 内完成。
-- v1（缺省）撤销保持旧语义：只撤 kind 集合，不动 shaped 记录；清除 shaped 只能用 v2 的 `uiCapabilityIds`（空数组表示清空该目标的全部 shaped 授权）。v1 请求携带 `uiCapabilityIds` 直接拒绝。
-- 逐项状态：`granted`（绑定全部一致且对当前目标生效）、`pending`（未申请，或只在别的工作区获批且该能力不是 `app` 作用域）、`review_required`（能力目录版本变化、安装实例被替换或内容摘要变化）、`revoked`（该目标显式撤销）、`untrusted_source`（来源不合格）、`unsupported`（目录不认识的 ID）。旧 kind 级授权不能顶替 UI 能力授权，反之亦然。
-- **同一 Host 上多工作区并存**：授权按 `(能力 ID, 目标工作区 key)` 保存，同一插件在同一 Host 的多个工作区身份可以各自获批，互不覆盖，也不会因为在新工作区批准而丢掉旧工作区的授权。`app` 作用域的能力（目录 `scope: "app"`，如 `app.client.read`）是 Host 级：只需在任一工作区批准一次即对该 Host 全部工作区生效，保存时记为空工作区 key。`workspace`/`session`/`resource` 作用域仍是工作区级。
-- **撤销按目标结算**：显式撤销一条能力只删除该目标工作区（以及 Host 级 `app` 项）的条目并记录逐目标的撤销标记，其他工作区的同 ID 授权继续有效。旧 kind 级撤销语义不变：只撤 kind 集合，不动成形状授权。
+- v1（缺省）撤销保持旧语义：只撤 kind 集合，不动 shaped 记录；清除 shaped 只能用 v2 的 `uiCapabilityIds`（空数组表示清空该插件的全部 shaped 授权）。v1 请求携带 `uiCapabilityIds` 直接拒绝。
+- 逐项状态：`granted`（绑定全部一致且未被撤销）、`pending`（未申请）、`review_required`（能力目录版本变化、路径前缀约束扩大或变更、安装实例被替换或内容摘要变化）、`revoked`（已显式撤销）、`untrusted_source`（来源不合格）、`unsupported`（目录不认识的 ID）。旧 kind 级授权不能顶替 UI 能力授权，反之亦然。
+- **插件设置页统一为 Host 级全局授权**：无论是安装时选择「安装并授权」还是在插件详情逐项/一键授权，无论能力声明的运行期 `scope` 是 `app`、`workspace`、`session` 还是 `resource`，授权持久化一律记为空工作区 key（`PLUGIN_UI_GRANT_HOST_WIDE_KEY`），对该 Host 下所有本地工作区全局生效，切换工作区不再重设为未授权；`scope` 标签仅描述插件运行时单次请求可触达的边界（如当前工作区/当前会话），运行时绑定（`NativePluginBinding`）仍把读写严格限定在当前附件所属的工作区与会话租约内，且插件是否启用与装配仍按工作区独立控制。兼容既有的逐工作区历史记录：若磁盘上存在旧版本按工作区保存且仍匹配当前安装代次、摘要、契约版本及路径前缀的有效授权（且未被撤销），读取时同样按全局已授权生效，并在下一次授予或撤销写入时收敛为全局单一条目。
+- **全局撤销结算**：显式撤销一条能力时删除该能力 ID 在全局与历史工作区上的全部条目，并记为 Host 级撤销标记（`workspaceKey: ""`），所有工作区同步失效。旧 kind 级撤销语义不变：只撤 kind 集合，不动成形状授权。
 - **管理边界**：成形状（v2 载荷：`uiCapabilities` 或 `uiCapabilityIds`）的授予与撤销只能由本机 Desktop Host 的附件提交。手机远控、Desktop 远端 workspace 和独立 Web Host 的管理面在服务端拒绝这类载荷并给出明确错误，界面对这些目标显示「不支持原生 UI 能力授权」，不展示授权／撤销按钮，也不把 v2 状态说成可用；legacy kind 级授权与安装管理在这些目标上保持原语义。本机桌面判断与页面沙箱一致：目标不是远端 workspace，且平台提供桌面专用端口。
 - 本期通过统一 `nativePlugin/gui` 协议、`PluginGuiHub` 与 30 个标准挂载点打通双向通信与容器承载：
   - `renderer: "native"` 与 `renderer: "page"` 均可用于面板（`app.mainView`、`workspace.sidePane.tab`、`workspace.bottomPane.tab`、`app.dialog`、`settings.tab`）及嵌入式区块/工具卡容器（`session.capsule.section`、`session.header`、`session.tool.renderer`、`session.inline`、`session.interaction`、`session.composer.above`、`workspace.git.actions`、`workspace.todos.actions`、`workspace.files.actions`、`settings.section`）；
@@ -108,6 +108,6 @@ CLI 与既有协议调用保留原入口。Host 持有库存和授权，设置�
 - 安装回执（v2）按每个已安装插件返回实际落盘的安装实例身份；回执与授权之间同一内容被重装成新代次时，用旧回执身份提交的 shaped 授权被拒绝，宿主不会按最新身份重绑。
 - 只改 shaped 授权或撤销不改变 kind 级 epoch，已装配的 `ask`/`status` 绑定继续有效；v1 缺省撤销只撤 kind，shaped 记录保持不变；v1 请求携带 `uiCapabilityIds` 被拒绝。
 - 同内容重装（含同一毫秒内再次导入）后 v2 状态为 `review_required`，重新批准绑定新实例；读取旧安装记录、未重写的记录不会改变身份，也不会写盘。
-- 同一 Host 的两个工作区身份各自批准同一条能力后互不覆盖；在新工作区批准不会清掉旧工作区；`app` 作用域能力在一个工作区批准后另一个工作区即为 `granted`；撤销一个目标只让该目标变为 `revoked`，其他工作区仍为 `granted`。
+- 在同一 Host 上，任一工作区批准任意成形状能力（`app`/`workspace`/`session`/`resource`）或通过历史兼容迁移读取后，同一 Host 下的其他工作区即同步看到 `granted`；撤销某项能力后所有工作区同步变为 `revoked`；同时未启用该插件的工作区仍然无法装配或借用其他工作区的运行时绑定。
 - 手机远控与独立 Web Host 提交 v2 载荷被服务端拒绝，界面不展示成形状授权入口；同一目标上的 legacy kind 级授权仍按原语义成功。
 - 统一 `nativePlugin/gui`（`picode-process-0.1.0.zip` 与多挂载点 `renderer: "page"` 样包）：本地 ZIP 安装、同包 `piExtensions` 加载与重载卸载、流式日志与 `stop` 调用不中断当前对话、窄屏抽屉自适应与零插件零空入口均通过单测与协议集成验证。
