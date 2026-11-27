@@ -3,6 +3,7 @@ import type { ZCodePluginMarketplaceSummary } from "@picode/shared";
 import { Button } from "@/components/ui/button.js";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
+import { isPluginOperationActive } from "@/settings/PluginStoreCard.js";
 import { resolveMarketplaceDisplayName } from "@/settings/pluginSourceLabel.js";
 import {
   isPublicStoreMarketplaceId,
@@ -45,6 +46,7 @@ export function PluginStoreSourcesDialog({
   onUpdateMarketplace,
   onRemoveMarketplace,
   operationId,
+  activeOperationIds,
   onAddMarketplace,
 }: {
   open: boolean;
@@ -53,6 +55,7 @@ export function PluginStoreSourcesDialog({
   onUpdateMarketplace: (marketplace: string) => void;
   onRemoveMarketplace: (marketplace: string) => void;
   operationId: string | null;
+  activeOperationIds?: readonly string[];
   /** 由使用方打开添加来源表单；不传时隐藏入口（例如只读目标）。 */
   onAddMarketplace?: () => void;
 }) {
@@ -90,8 +93,15 @@ export function PluginStoreSourcesDialog({
             </p>
           ) : (
             sortedMarketplaces.map((marketplace) => {
-              const updating = operationId === `marketplace:update:${marketplace.id}`;
-              const removing = operationId === `marketplace:remove:${marketplace.id}`;
+              const opView = { operationId, activeOperationIds };
+              const updating = isPluginOperationActive(
+                opView,
+                `marketplace:update:${marketplace.id}`,
+              );
+              const removing = isPluginOperationActive(
+                opView,
+                `marketplace:remove:${marketplace.id}`,
+              );
               return (
                 <div
                   key={marketplace.id}

@@ -8,7 +8,7 @@ import {
   PluginStoreDetailView,
 } from "@/settings/PluginStoreDetailView.js";
 import { PluginCapabilityPanel } from "@/settings/PluginCapabilityPanel.js";
-import type { PluginStoreActions } from "@/settings/PluginStoreCard.js";
+import { isPluginStoreItemBusy, type PluginStoreActions } from "@/settings/PluginStoreCard.js";
 import {
   canUpdatePluginItem,
   resolveItemDisplayName,
@@ -97,7 +97,7 @@ export function PluginDetailDrawer({
                       variant="outline"
                       size="sm"
                       data-testid="picode-plugin-store-detail-update"
-                      disabled={actions.operationId !== null}
+                      disabled={isPluginStoreItemBusy(detailItem, actions)}
                       onClick={() => actions.onUpdate(detailItem.id)}
                     >
                       {intl.formatMessage({ id: "settings.plugins.detail.update" })}

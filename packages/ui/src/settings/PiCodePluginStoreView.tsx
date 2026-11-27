@@ -114,6 +114,7 @@ export function PiCodePluginStoreView({
     inventory.pluginService === pluginService &&
     inventory.configScope === configScope;
   const busy = ready ? inventory.operationId : null;
+  const activeOperationIds = ready ? inventory.activeOperationIds : [];
   const onViewChange = viewProps.onViewChange;
 
   useEffect(() => {
@@ -222,6 +223,7 @@ export function PiCodePluginStoreView({
     installedPlugins: ready ? installedPlugins : [],
     plugins: ready ? plugins : [],
     operationId: busy,
+    activeOperationIds,
     onAfterUninstall: afterUninstall,
   });
   const handleInstall = (item: StorePluginItem) => {
@@ -249,6 +251,7 @@ export function PiCodePluginStoreView({
       if (ready) void setEnabled(id, enabled, pluginService, configScope);
     },
     operationId: busy,
+    activeOperationIds,
     togglingPluginId: ready ? inventory.togglingPluginId : null,
   };
   const openAddSource = () => {
@@ -345,8 +348,11 @@ export function PiCodePluginStoreView({
       />
       <PluginInstallReviewDialog
         review={ready ? inventory.installReview : null}
-        committing={inventory.installReviewCommitting}
-        onCancel={cancelPluginInstallReview}
+        committing={ready && inventory.installReviewCommitting}
+        onCancel={() => {
+          if (!ready) return;
+          cancelPluginInstallReview(inventory.installReview ?? undefined);
+        }}
         onChoice={(choice) => {
           if (!ready) return;
           void commitPluginInstallReview(choice, pluginService);
@@ -380,6 +386,7 @@ export function PiCodePluginStoreView({
           if (ready) void removeMarketplace(id, pluginService);
         }}
         operationId={busy}
+        activeOperationIds={activeOperationIds}
         onAddMarketplace={ready ? openAddSource : undefined}
       />
       <AddMarketplaceSourceDialog
@@ -393,6 +400,7 @@ export function PiCodePluginStoreView({
           return added;
         }}
         operationId={busy}
+        activeOperationIds={activeOperationIds}
         error={addError}
       />
     </div>
