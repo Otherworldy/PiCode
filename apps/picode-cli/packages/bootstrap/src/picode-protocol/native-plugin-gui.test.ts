@@ -13,7 +13,11 @@ import {
   type InstalledPluginRecord,
 } from "@picode/adapters/plugins";
 import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE } from "@picode/contracts";
-import { PluginGuiHub } from "@picode/pi-host";
+import {
+  NativePluginModelCompleteError,
+  NativePluginModelCompletionGate,
+  PluginGuiHub,
+} from "@picode/pi-host";
 import { zcodeProtocolMethods } from "@picode/shared";
 import { createProtocolNativePluginGui } from "./native-plugin-gui.js";
 import { createProtocolNativePluginPage } from "./native-plugin-page.js";
@@ -567,6 +571,430 @@ test("installs picode-process ZIP and multi-mount renderer:page package end-to-e
     extPlan.dispose();
   } finally {
     protocolPage.dispose();
+    protocolGui.dispose();
+    hub.dispose();
+    await authority.dispose();
+  }
+});
+
+test("pi.gui.readConfig reads live User + Workspace non-sensitive config without grants", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "picode-gui-read-config-"));
+  const workspacePath = join(root, "workspace");
+  const storage = join(root, "store");
+  const pluginStorage = join(storage, "cli", "plugins");
+  const sourcePath = join(root, "source");
+  const home = join(root, "home");
+  const env = {
+    HOME: home,
+    PI_CODING_AGENT_DIR: join(root, "agent"),
+    USERPROFILE: home,
+    ZCODE_DESKTOP_HOME_DIR: home,
+    ZCODE_STORAGE_DIR: storage,
+  };
+  t.after(async () => {
+    await resetPluginInstallViews();
+    await rm(root, { force: true, recursive: true });
+  });
+
+  await Promise.all([
+    mkdir(join(workspacePath, ".PiCode"), { recursive: true }),
+    mkdir(join(home, ".PiCode", "cli"), { recursive: true }),
+    mkdir(join(sourcePath, ".picode-plugin"), { recursive: true }),
+    mkdir(pluginStorage, { recursive: true }),
+  ]);
+  await writeFile(join(sourcePath, "ext.ts"), "export default function () {}\n");
+  await writeFile(
+    join(sourcePath, ".picode-plugin", "plugin.json"),
+    JSON.stringify({
+      name: "cfg-ext",
+      version: "1.0.0",
+      piExtensions: ["ext.ts"],
+      userConfig: {
+        enabled: { type: "boolean", default: false },
+        expiryDays: { type: "number", default: 90 },
+        apiKey: { type: "string", sensitive: true },
+      },
+    }),
+  );
+
+  const {
+    installed: [record],
+  } = await installLocalPlugin({ path: sourcePath, storageRoot: pluginStorage });
+  assert.ok(record);
+
+  await writeFile(
+    join(home, ".PiCode", "cli", "config.json"),
+    JSON.stringify({ plugins: { options: { [record.id]: { enabled: true, expiryDays: 45 } } } }),
+  );
+  await writeFile(
+    join(workspacePath, ".PiCode", "config.json"),
+    JSON.stringify({ plugins: { enabledPlugins: { [record.id]: true } } }),
+  );
+
+  const hub = new PluginGuiHub();
+  const ctx = { deps: { env }, logger: silentLogger, pluginGuiHub: hub } as unknown as ZCodeProtocolAgentServerContext;
+  const ports = createPiCapabilityPorts(() => ctx);
+  const plan = await ports.nativePluginPiExtensions!({ cwd: workspacePath, sessionId: "s-cfg" });
+  try {
+    assert.equal(plan.entries.length, 1);
+    const gui = plan.entries[0]!.gui;
+    assert.deepEqual(await gui.readConfig(), {
+      values: { enabled: true, expiryDays: 45 },
+      sources: { enabled: "user", expiryDays: "user" },
+    });
+
+    // Updating workspace config file is observed live without restarting session
+    await writeFile(
+      join(workspacePath, ".PiCode", "config.json"),
+      JSON.stringify({
+        plugins: {
+          enabledPlugins: { [record.id]: true },
+          options: { [record.id]: { enabled: false } },
+        },
+      }),
+    );
+    assert.deepEqual(await gui.readConfig(), {
+      values: { enabled: false, expiryDays: 45 },
+      sources: { enabled: "workspace", expiryDays: "user" },
+    });
+
+    // invalidateWorkspace emits workspaceInvalidated visible to pollEvents with and without sessionId
+    gui.invalidateWorkspace();
+    const polledNoSession = hub.readEventsSince({ workspaceKey: workspacePath, sinceSequence: 0 });
+    assert.equal(polledNoSession.events.length, 1);
+    assert.deepEqual(polledNoSession.events[0], {
+      type: "workspaceInvalidated",
+      pluginId: record.id,
+      workspaceKey: workspacePath,
+      revision: 1,
+    });
+    const polledWithSession = hub.readEventsSince({
+      workspaceKey: workspacePath,
+      sessionId: "s-cfg",
+      sinceSequence: 0,
+    });
+    assert.equal(polledWithSession.events.length, 1);
+  } finally {
+    plan.dispose();
+    hub.dispose();
+  }
+});
+
+test("pi.gui.completeModel shares app.models.complete workspace grant and rejects when ungranted or revoked", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "picode-gui-complete-model-"));
+  const workspacePath = join(root, "workspace");
+  const storage = join(root, "store");
+  const pluginStorage = join(storage, "cli", "plugins");
+  const sourcePath = join(root, "source");
+  const home = join(root, "home");
+  const env = {
+    HOME: home,
+    PI_CODING_AGENT_DIR: join(root, "agent"),
+    USERPROFILE: home,
+    ZCODE_DESKTOP_HOME_DIR: home,
+    ZCODE_STORAGE_DIR: storage,
+  };
+  t.after(async () => {
+    await resetPluginInstallViews();
+    await rm(root, { force: true, recursive: true });
+  });
+
+  await Promise.all([
+    mkdir(join(workspacePath, ".PiCode"), { recursive: true }),
+    mkdir(join(home, ".PiCode", "cli"), { recursive: true }),
+    mkdir(join(sourcePath, ".picode-plugin"), { recursive: true }),
+    mkdir(pluginStorage, { recursive: true }),
+  ]);
+  await writeFile(join(sourcePath, "ext.ts"), "export default function () {}\n");
+  await writeFile(
+    join(sourcePath, "ui.html"),
+    "<!doctype html><title>mem</title>",
+  );
+  await writeFile(
+    join(sourcePath, ".picode-plugin", "plugin.json"),
+    JSON.stringify({
+      name: "mem-ext",
+      version: "1.0.0",
+      piExtensions: ["ext.ts"],
+      contributions: {
+        schemaVersion: 1,
+        entries: [
+          {
+            actions: [],
+            capabilities: ["app.models.complete"],
+            id: "mem-pane",
+            kind: "ui",
+            page: { entry: "ui.html" },
+            renderer: "page",
+            scope: "workspace",
+            slot: "workspace.sidePane.tab",
+            version: 1,
+          },
+        ],
+      },
+    }),
+  );
+
+  const {
+    installed: [record],
+  } = await installLocalPlugin({ path: sourcePath, storageRoot: pluginStorage });
+  assert.ok(record);
+  await writeFile(
+    join(workspacePath, ".PiCode", "config.json"),
+    JSON.stringify({ plugins: { enabledPlugins: { [record.id]: true } } }),
+  );
+
+  const hub = new PluginGuiHub();
+  const modelGate = new NativePluginModelCompletionGate({
+    completePrompt: async ({ providerId, modelId }) => `ext:${providerId}/${modelId}`,
+  });
+  const ctx = {
+    deps: { env },
+    logger: silentLogger,
+    nativePluginModelGate: modelGate,
+    pluginGuiHub: hub,
+  } as unknown as ZCodeProtocolAgentServerContext;
+  const ports = createPiCapabilityPorts(() => ctx);
+  const plan = await ports.nativePluginPiExtensions!({ cwd: workspacePath, sessionId: "s-mem" });
+  try {
+    const gui = plan.entries[0]!.gui;
+
+    // Denied before workspace grant
+    await assert.rejects(
+      gui.completeModel({ modelId: "glm-4.5-air", prompt: "extract", providerId: "glm" }),
+      (err: unknown) => err instanceof NativePluginModelCompleteError && err.code === "capability_denied",
+    );
+
+    // Grant app.models.complete for this workspace
+    await grantPluginCapabilities({
+      storageRoot: pluginStorage,
+      target: {
+        officialMarketplace: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+        record,
+        rootPath: record.installPath,
+      },
+      ui: {
+        capabilities: [{ id: "app.models.complete", scope: "workspace", version: 1 }],
+        expectedInstallDigest: computePluginInstallDigest(record.installPath),
+        expectedInstallIdentity: resolvePluginInstallIdentity(record),
+        workspaceKey: workspacePath,
+      },
+    });
+
+    const completed = await gui.completeModel({
+      modelId: "glm-4.5-air",
+      prompt: "extract",
+      providerId: "glm",
+    });
+    assert.deepEqual(completed, {
+      modelId: "glm-4.5-air",
+      providerId: "glm",
+      text: "ext:glm/glm-4.5-air",
+    });
+
+    // Denied again once revoked
+    await revokePluginCapabilities({
+      pluginId: record.id,
+      storageRoot: pluginStorage,
+      uiCapabilityIds: ["app.models.complete"],
+      workspaceKey: workspacePath,
+    });
+    await assert.rejects(
+      gui.completeModel({ modelId: "glm-4.5-air", prompt: "extract", providerId: "glm" }),
+      (err: unknown) => err instanceof NativePluginModelCompleteError && err.code === "capability_denied",
+    );
+  } finally {
+    plan.dispose();
+    hub.dispose();
+  }
+});
+
+test("nativePlugin/gui executes long-running jobs with extended timeout, cancellation, and Mobile Web reconnect recovery", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "picode-gui-jobs-"));
+  const workspacePath = join(root, "workspace");
+  const storage = join(root, "store");
+  const pluginStorage = join(storage, "cli", "plugins");
+  const sourcePath = join(root, "source");
+  const home = join(root, "home");
+  const env = {
+    HOME: home,
+    PI_CODING_AGENT_DIR: join(root, "agent"),
+    USERPROFILE: home,
+    ZCODE_DESKTOP_HOME_DIR: home,
+    ZCODE_STORAGE_DIR: storage,
+  };
+  t.after(async () => {
+    await resetPluginInstallViews();
+    await rm(root, { force: true, recursive: true });
+  });
+
+  await Promise.all([
+    mkdir(join(workspacePath, ".PiCode"), { recursive: true }),
+    mkdir(join(home, ".PiCode", "cli"), { recursive: true }),
+    mkdir(join(sourcePath, ".picode-plugin"), { recursive: true }),
+    mkdir(pluginStorage, { recursive: true }),
+  ]);
+  await writeFile(join(sourcePath, "ui.html"), "<!doctype html><title>jobs</title>");
+  await writeFile(
+    join(sourcePath, "runner.mjs"),
+    `
+import { createInterface } from "node:readline";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const send = (f) => process.stdout.write(JSON.stringify(f) + "\\n");
+
+export async function main() {
+  send({ type: "ready", version: 1 });
+  const timers = new Map();
+  for await (const line of createInterface({ input: process.stdin })) {
+    const frame = JSON.parse(line);
+    if (frame.type === "shutdown") process.exit(0);
+    if (frame.type === "cancel") {
+      const t = timers.get(frame.id);
+      if (t) clearTimeout(t);
+      timers.delete(frame.id);
+      continue;
+    }
+    if (frame.type === "call") {
+      const delay = frame.input?.params?.delayMs ?? 40;
+      const timer = setTimeout(() => {
+        timers.delete(frame.id);
+        send({ type: "result", version: 1, id: frame.id, output: { preview: "diff-ok", delay } });
+      }, delay);
+      timers.set(frame.id, timer);
+    }
+  }
+}
+
+const entry = process.argv[1];
+if (entry && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))) {
+  await main();
+}
+`,
+  );
+  await writeFile(
+    join(sourcePath, ".picode-plugin", "plugin.json"),
+    JSON.stringify({
+      name: "job-plugin",
+      version: "1.0.0",
+      contributions: {
+        schemaVersion: 1,
+        entries: [
+          {
+            actions: [
+              { access: "read", execution: "job", id: "consolidatePreview", requires: [], title: "Consolidate" },
+            ],
+            capabilities: [],
+            id: "mem-pane",
+            kind: "ui",
+            page: { entry: "ui.html" },
+            renderer: "page",
+            runner: "runner.mjs",
+            scope: "workspace",
+            slot: "workspace.sidePane.tab",
+            version: 1,
+          },
+        ],
+      },
+    }),
+  );
+
+  const {
+    installed: [record],
+  } = await installLocalPlugin({ path: sourcePath, storageRoot: pluginStorage });
+  assert.ok(record);
+  await writeFile(
+    join(workspacePath, ".PiCode", "config.json"),
+    JSON.stringify({ plugins: { enabledPlugins: { [record.id]: true } } }),
+  );
+
+  const authority = new NativePluginRuntimeAuthority({ env, logger: silentLogger as never, storageRoot: pluginStorage });
+  const hub = new PluginGuiHub();
+  const protocolGui = createProtocolNativePluginGui({ getRuntime: () => authority, getHub: () => hub });
+
+  try {
+    await authority.prepare({ workspaceKey: workspacePath, workspacePath });
+    authority.clientAttachments.attachClient({
+      attachmentId: `mob#${workspacePath}`,
+      connectionGeneration: 1,
+      kind: "mobile",
+      profile: "web-remote-replayable",
+      workspaceKey: workspacePath,
+    });
+    const callMobile = (operation: Record<string, unknown>, generation = 1) =>
+      protocolGui.request({
+        attachmentId: "mob",
+        clientKind: "mobile",
+        connectionGeneration: generation,
+        workspace: { workspacePath, workspaceKey: workspacePath },
+        operation: { workspace: { workspacePath }, ...operation },
+      });
+
+    // 1. startJob returns running immediately and completes asynchronously
+    const started = await callMobile({
+      kind: "startJob",
+      pluginId: record.id,
+      method: "consolidatePreview",
+      commandId: "cmd-job-1",
+      params: { delayMs: 60 },
+    });
+    assert.equal(started.status, "ok");
+    if (started.status !== "ok" || started.result.status !== "jobState") throw new Error("expected jobState");
+    assert.equal(started.result.job.status, "running");
+    const jobId = started.result.job.jobId;
+
+    // Duplicate commandId is idempotent
+    const dup = await callMobile({
+      kind: "startJob",
+      pluginId: record.id,
+      method: "consolidatePreview",
+      commandId: "cmd-job-1",
+      params: { delayMs: 60 },
+    });
+    if (dup.status !== "ok" || dup.result.status !== "jobState") throw new Error("expected jobState");
+    assert.equal(dup.result.job.jobId, jobId);
+
+    // Wait for completion and simulate Mobile Web reconnect (generation=2) calling getJob
+    await new Promise((r) => setTimeout(r, 150));
+    authority.clientAttachments.attachClient({
+      attachmentId: `mob#${workspacePath}`,
+      connectionGeneration: 2,
+      kind: "mobile",
+      profile: "web-remote-replayable",
+      workspaceKey: workspacePath,
+    });
+    const recovered = await callMobile({ kind: "getJob", pluginId: record.id, jobId }, 2);
+    assert.equal(recovered.status, "ok");
+    if (recovered.status !== "ok" || recovered.result.status !== "jobState") throw new Error("expected jobState");
+    assert.equal(recovered.result.job.status, "completed");
+    assert.deepEqual(recovered.result.job.data, { delay: 60, preview: "diff-ok" });
+
+    // jobUpdated event was also emitted into event ring for pollEvents
+    const polled = await callMobile({ kind: "pollEvents", sinceSequence: 0 }, 2);
+    assert.equal(polled.status, "ok");
+    if (polled.status !== "ok" || polled.result.status !== "events") throw new Error("expected events");
+    assert.ok(polled.result.events.some((e) => e.type === "jobUpdated" && e.job.jobId === jobId && e.job.status === "completed"));
+
+    // 2. cancelJob cancels a slow running job without waiting for its timer
+    const slowStarted = await callMobile(
+      {
+        kind: "startJob",
+        pluginId: record.id,
+        method: "consolidatePreview",
+        commandId: "cmd-job-2",
+        params: { delayMs: 5_000 },
+      },
+      2,
+    );
+    if (slowStarted.status !== "ok" || slowStarted.result.status !== "jobState") throw new Error("expected jobState");
+    const cancelled = await callMobile(
+      { kind: "cancelJob", pluginId: record.id, jobId: slowStarted.result.job.jobId },
+      2,
+    );
+    if (cancelled.status !== "ok" || cancelled.result.status !== "jobState") throw new Error("expected jobState");
+    assert.equal(cancelled.result.job.status, "cancelled");
+  } finally {
     protocolGui.dispose();
     hub.dispose();
     await authority.dispose();

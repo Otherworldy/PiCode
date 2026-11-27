@@ -40,6 +40,19 @@ export type PluginUiTextBindable =
   | PluginUiLocalizedText
   | PluginUiStateBinding<PluginUiLocalizedText>;
 
+export type PluginUiActionExecution = "sync" | "job";
+
+export interface PluginUiCapabilityConstraint {
+  pathPrefixes?: string[];
+}
+
+export type PluginUiCapabilitySpec =
+  | string
+  | {
+      id: string;
+      pathPrefixes?: string[];
+    };
+
 /** 清单声明的动作；若 `requires` 为空则属于本插件自通信动作，无需宿主业务权限。 */
 export interface PluginUiActionDeclaration {
   id: string;
@@ -50,6 +63,8 @@ export interface PluginUiActionDeclaration {
   requires: string[];
   /** 需要真实用户手势；页面不能转交或批量执行。 */
   gesture?: boolean;
+  /** 动作执行模式：默认 `sync`；`job` 表示走可取消的长时异步作业协议。 */
+  execution?: PluginUiActionExecution;
 }
 
 export interface PluginUiActionRequest {

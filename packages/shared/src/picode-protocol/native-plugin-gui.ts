@@ -123,6 +123,28 @@ const guiOperations = [
     frozenContext: zcodeNativePluginGuiFrozenContextSchema.optional(),
   }),
   z.strictObject({
+    kind: z.literal("startJob"),
+    workspace: zcodeNativePluginGuiWorkspaceSchema,
+    pluginId: id,
+    method: contributionId,
+    sessionId: id.optional(),
+    commandId: id,
+    params: zcodeNativePluginGuiParamsObjectSchema.optional(),
+    frozenContext: zcodeNativePluginGuiFrozenContextSchema.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("getJob"),
+    workspace: zcodeNativePluginGuiWorkspaceSchema,
+    pluginId: id,
+    jobId: id,
+  }),
+  z.strictObject({
+    kind: z.literal("cancelJob"),
+    workspace: zcodeNativePluginGuiWorkspaceSchema,
+    pluginId: id,
+    jobId: id,
+  }),
+  z.strictObject({
     kind: z.literal("openSurface"),
     workspace: zcodeNativePluginGuiWorkspaceSchema,
     pluginId: id,
@@ -237,6 +259,26 @@ export type ZCodeNativePluginGuiPendingInteraction = z.infer<
   typeof zcodeNativePluginGuiPendingInteractionSchema
 >;
 
+export const zcodeNativePluginGuiJobStatusSchema = z.enum([
+  "running",
+  "completed",
+  "failed",
+  "cancelled",
+]);
+export type ZCodeNativePluginGuiJobStatus = z.infer<typeof zcodeNativePluginGuiJobStatusSchema>;
+
+export const zcodeNativePluginGuiJobSnapshotSchema = z.strictObject({
+  jobId: id,
+  pluginId: id,
+  method: contributionId,
+  status: zcodeNativePluginGuiJobStatusSchema,
+  data: z.json().optional(),
+  code: codeSchema.optional(),
+  message: z.string().max(2000).optional(),
+  updatedAt: z.number().int().nonnegative(),
+});
+export type ZCodeNativePluginGuiJobSnapshot = z.infer<typeof zcodeNativePluginGuiJobSnapshotSchema>;
+
 export const zcodeNativePluginGuiEventSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("state"),
@@ -279,6 +321,19 @@ export const zcodeNativePluginGuiEventSchema = z.discriminatedUnion("type", [
     type: z.literal("contributionsChanged"),
     workspaceKey: z.string().min(1).max(4096),
   }),
+  z.strictObject({
+    type: z.literal("workspaceInvalidated"),
+    pluginId: id,
+    workspaceKey: z.string().min(1).max(4096),
+    revision: z.number().int().positive(),
+  }),
+  z.strictObject({
+    type: z.literal("jobUpdated"),
+    pluginId: id,
+    workspaceKey: z.string().min(1).max(4096),
+    sessionId: id.optional(),
+    job: zcodeNativePluginGuiJobSnapshotSchema,
+  }),
 ]);
 export type ZCodeNativePluginGuiEvent = z.infer<typeof zcodeNativePluginGuiEventSchema>;
 
@@ -313,6 +368,10 @@ export const zcodeNativePluginGuiResultSchema = z.discriminatedUnion("status", [
     message: z.string().max(2000).optional(),
   }),
   z.strictObject({
+    status: z.literal("jobState"),
+    job: zcodeNativePluginGuiJobSnapshotSchema,
+  }),
+  z.strictObject({
     status: z.literal("surfaceOpened"),
     pluginId: id,
     surfaceId: contributionId,
@@ -336,6 +395,9 @@ export const ZCODE_NATIVE_PLUGIN_GUI_RESULT_STATUS = {
   subscribeSurface: "surfaceState",
   unsubscribeSurface: "unsubscribed",
   call: "called",
+  startJob: "jobState",
+  getJob: "jobState",
+  cancelJob: "jobState",
   openSurface: "surfaceOpened",
   resolveInteraction: "interactionResolved",
   pollEvents: "events",

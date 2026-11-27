@@ -13,6 +13,7 @@ import {
   zcodeNativePluginGuiParamsSchema,
   type ZCodeNativePluginGuiContributionDescriptor,
   type ZCodeNativePluginGuiEvent,
+  type ZCodeNativePluginGuiJobSnapshot,
   type ZCodeNativePluginGuiParams,
   type ZCodeNativePluginGuiResult,
   type ZCodeNativePluginModeDescriptor,
@@ -23,6 +24,7 @@ import {
   type NativePluginGuiRunnerPorts,
   type WorkspaceRunnerHandle,
 } from "./native-plugin-gui-runners.js";
+import { NativePluginJobRegistry } from "./native-plugin-jobs.js";
 import type { NativePluginRuntimeAuthority } from "./native-plugin-runtime-authority.js";
 
 const MAX_COMMAND_CACHE = 256;
@@ -32,6 +34,7 @@ export interface NativePluginGuiProtocolOptions {
   getRuntime: () => NativePluginRuntimeAuthority | undefined;
   getHub: () => PluginGuiHub | undefined;
   runnerPorts?: NativePluginGuiRunnerPorts;
+  jobRegistry?: NativePluginJobRegistry;
 }
 
 /**
@@ -40,6 +43,7 @@ export interface NativePluginGuiProtocolOptions {
 export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOptions) {
   const commandCache = new Map<string, Extract<ZCodeNativePluginGuiResult, { status: "called" }>>();
   const runners = new Map<string, WorkspaceRunnerHandle>();
+  const jobs = options.jobRegistry ?? new NativePluginJobRegistry();
   const waiters = new Set<() => void>();
   let disposed = false;
 
@@ -62,6 +66,7 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
         return;
       }
       if (event.kind === "grantsRevoked") {
+        jobs.cancelPlugin(event.pluginId);
         const closing: Array<Promise<void>> = [];
         for (const [k, handle] of [...runners.entries()]) {
           if (handle.pluginId !== event.pluginId) continue;
@@ -333,6 +338,9 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
             runners,
             runtime,
             runnerPorts: options.runnerPorts,
+            onWorkspaceFilesWritten: () => {
+              hub.invalidateWorkspace({ pluginId: op.pluginId, workspaceKey: wKey });
+            },
             attachmentId,
             workspaceKey: wKey,
             workspace: op.workspace,
@@ -409,6 +417,124 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
           }
         }
 
+        case "startJob": {
+          await runtime.waitForAssembly();
+          const assembled = runtime.listAssembledContributions(wKey).find((g) => g.pluginId === op.pluginId);
+          if (!assembled) {
+            return { status: "error", code: "plugin_unavailable", message: "Plugin is not active in this workspace" };
+          }
+          const targetContrib = assembled.contributions.find(
+            (entry): entry is PluginUiContribution =>
+              isPluginUiContribution(entry) &&
+              Boolean(entry.runner) &&
+              (entry.id === op.frozenContext?.surfaceId || entry.actions.some((a) => a.id === op.method)),
+          );
+          const actionDecl = targetContrib?.actions.find((a) => a.id === op.method);
+          const snapGen = runtime.generationSnapshot(op.pluginId, wKey);
+          if (!targetContrib || !actionDecl || actionDecl.execution !== "job" || !snapGen) {
+            return {
+              status: "error",
+              code: "job_action_not_found",
+              message: `No job action registered for method "${op.method}"`,
+            };
+          }
+          const runnerHandle = await ensureGuiWorkspaceRunner({
+            runners,
+            runtime,
+            runnerPorts: options.runnerPorts,
+            onWorkspaceFilesWritten: () => {
+              hub.invalidateWorkspace({ pluginId: op.pluginId, workspaceKey: wKey });
+            },
+            attachmentId,
+            workspaceKey: wKey,
+            workspace: op.workspace,
+            pluginId: op.pluginId,
+            contribution: targetContrib,
+            viewId: snapGen.viewId,
+            copyId: snapGen.copyId,
+          });
+          if (!runnerHandle) {
+            return { status: "error", code: "runner_unavailable", message: "Plugin runner unavailable" };
+          }
+          if (actionDecl.requires.length > 0) {
+            const missingOrStale = actionDecl.requires.some((capId) => {
+              const b = runnerHandle.bindings.find(
+                (item) => item.target.family === "capability" && item.target.id === capId,
+              );
+              if (!b) return true;
+              try {
+                runtime.authority.verifyBinding(b);
+                return false;
+              } catch {
+                return true;
+              }
+            });
+            if (missingOrStale) {
+              return { status: "error", code: "capability_not_granted", message: "Required host capability is not granted" };
+            }
+          }
+          const frozen: PluginGuiFrozenContext = {
+            workspacePath: op.workspace.workspacePath,
+            ...(op.workspace.workspaceIdentity ? { workspaceIdentity: op.workspace.workspaceIdentity } : {}),
+            ...(op.sessionId ? { sessionId: op.sessionId } : {}),
+            ...op.frozenContext,
+          };
+          const emitJob = (job: ZCodeNativePluginGuiJobSnapshot) => {
+            hub.emit(wKey, {
+              type: "jobUpdated",
+              pluginId: op.pluginId,
+              workspaceKey: wKey,
+              ...(op.sessionId ? { sessionId: op.sessionId } : {}),
+              job,
+            });
+          };
+          const job = jobs.start({
+            commandKey: `${attachmentId}\u0000${op.commandId}`,
+            method: op.method,
+            onUpdate: emitJob,
+            pluginId: op.pluginId,
+            run: (signal) =>
+              runnerHandle.runner.call({
+                action: op.method,
+                commandId: op.commandId,
+                input: { params: op.params ?? {}, frozenContext: frozen },
+                sessionId: op.sessionId,
+                signal,
+                timeoutMs: jobs.defaultTimeoutMs,
+              }),
+            workspaceKey: wKey,
+          });
+          return { status: "ok", result: { status: "jobState", job } };
+        }
+
+        case "getJob": {
+          const job = jobs.get({ jobId: op.jobId, pluginId: op.pluginId, workspaceKey: wKey });
+          if (!job) {
+            return { status: "error", code: "plugin_gui_unknown_job", message: "Plugin job not found" };
+          }
+          return { status: "ok", result: { status: "jobState", job } };
+        }
+
+        case "cancelJob": {
+          const job = jobs.cancel({
+            jobId: op.jobId,
+            onUpdate: (updated) => {
+              hub.emit(wKey, {
+                type: "jobUpdated",
+                pluginId: op.pluginId,
+                workspaceKey: wKey,
+                job: updated,
+              });
+            },
+            pluginId: op.pluginId,
+            workspaceKey: wKey,
+          });
+          if (!job) {
+            return { status: "error", code: "plugin_gui_unknown_job", message: "Plugin job not found" };
+          }
+          return { status: "ok", result: { status: "jobState", job } };
+        }
+
         case "openSurface": {
           await runtime.waitForAssembly();
           const assembled = runtime.listAssembledContributions(wKey).find((g) => g.pluginId === op.pluginId);
@@ -480,6 +606,7 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      jobs.cancelAll();
       unsubscribeHub?.();
       unsubscribeRuntime?.();
       wakeWaiters();

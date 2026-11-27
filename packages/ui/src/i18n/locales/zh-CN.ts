@@ -4170,6 +4170,22 @@ const zhCN: Record<string, string> = {
   "settings.plugins.uiCapability.workspace.files.read": "读取工作区文件",
   "settings.plugins.uiCapability.workspace.files.read.description":
     "经宿主路径校验读取有界的工作区文件内容。",
+  "settings.plugins.uiCapability.workspace.files.write": "写入受限路径的工作区文件",
+  "settings.plugins.uiCapability.workspace.files.write.description":
+    "仅在已批准的路径前缀内原子写入或删除工作区文件。",
+  "settings.plugins.uiCapability.pathPrefixes": "限定路径前缀：{paths}",
+  "settings.plugins.uiCapability.app.models.read": "读取可用模型目录",
+  "settings.plugins.uiCapability.app.models.read.description":
+    "读取本机当前可用模型的列表及上下文元数据。",
+  "settings.plugins.uiCapability.app.models.complete": "后台调用模型单轮补全",
+  "settings.plugins.uiCapability.app.models.complete.description":
+    "在后台使用已配置的模型运行受限的单轮文本补全（仅针对当前工作区，不执行工具）。",
+  "settings.plugins.uiCapability.plugin.config.read": "读取插件分层配置",
+  "settings.plugins.uiCapability.plugin.config.read.description":
+    "读取该插件的非敏感全局默认与当前工作区覆盖配置。",
+  "settings.plugins.uiCapability.plugin.config.write": "修改当前工作区插件配置",
+  "settings.plugins.uiCapability.plugin.config.write.description":
+    "在当前工作区覆盖层写入或清除该插件的非敏感配置项（不改全局默认值或凭据）。",
   "settings.plugins.uiCapability.platform.untrusted-html-preview": "隔离离线 HTML 预览",
   "settings.plugins.uiCapability.platform.untrusted-html-preview.description":
     "在独立的无网络离线沙箱源中渲染受控 HTML 原型预览。",

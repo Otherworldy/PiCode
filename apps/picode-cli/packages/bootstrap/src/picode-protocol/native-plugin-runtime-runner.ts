@@ -9,13 +9,19 @@ import {
   getPluginUiEvent,
   isPluginUiContribution,
   PLUGIN_GIT_READ_CAPABILITY,
+  PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY,
   PLUGIN_UI_APP_MODELS_READ_CAPABILITY,
+  PLUGIN_UI_PLUGIN_CONFIG_READ_CAPABILITY,
+  PLUGIN_UI_PLUGIN_CONFIG_WRITE_CAPABILITY,
   PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY,
   PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY,
   PLUGIN_UI_SESSION_CONTENT_CAPABILITY_IDS,
   PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY,
+  PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY,
 } from "@picode/contracts";
 import {
+  NativePluginModelCompleteError,
+  NativePluginModelCompletionGate,
   NativePluginUiRunner,
   pluginRunnerError,
   pluginScopeKey,
@@ -28,6 +34,7 @@ import {
   type NativePluginUiRunnerOptions,
   type NativePluginUiRunnerResourceLease,
   type NativePluginUiRunnerResourcePort,
+  type ScopedWorkspaceTarget,
 } from "@picode/pi-host";
 import { pluginHostPreferencesRequestSchema } from "@picode/shared";
 import type {
@@ -37,9 +44,19 @@ import type {
 } from "./native-plugin-history-updates.js";
 import type { NativePluginRuntimeGeneration } from "./native-plugin-runtime-contract.js";
 import type { NativePluginHostPreferencesReader } from "./native-plugin-host-preferences.js";
+import {
+  createNativePluginLayeredConfig,
+  type NativePluginLayeredConfigWorkspace,
+} from "./native-plugin-layered-config.js";
 import { readNativePluginModelCatalog } from "./native-plugin-model-catalog.js";
-import { readNativePluginManifestContributions } from "./native-plugin-runtime-descriptor.js";
-import type { NativePluginWorkspaceFilesRead } from "./native-plugin-workspace-files.js";
+import {
+  readNativePluginManifestContributions,
+  readNativePluginManifestUserConfig,
+} from "./native-plugin-runtime-descriptor.js";
+import {
+  createNativePluginScopedFilePorts,
+  type NativePluginWorkspaceFilesRead,
+} from "./native-plugin-workspace-files.js";
 import type { WorkspaceSectionReadCapability } from "./native-plugin-settings-actions.js";
 import { getNativePluginSettingsChangesPublisher } from "./native-plugin-settings-changes-publisher.js";
 
@@ -75,6 +92,7 @@ const PLUGIN_SETTINGS_CHANGED_EVENT = "plugin.settings.changed";
 export interface NativePluginRuntimeRunnerOwner {
   readonly hostId: string;
   readonly storageRoot: string;
+  readonly env?: NodeJS.ProcessEnv | undefined;
   /**
    * 权威端口。除逐次复核绑定外，私有存储还要用它作为 `PluginSettingsOwner` 的 owner 端口：
    * `deliver` 在读取前后复核、`commit` 在准备与提交前复核，锁内再由私有存储复核一次。
@@ -119,6 +137,10 @@ export interface NativePluginRuntimeRunnerInput {
    * 读写都经它完成，runner 自己不持有第二份数据或授权状态。
    */
   pluginPrivateStorage?: NativePluginRuntimePrivateStorageWorkspace;
+  pluginConfigWorkspace?: NativePluginLayeredConfigWorkspace;
+  scopedWorkspaceTarget?: ScopedWorkspaceTarget;
+  onWorkspaceFilesWritten?: () => void;
+  modelGate?: NativePluginModelCompletionGate;
   /**
    * 能力是否已在公开目录宣告可用。缺省读公开目录；只有测试会注入以覆盖 `supported` 翻转前后的
    * 行为，生产路径不能借这个参数放宽任何能力。
@@ -291,11 +313,18 @@ async function captureDeclaredContribution(input: {
     if (view.viewId !== input.generation.viewId || view.copyId !== input.generation.copyId) {
       throw runnerRejected("Plugin install copy changed while opening the UI runner");
     }
-    const contributions = await readNativePluginManifestContributions({
-      name: record.name,
-      pluginId: input.pluginId,
-      view,
-    });
+    const [contributions, userConfig] = await Promise.all([
+      readNativePluginManifestContributions({
+        name: record.name,
+        pluginId: input.pluginId,
+        view,
+      }),
+      readNativePluginManifestUserConfig({
+        name: record.name,
+        pluginId: input.pluginId,
+        view,
+      }),
+    ]);
     const contribution = contributions.find(
       (item) => item.id === input.contributionId && isPluginUiContribution(item),
     );
@@ -304,7 +333,7 @@ async function captureDeclaredContribution(input: {
         `Plugin contribution is not a declared UI entry: ${input.contributionId}`,
       );
     }
-    return contribution;
+    return { contribution, userConfig };
   } finally {
     await view.release().catch(() => undefined);
   }
@@ -434,7 +463,7 @@ function createNativePluginPrivateStorage(input: {
 export async function createNativePluginRuntimeUiRunner(
   input: NativePluginRuntimeRunnerInput,
 ): Promise<NativePluginRuntimeUiRunner> {
-  const primary = input.bindings[0];
+  const primary = input.bindings.find((b) => b.scope.kind !== "app") ?? input.bindings[0];
   if (!primary) {
     throw runnerRejected("Native plugin UI runner needs at least one issued binding");
   }
@@ -449,21 +478,26 @@ export async function createNativePluginRuntimeUiRunner(
   const scopeKey = pluginScopeKey(primary.scope);
   const byCapability = new Map<string, NativePluginBinding>();
   for (const binding of input.bindings) {
-    // 同一插件、同一作用域、同一安装代次：绑定不能靠参数混代或换目标。
+    const isWorkspaceAppModelsRead =
+      primary.scope.kind === "workspace" &&
+      binding.scope.kind === "app" &&
+      binding.target.family === "capability" &&
+      binding.target.id === PLUGIN_UI_APP_MODELS_READ_CAPABILITY;
+    // 同一插件、同一作用域、同一安装代次（仅 workspace 贡献允许附带只读 `app.models.read`）。
     if (
       binding.pluginId !== pluginId ||
-      pluginScopeKey(binding.scope) !== scopeKey ||
+      (!isWorkspaceAppModelsRead && pluginScopeKey(binding.scope) !== scopeKey) ||
       !sameGeneration(generation, binding)
     ) {
       throw runnerRejected("Native plugin UI runner bindings target another install or scope");
     }
-    // 动作要求只能由同一个附件、同一次 owner 租约、同一次装配签发的绑定补上：
-    // 另一条连接、另一份租约或另一代装配的绑定不能借用这条 runner 的授权与子进程。
+    // 动作要求只能由同一个附件、同一次 owner 租约、同一次装配签发的绑定补上。
     if (
       binding.attachment.attachmentId !== primary.attachment.attachmentId ||
       binding.attachment.generation !== primary.attachment.generation ||
-      binding.lease.leaseId !== primary.lease.leaseId ||
-      binding.lease.generation !== primary.lease.generation ||
+      (!isWorkspaceAppModelsRead &&
+        (binding.lease.leaseId !== primary.lease.leaseId ||
+          binding.lease.generation !== primary.lease.generation)) ||
       binding.assemblyId !== primary.assemblyId
     ) {
       throw runnerRejected(
@@ -482,7 +516,7 @@ export async function createNativePluginRuntimeUiRunner(
   }
 
   // 声明与入口只认装配时捕获的副本，调用方不能自带一份清单。
-  const contribution = await captureDeclaredContribution({
+  const { contribution, userConfig } = await captureDeclaredContribution({
     contributionId: input.contributionId,
     generation,
     owner: input.owner,
@@ -493,6 +527,14 @@ export async function createNativePluginRuntimeUiRunner(
       "plugin_runner_entry_missing",
       "Native plugin UI contribution declares no runner entry",
     );
+  }
+  if (
+    contribution.scope !== "workspace" &&
+    input.bindings.some(
+      (b) => b.scope.kind === "app" && pluginScopeKey(b.scope) !== scopeKey,
+    )
+  ) {
+    throw runnerRejected("Cross-scope app.models.read is only permitted on workspace contributions");
   }
   // 声明外的能力不进入已授予集合：清单改口也不能把别的能力带进来。
   const grantedCapabilities = contribution.capabilities.filter((capabilityId) =>
@@ -566,7 +608,37 @@ export async function createNativePluginRuntimeUiRunner(
   const filesBinding = primary.scope.kind === "workspace" && grantedCapabilities.includes(PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY)
     ? byCapability.get(PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY)
     : undefined;
+  const filesWriteBinding = primary.scope.kind === "workspace" && grantedCapabilities.includes(PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY)
+    ? byCapability.get(PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY)
+    : undefined;
   const readFiles = input.readWorkspaceFiles;
+  const scopedFileTarget =
+    input.scopedWorkspaceTarget ?? input.pluginConfigWorkspace ?? input.pluginPrivateStorage;
+  const scopedFilePorts = createNativePluginScopedFilePorts({
+    authority: input.owner.authority,
+    ...(readFiles ? { legacyRead: readFiles } : {}),
+    ...(input.onWorkspaceFilesWritten ? { onWorkspaceFilesWritten: input.onWorkspaceFilesWritten } : {}),
+    ...(filesBinding ? { readBinding: filesBinding } : {}),
+    ...(contribution.capabilityConstraints?.[PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY]?.pathPrefixes
+      ? {
+          readPrefixes:
+            contribution.capabilityConstraints[PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY]
+              .pathPrefixes,
+        }
+      : {}),
+    storageRoot: input.owner.storageRoot,
+    ...(scopedFileTarget ? { target: scopedFileTarget } : {}),
+    ...(filesWriteBinding ? { writeBinding: filesWriteBinding } : {}),
+    ...(contribution.capabilityConstraints?.[PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY]?.pathPrefixes
+      ? {
+          writePrefixes:
+            contribution.capabilityConstraints[PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY]
+              .pathPrefixes,
+        }
+      : {}),
+  });
+  const readScopedFiles = scopedFilePorts.read;
+  const writeScopedFiles = scopedFilePorts.write;
   const sectionReads = new Map<string, { binding: NativePluginBinding; read(input: unknown, signal: AbortSignal): Promise<unknown> }>();
   if (primary.scope.kind === "workspace") {
     for (const entry of input.workspaceSectionReads ?? []) {
@@ -609,8 +681,69 @@ export async function createNativePluginRuntimeUiRunner(
   });
   const readPrivateStorage = privateStorage?.read;
   const writePrivateStorage = privateStorage?.write;
-  const modelBinding = primary.scope.kind === "app" && grantedCapabilities.includes(PLUGIN_UI_APP_MODELS_READ_CAPABILITY)
-    ? byCapability.get(PLUGIN_UI_APP_MODELS_READ_CAPABILITY)
+  const configReadBinding =
+    capabilitySupported(PLUGIN_UI_PLUGIN_CONFIG_READ_CAPABILITY) &&
+    grantedCapabilities.includes(PLUGIN_UI_PLUGIN_CONFIG_READ_CAPABILITY)
+      ? byCapability.get(PLUGIN_UI_PLUGIN_CONFIG_READ_CAPABILITY)
+      : undefined;
+  const configWriteBinding =
+    capabilitySupported(PLUGIN_UI_PLUGIN_CONFIG_WRITE_CAPABILITY) &&
+    grantedCapabilities.includes(PLUGIN_UI_PLUGIN_CONFIG_WRITE_CAPABILITY)
+      ? byCapability.get(PLUGIN_UI_PLUGIN_CONFIG_WRITE_CAPABILITY)
+      : undefined;
+  const layeredConfigWorkspace = input.pluginConfigWorkspace ?? input.pluginPrivateStorage;
+  const layeredConfig = createNativePluginLayeredConfig({
+    authority: input.owner.authority,
+    ...(input.owner.env ? { env: input.owner.env } : {}),
+    readBinding: configReadBinding,
+    scope: primary.scope,
+    storageRoot: input.owner.storageRoot,
+    ...(userConfig ? { userConfig } : {}),
+    ...(layeredConfigWorkspace ? { workspace: layeredConfigWorkspace } : {}),
+    writeBinding: configWriteBinding,
+  });
+  const readLayeredConfig = layeredConfig?.read;
+  const writeLayeredConfig = layeredConfig?.write;
+  const modelBinding =
+    (primary.scope.kind === "app" || primary.scope.kind === "workspace") &&
+    grantedCapabilities.includes(PLUGIN_UI_APP_MODELS_READ_CAPABILITY)
+      ? byCapability.get(PLUGIN_UI_APP_MODELS_READ_CAPABILITY)
+      : undefined;
+  const modelCompleteBinding =
+    primary.scope.kind === "workspace" &&
+    capabilitySupported(PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY) &&
+    grantedCapabilities.includes(PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY)
+      ? byCapability.get(PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY)
+      : undefined;
+  const modelGate = input.modelGate ?? new NativePluginModelCompletionGate();
+  const writeModelComplete = modelCompleteBinding
+    ? async (payload: unknown, signal: AbortSignal): Promise<unknown> => {
+        const scopeWorkspaceKey = modelCompleteBinding.scope.workspaceKey ?? "";
+        try {
+          const res = await modelGate.execute({
+            attachmentId: modelCompleteBinding.attachment.attachmentId,
+            authorize: () => {
+              input.owner.authority.verifyBinding(modelCompleteBinding);
+            },
+            pluginId,
+            request: payload,
+            signal,
+            workspaceKey: scopeWorkspaceKey,
+          });
+          return { status: "ok", ...res };
+        } catch (error) {
+          if (
+            error instanceof NativePluginModelCompleteError &&
+            (error.code === "concurrency_limit" ||
+              error.code === "rate_limited" ||
+              error.code === "model_error")
+          ) {
+            input.owner.authority.verifyBinding(modelCompleteBinding);
+            return { status: "rejected", code: error.code, message: error.message };
+          }
+          throw error;
+        }
+      }
     : undefined;
   const readPreferences = input.readHostPreferences;
   /**
@@ -634,12 +767,13 @@ export async function createNativePluginRuntimeUiRunner(
       : undefined;
   const hostRead =
     readPrivateStorage ||
+    readLayeredConfig ||
     (historyBinding && readHistory) ||
     (selectionBinding && readSelection) ||
     readSettings ||
     modelBinding ||
     (gitBinding && readGit) ||
-    (filesBinding && readFiles) ||
+    readScopedFiles ||
     sectionReads.size > 0 ||
     (readContent && contentBindings.size > 0)
       ? async (capability: string, payload: unknown, signal: AbortSignal): Promise<unknown> => {
@@ -660,6 +794,9 @@ export async function createNativePluginRuntimeUiRunner(
             // 读口自己经 `authority.deliver` 在读前读后复核；这里不再复核同一份绑定。
             return readPrivateStorage(payload, signal);
           }
+          if (capability === PLUGIN_UI_PLUGIN_CONFIG_READ_CAPABILITY && readLayeredConfig) {
+            return readLayeredConfig(payload, signal);
+          }
           if (capability === PLUGIN_UI_APP_MODELS_READ_CAPABILITY && modelBinding) {
             input.owner.authority.verifyBinding(modelBinding);
             const catalog = await readNativePluginModelCatalog(payload, signal);
@@ -672,11 +809,8 @@ export async function createNativePluginRuntimeUiRunner(
             input.owner.authority.verifyBinding(gitBinding);
             return result;
           }
-          if (capability === PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY && filesBinding && readFiles) {
-            input.owner.authority.verifyBinding(filesBinding);
-            const result = await readFiles(payload, signal);
-            input.owner.authority.verifyBinding(filesBinding);
-            return result;
+          if (capability === PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY && readScopedFiles) {
+            return readScopedFiles(payload, signal);
           }
           const sectionRead = sectionReads.get(capability);
           if (sectionRead) {
@@ -698,15 +832,25 @@ export async function createNativePluginRuntimeUiRunner(
           throw runnerRejected("Unsupported Host read");
         }
       : undefined;
-  const hostWrite = writePrivateStorage
-    ? async (capability: string, payload: unknown, signal: AbortSignal): Promise<unknown> => {
-        if (capability !== PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY || !writePrivateStorage) {
+  const hostWrite =
+    writePrivateStorage || writeLayeredConfig || writeScopedFiles || writeModelComplete
+      ? async (capability: string, payload: unknown, signal: AbortSignal): Promise<unknown> => {
+          if (capability === PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY && writePrivateStorage) {
+            // 写口自己经 `authority.commit`（准备前、提交前）与文件锁内复核保证授权。
+            return writePrivateStorage(payload, signal);
+          }
+          if (capability === PLUGIN_UI_PLUGIN_CONFIG_WRITE_CAPABILITY && writeLayeredConfig) {
+            return writeLayeredConfig(payload, signal);
+          }
+          if (capability === PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY && writeScopedFiles) {
+            return writeScopedFiles(payload, signal);
+          }
+          if (capability === PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY && writeModelComplete) {
+            return writeModelComplete(payload, signal);
+          }
           throw runnerRejected("Unsupported Host write");
         }
-        // 写口自己经 `authority.commit`（准备前、提交前）与文件锁内复核保证授权。
-        return writePrivateStorage(payload, signal);
-      }
-    : undefined;
+      : undefined;
   const runner = new NativePluginUiRunner({
     authority,
     binding,

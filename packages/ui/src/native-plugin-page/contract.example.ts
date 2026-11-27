@@ -9,6 +9,8 @@ import {
   type NativePluginPageBinding,
   type NativePluginPageChannel,
   type NativePluginPageFrameSource,
+  type NativePluginPageGuiJobUpdatedFrame,
+  type NativePluginPageGuiWorkspaceInvalidatedFrame,
   type NativePluginPageHostSettingsEvent,
   type NativePluginPageHostSettingsService,
   type NativePluginPageMessageEvent,
@@ -188,3 +190,28 @@ export function exampleNativePluginPageHostSettingsBridge(
     service: exampleNativePluginPageHostSettingsService,
   });
 }
+
+export const exampleNativePluginPageGuiWorkspaceInvalidatedFrame: NativePluginPageGuiWorkspaceInvalidatedFrame =
+  {
+    channel: exampleNativePluginPageHostSettingsToken,
+    instanceId: exampleNativePluginPageBinding.instanceId,
+    protocol: "picode-native-plugin-page",
+    revision: 1,
+    type: "guiWorkspaceInvalidated",
+    version: 1,
+  };
+
+export const exampleNativePluginPageGuiJobUpdatedFrame: NativePluginPageGuiJobUpdatedFrame = {
+  channel: exampleNativePluginPageHostSettingsToken,
+  instanceId: exampleNativePluginPageBinding.instanceId,
+  job: {
+    jobId: "job:1",
+    method: "consolidatePreview",
+    pluginId: exampleNativePluginPageBinding.pluginId,
+    status: "running",
+    updatedAt: 1,
+  },
+  protocol: "picode-native-plugin-page",
+  type: "guiJobUpdated",
+  version: 1,
+};

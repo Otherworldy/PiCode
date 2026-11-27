@@ -48,6 +48,7 @@ import type { Event } from "@picode/rpc";
 import type {
   ZCodeNativePluginGuiEvent,
   ZCodeNativePluginGuiFrozenContext,
+  ZCodeNativePluginGuiJobSnapshot,
   ZCodeNativePluginGuiResult,
   ZCodeNativePluginGuiTarget,
 } from "@picode/shared";
@@ -121,6 +122,22 @@ export interface NativePluginPageGuiCallResultFrame extends NativePluginPageFram
   type: "guiCallResult";
   requestId: string;
   result: unknown;
+}
+
+export interface NativePluginPageGuiWorkspaceInvalidatedFrame extends NativePluginPageFrameEnvelope {
+  type: "guiWorkspaceInvalidated";
+  revision: number;
+}
+
+export interface NativePluginPageGuiJobResultFrame extends NativePluginPageFrameEnvelope {
+  type: "guiJobResult";
+  requestId: string;
+  result: unknown;
+}
+
+export interface NativePluginPageGuiJobUpdatedFrame extends NativePluginPageFrameEnvelope {
+  type: "guiJobUpdated";
+  job: ZCodeNativePluginGuiJobSnapshot;
 }
 
 export interface NativePluginPageResizeMessage extends NativePluginPageFrameEnvelope {

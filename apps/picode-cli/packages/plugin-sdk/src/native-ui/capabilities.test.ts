@@ -82,6 +82,52 @@ describe("declared ui capabilities", () => {
     assert.deepEqual(projection.unknown, ["session.noSuchCapability"]);
   });
 
+  it("projects pathPrefixes constraints and falls back to unconstrained if any contribution omits them on read", () => {
+    const constrained = projectDeclaredUiCapabilities([
+      uiContribution({
+        capabilities: ["workspace.files.read", "workspace.files.write"],
+        capabilityConstraints: {
+          "workspace.files.read": { pathPrefixes: [".pi/memory"] },
+          "workspace.files.write": { pathPrefixes: [".pi/memory"] },
+        },
+        id: "pane",
+        scope: "workspace",
+      }),
+      uiContribution({
+        capabilities: ["workspace.files.read"],
+        capabilityConstraints: {
+          "workspace.files.read": { pathPrefixes: [".pi/picode.json"] },
+        },
+        id: "importer",
+        scope: "workspace",
+      }),
+    ]);
+    assert.deepEqual(
+      constrained.declarations.map(({ id, pathPrefixes }) => ({ id, pathPrefixes })),
+      [
+        { id: "workspace.files.read", pathPrefixes: [".pi/memory", ".pi/picode.json"] },
+        { id: "workspace.files.write", pathPrefixes: [".pi/memory"] },
+      ],
+    );
+
+    const mixedRead = projectDeclaredUiCapabilities([
+      uiContribution({
+        capabilities: ["workspace.files.read"],
+        capabilityConstraints: {
+          "workspace.files.read": { pathPrefixes: [".pi/memory"] },
+        },
+        id: "pane",
+        scope: "workspace",
+      }),
+      uiContribution({
+        capabilities: ["workspace.files.read"],
+        id: "browser",
+        scope: "workspace",
+      }),
+    ]);
+    assert.equal(mixedRead.declarations[0]?.pathPrefixes, undefined);
+  });
+
   it("returns nothing for plugins without ui contributions", () => {
     const contributions: PluginContribution[] = [
       { id: "ask", kind: "ask", entry: "ask.mjs", required: true, version: 2, tool: {} as never },

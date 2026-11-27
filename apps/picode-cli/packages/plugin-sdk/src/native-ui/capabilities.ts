@@ -6,6 +6,11 @@ import {
   type PluginUiAccess,
   type PluginUiScopeKind,
 } from "./catalog.js";
+import {
+  mergeCapabilityPathPrefixes,
+  requiresPathPrefixConstraint,
+  supportsPathPrefixConstraint,
+} from "./capability-constraints.js";
 import { isPluginUiContribution } from "../contract.js";
 
 /**
@@ -25,6 +30,8 @@ export interface PluginUiCapabilityDeclaration {
   required: boolean;
   /** 声明该能力的能力条目 id。 */
   contributionIds: string[];
+  /** 可选路径前缀约束（已归一化去重排序）。 */
+  pathPrefixes?: string[];
 }
 
 export interface PluginUiCapabilityProjection {
@@ -51,11 +58,18 @@ export function projectDeclaredUiCapabilities(
   for (const descriptor of PLUGIN_UI_CATALOG.capabilities) {
     const entries = declaredBy.get(descriptor.id);
     if (!entries?.length) continue;
+    const pathPrefixes = supportsPathPrefixConstraint(descriptor.id)
+      ? mergeCapabilityPathPrefixes(
+          entries.map((entry) => entry.capabilityConstraints?.[descriptor.id]?.pathPrefixes),
+          requiresPathPrefixConstraint(descriptor.id),
+        )
+      : undefined;
     declarations.push({
       access: descriptor.access,
       available: descriptor.supported,
       contributionIds: entries.map((entry) => entry.id),
       id: descriptor.id,
+      ...(pathPrefixes ? { pathPrefixes } : {}),
       required: entries.some((entry) => entry.required),
       scope: descriptor.scope,
       version: PLUGIN_UI_CONTRACT_VERSION,

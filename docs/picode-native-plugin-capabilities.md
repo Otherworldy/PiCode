@@ -307,6 +307,24 @@ export default function registerExtension(pi: unknown) {
   - 页面通过 `guiBridge` 发送 `guiRegisterHtmlPreview { requestId, html }`（单份 ≤ 2 MiB，每实例 LRU 最多保留 4 份，生命周期随实例/代次/撤权清空）换取一次性 `previewToken` URL；`doc`（严格离线自包含预览：`sandbox allow-scripts allow-modals; default-src 'none'; script-src 'unsafe-inline' <previewOrigin> data: blob:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; worker-src 'none'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`）与 `bridge.js`（携带 `Cross-Origin-Resource-Policy: cross-origin`）各自使用独立令牌且互不越权；失效的 `doc` 令牌返回极简 `/preview/gone.js` 零内联脚本页以向父帧发送 `plannotator-frame-gone` 自愈重注册。
   - **残余边界**：因外层插件页处于不透明 `"null"` origin，`frame-ancestors` 无法精准表达 `"null"` 祖先，预览响应不设 `frame-ancestors` / `X-Frame-Options`，由 256-bit 短生命周期令牌 + HTTP 头级 `sandbox`（无 `allow-same-origin`）+ 零网络出口兜底隔离。
 
+## 工作区常驻能力原语（分层配置、受限文件写、后台模型补全与长时作业）
+
+除会话模式外，插件平台为工作区级插件（如 `picode-memory`）提供四组通用宿主原语：
+
+1. **分层配置读写（`plugin.config.read` / `plugin.config.write` + `pi.gui.readConfig()`）**：
+   - 基于清单 `userConfig` Schema 读写「User 全局默认 + Workspace 项目覆盖」合并结果及逐键来源（`default | user | workspace`），始终剔除 `sensitive: true` 凭据字段；`plugin.config.write` 仅允许修改工作区覆盖层，严禁写 User 层或未声明键。
+   - 既有 `plugin.settings.read/write` 仍严格绑定到插件私有 KV 存储（`settings-private/`），互不冲突。
+   - 会话内同包 `piExtensions` 可直接调用 `await gui.readConfig()` 实时观测全局与项目设置变更，无需额外授权。
+2. **路径前缀受限的工作区文件读写（`workspace.files.read` / `workspace.files.write`）**：
+   - 清单 `capabilities` 支持 `{ "id": "workspace.files.write", "pathPrefixes": [".pi/memory"] }`（强制）及 `{ "id": "workspace.files.read", "pathPrefixes": [...] }`（可选）。规范化后的 `pathPrefixes` 进入安装审查与授权落盘，前缀扩大即自动要求重新审阅授权。
+   - 宿主对每次操作强制做相对路径校验、拒绝 `..` / `.git` / 控制字符 / Windows 保留设备名、逐段 `lstat` 拒绝 symlink、单文件 ≤ 512 KiB / 单批 ≤ 2 MiB，并提供 `list`、`readBatch`（含 SHA-256 摘要）与原子乐观并发 `applyBatch`（`expectedSha256` / `expectedMissing`），同时经 `gui.withWorkspaceFileLock(...)` 与会话内扩展串行互斥。
+   - 写盘后通过 `gui.invalidateWorkspace()` 或 `workspace.files.write` 触发工作区级轻量 `workspaceInvalidated` 通知（`guiBridge` 转发 `{ type: "guiWorkspaceInvalidated", revision }`，不泄露宿主路径）。
+3. **受控后台模型补全与长时异步作业（`app.models.complete`、`execution: "job"`）**：
+   - `workspace` 作用域贡献可混合声明只读 `app.models.read`；`app.models.complete`（`scope: "workspace", access: "write"`）复用宿主模型运行时执行单轮纯文本补全（供 runner 与 `pi.gui.completeModel()` 共用），强制 per-plugin per-workspace 并发 = 1、滑动速率上限、128 KiB prompt 上限、60s 超时、撤权/断连立即 `abort` 及不含正文的 `info` 审计日志。
+   - 耗时超过 15s 同步 RPC 上限的动作可在 `actions[]` 声明 `"execution": "job"`，通过 `guiStartJob` / `guiGetJob` / `guiCancelJob` 与 `guiJobUpdated` 运行（90s runner 租约 + 5 分钟结算保留），支持桌面实时推送与配对手机断线重连恢复。
+4. **多插件安全 System Prompt 合并**：
+   - 尾端内置扩展 `picode-system-prompt-coalesce` 在所有 `piExtensions` 与模式之后收口 `event.systemPromptOptions.sections`，按确定性顺序合并多插件动态段落并折叠至头部单条 `system` 消息；没有任何动态段落时不强制折叠，保留原生缓存与段落 diff。
+
 ```json
 {
   "name": "example-page-plugin",

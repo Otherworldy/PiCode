@@ -14,6 +14,7 @@ import {
   readPluginCapabilityGrants,
   resolveCapabilitySourceKind,
   resolvePluginInstallIdentity,
+  resolvePluginUiCapabilityStates,
 } from "@picode/adapters/plugins";
 import {
   isCapabilitySourceEligible,
@@ -21,6 +22,8 @@ import {
   isPluginModeContribution,
   isPluginToolPolicyContribution,
   isValidPluginPiExtensionEntry,
+  PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY,
+  projectDeclaredUiCapabilities,
   ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
   type NativePluginToolBinding,
   type PluginMetadata,
@@ -30,13 +33,21 @@ import { normalizeAgentProfiles } from "@picode/core";
 import { type Logger, type McpServerConfig } from "@picode/contracts";
 import type { PluginCapabilityGrantRecord } from "@picode/contracts";
 import {
+  NativePluginModelCompleteError,
+  NativePluginModelCompletionGate,
   toZcodeSubagentProfile,
+  withScopedWorkspaceFileLock,
   type NativePluginCapabilityBinding,
   type NativePluginModeEntry,
   type NativePluginPiExtensionEntry,
   type PiCapabilityPorts,
 } from "@picode/pi-host";
-import { readNativePluginManifestPiExtensions } from "./native-plugin-runtime-descriptor.js";
+import { readLayeredPluginConfigSnapshot } from "./native-plugin-layered-config.js";
+import {
+  readNativePluginManifestContributions,
+  readNativePluginManifestPiExtensions,
+  readNativePluginManifestUserConfig,
+} from "./native-plugin-runtime-descriptor.js";
 import { resolveHostBrowserCapability } from "../app/built-in-node-repl.js";
 import { getCliStorageRoot, getPluginStorageRoot } from "../app/paths.js";
 import { resolveStartupPlugins } from "../app/startup-marks.js";
@@ -373,6 +384,7 @@ function sameNativeToolAuthority(a: NativeToolAuthority, b: NativeToolAuthority)
 export function createPiCapabilityPorts(
   getContext: () => ZCodeProtocolAgentServerContext,
 ): PiCapabilityPorts {
+  const fallbackModelGate = new NativePluginModelCompletionGate();
   return {
     /**
      * 原生插件运行时 owner 的会话生命周期端口：直接转给本进程唯一的 owner。
@@ -428,10 +440,87 @@ export function createPiCapabilityPorts(
                 for (const rel of exts) {
                   resolvedPaths.push(await view.resolveExtensionEntry(rel));
                 }
+                const [userConfig, contributions] = await Promise.all([
+                  readNativePluginManifestUserConfig({
+                    name: record.name,
+                    pluginId: plugin.id,
+                    view,
+                  }),
+                  readNativePluginManifestContributions({
+                    name: record.name,
+                    pluginId: plugin.id,
+                    view,
+                  }),
+                ]);
+                const declarations = projectDeclaredUiCapabilities(contributions).declarations;
                 const minted = hub.mintSessionHandle({
                   pluginId: plugin.id,
                   workspaceKey,
                   sessionId: input.sessionId,
+                  readConfig: () =>
+                    readLayeredPluginConfigSnapshot({
+                      ...(context.deps.env ? { env: context.deps.env } : {}),
+                      pluginId: plugin.id,
+                      storageRoot,
+                      ...(userConfig ? { userConfig } : {}),
+                      workspace: {
+                        workspacePath: input.cwd,
+                        ...(input.workspaceIdentity
+                          ? { workspaceIdentity: input.workspaceIdentity }
+                          : {}),
+                      },
+                    }),
+                  withWorkspaceFileLock: (fn) =>
+                    withScopedWorkspaceFileLock(
+                      { storageRoot, workspacePath: input.cwd },
+                      fn,
+                    ),
+                  completeModel: (request, signal) => {
+                    const gate = context.nativePluginModelGate ?? fallbackModelGate;
+                    return gate.execute({
+                      authorize: () => {
+                        view.assertCurrent();
+                        const grant = readPluginCapabilityGrants(storageRoot).plugins[plugin.id]?.ui;
+                        const currentRecord = listInstalledPluginRecords(storageRoot).find(
+                          (item) => item.id === plugin.id,
+                        );
+                        if (!currentRecord) {
+                          throw new NativePluginModelCompleteError(
+                            "capability_denied",
+                            "Plugin is not installed",
+                          );
+                        }
+                        const eligible = isCapabilitySourceEligible(
+                          resolveCapabilitySourceKind(
+                            currentRecord,
+                            ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+                          ),
+                        );
+                        const state = resolvePluginUiCapabilityStates({
+                          declarations,
+                          ...(grant ? { grant } : {}),
+                          eligible,
+                          installDigest: view.installDigest,
+                          installIdentity: view.installIdentity,
+                          workspaceKey,
+                        }).find(
+                          (entry) =>
+                            entry.declaration.id === PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY,
+                        )?.state;
+                        if (state !== "granted") {
+                          throw new NativePluginModelCompleteError(
+                            "capability_denied",
+                            `Capability ${PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY} is not granted`,
+                          );
+                        }
+                      },
+                      pluginId: plugin.id,
+                      request,
+                      sessionId: input.sessionId,
+                      signal,
+                      workspaceKey,
+                    });
+                  },
                 });
                 cleanups.push(minted.dispose);
                 cleanups.push(() => {
@@ -469,6 +558,24 @@ export function createPiCapabilityPorts(
                 pluginId: plugin.id,
                 workspaceKey,
                 sessionId: input.sessionId,
+                readConfig: () =>
+                  readLayeredPluginConfigSnapshot({
+                    ...(context.deps.env ? { env: context.deps.env } : {}),
+                    pluginId: plugin.id,
+                    storageRoot,
+                    ...(plugin.userConfig ? { userConfig: plugin.userConfig } : {}),
+                    workspace: {
+                      workspacePath: input.cwd,
+                      ...(input.workspaceIdentity
+                        ? { workspaceIdentity: input.workspaceIdentity }
+                        : {}),
+                    },
+                  }),
+                withWorkspaceFileLock: (fn) =>
+                  withScopedWorkspaceFileLock(
+                    { storageRoot, workspacePath: input.cwd },
+                    fn,
+                  ),
               });
               cleanups.push(minted.dispose);
               for (const entryPath of resolvedPaths) {

@@ -182,6 +182,7 @@ import {
   getPiSdkStatus,
   HostSessionRegistry,
   mapPiToolName,
+  NativePluginModelCompletionGate,
   PluginGuiHub,
   requestDiagnosticLogLevel,
   type NativePluginBinding,
@@ -312,6 +313,7 @@ export class ZCodeProtocolAgentServer {
     () => this.context.nativePluginRuntime,
   );
   private readonly pluginGuiHub = new PluginGuiHub();
+  private readonly nativePluginModelGate: NativePluginModelCompletionGate;
   private readonly nativePluginGui: ReturnType<typeof createProtocolNativePluginGui>;
   private readonly nativePluginPlatformSelection: ReturnType<
     typeof createProtocolNativePluginPlatformSelection
@@ -350,6 +352,8 @@ export class ZCodeProtocolAgentServer {
   constructor(deps: ZCodeProtocolAgentDependencies) {
     const historySource = deps.sessionStore;
     const listSelectionInputs = historySource?.listSessionInputs?.bind(historySource);
+    const nativePluginModelGate = new NativePluginModelCompletionGate({ logger: this.logger });
+    this.nativePluginModelGate = nativePluginModelGate;
     this.pluginGuiHub.onEvent((sequence, workspaceKey, event) => {
       this.messageSink?.({
         method: zcodeProtocolMethods.nativePluginGui,
@@ -357,6 +361,7 @@ export class ZCodeProtocolAgentServer {
       });
     });
     const runnerPorts: NonNullable<NativePluginGuiProtocolOptions["runnerPorts"]> = {
+      modelGate: nativePluginModelGate,
       readHostPreferences: createNativePluginHostPreferencesReader({
         requestClient: (...args) => this.requestClient(...args),
       }),
@@ -579,10 +584,17 @@ export class ZCodeProtocolAgentServer {
           authority: nativePluginRuntime.authority,
         })
       : undefined;
+    nativePluginRuntime?.onClose((event) => {
+      if (event.kind === "grantsRevoked") nativePluginModelGate.abortPlugin(event.pluginId);
+      else if (event.kind === "attachment") nativePluginModelGate.abortAttachment(event.attachmentId);
+      else if (event.kind === "session") nativePluginModelGate.abortSession(event);
+      else if (event.kind === "dispose") nativePluginModelGate.abortAll();
+    });
     this.nativePluginHistoryUpdates = nativePluginHistoryUpdates;
     this.context = {
       ...(nativePluginHistoryUpdates ? { nativePluginHistoryUpdates } : {}),
       ...(nativePluginRuntime ? { nativePluginRuntime } : {}),
+      nativePluginModelGate,
       pluginGuiHub: this.pluginGuiHub,
       assertServing: () => this.runtimeResources.assertServing(),
       trackHosted: (hosted) => this.runtimeResources.trackHosted(hosted),
@@ -782,6 +794,7 @@ export class ZCodeProtocolAgentServer {
   disconnectClient(error: Error): void {
     this.clientDisconnectError = error;
     this.piProviderAuth.disconnect();
+    this.nativePluginModelGate.abortAll();
     void this.nativePluginPage.dispose();
     this.nativePluginGui.dispose();
     this.pluginGuiHub.dispose();

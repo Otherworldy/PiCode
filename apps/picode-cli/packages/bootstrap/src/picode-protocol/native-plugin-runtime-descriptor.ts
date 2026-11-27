@@ -4,6 +4,7 @@ import {
   resolveCapabilitySourceKind,
   resolvePluginUiCapabilityStates,
   type PluginInstallView,
+  type PluginUserConfigDeclarations,
 } from "@picode/adapters/plugins";
 import {
   isCapabilitySourceEligible,
@@ -14,7 +15,9 @@ import {
   ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
   type PluginCapabilityGrantRecord,
   type PluginContribution,
+  type PluginOptionValue,
   type PluginToolLabelEntry,
+  type PluginUserConfigOption,
 } from "@picode/contracts";
 import type { NativePluginAuthorityDescriptor, NativePluginAuthorityQuery } from "@picode/pi-host";
 import { PLUGIN_MANIFEST_PATHS } from "@picode/shared";
@@ -54,6 +57,60 @@ export async function readNativePluginManifestToolLabels(input: {
 }): Promise<Record<string, PluginToolLabelEntry>> {
   const manifest = await readManagedManifest(input);
   return parsePluginManifestToolLabels(manifest.toolLabels).toolLabels;
+}
+
+export async function readNativePluginManifestUserConfig(input: {
+  name: string;
+  pluginId: string;
+  view: Pick<PluginInstallView, "readAsset">;
+}): Promise<PluginUserConfigDeclarations | undefined> {
+  const manifest = await readManagedManifest(input);
+  return parseManagedUserConfig(manifest.userConfig);
+}
+
+const USER_CONFIG_TYPES = new Set<NonNullable<PluginUserConfigOption["type"]>>([
+  "string",
+  "number",
+  "boolean",
+  "directory",
+  "file",
+]);
+
+function isOptionDefault(value: unknown): value is PluginOptionValue {
+  return (
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value))
+  );
+}
+
+function parseManagedUserConfig(raw: unknown): PluginUserConfigDeclarations | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const out: Record<string, PluginUserConfigOption> = {};
+  let hasEntries = false;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
+    const rec = value as Record<string, unknown>;
+    const option: PluginUserConfigOption = {
+      ...(isOptionDefault(rec.default) ? { default: rec.default } : {}),
+      ...(typeof rec.description === "string" ? { description: rec.description } : {}),
+      ...(typeof rec.title === "string" ? { title: rec.title } : {}),
+      ...(typeof rec.required === "boolean" ? { required: rec.required } : {}),
+      ...(typeof rec.sensitive === "boolean" ? { sensitive: rec.sensitive } : {}),
+      ...(typeof rec.type === "string" &&
+      USER_CONFIG_TYPES.has(rec.type as NonNullable<PluginUserConfigOption["type"]>)
+        ? { type: rec.type as NonNullable<PluginUserConfigOption["type"]> }
+        : {}),
+    };
+    Object.defineProperty(out, key, {
+      configurable: true,
+      enumerable: true,
+      value: option,
+      writable: true,
+    });
+    hasEntries = true;
+  }
+  return hasEntries ? out : undefined;
 }
 
 /** 按既有清单优先级读副本：首选清单存在时不再回退旧清单。 */

@@ -78,8 +78,10 @@ import {
 import {
   isCapabilitySourceEligible,
   legacyCapabilityKinds,
+  normalizeCapabilityPathPrefixes,
   PLUGIN_CONTRIBUTION_HOST_READY,
   projectDeclaredUiCapabilities,
+  samePathPrefixes,
   ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
   type PluginCapabilityGrantRecord,
   type PluginCapabilitySourceKind,
@@ -556,6 +558,7 @@ function toInstallReview(entry: PluginInstallReview): ZCodePluginInstallReview {
             available: capability.available,
             contributionIds: [...capability.contributionIds],
             id: capability.id,
+            ...(capability.pathPrefixes ? { pathPrefixes: [...capability.pathPrefixes] } : {}),
             required: capability.required,
             scope: capability.scope,
             version: capability.version,
@@ -946,6 +949,7 @@ function toCapabilityState(input: {
         available: declaration.available,
         contributionIds: [...declaration.contributionIds],
         id: declaration.id,
+        ...(declaration.pathPrefixes ? { pathPrefixes: [...declaration.pathPrefixes] } : {}),
         required: declaration.required,
         scope: declaration.scope,
         state,
@@ -1211,7 +1215,9 @@ export async function revokePluginCapabilitiesCommand(
 function resolveUiGrantRequest(input: {
   contributions: readonly NonNullable<PluginMetadata["contributions"]>[number][];
   pluginId: string;
-  requested: readonly { id: string; scope: string; version: number }[] | undefined;
+  requested:
+    | readonly { id: string; scope: string; version: number; pathPrefixes?: string[] }[]
+    | undefined;
 }): Array<PluginUiCapabilityGrantRequest & { contributionIds?: string[] }> | undefined {
   if (!input.requested?.length) return undefined;
   const declared = new Map(
@@ -1222,10 +1228,22 @@ function resolveUiGrantRequest(input: {
   );
   return input.requested.map((requested) => {
     const capability = declared.get(requested.id);
+    let normalizedPrefixes: string[] | undefined;
+    if (requested.pathPrefixes !== undefined) {
+      const normalized = normalizeCapabilityPathPrefixes(requested.pathPrefixes);
+      if (!normalized.ok) {
+        throw new ProtocolRequestError(-32000, normalized.reason, {
+          reasonCode: "plugin_capability_unsupported",
+          pluginId: input.pluginId,
+        });
+      }
+      normalizedPrefixes = normalized.prefixes;
+    }
     if (
       !capability ||
       capability.version !== requested.version ||
-      capability.scope !== requested.scope
+      capability.scope !== requested.scope ||
+      !samePathPrefixes(normalizedPrefixes, capability.pathPrefixes)
     ) {
       throw new ProtocolRequestError(
         -32000,
@@ -1235,6 +1253,7 @@ function resolveUiGrantRequest(input: {
     }
     return {
       id: capability.id,
+      ...(capability.pathPrefixes ? { pathPrefixes: [...capability.pathPrefixes] } : {}),
       scope: capability.scope,
       version: capability.version,
     };

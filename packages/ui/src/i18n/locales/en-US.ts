@@ -4459,6 +4459,22 @@ const enUS: Record<string, string> = {
   "settings.plugins.uiCapability.workspace.files.read": "Read workspace files",
   "settings.plugins.uiCapability.workspace.files.read.description":
     "Read bounded workspace file content through the host's path checks.",
+  "settings.plugins.uiCapability.workspace.files.write": "Write scoped workspace files",
+  "settings.plugins.uiCapability.workspace.files.write.description":
+    "Atomically write or delete workspace files strictly inside the approved path prefixes.",
+  "settings.plugins.uiCapability.pathPrefixes": "Allowed paths: {paths}",
+  "settings.plugins.uiCapability.app.models.read": "Read available model catalog",
+  "settings.plugins.uiCapability.app.models.read.description":
+    "Read the configured models list and context metadata.",
+  "settings.plugins.uiCapability.app.models.complete": "Run background model completion",
+  "settings.plugins.uiCapability.app.models.complete.description":
+    "Run bounded single-turn background text completion with configured models for this workspace (no tool execution).",
+  "settings.plugins.uiCapability.plugin.config.read": "Read plugin configuration",
+  "settings.plugins.uiCapability.plugin.config.read.description":
+    "Read this plugin's non-sensitive global defaults and workspace overrides.",
+  "settings.plugins.uiCapability.plugin.config.write": "Change workspace plugin configuration",
+  "settings.plugins.uiCapability.plugin.config.write.description":
+    "Set or clear this plugin's non-sensitive workspace overrides without changing global defaults or credentials.",
   "settings.plugins.uiCapability.platform.untrusted-html-preview":
     "Sandboxed offline HTML preview",
   "settings.plugins.uiCapability.platform.untrusted-html-preview.description":

@@ -9,6 +9,7 @@ import { computePluginInstallDigest } from "./install-digest.js";
 import {
   assertPluginInstallReviewClosure,
   PluginInstallReviewMismatchError,
+  reviewPluginInstallTree,
 } from "./install-review.js";
 import { installLocalPlugin, previewLocalPluginInstall } from "./local-install.js";
 import {
@@ -424,6 +425,48 @@ describe("marketplace install review", () => {
     assert.throws(
       () => assertPluginInstallReviewClosure({ expected: reviews, pluginIds: [] }),
       /Install closure changed since review/u,
+    );
+  });
+
+  it("surfaces normalized pathPrefixes constraints on uiCapabilities in install review", async () => {
+    const sourceRoot = await writePluginDir(
+      await tempDir("picode-review-path-prefixes-"),
+      {
+        contributions: {
+          entries: [
+            {
+              capabilities: [
+                { id: "workspace.files.read", pathPrefixes: ["./.pi/memory/", ".pi/picode.json"] },
+                { id: "workspace.files.write", pathPrefixes: [".pi/memory/"] },
+              ],
+              id: "memory-pane",
+              kind: "ui",
+              page: { entry: "ui/index.html" },
+              renderer: "page",
+              scope: "workspace",
+              slot: "workspace.sidePane.tab",
+              version: 1,
+            },
+          ],
+          schemaVersion: 1,
+        },
+        name: "memory",
+        version: "1.0.0",
+      },
+      { "ui/index.html": "<html></html>" },
+    );
+
+    const review = await reviewPluginInstallTree({
+      canAuthorize: true,
+      pluginId: "memory@picode-local",
+      rootPath: sourceRoot,
+    });
+    assert.deepEqual(
+      review.uiCapabilities?.map(({ id, pathPrefixes }) => ({ id, pathPrefixes })),
+      [
+        { id: "workspace.files.read", pathPrefixes: [".pi/memory", ".pi/picode.json"] },
+        { id: "workspace.files.write", pathPrefixes: [".pi/memory"] },
+      ],
     );
   });
 });

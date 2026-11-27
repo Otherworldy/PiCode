@@ -66,8 +66,9 @@ export function collectGrantPlan(
       (kind) => !entry.unsupportedCapabilities?.includes(kind),
     );
     const uiCapabilities = includeUiCapabilities
-      ? (entry.uiCapabilities ?? []).map(({ id, scope, version }) => ({
+      ? (entry.uiCapabilities ?? []).map(({ id, pathPrefixes, scope, version }) => ({
           id,
+          ...(pathPrefixes?.length ? { pathPrefixes: [...pathPrefixes] } : {}),
           scope,
           version,
         }))

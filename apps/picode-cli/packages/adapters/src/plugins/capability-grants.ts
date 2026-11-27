@@ -2,10 +2,14 @@ import {
   emptyPluginCapabilityGrants,
   getPluginUiCapability,
   isCapabilitySourceEligible,
+  normalizeCapabilityPathPrefixes,
   PLUGIN_CAPABILITY_GRANTS_VERSION,
   PLUGIN_UI_CAPABILITY_GRANT_VERSION,
   PLUGIN_UI_GRANT_HOST_WIDE_KEY,
   pluginUiGrantMatchesWorkspace,
+  requiresPathPrefixConstraint,
+  samePathPrefixes,
+  supportsPathPrefixConstraint,
   type PluginCapabilityGrantRecord,
   type PluginCapabilityGrantsFile,
   type PluginCapabilitySourceKind,
@@ -112,9 +116,20 @@ function readUiGrant(value: unknown): PluginUiCapabilityGrantRecord | undefined 
     ) {
       continue;
     }
+    let pathPrefixes: string[] | undefined;
+    if (Object.hasOwn(item, "pathPrefixes") && item.pathPrefixes !== undefined) {
+      if (!supportsPathPrefixConstraint(item.id)) continue;
+      const normalized = normalizeCapabilityPathPrefixes(item.pathPrefixes);
+      if (!normalized.ok) continue;
+      pathPrefixes = normalized.prefixes;
+    } else if (requiresPathPrefixConstraint(item.id)) {
+      // 必须声明路径前缀的能力缺了约束，按未授权处理，不能放行任意工作区路径写权限。
+      continue;
+    }
     capabilities.push({
       grantedAt: typeof item.grantedAt === "string" ? item.grantedAt : "",
       id: item.id,
+      ...(pathPrefixes ? { pathPrefixes } : {}),
       scope: item.scope as PluginUiCapabilityGrantItem["scope"],
       version: item.version,
       workspaceKey: item.workspaceKey,
@@ -384,10 +399,34 @@ function mergeUiGrant(input: {
     previous.installDigest === input.installDigest,
   );
   const carryOver = carried && previous ? previous.capabilities : [];
-  const requested = input.requested.capabilities.map((capability) => ({
-    capability,
-    workspaceKey: resolveGrantWorkspaceKey(capability.id, input.requested.workspaceKey),
-  }));
+  const requested = input.requested.capabilities.map((capability) => {
+    let pathPrefixes: string[] | undefined;
+    if (capability.pathPrefixes !== undefined) {
+      if (!supportsPathPrefixConstraint(capability.id)) {
+        throw grantError(
+          "plugin_capability_invalid",
+          `Capability ${capability.id} does not support pathPrefixes`,
+        );
+      }
+      const normalized = normalizeCapabilityPathPrefixes(capability.pathPrefixes);
+      if (!normalized.ok) {
+        throw grantError(
+          "plugin_capability_invalid",
+          `Invalid pathPrefixes for ${capability.id}: ${normalized.reason}`,
+        );
+      }
+      pathPrefixes = normalized.prefixes;
+    } else if (requiresPathPrefixConstraint(capability.id)) {
+      throw grantError(
+        "plugin_capability_invalid",
+        `Capability ${capability.id} requires non-empty pathPrefixes`,
+      );
+    }
+    return {
+      capability: pathPrefixes ? { ...capability, pathPrefixes } : capability,
+      workspaceKey: resolveGrantWorkspaceKey(capability.id, input.requested.workspaceKey),
+    };
+  });
   // 只替换本次显式申请的 (ID, 工作区)；其他工作区的条目原样留着。
   const replaced = new Set(
     requested.map(({ capability, workspaceKey }) => grantItemKey(capability.id, workspaceKey)),
@@ -401,6 +440,7 @@ function mergeUiGrant(input: {
     merged.set(grantItemKey(capability.id, workspaceKey), {
       grantedAt: input.grantedAt,
       id: capability.id,
+      ...(capability.pathPrefixes ? { pathPrefixes: capability.pathPrefixes } : {}),
       scope: capability.scope,
       version: capability.version,
       workspaceKey,
@@ -591,8 +631,12 @@ function resolveUiCapabilityState(input: {
       pluginUiGrantMatchesWorkspace(entry.workspaceKey, input.workspaceKey),
   );
   if (item) {
-    // 目录升版或作用域变化后旧批准仍只适用于旧契约。
-    if (item.version !== declaration.version || item.scope !== declaration.scope) {
+    // 目录升版、作用域或路径前缀约束变化后，旧批准仍只适用于旧契约。
+    if (
+      item.version !== declaration.version ||
+      item.scope !== declaration.scope ||
+      !samePathPrefixes(item.pathPrefixes, declaration.pathPrefixes)
+    ) {
       return "review_required";
     }
     if (

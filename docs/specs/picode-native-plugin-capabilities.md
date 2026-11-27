@@ -14,6 +14,11 @@
 - 不把能力授权描述成 OS 沙箱。插件进程以运行宿主的用户身份运行，拥有该用户已有的文件/进程/网络权限。
 - 不再在宿主内为特定插件硬编码桥接或私有管道（如已废弃的 `pi-process-bridge` / `local-ipc-v1`）；同包 Pi Extension 通过 `.picode-plugin/plugin.json` 的 `piExtensions` 声明并由宿主注入隔离的本插件 GUI Bridge 句柄。
 - 会话内计划模式与 UI 设计模式已迁出至通用会话模式插件平台与独立原生插件（如 `picode-plan`、`picode-ui-design`）；主仓不再内建 `ui-design-mode.ts` 或第三方插件进程拦截，隔离页若需预览不可信 HTML 必须声明 `platform.untrusted-html-preview` 并走独立第三 HTTP Origin 离线沙箱。
+- 面向工作区常驻插件（如 `picode-memory`）新增四项通用平台原语，主仓不硬编码特定插件或业务路径：
+  1. **分层配置能力（`plugin.config.read` / `plugin.config.write` + `pi.gui.readConfig()`）**：读写非敏感 `userConfig`（User 全局默认 + Workspace 覆盖），`plugin.config.write` 仅写 Workspace 层，既有 `plugin.settings.*` 私有 KV 存储语义保持不变；
+  2. **路径前缀受限的工作区文件读写（`workspace.files.read` / `workspace.files.write`）**：`workspace.files.write` 强制声明 `pathPrefixes` 并落盘入 `PluginUiCapabilityGrantItem` 与审查界面（扩大前缀即 `review_required`），支持有界 `list` / `readBatch` / 乐观并发 `applyBatch`、逐段 `lstat` symlink 与安全校验、跨 runner 与 `pi.gui.withWorkspaceFileLock` 共享锁及 `workspaceInvalidated` 跨端失效通知；
+  3. **受控后台模型补全与长时异步作业（`app.models.complete`、`execution: "job"`）**：`workspace` 贡献可混合只读 `app.models.read`，`app.models.complete`（`scope: "workspace", access: "write"`）共享宿主模型运行时并执行并发=1、速率/字节/60s 超时、撤权/断连立即中止及不含正文的 `info` 审计；长时动作走可取消 `startJob` / `getJob` / `cancelJob` 与 `jobUpdated`（90s runner 租约 + 5 分钟结算保留以支持配对手机断线重连恢复）；
+  4. **多插件安全 System Prompt 合并（`picode-system-prompt-coalesce`）**：尾端确定性合并多个插件的 `event.systemPromptOptions.sections`，无动态段落时不强制折叠以保留前缀缓存。
 
 ## 所有者与事件顺序
 
