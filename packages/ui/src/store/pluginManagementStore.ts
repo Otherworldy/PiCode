@@ -15,10 +15,13 @@ import type {
 import type { IPluginManagementService, IServiceAccessor } from "@picode/services";
 import { logger } from "@/logger.js";
 import {
+  beginStoreOperation,
+  endStoreOperation,
   loadInto,
   runWorkspaceOperation,
   throwForErrorDiagnostic,
   toWorkspaceTarget,
+  type ActivePluginOperation,
 } from "@/store/pluginManagementStoreLoading.js";
 import { setPluginEnabledOptimistically } from "@/store/pluginManagementStoreEnabled.js";
 import type { PendingPluginInstallReview } from "@/store/pluginInstallReview.js";
@@ -79,6 +82,11 @@ export interface PluginManagementState {
    */
   lastFailedPluginId: string | null;
   togglingPluginId: string | null;
+  /** 当前上下文全部在途操作的唯一事实源（每条带独立 token，支持多插件并发安装进度展示）。 */
+  activeOperations: ActivePluginOperation[];
+  /** 当前全部在途操作的去重 ID 列表（由 activeOperations 同步派生）。 */
+  activeOperationIds: string[];
+  /** 兼容单槽忙碌读口（等于最近登记的活跃操作 ID 或 null）。 */
   operationId: string | null;
   operationVersion: number;
   /**
@@ -86,6 +94,10 @@ export interface PluginManagementState {
    * 目标切换（含 A→B→A）时随 contextGeneration 一起清空，不跨 Host 复用。
    */
   installReview: PendingPluginInstallReview | null;
+  /** 当前 installReview 对应的活跃操作 token，提交完成或取消时释放。 */
+  installReviewToken: number | null;
+  /** 并发预览返回后排队等待用户依次确认的后续审查项（FIFO）。 */
+  installReviewQueue: Array<{ review: PendingPluginInstallReview; token: number }>;
   installReviewCommitting: boolean;
   /** 安装已成功但后续授权失败的部分成功原因；不写进 error，避免被当成安装失败。 */
   installReviewGrantFailure: string | null;
@@ -152,8 +164,8 @@ export interface PluginManagementState {
     choice: "install" | "install-and-grant",
     pluginService: IPluginManagementService,
   ) => Promise<boolean>;
-  /** 取消／关闭确认框：丢弃尚未提交的预览，提交进行中不生效。 */
-  cancelPluginInstallReview: () => void;
+  /** 取消／关闭确认框：丢弃尚未提交的预览（可传预期项引用防双击连消队列下一项），提交进行中不生效。 */
+  cancelPluginInstallReview: (expectedReview?: PendingPluginInstallReview) => void;
   uninstallPlugin: (
     pluginId: string,
     pluginService: IPluginManagementService,
@@ -218,9 +230,13 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
   error: null,
   lastFailedPluginId: null,
   togglingPluginId: null,
+  activeOperations: [],
+  activeOperationIds: [],
   operationId: null,
   operationVersion: 0,
   installReview: null,
+  installReviewToken: null,
+  installReviewQueue: [],
   installReviewCommitting: false,
   installReviewGrantFailure: null,
   describeCache: {},
@@ -268,10 +284,14 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
         error: null,
         lastFailedPluginId: null,
         togglingPluginId: null,
+        activeOperations: [],
+        activeOperationIds: [],
         operationId: null,
         operationVersion: current.operationVersion + 1,
-        // 目标／配置范围切换：旧 Host 的未提交预览与部分成功提示一并丢弃，A→B→A 也靠代数区分。
+        // 目标／配置范围切换：旧 Host 的未提交预览、排队项与部分成功提示一并丢弃，A→B→A 也靠代数区分。
         installReview: null,
+        installReviewToken: null,
+        installReviewQueue: [],
         installReviewCommitting: false,
         installReviewGrantFailure: null,
         describeCache: {},
@@ -520,8 +540,8 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
     return commitInstallReview(set, get, pluginService, choice);
   },
 
-  cancelPluginInstallReview() {
-    discardInstallReview(set, get);
+  cancelPluginInstallReview(expectedReview) {
+    discardInstallReview(set, get, expectedReview);
   },
 
   async uninstallPlugin(pluginId, pluginService, removeCache = true, keepData = false) {
@@ -647,8 +667,7 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
       return;
     }
     const operationId = `marketplace:validate:${source}`;
-    const operationVersion = current.operationVersion + 1;
-    set({ operationId, operationVersion, error: null });
+    const operationToken = beginStoreOperation(set, get, operationId);
     // 校验回执也必须按启动时的目标与读取代次检查，迟到结果不能写进新目标的 diagnostics。
     const isCurrentRead = (): boolean => {
       const state = get();
@@ -670,9 +689,7 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
       if (!isCurrentRead()) return;
       set({ error: toMessage(error), lastFailedPluginId: null });
     } finally {
-      if (get().operationId === operationId && get().operationVersion === operationVersion) {
-        set({ operationId: null });
-      }
+      endStoreOperation(set, get, operationToken);
     }
   },
 

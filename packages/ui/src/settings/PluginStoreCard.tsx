@@ -38,16 +38,26 @@ export interface PluginStoreActions {
   onResetConfig?: (pluginId: string) => void;
   onUpdate: (pluginId: string) => void;
   operationId: string | null;
+  /** 支持多张卡片并发展示各自进行中状态；缺省时回退到单槽 operationId。 */
+  activeOperationIds?: readonly string[];
   togglingPluginId: string | null;
 }
 
-function isItemBusy(item: StorePluginItem, actions: PluginStoreActions): boolean {
+export function isPluginOperationActive(
+  actions: Pick<PluginStoreActions, "operationId" | "activeOperationIds">,
+  targetId: string,
+): boolean {
+  if (actions.activeOperationIds) return actions.activeOperationIds.includes(targetId);
+  return actions.operationId === targetId;
+}
+
+export function isPluginStoreItemBusy(item: StorePluginItem, actions: PluginStoreActions): boolean {
   return (
-    actions.operationId === `plugin:install:${item.name}@${item.marketplace}` ||
-    actions.operationId === `plugin:restore:${item.id}` ||
-    actions.operationId === `plugin:uninstall:${item.id}` ||
-    actions.operationId === `plugin:update:${item.id}` ||
-    actions.operationId === `plugin:reset-config:${item.id}` ||
+    isPluginOperationActive(actions, `plugin:install:${item.name}@${item.marketplace}`) ||
+    isPluginOperationActive(actions, `plugin:restore:${item.id}`) ||
+    isPluginOperationActive(actions, `plugin:uninstall:${item.id}`) ||
+    isPluginOperationActive(actions, `plugin:update:${item.id}`) ||
+    isPluginOperationActive(actions, `plugin:reset-config:${item.id}`) ||
     actions.togglingPluginId === item.id
   );
 }
@@ -101,7 +111,7 @@ export function PluginStoreItemMenu({
   const { intl } = useZCodeIntl();
   const enabled = item.info?.enabled ?? false;
   const updatePending = canUpdatePluginItem(item);
-  const busy = isItemBusy(item, actions);
+  const busy = isPluginStoreItemBusy(item, actions);
   const canToggleEnabled = Boolean(item.info && actions.onSetEnabled);
   // 分隔线不应跟随 item.installed 无条件渲染；启停/更新/恢复配置都不出现时，
   // 菜单只剩「卸载」一项，上方却留下一条孤立横线。分隔线只在卸载前确有其他操作项时才有意义。
@@ -198,8 +208,8 @@ export function PluginStoreInstallButton({
 }) {
   const { intl } = useZCodeIntl();
   const installing =
-    actions.operationId === `plugin:install:${item.name}@${item.marketplace}` ||
-    actions.operationId === `plugin:restore:${item.id}`;
+    isPluginOperationActive(actions, `plugin:install:${item.name}@${item.marketplace}`) ||
+    isPluginOperationActive(actions, `plugin:restore:${item.id}`);
   return (
     <Button
       type="button"
@@ -283,7 +293,8 @@ export function PluginStoreUpdateButton({
 }) {
   const { intl } = useZCodeIntl();
   if (!item || !canUpdatePluginItem(item)) return null;
-  const updating = actions.operationId === `plugin:update:${item.id}`;
+  const updating = isPluginOperationActive(actions, `plugin:update:${item.id}`);
+  const busy = isPluginStoreItemBusy(item, actions);
   return (
     <Button
       type="button"
@@ -292,7 +303,7 @@ export function PluginStoreUpdateButton({
       variant="secondary"
       size={size}
       className="rounded-full"
-      disabled={actions.operationId !== null}
+      disabled={busy}
       onClick={(event) => {
         event.stopPropagation();
         actions.onUpdate(item.id);
@@ -327,7 +338,7 @@ export function PluginStoreCard({
   const { intl } = useZCodeIntl();
   const displayName = resolveItemDisplayName(item, locale);
   const description = resolveItemDescription(item, locale);
-  const busy = isItemBusy(item, actions);
+  const busy = isPluginStoreItemBusy(item, actions);
   return (
     <div
       role="button"

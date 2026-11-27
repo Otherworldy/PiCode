@@ -37,6 +37,67 @@ export function toWorkspaceTarget(input: {
 
 const inFlightLoads = new Map<string, Promise<void>>();
 
+/** 进行中的插件操作项：用单调递增 token 标识单次调用，支持多张卡片并发展示各自进度。 */
+export interface ActivePluginOperation {
+  id: string;
+  token: number;
+}
+
+export function deriveOperationState(activeOperations: readonly ActivePluginOperation[]): {
+  activeOperations: ActivePluginOperation[];
+  activeOperationIds: string[];
+  operationId: string | null;
+} {
+  const seen = new Set<string>();
+  const activeOperationIds: string[] = [];
+  for (const entry of activeOperations) {
+    if (!seen.has(entry.id)) {
+      seen.add(entry.id);
+      activeOperationIds.push(entry.id);
+    }
+  }
+  return {
+    activeOperations: [...activeOperations],
+    activeOperationIds,
+    operationId: activeOperations.at(-1)?.id ?? null,
+  };
+}
+
+/**
+ * 登记一次新的进行中操作，返回用于精确回收该次调用的唯一 token。
+ * 仅在当前没有任何其他并发操作时清理旧 error，避免并发中前一项刚写入的失败信息被后一项静默抹除。
+ */
+export function beginStoreOperation(
+  set: (partial: Partial<PluginManagementState>) => void,
+  get: () => PluginManagementState,
+  operationId: string,
+  extra?: Partial<PluginManagementState>,
+): number {
+  const current = get();
+  const token = current.operationVersion + 1;
+  const nextOperations = [...current.activeOperations, { id: operationId, token }];
+  const clearPreviousError = current.activeOperations.length === 0;
+  set({
+    ...deriveOperationState(nextOperations),
+    operationVersion: token,
+    ...(clearPreviousError ? { error: null, lastFailedPluginId: null } : {}),
+    ...extra,
+  });
+  return token;
+}
+
+/** 按 token 精确移除已结束的操作，不误清其他并发操作或切换上下文后的新操作。 */
+export function endStoreOperation(
+  set: (partial: Partial<PluginManagementState>) => void,
+  get: () => PluginManagementState,
+  token: number,
+): void {
+  const current = get();
+  if (!current.activeOperations.some((entry) => entry.token === token)) return;
+  const nextOperations = current.activeOperations.filter((entry) => entry.token !== token);
+  set(deriveOperationState(nextOperations));
+}
+
 export async function runWorkspaceOperation(
   set: (partial: Partial<PluginManagementState>) => void,
   get: () => PluginManagementState,
@@ -57,19 +118,18 @@ export async function runWorkspaceOperation(
     logger.warn("[plugins] reject operation from stale service binding", { operationId });
     return false;
   }
-  const operationVersion = current.operationVersion + 1;
-  set({ operationId, operationVersion, error: null, lastFailedPluginId: null });
+  const operationToken = beginStoreOperation(set, get, operationId);
   const isCurrentContext = (): boolean => {
     const state = get();
     // 代数而非字段比较：A→B→A 回绑后字段会重新相等，旧目标的回执仍必须拒绝。
     return state.contextGeneration === contextGeneration && state.pluginService === pluginService;
   };
   const ownsVisibleOperation = (): boolean =>
-    isCurrentContext() && get().operationId === operationId;
+    isCurrentContext() &&
+    get().activeOperations.some((entry) => entry.token === operationToken);
   try {
     await operation(toWorkspaceTarget({ workspacePath, workspaceIdentity, remoteSessionId }));
-    // operationId 只是共享的 UI 忙碌指示器。自动刷新可能在当前操作完成前覆盖它，
-    // 但不能因此把已经成功落盘的添加/安装操作报告成失败，否则调用方会保留弹窗。
+    // 并发操作或自动刷新可能同时存在，但不能因此把已经成功落盘的操作报告成失败。
     if (!isCurrentContext()) return false;
     // 写回执后推进读取代次：写前启动的 overview/list 不能回答写后事实。
     set({ readGeneration: get().readGeneration + 1 });
@@ -84,19 +144,14 @@ export async function runWorkspaceOperation(
   } catch (error) {
     // marketplace add/update 等通用操作失败：无插件目标，归属清空。
     logger.error("[plugins] operation failed", { operationId, error: toMessage(error) });
-    // 旧操作不能覆盖同一配置层中新操作的错误态；只有仍持有可见 operationId 的操作才回写。
+    // 只有仍属于当前上下文且尚未被切走的在途操作才回写错误态。
     if (ownsVisibleOperation()) {
       set({ error: toMessage(error), lastFailedPluginId: null });
     }
     return false;
   } finally {
-    // 防止旧操作结束时清掉后来操作的忙碌态。
-    // Scope/workspace 切换后当前上下文可能已经变化，不能再用 isCurrentContext 判断；
-    // 只要 operationId 仍然属于这次已结束的操作，就应该清掉它。否则用户在 User
-    // 配置保存完成、刷新尚未结束时切到 Workspace，新的配置视图会一直被旧操作锁成只读。
-    if (get().operationId === operationId && get().operationVersion === operationVersion) {
-      set({ operationId: null });
-    }
+    // 只按本次调用的 token 回收忙碌态，避免并发安装时先结束的插件清掉仍在安装的插件卡片进度。
+    endStoreOperation(set, get, operationToken);
   }
 }
 

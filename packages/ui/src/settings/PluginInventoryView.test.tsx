@@ -4,7 +4,7 @@ import { ZCodeIntlProvider } from "@/i18n/IntlProvider.js";
 import enUS from "@/i18n/locales/en-US.js";
 import { PluginInventoryView } from "./PluginInventoryView.js";
 import type { PiPluginInventory } from "./PiPluginsSection.js";
-import type { PluginStoreActions } from "./PluginStoreCard.js";
+import { PluginStoreCard, type PluginStoreActions } from "./PluginStoreCard.js";
 import type { StorePluginItem } from "./pluginStoreListing.js";
 
 const actions: PluginStoreActions = {
@@ -112,5 +112,102 @@ describe("Pi availability", () => {
     const text = render({ kind: "pi", view: "installed", nativeLoading: true });
     expect(text).toContain(enUS["settings.plugins.pi.empty"]);
     expect(text).not.toContain(enUS["settings.plugins.marketplace.catalogLoading"]);
+  });
+});
+
+describe("concurrent plugin install card states", () => {
+  it("renders installing state simultaneously on multiple cards while keeping idle cards clickable", () => {
+    const pluginA: StorePluginItem = {
+      id: "plan@picode-plugins-official",
+      name: "plan",
+      marketplace: "picode-plugins-official",
+      installed: false,
+      restorable: false,
+      orphaned: false,
+    };
+    const pluginB: StorePluginItem = {
+      id: "memory@picode-plugins-official",
+      name: "memory",
+      marketplace: "picode-plugins-official",
+      installed: false,
+      restorable: false,
+      orphaned: false,
+    };
+    const pluginC: StorePluginItem = {
+      id: "process@picode-plugins-official",
+      name: "process",
+      marketplace: "picode-plugins-official",
+      installed: false,
+      restorable: false,
+      orphaned: false,
+    };
+    const concurrentActions: PluginStoreActions = {
+      ...actions,
+      operationId: "plugin:install:memory@picode-plugins-official",
+      activeOperationIds: [
+        "plugin:install:plan@picode-plugins-official",
+        "plugin:install:memory@picode-plugins-official",
+      ],
+    };
+
+    const renderCard = (item: StorePluginItem) =>
+      renderToStaticMarkup(
+        <ZCodeIntlProvider initialLocale="en-US">
+          <PluginStoreCard item={item} actions={concurrentActions} locale="en-US" />
+        </ZCodeIntlProvider>,
+      );
+
+    const htmlA = renderCard(pluginA);
+    const htmlB = renderCard(pluginB);
+    const htmlC = renderCard(pluginC);
+
+    expect(htmlA).toContain('aria-busy="true"');
+    expect(htmlA).toContain(enUS["settings.plugins.marketplace.installing"]);
+    expect(htmlA).toContain("plugin-row-progress");
+    expect(htmlA).toMatch(/<button[^>]*data-testid="plugin-store-install"[^>]*\sdisabled(?:=|\s|>)/);
+
+    expect(htmlB).toContain('aria-busy="true"');
+    expect(htmlB).toContain(enUS["settings.plugins.marketplace.installing"]);
+    expect(htmlB).toContain("plugin-row-progress");
+    expect(htmlB).toMatch(/<button[^>]*data-testid="plugin-store-install"[^>]*\sdisabled(?:=|\s|>)/);
+
+    expect(htmlC).not.toContain('aria-busy="true"');
+    expect(htmlC).toContain(enUS["settings.plugins.store.install"]);
+    expect(htmlC).not.toContain(enUS["settings.plugins.marketplace.installing"]);
+    expect(htmlC).not.toMatch(/<button[^>]*data-testid="plugin-store-install"[^>]*\sdisabled(?:=|\s|>)/);
+  });
+
+  it("keeps installed plugin update button enabled when another plugin is installing", () => {
+    const installedUpdatable: StorePluginItem = {
+      id: "ask-me@picode-plugins-official",
+      name: "ask-me",
+      marketplace: "picode-plugins-official",
+      installed: true,
+      restorable: false,
+      orphaned: false,
+      installedMeta: {
+        id: "ask-me@picode-plugins-official",
+        name: "ask-me",
+        marketplace: "picode-plugins-official",
+        enabled: true,
+        scope: "user",
+        version: "0.2.0",
+        latestVersion: "0.3.0",
+        updateStatus: "update-available",
+      },
+    };
+    const otherBusyActions: PluginStoreActions = {
+      ...actions,
+      operationId: "plugin:install:plan@picode-plugins-official",
+      activeOperationIds: ["plugin:install:plan@picode-plugins-official"],
+    };
+    const html = renderToStaticMarkup(
+      <ZCodeIntlProvider initialLocale="en-US">
+        <PluginStoreCard item={installedUpdatable} actions={otherBusyActions} locale="en-US" />
+      </ZCodeIntlProvider>,
+    );
+    const updateBtnMatch = html.match(/<button[^>]*data-testid="plugin-store-card-update"[^>]*>/);
+    expect(updateBtnMatch).not.toBeNull();
+    expect(updateBtnMatch?.[0]).not.toMatch(/\sdisabled(?:=|\s|>)/);
   });
 });

@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog.js";
 import { Input } from "@/components/ui/input.js";
 import { cn } from "@/components/lib/utils.js";
 import { useOptionalPlatform } from "@/hooks/usePlatform.js";
+import { isPluginOperationActive } from "@/settings/PluginStoreCard.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { isImeComposingKeyEvent } from "@/lib/imeComposition.js";
 
@@ -17,6 +18,7 @@ export function AddMarketplaceSourceDialog({
   onOpenChange,
   onAddMarketplace,
   operationId,
+  activeOperationIds,
   error,
   allowLocalPath = true,
 }: {
@@ -24,6 +26,7 @@ export function AddMarketplaceSourceDialog({
   onOpenChange: (open: boolean) => void;
   onAddMarketplace: (source: string) => Promise<boolean>;
   operationId: string | null;
+  activeOperationIds?: readonly string[];
   error?: string | null;
   /** 仅当前目标 Host 能看到该路径时才允许目录选择与拖放；远端目标置 false。 */
   allowLocalPath?: boolean;
@@ -35,7 +38,10 @@ export function AddMarketplaceSourceDialog({
   const [source, setSource] = useState("");
   const [dragActive, setDragActive] = useState(false);
   const trimmedSource = source.trim();
-  const adding = operationId === `marketplace:add:${trimmedSource}`;
+  const adding = isPluginOperationActive(
+    { operationId, activeOperationIds },
+    `marketplace:add:${trimmedSource}`,
+  );
   // 本地输入法 composition 态：部分平台 isComposing 会提前翻 false，靠 ref 兜底，避免候选确认误触发添加。
   const compositionActiveRef = useRef(false);
   // 防重复提交：Enter 与点击共用，避免 store 回写前的窗口里重复发起同一来源的添加。

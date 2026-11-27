@@ -8,10 +8,14 @@ import {
   collectGrantPlan,
   hasReviewPermissions,
   readReviewedPlugins,
+  type PendingPluginInstallReview,
   type PluginGrantPlanEntry,
   type PluginInstallSource,
 } from "@/store/pluginInstallReview.js";
 import {
+  beginStoreOperation,
+  deriveOperationState,
+  endStoreOperation,
   throwForErrorDiagnostic,
   toWorkspaceTarget,
 } from "@/store/pluginManagementStoreLoading.js";
@@ -147,15 +151,50 @@ async function commitInstall(
   }
   if (failures.length > 0 && isCurrent()) {
     logger.warn("[plugins] grant after install failed", { failures });
-    // 只写安装结果字段，不写 error：安装已经成功，用安装失败的错误态会误导重装。
-    set({ installReviewGrantFailure: failures.join("; ") });
+    // 只写安装结果字段，不写 error：安装已经成功，用安装失败的错误态会误导重装；
+    // 队列连续提交时若已有前一项的授权失败提示，则合并保留而不是覆盖。
+    const previous = get().installReviewGrantFailure;
+    const merged = previous ? `${previous}; ${failures.join("; ")}` : failures.join("; ");
+    set({ installReviewGrantFailure: merged });
   }
   return true;
 }
 
+function isSourceAlreadyPending(state: PluginManagementState, operationId: string): boolean {
+  if (state.activeOperationIds.includes(operationId)) return true;
+  if (state.installReview && operationIdFor(state.installReview.source) === operationId) return true;
+  return state.installReviewQueue.some(
+    (entry) => operationIdFor(entry.review.source) === operationId,
+  );
+}
+
+function settleCurrentReviewAndAdvance(
+  set: SetState,
+  get: GetState,
+  expectedContextGeneration: number,
+  settledToken: number | null,
+): void {
+  const latest = get();
+  if (latest.contextGeneration !== expectedContextGeneration) return;
+  const nextOperations =
+    settledToken !== null
+      ? latest.activeOperations.filter((entry) => entry.token !== settledToken)
+      : latest.activeOperations;
+  const [next, ...rest] = latest.installReviewQueue;
+  // 原子提交：同步释放当前审查项 token 并推进队列，避免两次 set 之间出现短暂状态不一致。
+  set({
+    ...deriveOperationState(nextOperations),
+    installReview: next ? next.review : null,
+    installReviewToken: next ? next.token : null,
+    installReviewQueue: rest,
+    installReviewCommitting: false,
+  });
+}
+
 /**
  * 预览候选包的宿主权限。没有权限声明时直接继续安装；
- * 有权限时只登记待确认状态，绝不在这里写入安装记录。
+ * 有权限时登记待确认状态（已有确认框展示或提交中时进入 FIFO 队列排队），绝不在这里写入安装记录。
+ * 多个不同插件可并发预览，各自通过独立 operation token 在卡片上同时展示「安装中」。
  */
 export async function previewInstall(
   set: SetState,
@@ -173,17 +212,20 @@ export async function previewInstall(
     });
     return false;
   }
-  // 一次只审阅一个包：已有未提交的预览或正在提交时拒绝新预览，避免两个确认框抢同一次提交。
-  if (current.installReview || current.installReviewCommitting) return false;
   const operationId = operationIdFor(source);
-  const operationVersion = current.operationVersion + 1;
-  set({
+  // 同一个插件已在安装／预览／等待确认队列中时拒绝重复发起，不同插件允许并发预览。
+  if (isSourceAlreadyPending(current, operationId)) return false;
+  const isFreshRound =
+    current.activeOperations.length === 0 &&
+    !current.installReview &&
+    current.installReviewQueue.length === 0;
+  const operationToken = beginStoreOperation(
+    set,
+    get,
     operationId,
-    operationVersion,
-    error: null,
-    installReviewGrantFailure: null,
-    lastFailedPluginId: null,
-  });
+    isFreshRound ? { installReviewGrantFailure: null } : undefined,
+  );
+  let handoffToReview = false;
   const isCurrent = (): boolean => {
     const state = get();
     // 代数而非字段比较：A→B→A 回绑后字段会重新相等，旧目标的预览仍必须丢弃。
@@ -203,7 +245,18 @@ export async function previewInstall(
     if (!hasReviewPermissions(reviewed)) {
       return await commitInstall(set, get, pluginService, workspace, { reviewed, source }, []);
     }
-    set({ installReview: { reviewed, source } });
+    // 移交活跃操作 token 给权限确认框／排队项：卡片在等待用户确认和提交期间持续保持「安装中」，
+    // 避免弹窗或排队期间按钮闪回可点击态。
+    handoffToReview = true;
+    const latest = get();
+    const pending = { reviewed, source };
+    if (!latest.installReview && !latest.installReviewCommitting) {
+      set({ installReview: pending, installReviewToken: operationToken });
+    } else {
+      set({
+        installReviewQueue: [...latest.installReviewQueue, { review: pending, token: operationToken }],
+      });
+    }
     return true;
   } catch (error) {
     logger.error("[plugins] install preview failed", {
@@ -214,15 +267,15 @@ export async function previewInstall(
     if (isCurrent()) set({ error: toMessage(error), lastFailedPluginId: null });
     return false;
   } finally {
-    if (get().operationId === operationId && get().operationVersion === operationVersion) {
-      set({ operationId: null });
+    if (!handoffToReview) {
+      endStoreOperation(set, get, operationToken);
     }
   }
 }
 
 /**
  * 用户选择「仅安装」或「安装并授权」。提交期间确认框既不关闭也不接受第二次点击；
- * 提交结束后无论成败都丢弃预览——旧摘要不能再用来提交一次内容可能已变化的安装。
+ * 提交结束后无论成败都释放当前项并自动弹出队列中的下一个待确认插件。
  */
 export async function commitInstallReview(
   set: SetState,
@@ -231,7 +284,12 @@ export async function commitInstallReview(
   choice: "install" | "install-and-grant",
 ): Promise<boolean> {
   const current = get();
+  if (current.pluginService && current.pluginService !== pluginService) {
+    logger.warn("[plugins] reject install review commit from stale service binding");
+    return false;
+  }
   const pending = current.installReview;
+  const settledToken = current.installReviewToken;
   if (!pending || current.installReviewCommitting) return false;
   // 目标在确认时取快照：授权必须落到用户审阅时选中的那个 Host，不跟随后续切换。
   const workspace = toWorkspaceTarget({
@@ -239,7 +297,14 @@ export async function commitInstallReview(
     workspaceIdentity: current.workspaceIdentity,
     workspacePath: current.workspacePath ?? "",
   });
-  set({ installReviewCommitting: true, error: null, installReviewGrantFailure: null });
+  // 队列中连续审阅或存在其他并发操作时，不抹除前一项尚未向用户呈现的错误／部分授权失败提示。
+  const hasOtherActiveWork =
+    current.installReviewQueue.length > 0 ||
+    current.activeOperations.some((entry) => entry.token !== settledToken);
+  set({
+    installReviewCommitting: true,
+    ...(!hasOtherActiveWork ? { error: null } : {}),
+  });
   try {
     const grantPlan =
       choice === "install-and-grant"
@@ -250,14 +315,19 @@ export async function commitInstallReview(
         : [];
     return await commitInstall(set, get, pluginService, workspace, pending, grantPlan);
   } finally {
-    if (get().contextGeneration === current.contextGeneration) {
-      set({ installReview: null, installReviewCommitting: false });
-    }
+    settleCurrentReviewAndAdvance(set, get, current.contextGeneration, settledToken);
   }
 }
 
-/** 取消／关闭确认框：只丢弃尚未提交的预览。提交进行中不允许关闭。 */
-export function discardInstallReview(set: SetState, get: GetState): void {
-  if (get().installReviewCommitting) return;
-  set({ installReview: null });
+/** 取消／关闭确认框：丢弃尚未提交的当前项、释放对应卡片忙碌态，并弹出下一项排队预览；提交进行中不允许关闭。 */
+export function discardInstallReview(
+  set: SetState,
+  get: GetState,
+  expectedReview?: PendingPluginInstallReview,
+): void {
+  const current = get();
+  if (!current.installReview || current.installReviewCommitting) return;
+  // 绑定当前弹窗渲染的 review 引用，避免双击取消或点击+Esc 连消紧接着出队的下一项。
+  if (expectedReview && current.installReview !== expectedReview) return;
+  settleCurrentReviewAndAdvance(set, get, current.contextGeneration, current.installReviewToken);
 }

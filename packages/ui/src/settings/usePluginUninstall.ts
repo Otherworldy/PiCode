@@ -8,6 +8,7 @@ interface UsePluginUninstallInput {
   installedPlugins: ZCodeInstalledPluginSummary[];
   plugins: ZCodePluginInfo[];
   operationId: string | null;
+  activeOperationIds?: readonly string[];
   // 卸载会让插件提供的技能/命令失效，调用方传入统一的「能力变更后刷新」收尾逻辑。
   onAfterUninstall: () => Promise<void>;
 }
@@ -32,6 +33,7 @@ export function usePluginUninstall({
   installedPlugins,
   plugins,
   operationId,
+  activeOperationIds,
   onAfterUninstall,
 }: UsePluginUninstallInput): PluginUninstallController {
   const uninstallPlugin = usePluginManagementStore((state) => state.uninstallPlugin);
@@ -48,7 +50,10 @@ export function usePluginUninstall({
     );
   }, [installedPlugins, pendingId, plugins]);
 
-  const uninstalling = pendingId !== null && operationId === `plugin:uninstall:${pendingId}`;
+  const uninstallOpId = pendingId !== null ? `plugin:uninstall:${pendingId}` : null;
+  const uninstalling =
+    uninstallOpId !== null &&
+    (activeOperationIds ? activeOperationIds.includes(uninstallOpId) : operationId === uninstallOpId);
 
   const requestUninstall = useCallback((pluginId: string) => {
     setKeepData(false);
