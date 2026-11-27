@@ -42,9 +42,6 @@ for (const outcome of ["error", "abort"] as const) {
         completeTitlePrompt: async () => {
           throw new Error("unexpected title model request");
         },
-        completeMemoryPrompt: async () => {
-          throw new Error("unexpected memory model request");
-        },
         createSession: async (input) => {
           const session = await sdkFactory(input);
           const prompt = session.prompt.bind(session);

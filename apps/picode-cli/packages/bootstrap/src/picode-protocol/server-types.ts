@@ -91,7 +91,6 @@ export interface ZCodeProtocolToolInputTransmissionState {
 }
 
 export type ZCodeProtocolSessionRecord = SessionOwner & {
-  memoryEnabled: boolean;
   nativeSearchEnhancementsEnabled: boolean;
   modelContextBudgetStrategy: ZCodeModelContextBudgetStrategy;
   createdAt: number;

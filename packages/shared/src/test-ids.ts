@@ -201,19 +201,6 @@ export const TID_WORKSPACE_ITEM = "workspace-item";
 export const TID_WORKSPACE_CLOSE = "workspace-close";
 /** 侧边栏重命名项目菜单项 */
 export const TID_WORKSPACE_RENAME = "workspace-rename";
-/** 侧边栏项目记忆菜单项 */
-export const TID_WORKSPACE_MEMORY = "workspace-memory";
-/** 项目记忆对话框里的开关 */
-export const TID_WORKSPACE_MEMORY_SWITCH = "workspace-memory-switch";
-export const TID_WORKSPACE_MEMORY_CREATE = "workspace-memory-create";
-export const TID_WORKSPACE_MEMORY_EDIT = "workspace-memory-edit";
-export const TID_WORKSPACE_MEMORY_DELETE = "workspace-memory-delete";
-export const TID_WORKSPACE_MEMORY_DELETE_CONFIRM = "workspace-memory-delete-confirm";
-export const TID_WORKSPACE_MEMORY_EDITOR = "workspace-memory-editor";
-export const TID_WORKSPACE_MEMORY_EDITOR_NAME = "workspace-memory-editor-name";
-export const TID_WORKSPACE_MEMORY_EDITOR_CONTENT = "workspace-memory-editor-content";
-export const TID_WORKSPACE_MEMORY_EDITOR_SAVE = "workspace-memory-editor-save";
-export const TID_WORKSPACE_MEMORY_EDITOR_CANCEL = "workspace-memory-editor-cancel";
 /** 项目视图里的对话二级分区 */
 export const TID_CONVERSATION_SECTION = "conversation-section";
 /** 项目视图里的项目二级分区 */
@@ -382,39 +369,6 @@ export const TID_RESOURCE_MANAGER_STORAGE_CONFIRM_ACCEPT =
 /** 资源管理器「存储」tab：清理确认框取消按钮 */
 export const TID_RESOURCE_MANAGER_STORAGE_CONFIRM_CANCEL =
   "resource-manager-storage-confirm-cancel";
-/** Memory 设置模块中的总开关 */
-export const TID_SETTINGS_MEMORY_SWITCH = "settings-memory-switch";
-/** Memory 设置模块刷新按钮 */
-export const TID_SETTINGS_MEMORY_REFRESH = "settings-memory-refresh";
-/** Memory Workspace Scope 菜单触发器 */
-export const TID_SETTINGS_MEMORY_SCOPE_TRIGGER = "settings-memory-scope-trigger";
-/** Memory Workspace Scope 图标 */
-export const TID_SETTINGS_MEMORY_SCOPE_ICON = "settings-memory-scope-icon";
-/** Memory 当前 Workspace 文件数量 */
-export const TID_SETTINGS_MEMORY_COUNT = "settings-memory-count";
-/** Memory 文件名搜索输入框 */
-export const TID_SETTINGS_MEMORY_SEARCH_INPUT = "settings-memory-search-input";
-/** Memory 文件名搜索清空按钮 */
-export const TID_SETTINGS_MEMORY_SEARCH_CLEAR = "settings-memory-search-clear";
-/** Memory 项目文件列表返回项目列表按钮 */
-export const TID_SETTINGS_MEMORY_BACK_PROJECTS = "settings-memory-back-projects";
-/** Memory 文件正文返回项目文件列表按钮 */
-export const TID_SETTINGS_MEMORY_BACK_MEMORIES = "settings-memory-back-memories";
-/** Memory workspace 行（动态后缀为 workspace id） */
-export const TID_SETTINGS_MEMORY_WORKSPACE = "settings-memory-workspace";
-
-/** Memory 文件行（动态后缀为文件名） */
-export const TID_SETTINGS_MEMORY_FILE = "settings-memory-file";
-/** Memory 文件类型图标（动态后缀为文件名） */
-export const TID_SETTINGS_MEMORY_FILE_ICON = "settings-memory-file-icon";
-/** Memory 文件名称（动态后缀为文件名） */
-export const TID_SETTINGS_MEMORY_FILE_NAME = "settings-memory-file-name";
-/** Memory 文件更新时间（动态后缀为文件名） */
-export const TID_SETTINGS_MEMORY_FILE_UPDATED_AT = "settings-memory-file-updated-at";
-/** Memory 文件编辑器按钮组（动态后缀为文件名） */
-export const TID_SETTINGS_MEMORY_FILE_EDITOR_ACTIONS = "settings-memory-file-editor-actions";
-/** Memory 原始 Markdown 预览 */
-export const TID_SETTINGS_MEMORY_PREVIEW = "settings-memory-preview";
 /** 设置页通用分区的界面语言下拉触发器 */
 export const TID_SETTINGS_LOCALE_SELECT_TRIGGER = "settings-locale-select-trigger";
 /** 设置页通用分区的界面语言下拉项（动态后缀为 locale preference） */

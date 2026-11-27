@@ -83,52 +83,6 @@ export {
   isAppDataDirName,
 } from "./node/appDataDir.js";
 export {
-  PI_PROJECT_DIR_NAME,
-  WORKSPACE_MEMORY_DIR_NAME,
-  WORKSPACE_MEMORY_INDEX_FILE_NAME,
-  WORKSPACE_MEMORY_INDEX_MAX_CHARS,
-  WORKSPACE_MEMORY_INDEX_MAX_LINES,
-  WORKSPACE_MEMORY_INDEX_READ_MAX_BYTES,
-  WORKSPACE_MEMORY_ITEM_FILE_PATTERN,
-  WORKSPACE_MEMORY_MAX_INDEX_BYTES,
-  WORKSPACE_MEMORY_MAX_ITEM_BYTES,
-  assertWorkspaceMemoryRootTrusted,
-  ensureWorkspaceMemoryGitExcluded,
-  ensureWorkspaceMemoryRoot,
-  isWorkspaceMemoryFileName,
-  isWorkspaceMemoryItemFileName,
-  isWorkspaceMemorySupported,
-  parseWorkspaceMemoryFrontmatter,
-  readWorkspaceMemoryEnabled,
-  readWorkspaceMemoryModel,
-  resolveWorkspaceMemoryRoot,
-  setWorkspaceMemoryEnabled,
-  setWorkspaceMemoryModel,
-  WORKSPACE_MEMORY_CATEGORIES,
-  WORKSPACE_MEMORY_DEFAULT_EXPIRY_DAYS,
-  WORKSPACE_MEMORY_EXPIRED_DIR_NAME,
-  WORKSPACE_MEMORY_SOURCES,
-  WORKSPACE_MEMORY_TYPES,
-  type WorkspaceMemoryCategory,
-  type WorkspaceMemoryFrontmatter,
-  type WorkspaceMemoryModelConfig,
-  type WorkspaceMemorySource,
-  type WorkspaceMemoryType,
-} from "./node/workspaceMemory.js";
-export {
-  formatWorkspaceMemoryPointerLine,
-  isWorkspaceMemoryMarkdownTarget,
-  reconcileWorkspaceMemoryIndex,
-} from "./node/workspaceMemoryIndex.js";
-export { normalizeWorkspaceMemoryItem } from "./node/workspaceMemoryNormalize.js";
-export {
-  pruneExpiredWorkspaceMemories,
-  readWorkspaceMemoryExpiryDays,
-  resolveWorkspaceMemoryExpiry,
-  setWorkspaceMemoryExpiryDays,
-  type WorkspaceMemoryExpiryVerdict,
-} from "./node/workspaceMemoryExpiry.js";
-export {
   LEGACY_WORKSPACE_CONFIG_FILE_NAME,
   migrateLegacyWorkspaceConfig,
   migrateLegacyWorkspaceConfigSync,

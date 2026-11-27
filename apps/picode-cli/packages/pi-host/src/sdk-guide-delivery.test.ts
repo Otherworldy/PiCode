@@ -54,9 +54,6 @@ for (const profile of ["continuous", "replayable"] as const) {
           completeTitlePrompt: async () => {
             throw new Error("unexpected title model request");
           },
-          completeMemoryPrompt: async () => {
-            throw new Error("unexpected memory model request");
-          },
         });
         const hosted = await registry.create({ workspacePath: dir });
         t.after(async () => {

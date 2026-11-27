@@ -83,9 +83,6 @@ const registry = new HostSessionRegistry({
     },
   }),
   readTitleSummarySettings: async () => ({ enabled: false }),
-  completeMemoryPrompt: async () => {
-    throw new Error("unexpected memory request");
-  },
 });
 const hosted = await registry.create({ workspacePath: output });
 await hosted.bridge.admitSend({

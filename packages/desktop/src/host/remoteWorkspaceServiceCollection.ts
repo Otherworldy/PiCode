@@ -31,7 +31,6 @@ import {
   ISubagentsService,
   ICommandsService,
   IHooksService,
-  IMemoryService,
   ISettingsSyncService,
   IPromptAttachmentTransferService,
   type IServiceAccessor,
@@ -61,7 +60,6 @@ import {
   createClientScenesService,
   createServiceLogger,
   createSubagentsService,
-  createMemoryService,
   createRemoteConversationShareArtifactSource,
   OAuthCredentialRepo,
 } from "@picode/services/node";
@@ -264,7 +262,7 @@ export function createRemoteWorkspaceServiceCollection(params: {
             status: "resolved",
             preferences: {
               nativeSearchEnhancementsEnabled: settings.nativeSearchEnhancementsEnabled !== false,
-              memoryEnabled: settings.memoryEnabled === true,
+              memoryEnabled: false,
               modelContextBudgetStrategy,
               // remote workspace 与本地 Host 保持同一 scope 边界，首次执行不得再次等待 client config。
               ...(request.scope === "user-execution" && settings.integratedTerminalShell
@@ -359,7 +357,6 @@ export function createRemoteWorkspaceServiceCollection(params: {
     .register(ICommandsService, params.connectionServices.commandsService)
     .register(ISubagentsService, createSubagentsService({ isDesktopRuntime: true }))
     .register(IHooksService, params.connectionServices.hooksService)
-    .register(IMemoryService, createMemoryService())
     .register(
       ISettingsSyncService,
       createSettingsSyncService({ settingService: localSettingService }),

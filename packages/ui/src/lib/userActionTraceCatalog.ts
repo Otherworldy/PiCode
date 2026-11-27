@@ -81,7 +81,6 @@ export const SETTINGS_USER_ACTION_FEATURES = {
   ],
   "settings.task": ["toggle_auto_archive", "change_auto_archive_days"],
   "settings.storage": ["change_data_directory"],
-  "settings.memory": ["toggle_memory", "refresh_memory", "change_memory_scope"],
   "settings.systemPrompt": [
     "save_global",
     "save_project",
@@ -136,7 +135,7 @@ function operationKindFor(featureId: string, action: string): UserActionOperatio
   }
   if (
     featureId.startsWith("settings.") &&
-    !["refresh_memory", "import_browser_data", "clear_cache"].includes(action)
+    !["import_browser_data", "clear_cache"].includes(action)
   ) {
     return "preference";
   }

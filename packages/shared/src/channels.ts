@@ -135,8 +135,6 @@ export const ServiceChannels = {
   Commands: "commands",
   /** Hooks 管理服务 */
   Hooks: "hooks",
-  /** Memory 管理服务 */
-  Memory: "memory",
   /** 首次启动设置同步服务 */
   SettingsSync: "settings-sync",
   /** 用户反馈工单服务 */

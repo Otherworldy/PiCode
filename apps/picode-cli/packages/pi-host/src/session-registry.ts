@@ -13,14 +13,6 @@ import type {
   SubagentProjectionState,
 } from "@picode/shared/picode-protocol-v4";
 import {
-  WORKSPACE_MEMORY_DEFAULT_EXPIRY_DAYS,
-  pruneExpiredWorkspaceMemories,
-  readWorkspaceMemoryEnabled,
-  readWorkspaceMemoryExpiryDays,
-  readWorkspaceMemoryModel,
-  resolveWorkspaceMemoryRoot,
-} from "@picode/shared/node";
-import {
   CommandBridge,
   piHostBlocksResidency,
   type SubmissionModel,
@@ -57,26 +49,9 @@ import { mapThought } from "./model-delegate.js";
 import { PiToV4Projector } from "./projector.js";
 import type { ToolPermissionCheck } from "./permission-gate.js";
 import { scheduleLiveSessionTitleSummary } from "./session-title-live.js";
-import { completePiPrompt } from "./session-factory.js";
 import type { PiCapabilityPorts } from "./host-capabilities.js";
 import { NativePluginCapabilityHost } from "./native-plugin-capabilities.js";
 import { reloadHostedSessionResources } from "./session-resource-reload.js";
-import {
-  applyWorkspaceMemoryPatch,
-  parseWorkspaceMemoryPatch,
-  readWorkspaceMemoryIndex,
-  shouldRunWorkspaceMemoryExtraction,
-} from "./workspace-memory.js";
-import { reconcileWorkspaceMemoryIndex } from "@picode/shared/node";
-import {
-  buildWorkspaceMemoryExtractionPrompt,
-  buildWorkspaceMemoryTranscript,
-  containsDirectWorkspaceMemoryWrite,
-  containsEligibleWorkspaceMemoryUserProse,
-  currentWorkspaceMemoryTurnRows,
-  readWorkspaceMemoryManifest,
-  selectWorkspaceMemoryExtractionRows,
-} from "./workspace-memory-extraction.js";
 import {
   countRealUserMessages,
   createSessionFirstGate,
@@ -115,15 +90,6 @@ export interface HostedSession {
   capabilities?: NativePluginCapabilityHost;
   /** 会话级 MCP tap：宿主复用 Pi 已建立的连接（MCP Apps bridge 也用它）。 */
   readonly mcpTaps?: import("./mcp-connection-tap.js").McpTapRegistry;
-  /** 本会话是否允许使用工作区记忆；远端和侧聊为 false。不随项目开关变化。 */
-  readonly memoryCapable: boolean;
-  /** 创建时的开关快照，只用于遥测与日志；实时判定走 `readMemoryEnabled()`。 */
-  readonly memoryEnabledAtCreation: boolean;
-  /**
-   * 项目记忆开关的当前值，每次调用重读 `.pi/picode.json`。
-   * 不缓存：缓存快照会让“在已有会话里打开开关”对抽取与权限不生效。
-   */
-  readMemoryEnabled(): Promise<boolean>;
   readonly projector: PiToV4Projector;
   readonly queue: HostQueue;
   readonly ui: ExtensionUiHost;
@@ -299,14 +265,6 @@ export interface RegistryOptions {
     modelId: string;
     system: string;
     prompt: string;
-  }) => Promise<string | null>;
-  /** 工作区记忆抽取的模型调用。测试注入，缺省走 Pi 模型目录。 */
-  completeMemoryPrompt?: (request: {
-    providerId: string;
-    modelId: string;
-    system: string;
-    prompt: string;
-    signal?: AbortSignal;
   }) => Promise<string | null>;
   /** 自动标题开关。测试注入，缺省读 `~/.pi/agent/zcode-title-summary.json`。 */
   readTitleSummarySettings?: () => Promise<TitleSummarySettings>;
@@ -510,10 +468,6 @@ export class HostSessionRegistry {
     parentSessionId?: string;
     viaRegistry?: boolean;
     omitHostExtensions?: boolean;
-    /** 本会话是否允许使用记忆（本地工作区、非侧聊）。 */
-    memoryEnabled?: boolean;
-    /** 创建时的项目开关值，只作初始值；之后每轮重读。 */
-    memoryEnabledAtCreation?: boolean;
     /**
      * 调用方在这次 create 之前已经花在 find 上的时间。
      * 冷恢复把找到的文件从 storedSession 传进来，这里不再扫第二遍。
@@ -538,8 +492,6 @@ export class HostSessionRegistry {
         parentSessionId: input.parentSessionId ?? stored.parentSessionId,
         viaRegistry: input.viaRegistry,
         omitHostExtensions: input.omitHostExtensions,
-        memoryEnabled: input.memoryEnabled,
-        memoryEnabledAtCreation: input.memoryEnabledAtCreation,
         priorReadMs,
       });
     }
@@ -557,8 +509,6 @@ export class HostSessionRegistry {
           parentSessionId: input.parentSessionId ?? stored.parentSessionId,
           viaRegistry: input.viaRegistry,
           omitHostExtensions: input.omitHostExtensions,
-          memoryEnabled: input.memoryEnabled,
-          memoryEnabledAtCreation: input.memoryEnabledAtCreation,
           priorReadMs,
         });
       }
@@ -577,8 +527,6 @@ export class HostSessionRegistry {
       parentSessionId: input.parentSessionId,
       viaRegistry: input.viaRegistry,
       omitHostExtensions: input.omitHostExtensions,
-      memoryEnabled: input.memoryEnabled,
-      memoryEnabledAtCreation: input.memoryEnabledAtCreation,
       priorReadMs,
     });
   }
@@ -609,8 +557,6 @@ export class HostSessionRegistry {
         sessionFile: branched.sessionFile,
         parentSessionId: parentId,
         viaRegistry: true,
-        memoryEnabled: parent.memoryCapable,
-        memoryEnabledAtCreation: parent.memoryEnabledAtCreation,
       });
       // 分叉文件的 jsonl 只留到分叉点。此刻数出的真实用户消息就是分叉前的历史。
       child.markForkTitlePlaceholder(
@@ -634,8 +580,6 @@ export class HostSessionRegistry {
       workspacePath: parent.workspacePath,
       sessionFile,
       viaRegistry: true,
-      memoryEnabled: parent.memoryCapable,
-      memoryEnabledAtCreation: parent.memoryEnabledAtCreation,
     });
     await hosted.navigateTree(entryId);
     // 裁到分叉点之后才开始数，否则会把父会话后面的消息算进来。
@@ -959,8 +903,6 @@ export class HostSessionRegistry {
     parentSessionId?: string;
     viaRegistry?: boolean;
     omitHostExtensions?: boolean;
-    memoryEnabled?: boolean;
-    memoryEnabledAtCreation?: boolean;
     priorReadMs?: number;
   }): Promise<HostedSession> {
     const live = this.sessions.get(input.sessionId);
@@ -1058,14 +1000,6 @@ export class HostSessionRegistry {
       parentSessionId: input.parentSessionId,
       omitHostExtensions: input.omitHostExtensions,
       loadExtensions: this.options.loadExtensions ?? true,
-      memoryEnabled: input.memoryEnabled === true,
-      // 没有记忆根的会话不注册注入扩展：侧聊和远端不该被注入 MEMORY.md。
-      ...(input.memoryEnabled === true
-        ? {
-            memoryRoot: resolveWorkspaceMemoryRoot(input.workspacePath),
-            memoryWorkspacePath: input.workspacePath,
-          }
-        : {}),
       checkPermission: async (request) => {
         await (owner ? owner.capabilities : initialPolicies)?.checkToolPolicy(
           request.toolName,
@@ -1088,8 +1022,6 @@ export class HostSessionRegistry {
       parentSessionId: input.parentSessionId,
       viaRegistry: input.viaRegistry ?? Boolean(input.parentSessionId),
       workId: input.parentSessionId ? input.sessionId : undefined,
-      memoryCapable: input.memoryEnabled === true,
-      memoryEnabled: input.memoryEnabled === true && input.memoryEnabledAtCreation === true,
     });
     hosted.capabilities = initialPolicies;
     owner = hosted;
@@ -1379,8 +1311,6 @@ export class HostSessionRegistry {
       parentSessionId?: string;
       viaRegistry: boolean;
       workId?: string;
-      memoryCapable: boolean;
-      memoryEnabled: boolean;
     },
   ): HostedSession {
     const queue = new HostQueue();
@@ -1947,11 +1877,6 @@ export class HostSessionRegistry {
           });
         }
         if (turnDone || compactDone) {
-          // 记忆抽取只跟主轮次结束走一次；agent_settled 会紧随 agent_end 再发一次。
-          if (event.type === "agent_end" && !event.willRetry) {
-            memoryTurnsSinceExtraction += 1;
-            void scheduleWorkspaceMemoryExtraction().catch(() => undefined);
-          }
           // 上一轮的 agent_end 可能先于 isStreaming 落下。这时 prompt 会抛
           // "already processing"，没人接的 rejection 会把 agent 进程打退出。
           if (pi.isStreaming || pi.isCompacting || pi.isIdle === false) return;
@@ -1970,186 +1895,6 @@ export class HostSessionRegistry {
       }
     });
     let summarizingBranch = false;
-    const workspaceMemoryRoot = resolveWorkspaceMemoryRoot(meta.workspacePath);
-    let memoryExtractionController: AbortController | undefined;
-    let memoryExtractionRunning = false;
-    // 连续续抽计数：正常调度时清零，续抽时累加。
-    let memoryExtractionChain = 0;
-    // 读开关是异步的：先占位再开始，避免同一轮重复调度。
-    let memoryExtractionScheduling = false;
-    // 抽取频率闸门：3 个 turn 或 10 分钟，先到者触发。窗口从会话创建开始算。
-    let memoryTurnsSinceExtraction = 0;
-    let memoryLastExtractionAt = Date.now();
-    // 抽取游标：上次抽取覆盖到的最后一个 turn。抽取要喂「自上次以来的全部对话」，
-    // 只喂最后一轮会把闸门窗口中间几轮里用户交代的规则永久漏掉。
-    let memoryExtractionCursor: string | undefined;
-    // 记忆抽取是 turn 后的旁路：失败、超时、输出非法都不影响本轮结果。
-    const scheduleWorkspaceMemoryExtraction = async (options: { force?: boolean } = {}) => {
-      // 能力位不随开关变；开关每轮重读，不缓存成会话状态（缓存的旧值会让
-      // “中途打开开关”只对注入生效）。
-      if (!meta.memoryCapable || memoryExtractionRunning || memoryExtractionScheduling) return;
-      memoryExtractionScheduling = true;
-      try {
-        if (!(await readWorkspaceMemoryEnabled(meta.workspacePath).catch(() => false))) return;
-        const model = pi.currentModel;
-        if (!model) return;
-        const window = projector.getSnapshot().rows.window;
-        // 门禁、transcript 与游标必须看同一个区间：扫描整个窗口时，历史里一次直接写入
-        // 就会把整个会话后续的抽取永久关掉。
-        const rows = selectWorkspaceMemoryExtractionRows(window, memoryExtractionCursor);
-        const transcript = buildWorkspaceMemoryTranscript(rows);
-        if (!transcript.text.trim()) return;
-        if (transcript.oversizedTurnId !== undefined) {
-          // 单个 turn 自己就超预算：只喂了它的开头，尾部抽不到。行为不改，但要让丢失可见。
-          console.warn("pi-host workspace memory turn exceeds transcript budget", {
-            turnId: transcript.oversizedTurnId,
-            chars: transcript.text.length,
-          });
-        }
-        // 本区间里主模型已直接写过记忆时不再抽取：两条写入路径会留下同一事实的两份。
-        // 只看刚结束的那一轮：历史里的写入已经落盘，再拿它拦后续抽取会把整场会话卡住。
-        if (
-          containsDirectWorkspaceMemoryWrite(currentWorkspaceMemoryTurnRows(rows), {
-            workspacePath: meta.workspacePath,
-            memoryRoot: workspaceMemoryRoot,
-          })
-        ) {
-          return;
-        }
-        // 只有工具回执 / 后台结果 / 合成消息的区间不值得抽取。
-        if (!containsEligibleWorkspaceMemoryUserProse(rows)) return;
-        if (
-          !options.force &&
-          !shouldRunWorkspaceMemoryExtraction({
-            turnsSinceLast: memoryTurnsSinceExtraction,
-            elapsedMs: Date.now() - memoryLastExtractionAt,
-          })
-        ) {
-          return;
-        }
-        // 只有正常调度才重置连续续抽计数，否则上限形同虚设。
-        if (!options.force) memoryExtractionChain = 0;
-        memoryTurnsSinceExtraction = 0;
-        memoryLastExtractionAt = Date.now();
-        memoryExtractionRunning = true;
-        const controller = new AbortController();
-        memoryExtractionController = controller;
-        const timeout = setTimeout(() => controller.abort(), 60_000);
-        void (async () => {
-          let continueChain = false;
-          const cursorBefore = memoryExtractionCursor;
-          try {
-            // 主模型可能刚直接写过记忆却没补索引行：先对账，让抽取看到的索引与磁盘一致，
-            // 否则抽取会把「索引里没有」误判成可以删。
-            await reconcileWorkspaceMemoryIndex(workspaceMemoryRoot).catch(() => null);
-            const [index, manifest] = await Promise.all([
-              readWorkspaceMemoryIndex(workspaceMemoryRoot),
-              readWorkspaceMemoryManifest(workspaceMemoryRoot),
-            ]);
-            const prompt = buildWorkspaceMemoryExtractionPrompt({
-              transcript: transcript.text,
-              index,
-              manifest,
-            });
-            const complete = this.options.completeMemoryPrompt ?? completePiPrompt;
-            // 项目可以单独指定抽取模型；只有模型已从目录删除时才回退会话模型。
-            // 请求失败或空响应不回退：那是一次失败，不是“没配”。
-            const configuredModel = await readWorkspaceMemoryModel(meta.workspacePath).catch(
-              () => null,
-            );
-            const catalog = pi.listModels?.() ?? [];
-            const usable =
-              configuredModel &&
-              catalog.some(
-                (entry) =>
-                  entry.providerId === configuredModel.providerId &&
-                  entry.modelId === configuredModel.modelId,
-              )
-                ? configuredModel
-                : null;
-            const response = await complete({
-              providerId: usable?.providerId ?? model.providerId,
-              modelId: usable?.modelId ?? model.modelId,
-              system: "You maintain persistent workspace memory. Return only the requested JSON.",
-              prompt,
-              signal: controller.signal,
-            });
-            if (!response || controller.signal.aborted) return;
-            const patch = parseWorkspaceMemoryPatch(response);
-            if (!patch) return;
-            const { applied, skipped } = await applyWorkspaceMemoryPatch(
-              workspaceMemoryRoot,
-              patch,
-              {
-                expectedIndex: index,
-                truncatedFiles: manifest
-                  .filter((entry) => entry.truncated)
-                  .map((entry) => entry.name),
-              },
-            );
-            if (skipped.length > 0) {
-              // 部分跳过不能当成整份成功；只有什么都没落盘时才不推游标，
-              // 否则重跑会把已经 append 的内容再写一遍。
-              console.warn("pi-host workspace memory patch partially skipped", {
-                skipped,
-                applied,
-              });
-            }
-            // 只有真正落盘才推进游标：解析失败或写入异常时保留这段对话，下次重抽。
-            // 游标推进到 transcript 实际覆盖到的 turn，不是窗口最后一个：被字符预算
-            // 截除的轮次下次还要抽。
-            if (applied > 0 || skipped.length === 0) {
-              const advanced =
-                transcript.coveredUntilTurnId !== undefined &&
-                transcript.coveredUntilTurnId !== cursorBefore;
-              memoryExtractionCursor = transcript.coveredUntilTurnId ?? memoryExtractionCursor;
-              // 游标后面还有 turn（本轮被截断，或抽取期间又来了新 turn）：立即续抽，
-              // 否则只能等下一个 3 轮 / 10 分钟闸门——用户停在这里，尾段就永远不抽。
-              continueChain =
-                advanced &&
-                selectWorkspaceMemoryExtractionRows(
-                  projector.getSnapshot().rows.window,
-                  memoryExtractionCursor,
-                ).some((row) => row.turnId !== undefined);
-            }
-            // 抽取刚确认过的记忆会被刷新 lastConfirmed，这里顺手清掉确实过期的。
-            const { removed } = await pruneExpiredWorkspaceMemories(workspaceMemoryRoot, {
-              expiryDays: await readWorkspaceMemoryExpiryDays(meta.workspacePath).catch(
-                () => WORKSPACE_MEMORY_DEFAULT_EXPIRY_DAYS,
-              ),
-            });
-            if (removed.length > 0) {
-              console.info("pi-host workspace memory pruned", {
-                count: removed.length,
-                files: removed,
-              });
-            }
-          } catch (error) {
-            if (!controller.signal.aborted) {
-              console.warn("pi-host workspace memory extraction failed", error);
-            }
-          } finally {
-            clearTimeout(timeout);
-            memoryExtractionRunning = false;
-            if (memoryExtractionController === controller) memoryExtractionController = undefined;
-          }
-          if (!continueChain) {
-            memoryExtractionChain = 0;
-            return;
-          }
-          if (memoryExtractionChain >= WORKSPACE_MEMORY_EXTRACTION_CHAIN_LIMIT) {
-            console.warn("pi-host workspace memory extraction chain capped", {
-              limit: WORKSPACE_MEMORY_EXTRACTION_CHAIN_LIMIT,
-            });
-            return;
-          }
-          memoryExtractionChain += 1;
-          void scheduleWorkspaceMemoryExtraction({ force: true }).catch(() => undefined);
-        })();
-      } finally {
-        memoryExtractionScheduling = false;
-      }
-    };
     extensionRuntime.uiReady = Promise.resolve(
       pi.bindUi?.(createHostExtensionUi(ui, handleUi)),
     ).catch(() => undefined);
@@ -2199,8 +1944,6 @@ export class HostSessionRegistry {
       }),
       parentSessionId: meta.parentSessionId,
       workId: meta.workId,
-      memoryCapable: meta.memoryCapable,
-      memoryEnabledAtCreation: meta.memoryEnabled,
       projector,
       queue,
       ui,
@@ -2260,11 +2003,6 @@ export class HostSessionRegistry {
             publishContext();
           },
         }),
-      // 开关随时可改：每次要用时重读项目配置，权限判定、注入与抽取都看到最新值。
-      // 能力位为 false 的会话（侧聊、远端）永远不读，避免读到本地同名目录。
-      readMemoryEnabled: async () =>
-        meta.memoryCapable &&
-        (await readWorkspaceMemoryEnabled(meta.workspacePath).catch(() => false)),
       waitTurn: () => pi.waitTurn?.() ?? Promise.resolve(),
       abort: async () => {
         cancelPendingInteractions();
@@ -2553,7 +2291,6 @@ export class HostSessionRegistry {
         this.nativePluginScopeReleases.get(hosted)?.();
         this.nativePluginScopeReleases.delete(hosted);
         this.pluginModeRevokers.delete(hosted);
-        memoryExtractionController?.abort();
         flushPendingTitleName();
         titleGate.close();
         if (contextTimer) clearTimeout(contextTimer);
