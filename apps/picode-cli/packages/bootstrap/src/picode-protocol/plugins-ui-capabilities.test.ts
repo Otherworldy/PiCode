@@ -9,7 +9,7 @@ import {
   resolvePluginInstallIdentity,
   writePluginCapabilityGrants,
 } from "@picode/adapters/plugins";
-import { zcodeProtocolMethods } from "@picode/shared";
+import { zcodePluginsInstallResultSchema, zcodeProtocolMethods } from "@picode/shared";
 import { ZCodeProtocolAgentServer } from "./server.js";
 import type { ZCodeProtocolAgentServerContext } from "./server-types.js";
 
@@ -773,4 +773,92 @@ test("plugins/setEnabled prepares or invalidates nativePluginRuntime immediately
   })) as { result: { code?: string; outcome?: string } };
   // 启用后立即装配出当前代次，不再停留在 plugin_unavailable（只会因未声明 method 拒为 method_not_found）。
   assert.equal(afterEnable.result.code, "method_not_found");
+});
+
+test("marketplace plugins/install preview and commit conform to strict protocol schema even with piExtensions", async (t) => {
+  const host = await fixture(t);
+  const marketplaceDir = join(host.pluginStorage, "marketplaces", "demo-market");
+  const pluginDir = join(marketplaceDir, "plugins", "ext-demo");
+  await mkdir(join(pluginDir, ".picode-plugin"), { recursive: true });
+  await mkdir(join(pluginDir, "extensions"), { recursive: true });
+  await writeFile(join(pluginDir, "extensions", "index.mjs"), "export default function () {}\n");
+  await writeFile(
+    join(pluginDir, ".picode-plugin", "plugin.json"),
+    JSON.stringify({
+      contributions: {
+        entries: [
+          {
+            capabilities: ["session.read"],
+            id: "panel",
+            kind: "ui",
+            renderer: "native",
+            required: true,
+            scope: "session",
+            slot: "workspace.sidePane.tab",
+            version: 1,
+            view: { text: "Demo", type: "text" },
+          },
+        ],
+        schemaVersion: 1,
+      },
+      name: "ext-demo",
+      piExtensions: ["extensions/index.mjs"],
+      version: "0.1.0",
+    }),
+  );
+  await writeFile(
+    join(marketplaceDir, "marketplace.json"),
+    JSON.stringify({
+      name: "demo-market",
+      plugins: [
+        {
+          description: "Marketplace plugin with piExtensions",
+          name: "ext-demo",
+          source: "./plugins/ext-demo",
+          version: "0.1.0",
+        },
+      ],
+    }),
+  );
+  await writeFile(
+    join(host.pluginStorage, "known_marketplaces.json"),
+    JSON.stringify({
+      "demo-market": {
+        installLocation: marketplaceDir,
+        name: "demo-market",
+        source: { path: marketplaceDir, source: "directory" },
+      },
+    }),
+  );
+
+  const changedEvents: string[] = [];
+  const context = (host.protocol as unknown as { context: ZCodeProtocolAgentServerContext }).context;
+  const unsubscribe = context.pluginGuiHub?.onEvent((_seq, wKey, ev) => {
+    if (ev.type === "contributionsChanged") changedEvents.push(wKey);
+  });
+  t.after(() => unsubscribe?.());
+
+  // 市场安装预览结果必须经过协议投影，不得泄漏 adapter 内部字段（例如 hasPiExtensions）。
+  const preview = (await host.call(zcodeProtocolMethods.pluginsInstall, {
+    marketplace: "demo-market",
+    pluginName: "ext-demo",
+    protocolVersion: 2,
+    review: "preview",
+  })) as { result: unknown };
+  const parsedPreview = zcodePluginsInstallResultSchema.parse(preview.result);
+  assert.equal(parsedPreview.reviewedPlugins?.length, 1);
+  assert.equal(parsedPreview.reviewedPlugins?.[0]?.pluginId, "ext-demo@demo-market");
+  assert.equal(changedEvents.length, 0);
+
+  // 客户端将 preview 返回的 reviewedPlugins 原样回传提交安装，也必须通过严格 schema 校验并成功落盘。
+  const commit = (await host.call(zcodeProtocolMethods.pluginsInstall, {
+    marketplace: "demo-market",
+    pluginName: "ext-demo",
+    protocolVersion: 2,
+    review: parsedPreview.reviewedPlugins,
+  })) as { result: unknown };
+  const parsedCommit = zcodePluginsInstallResultSchema.parse(commit.result);
+  assert.equal(parsedCommit.diagnostics.filter((d) => d.severity === "error").length, 0);
+  assert.equal(parsedCommit.installedPlugins[0]?.id, "ext-demo@demo-market");
+  assert.deepEqual(changedEvents, [host.workspacePath]);
 });

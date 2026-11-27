@@ -461,13 +461,21 @@ export async function installPlugin(
         }),
       ),
   );
+  if (result.installedPlugins.length > 0) {
+    // 真实安装落盘后广播贡献变更，使已打开的工作区无需重启即可刷新挂载点与运行时。
+    context.pluginGuiHub?.notifyContributionsChanged?.(toWorkspaceKey(params.workspace));
+  }
   return {
     dependencyClosure: result.dependencyClosure,
     installedPlugins: result.installedPlugins.map((plugin) =>
       toInstalledPluginSummary(plugin, installProtocol.withInstallIdentity),
     ),
     diagnostics: result.diagnostics.map(toPluginDiagnostic),
-    ...(result.reviewedPlugins ? { reviewedPlugins: result.reviewedPlugins } : {}),
+    // 与 installLocalPlugin 一致：必须经 toInstallReview 投影为协议契约字段，
+    // 防止 adapter 内部字段（例如 hasPiExtensions）透出触发客户端 strict schema 校验失败。
+    ...(result.reviewedPlugins
+      ? { reviewedPlugins: result.reviewedPlugins.map(toInstallReview) }
+      : {}),
   };
 }
 
@@ -492,6 +500,9 @@ export async function installLocalPlugin(
         workingDirectory: params.workspace.workspacePath,
       }),
   );
+  if (result.installedPlugins.length > 0) {
+    context.pluginGuiHub?.notifyContributionsChanged?.(toWorkspaceKey(params.workspace));
+  }
   return {
     dependencyClosure: result.dependencyClosure,
     installedPlugins: result.installedPlugins.map((plugin) =>
@@ -658,6 +669,9 @@ export async function updatePlugin(
         );
         dependencyClosure.push(...result.dependencyClosure);
         diagnostics.push(...result.diagnostics.map(toPluginDiagnostic));
+      }
+      if (installedPlugins.length > 0) {
+        context.pluginGuiHub?.notifyContributionsChanged?.(toWorkspaceKey(params.workspace));
       }
       return { dependencyClosure, installedPlugins, diagnostics };
     }),
@@ -1114,6 +1128,7 @@ export async function grantPluginCapabilitiesCommand(
             }
           : {}),
       });
+      context.pluginGuiHub?.notifyContributionsChanged?.(workspaceKey);
       return {
         capability,
         state: toCapabilityState({
@@ -1195,6 +1210,7 @@ export async function revokePluginCapabilitiesCommand(
   if (params.uiCapabilityIds !== undefined) {
     await context.nativePluginRuntime?.revalidateRevokedGrants(params.pluginId, target.storageRoot);
   }
+  context.pluginGuiHub?.notifyContributionsChanged?.(workspaceKey);
   abortSignal?.throwIfAborted();
   if (!plugin) return { capability, diagnostics: [] };
   const installDigest =
