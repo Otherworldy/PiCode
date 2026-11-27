@@ -64,13 +64,13 @@ describe("plugin capability pathPrefixes display", () => {
                 canAuthorize: true,
                 capabilities: [],
                 installDigest: "a".repeat(64),
-                pluginId: "picode-memory@picode-local",
+                pluginId: "sample-workspace-plugin@picode-local",
                 uiCapabilities: [
                   {
                     available: true,
-                    contributionIds: ["memory-pane"],
+                    contributionIds: ["sample-pane"],
                     id: "workspace.files.read",
-                    pathPrefixes: [".pi/memory", ".pi/picode.json"],
+                    pathPrefixes: [".pi/data", ".pi/config.json"],
                     required: true,
                     scope: "workspace",
                     version: 1,
@@ -78,12 +78,12 @@ describe("plugin capability pathPrefixes display", () => {
                 ],
               },
             ],
-            source: { kind: "local", path: "/tmp/picode-memory.zip" },
+            source: { kind: "local", path: "/tmp/sample-workspace-plugin.zip" },
           }}
         />
       </ZCodeIntlProvider>,
     );
     expect(html).toContain('data-testid="picode-plugin-install-review-ui-capability-path-prefixes"');
-    expect(html).toContain("限定路径前缀：.pi/memory, .pi/picode.json");
+    expect(html).toContain("限定路径前缀：.pi/data, .pi/config.json");
   });
 });

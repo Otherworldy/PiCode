@@ -1,7 +1,6 @@
 import type { NativePluginToolBinding } from "@picode/contracts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readWorkspaceMemoryEnabled } from "@picode/shared/node";
 import type {
   CreateAgentSessionOptions,
   CreateAgentSessionResult,
@@ -47,7 +46,6 @@ import {
   createRequestDiagnosticsExtension,
   type RequestDiagnostic,
 } from "./request-diagnostics.js";
-import { createWorkspaceMemoryExtension } from "./workspace-memory.js";
 import { captureAbandonedBranch, summarizeAbandonedBranch } from "./branch-summary.js";
 import {
   contextEventsOf,
@@ -623,18 +621,6 @@ export function createSdkSessionFactory(
             parentSessionId: input.parentSessionId,
             onDiagnostic: options.onRequestDiagnostic,
           }),
-          // 必须放最后：handler 要用其它扩展写完的完整 system prompt。
-          // 只在没有记忆根的会话（侧聊、远端）跳过；本地会话一律注册，
-          // 开关由 enabled 回调每轮重读，用户中途打开不必重开会话。
-          ...(input.memoryRoot
-            ? [
-                createWorkspaceMemoryExtension({
-                  root: input.memoryRoot,
-                  workspacePath: input.memoryWorkspacePath ?? input.cwd,
-                  enabled: () => readWorkspaceMemoryEnabled(input.memoryWorkspacePath ?? input.cwd),
-                }),
-              ]
-            : []),
           createSystemPromptCoalesceExtension(),
         ],
         ...(sshProjectSystemPrompt !== undefined

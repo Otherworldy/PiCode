@@ -1261,8 +1261,6 @@ export function createConversationV4Gateway(
         const child = await context.piHost.create({
           workspaceIdentity: record.workspace.workspaceIdentity,
           workspacePath: record.workspace.workspacePath,
-          // 侧聊是一次性提问，不参与项目记忆抽取。
-          memoryEnabled: false,
         });
         const childRecord = await bindHostedSession(context, child, record.workspace);
         context.sessions.set(sessionIdOf(childRecord), childRecord);
@@ -1438,7 +1436,6 @@ export function createConversationV4Gateway(
     // 覆盖三个种子来源：启动缺省（Workspace 模型偏好 + 项目持久化 mode）、
     // createSession.config（handler 先应用到 runtime 再种）、历史会话 resume
     // （App 恢复结果可以只有模型身份，不能为了投影而绑定半成品执行模型）。
-    getSessionMemoryEnabled: (sessionId) => context.sessions.get(sessionId)?.memoryEnabled,
     getSessionConfigSeed: (sessionId) => {
       const record = context.sessions.get(sessionId);
       if (!record) return null;

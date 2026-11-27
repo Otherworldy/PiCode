@@ -262,7 +262,7 @@ it("supports web-remote-replayable pollEvents replay and snapshot fallback on re
     workspaceKey: workspace.workspacePath,
     event: {
       type: "workspaceInvalidated",
-      pluginId: "picode-memory@local",
+      pluginId: "test-plugin@local",
       workspaceKey: workspace.workspacePath,
       revision: 1,
     },
@@ -277,8 +277,8 @@ it("supports web-remote-replayable pollEvents replay and snapshot fallback on re
   const jobRes = await mobileConn2.requestGui({
     kind: "startJob",
     workspace: { workspacePath: workspace.workspacePath },
-    pluginId: "picode-memory@local",
-    method: "consolidatePreview",
+    pluginId: "test-plugin@local",
+    method: "runAudit",
     commandId: "cmd-j-1",
   });
   expect(jobRes).toMatchObject({ status: "ok" });

@@ -55,9 +55,6 @@ for (const profile of ["continuous", "replayable"] as const) {
           profile,
           createSession: async (input) => (pi = await factory(input)),
           readTitleSummarySettings: async () => ({ enabled: false }),
-          completeMemoryPrompt: async () => {
-            throw new Error("unexpected memory extraction");
-          },
         });
         const hosted = await registry.create({ workspacePath: dir });
         t.after(async () => {
@@ -220,9 +217,6 @@ test(
       loadExtensions: true,
       createSession: factory,
       readTitleSummarySettings: async () => ({ enabled: false }),
-      completeMemoryPrompt: async () => {
-        throw new Error("unexpected memory extraction");
-      },
     });
     const hosted = await registry.create({ workspacePath: dir });
     t.after(async () => {
@@ -295,9 +289,6 @@ test(
       loadExtensions: false,
       createSession: async (input) => (pi = await factory(input)),
       readTitleSummarySettings: async () => ({ enabled: false }),
-      completeMemoryPrompt: async () => {
-        throw new Error("unexpected memory extraction");
-      },
     });
     const hosted = await registry.create({ workspacePath: dir });
     t.after(async () => {
@@ -372,9 +363,6 @@ test(
         },
       }),
       readTitleSummarySettings: async () => ({ enabled: false }),
-      completeMemoryPrompt: async () => {
-        throw new Error("unexpected memory extraction");
-      },
     });
     const hosted = await registry.create({ workspacePath: dir });
     t.after(async () => {

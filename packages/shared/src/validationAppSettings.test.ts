@@ -36,4 +36,11 @@ describe("desktop pet app settings", () => {
       expect(full[key]).toEqual(value);
     }
   });
+
+  it("retains backwards-compatible acceptance of legacy memoryEnabled in setting.json", () => {
+    const parsed = appSettingsSchema.parse({ memoryEnabled: true }) as Record<string, unknown>;
+    expect(parsed.memoryEnabled).toBe(true);
+    const patched = appSettingsPatchSchema.parse({ memoryEnabled: false }) as Record<string, unknown>;
+    expect(patched.memoryEnabled).toBe(false);
+  });
 });

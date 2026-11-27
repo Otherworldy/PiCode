@@ -11,8 +11,8 @@ import { createNativePluginPageChannel } from "./channel.js";
 import { createNativePluginPageGuiBridge } from "./guiBridge.js";
 
 const binding: NativePluginPageBinding = {
-  pluginId: "picode-memory@local",
-  contributionId: "memory-pane",
+  pluginId: "test-plugin@local",
+  contributionId: "sample-pane",
   installGeneration: 1,
   scopeKey: "id-a",
   instanceId: "inst-1",
