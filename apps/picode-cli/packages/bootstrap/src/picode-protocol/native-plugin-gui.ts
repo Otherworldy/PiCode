@@ -65,11 +65,13 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
         await Promise.allSettled(closing);
         return;
       }
-      if (event.kind === "grantsRevoked") {
-        jobs.cancelPlugin(event.pluginId);
+      if (event.kind === "grantsRevoked" || event.kind === "pluginDisabled") {
+        const targetWorkspace = event.kind === "pluginDisabled" ? event.workspaceKey : undefined;
+        jobs.cancelPlugin(event.pluginId, targetWorkspace);
         const closing: Array<Promise<void>> = [];
         for (const [k, handle] of [...runners.entries()]) {
           if (handle.pluginId !== event.pluginId) continue;
+          if (targetWorkspace !== undefined && handle.workspaceKey !== targetWorkspace) continue;
           runners.delete(k);
           closing.push(handle.runner.dispose());
         }

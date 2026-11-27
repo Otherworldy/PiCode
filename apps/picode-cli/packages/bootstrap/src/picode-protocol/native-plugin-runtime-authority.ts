@@ -92,6 +92,7 @@ export type NativePluginRuntimeCloseEvent =
   | { kind: "attachment"; attachmentId: string }
   | { kind: "session"; sessionId: string; workspaceKey: string }
   | { kind: "grantsRevoked"; pluginId: string }
+  | { kind: "pluginDisabled"; pluginId: string; workspaceKey?: string }
   | { kind: "dispose" };
 
 export type NativePluginRuntimeCloseListener = (
@@ -390,8 +391,13 @@ export class NativePluginRuntimeAuthority implements NativePluginAuthoritySource
   }
 
   /** 撤销、卸载、重导入或会话重载后的失效：退休代次，下一次装配按当前安装重建。 */
-  invalidate(pluginIds?: readonly string[]): Promise<void> {
-    return this.generations.invalidate(pluginIds);
+  invalidate(pluginIds?: readonly string[], workspaceKey?: string): Promise<void> {
+    return this.generations.invalidate(pluginIds, workspaceKey);
+  }
+
+  /** 插件被禁用时取消该工作区（或全 Host）在途 GUI runner 与长时作业。 */
+  notifyPluginDisabled(pluginId: string, workspaceKey?: string): Promise<void> {
+    return this.notifyClose({ kind: "pluginDisabled", pluginId, ...(workspaceKey !== undefined ? { workspaceKey } : {}) });
   }
 
   revalidateRevokedGrants(pluginId: string, storageRoot: string): Promise<void> {

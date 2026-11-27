@@ -147,24 +147,43 @@ export class NativePluginRuntimeGenerations {
     return this.snapshot(bindingWorkspaceKey(binding), binding.pluginId);
   }
 
-  /** 撤销、卸载、重导入或会话重载后的失效：下一次装配按当前安装重建。 */
-  async invalidate(pluginIds?: readonly string[]): Promise<void> {
+  /** 撤销、卸载、重导入或会话重载后的失效：与装配串行排队，避免与在途 prepare 交错覆盖。 */
+  invalidate(pluginIds?: readonly string[], workspaceKey?: string): Promise<void> {
+    const run = this.prepareQueue
+      .catch(() => undefined)
+      .then(() => this.invalidateNow(pluginIds, workspaceKey));
+    this.prepareQueue = run;
+    return run;
+  }
+
+  private async invalidateNow(pluginIds?: readonly string[], workspaceKey?: string): Promise<void> {
     const targets = pluginIds ? new Set(pluginIds) : undefined;
     const releases: Array<Promise<void>> = [];
     const invalidated = new Set<string>();
+    const stillActive = new Set<string>();
     for (const [key, generation] of Array.from(this.generations)) {
-      if (targets && !targets.has(generation.pluginId)) continue;
+      if (targets && !targets.has(generation.pluginId)) {
+        stillActive.add(generation.pluginId);
+        continue;
+      }
+      if (workspaceKey !== undefined && generation.workspaceKey !== workspaceKey) {
+        stillActive.add(generation.pluginId);
+        continue;
+      }
       this.generations.delete(key);
       releases.push(generation.view.release());
-      if (invalidated.has(generation.pluginId)) continue;
-      invalidated.add(generation.pluginId);
-      releases.push(invalidatePluginInstallView(this.options.storageRoot, generation.pluginId));
+      if (workspaceKey === undefined && !invalidated.has(generation.pluginId)) {
+        invalidated.add(generation.pluginId);
+        releases.push(invalidatePluginInstallView(this.options.storageRoot, generation.pluginId));
+      }
     }
-    // 尚未装配的插件也要让安装视图缓存失效，否则下一次装配会复用旧副本。
-    for (const pluginId of targets ?? []) {
-      if (invalidated.has(pluginId)) continue;
-      invalidated.add(pluginId);
-      releases.push(invalidatePluginInstallView(this.options.storageRoot, pluginId));
+    // 仅当整 Host 上已无任意工作区持有该插件代次时才淘汰共享安装视图缓存。
+    if (workspaceKey === undefined) {
+      for (const pluginId of targets ?? []) {
+        if (invalidated.has(pluginId) || stillActive.has(pluginId)) continue;
+        invalidated.add(pluginId);
+        releases.push(invalidatePluginInstallView(this.options.storageRoot, pluginId));
+      }
     }
     await Promise.allSettled(releases);
   }

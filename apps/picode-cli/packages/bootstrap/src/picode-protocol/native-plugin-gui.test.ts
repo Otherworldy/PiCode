@@ -825,7 +825,7 @@ test("nativePlugin/gui executes long-running jobs with extended timeout, cancell
   };
   t.after(async () => {
     await resetPluginInstallViews();
-    await rm(root, { force: true, recursive: true });
+    await rm(root, { force: true, maxRetries: 10, recursive: true, retryDelay: 50 });
   });
 
   await Promise.all([
@@ -955,8 +955,7 @@ if (entry && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url)
     if (dup.status !== "ok" || dup.result.status !== "jobState") throw new Error("expected jobState");
     assert.equal(dup.result.job.jobId, jobId);
 
-    // Wait for completion and simulate Mobile Web reconnect (generation=2) calling getJob
-    await new Promise((r) => setTimeout(r, 150));
+    // Simulate Mobile Web reconnect (generation=2) and poll getJob until the async runner settles
     authority.clientAttachments.attachClient({
       attachmentId: `mob#${workspacePath}`,
       connectionGeneration: 2,
@@ -964,7 +963,18 @@ if (entry && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url)
       profile: "web-remote-replayable",
       workspaceKey: workspacePath,
     });
-    const recovered = await callMobile({ kind: "getJob", pluginId: record.id, jobId }, 2);
+    let recovered = await callMobile({ kind: "getJob", pluginId: record.id, jobId }, 2);
+    for (
+      let attempt = 0;
+      attempt < 60 &&
+      recovered.status === "ok" &&
+      recovered.result.status === "jobState" &&
+      recovered.result.job.status === "running";
+      attempt += 1
+    ) {
+      await new Promise((r) => setTimeout(r, 50));
+      recovered = await callMobile({ kind: "getJob", pluginId: record.id, jobId }, 2);
+    }
     assert.equal(recovered.status, "ok");
     if (recovered.status !== "ok" || recovered.result.status !== "jobState") throw new Error("expected jobState");
     assert.equal(recovered.result.job.status, "completed");
@@ -995,8 +1005,8 @@ if (entry && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url)
     if (cancelled.status !== "ok" || cancelled.result.status !== "jobState") throw new Error("expected jobState");
     assert.equal(cancelled.result.job.status, "cancelled");
   } finally {
+    await authority.dispose();
     protocolGui.dispose();
     hub.dispose();
-    await authority.dispose();
   }
 });
