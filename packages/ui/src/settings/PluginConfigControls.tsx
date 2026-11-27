@@ -1,6 +1,11 @@
 import { Eye, EyeOff, RotateCcw, Save, Trash2 } from "lucide-react";
 import { useState } from "react";
-import type { ZCodePluginInfo, ZCodePluginScope, ZCodePluginUserConfigOption } from "@picode/shared";
+import {
+  resolveLocalizedText,
+  type ZCodePluginInfo,
+  type ZCodePluginScope,
+  type ZCodePluginUserConfigOption,
+} from "@picode/shared";
 import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
 import { Switch } from "@/components/ui/switch.js";
@@ -34,7 +39,7 @@ export function PluginConfigControls({
   plugin,
   scope,
 }: PluginConfigControlsProps) {
-  const { intl } = useZCodeIntl();
+  const { intl, locale } = useZCodeIntl();
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
   const entries = Object.entries(plugin.userConfig ?? {});
   if (entries.length === 0) return null;
@@ -50,7 +55,12 @@ export function PluginConfigControls({
       </div>
       <div className="grid gap-2 sm:grid-cols-2">
         {entries.map(([key, option]) => {
-          const label = option.title ?? key;
+          const label = resolveLocalizedText(locale, option.title, option.titleI18n) ?? key;
+          const description = resolveLocalizedText(
+            locale,
+            option.description,
+            option.descriptionI18n,
+          );
           const value = getValue(plugin, key, option);
           const clearPending = isOptionClearPending?.(plugin.id, key) ?? false;
           const canClearOption =
@@ -170,6 +180,11 @@ export function PluginConfigControls({
                   {clearButton}
                 </div>
               )}
+              {description ? (
+                <span className="mt-1 block text-ui-sm leading-relaxed text-foreground-subtle">
+                  {description}
+                </span>
+              ) : null}
             </label>
           );
         })}

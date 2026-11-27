@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ZCodeIntlProvider } from "@/i18n/IntlProvider.js";
 import enUS from "@/i18n/locales/en-US.js";
+import { PluginConfigControls } from "./PluginConfigControls.js";
 import { PluginInventoryView } from "./PluginInventoryView.js";
 import type { PiPluginInventory } from "./PiPluginsSection.js";
 import { PluginStoreCard, type PluginStoreActions } from "./PluginStoreCard.js";
@@ -209,5 +210,77 @@ describe("concurrent plugin install card states", () => {
     const updateBtnMatch = html.match(/<button[^>]*data-testid="plugin-store-card-update"[^>]*>/);
     expect(updateBtnMatch).not.toBeNull();
     expect(updateBtnMatch?.[0]).not.toMatch(/\sdisabled(?:=|\s|>)/);
+  });
+});
+
+describe("PluginConfigControls localization", () => {
+  const memoryPlugin = {
+    id: "picode-memory@picode-plugins-official",
+    name: "picode-memory",
+    enabled: true,
+    source: "cache",
+    marketplace: "picode-plugins-official",
+    skillRootCount: 0,
+    commandRootCount: 0,
+    mcpServerNames: [],
+    rootPath: "/plugins/picode-memory",
+    userConfig: {
+      enabled: {
+        type: "boolean" as const,
+        default: false,
+        title: "Enable Project Memory",
+        titleI18n: {
+          "en-US": "Enable Project Memory",
+          "zh-CN": "启用项目记忆",
+        },
+        description: "Default switch for workspace memory.",
+        descriptionI18n: {
+          "en-US": "Default switch for workspace memory.",
+          "zh-CN": "工作区项目记忆默认开关。",
+        },
+      },
+      expiryDays: {
+        type: "number" as const,
+        default: 90,
+        title: "Idle Expiry Days",
+      },
+    },
+  };
+
+  it("renders titleI18n and descriptionI18n matching zh-CN and falls back when absent", () => {
+    const htmlZh = renderToStaticMarkup(
+      <ZCodeIntlProvider initialLocale="zh-CN">
+        <PluginConfigControls
+          disabled={false}
+          hasChanges={false}
+          getValue={(_plugin, _key, option) => option.default ?? ""}
+          onSave={vi.fn()}
+          onSetDraft={vi.fn()}
+          plugin={memoryPlugin}
+          scope="user"
+        />
+      </ZCodeIntlProvider>,
+    );
+    expect(htmlZh).toContain("启用项目记忆");
+    expect(htmlZh).toContain("工作区项目记忆默认开关。");
+    expect(htmlZh).toContain("Idle Expiry Days");
+    expect(htmlZh).not.toContain("Enable Project Memory");
+
+    const htmlEn = renderToStaticMarkup(
+      <ZCodeIntlProvider initialLocale="en-US">
+        <PluginConfigControls
+          disabled={false}
+          hasChanges={false}
+          getValue={(_plugin, _key, option) => option.default ?? ""}
+          onSave={vi.fn()}
+          onSetDraft={vi.fn()}
+          plugin={memoryPlugin}
+          scope="user"
+        />
+      </ZCodeIntlProvider>,
+    );
+    expect(htmlEn).toContain("Enable Project Memory");
+    expect(htmlEn).toContain("Default switch for workspace memory.");
+    expect(htmlEn).not.toContain("启用项目记忆");
   });
 });

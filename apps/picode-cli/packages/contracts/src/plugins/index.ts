@@ -65,7 +65,9 @@ export type PluginDiagnosticCode =
 export interface PluginUserConfigOption {
   default?: string | number | boolean;
   description?: string;
+  descriptionI18n?: Record<string, string>;
   title?: string;
+  titleI18n?: Record<string, string>;
   required?: boolean;
   sensitive?: boolean;
   type?: "string" | "number" | "boolean" | "directory" | "file";

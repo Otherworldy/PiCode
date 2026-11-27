@@ -425,13 +425,52 @@ export function discoverNodePluginsSync(
   );
 }
 
+const BLOCKED_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function readManifestLocalizedMap(raw: unknown): Record<string, string> | undefined {
   if (!isRecord(raw)) return undefined;
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(raw)) {
+    if (BLOCKED_OBJECT_KEYS.has(k)) continue;
     if (typeof v === "string" && v.trim()) out[k] = v.trim();
   }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+const VALID_USER_CONFIG_TYPES = new Set(["string", "number", "boolean", "directory", "file"]);
+
+/** 白名单投影并清洗插件清单 `userConfig`，防止未声明键、原型污染键或非法 i18n 字段透出破坏严格协议校验。 */
+function normalizeManifestUserConfig(
+  raw: Record<string, unknown> | undefined,
+): PluginMetadata["userConfig"] {
+  if (!isRecord(raw)) return undefined;
+  const normalized: NonNullable<PluginMetadata["userConfig"]> = {};
+  for (const [key, entry] of Object.entries(raw)) {
+    if (BLOCKED_OBJECT_KEYS.has(key) || !isRecord(entry)) continue;
+    const option: NonNullable<PluginMetadata["userConfig"]>[string] = {};
+    if (
+      typeof entry.default === "string" ||
+      typeof entry.default === "number" ||
+      typeof entry.default === "boolean"
+    ) {
+      option.default = entry.default;
+    }
+    if (typeof entry.description === "string") option.description = entry.description;
+    const descriptionI18n = readManifestLocalizedMap(
+      entry.descriptionI18n ?? entry.description_i18n,
+    );
+    if (descriptionI18n) option.descriptionI18n = descriptionI18n;
+    if (typeof entry.required === "boolean") option.required = entry.required;
+    if (typeof entry.sensitive === "boolean") option.sensitive = entry.sensitive;
+    if (typeof entry.title === "string") option.title = entry.title;
+    const titleI18n = readManifestLocalizedMap(entry.titleI18n ?? entry.title_i18n);
+    if (titleI18n) option.titleI18n = titleI18n;
+    if (typeof entry.type === "string" && VALID_USER_CONFIG_TYPES.has(entry.type)) {
+      option.type = entry.type as NonNullable<typeof option.type>;
+    }
+    normalized[key] = option;
+  }
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
 function createPluginMetadata(
@@ -493,7 +532,9 @@ function createPluginMetadata(
     ...(uiSurfaces.length > 0 ? { uiSurfaces } : {}),
     ...(contributions && contributions.length > 0 ? { contributions } : {}),
     ...(piExtensions.length > 0 ? { piExtensions } : {}),
-    userConfig: loaded.manifest.userConfig,
+    userConfig: normalizeManifestUserConfig(
+      loaded.manifest.userConfig as Record<string, unknown> | undefined,
+    ),
     version: loaded.manifest.version,
   };
 }

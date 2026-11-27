@@ -2603,9 +2603,11 @@ export const zcodePluginUserConfigOptionSchema = z
   .object({
     default: zcodePluginOptionValueSchema.optional(),
     description: z.string().optional(),
+    descriptionI18n: z.record(z.string(), z.string()).optional(),
     required: z.boolean().optional(),
     sensitive: z.boolean().optional(),
     title: z.string().optional(),
+    titleI18n: z.record(z.string(), z.string()).optional(),
     type: z.enum(["string", "number", "boolean", "directory", "file"]).optional(),
   })
   .strict();

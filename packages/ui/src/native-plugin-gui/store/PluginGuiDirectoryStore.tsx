@@ -34,6 +34,7 @@ export function PluginGuiDirectoryProvider({
   initialModes,
   initialSurfaces,
   initialToolLabels,
+  isVisible = true,
   onOpenSurface,
   workspace,
 }: {
@@ -43,6 +44,8 @@ export function PluginGuiDirectoryProvider({
   initialModes?: PluginGuiModeDescriptor[];
   initialSurfaces?: Record<string, PluginGuiSurfaceSnapshot>;
   initialToolLabels?: Readonly<Record<string, PluginGuiToolLabel>>;
+  /** 工作区壳层是否可见（从设置/插件商店覆盖层返回时从 false 变为 true，触发目录对齐）。 */
+  isVisible?: boolean;
   onOpenSurface?: (request: PluginGuiOpenSurfaceRequest) => void;
   children: ReactNode;
 }) {
@@ -82,10 +85,13 @@ export function PluginGuiDirectoryProvider({
     () => initialToolLabels ?? EMPTY_GUI_TOOL_LABELS,
   );
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const lastSequenceRef = useRef<number>(0);
   const workspaceGenerationRef = useRef<number>(0);
+  const refreshSeqRef = useRef<number>(0);
   const prevWorkspaceKeyRef = useRef<string>(workspaceKey);
+  const prevVisibleRef = useRef<boolean>(isVisible);
   const subscribedKeysRef = useRef<
     Map<string, { pluginId: string; surfaceId: string; sessionId?: string }>
   >(new Map());
@@ -102,8 +108,10 @@ export function PluginGuiDirectoryProvider({
   }, []);
 
   const refreshContributions = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     if (!guiService || !effectiveWorkspace) {
       resetDirectoryState();
+      setLoadFailed(false);
       setLoading(false);
       return;
     }
@@ -115,7 +123,8 @@ export function PluginGuiDirectoryProvider({
         workspace: effectiveWorkspace,
         ...(activeSessionId ? { sessionId: activeSessionId } : {}),
       });
-      if (gen !== workspaceGenerationRef.current) return;
+      // 同时校验工作区世代与单次请求序号，防止冷启动/runtime 上线并发刷新时旧响应覆写新快照。
+      if (gen !== workspaceGenerationRef.current || seq !== refreshSeqRef.current) return;
       if (res.status === "contributions") {
         const nextContributions =
           res.contributions.length === 0 ? EMPTY_GUI_CONTRIBUTIONS : res.contributions;
@@ -127,11 +136,14 @@ export function PluginGuiDirectoryProvider({
         setContributions((prev) => (areGuiContributionsEqual(prev, nextContributions) ? prev : nextContributions));
         setModes((prev) => (areGuiModesEqual(prev, nextModes) ? prev : nextModes));
         setToolLabels((prev) => (areGuiToolLabelsEqual(prev, nextLabels) ? prev : nextLabels));
+        setLoadFailed(false);
+      } else {
+        setLoadFailed(true);
       }
       setLoading(false);
     } catch {
-      if (gen !== workspaceGenerationRef.current) return;
-      resetDirectoryState();
+      if (gen !== workspaceGenerationRef.current || seq !== refreshSeqRef.current) return;
+      setLoadFailed(true);
       setLoading(false);
     }
   }, [activeSessionId, effectiveWorkspace, guiService, resetDirectoryState]);
@@ -194,15 +206,13 @@ export function PluginGuiDirectoryProvider({
 
     if (!guiService || !effectiveWorkspace) {
       if (workspaceChanged || initialSurfaces === undefined) surfaceStore.reset();
-      if (workspaceChanged || initialContributions === undefined) {
+      if (workspaceChanged || initialContributions === undefined)
         setContributions((prev) => (prev.length === 0 ? prev : EMPTY_GUI_CONTRIBUTIONS));
-      }
-      if (workspaceChanged || initialModes === undefined) {
+      if (workspaceChanged || initialModes === undefined)
         setModes((prev) => (prev.length === 0 ? prev : EMPTY_GUI_MODES));
-      }
-      if (workspaceChanged || initialToolLabels === undefined) {
+      if (workspaceChanged || initialToolLabels === undefined)
         setToolLabels((prev) => (Object.keys(prev).length === 0 ? prev : EMPTY_GUI_TOOL_LABELS));
-      }
+      setLoadFailed(false);
       setLoading(false);
       return;
     }
@@ -210,6 +220,7 @@ export function PluginGuiDirectoryProvider({
     if (workspaceChanged) {
       surfaceStore.reset();
       resetDirectoryState();
+      setLoadFailed(false);
     }
 
     let active = true;
@@ -221,29 +232,31 @@ export function PluginGuiDirectoryProvider({
     };
     const sub = guiService.onGuiEvent?.(workspaceKey)((packet) => {
       if (!active) return;
-      if (packet.sequence > lastSequenceRef.current + 1 && lastSequenceRef.current > 0) {
-        // 发现序列断档（如手机睡眠后重连）：主动补拉重放并必要时快照回退
-        void guiService
-          .request({
-            kind: "pollEvents",
-            workspace: effectiveWorkspace,
-            sinceSequence: lastSequenceRef.current,
-          })
-          .then((batch) => {
-            if (!active || batch.status !== "events") return;
-            lastSequenceRef.current = batch.sequence;
-            if (batch.reset) {
-              completedSubscribeKeysRef.current.clear();
-              inFlightSubscribeRef.current.clear();
-              void refreshContributionsRef.current();
-              for (const meta of subscribedKeysRef.current.values()) void subscribeSurface(meta);
-              return;
-            }
-            for (const ev of batch.events) handleEvent(ev);
-          })
-          .catch(() => undefined);
+      // sequence === 0 为 Host 跨进程/运行时就绪合成刷新信号，不得覆盖 CLI 真实事件序号水位。
+      if (packet.sequence > 0) {
+        if (packet.sequence > lastSequenceRef.current + 1 && lastSequenceRef.current > 0) {
+          void guiService
+            .request({
+              kind: "pollEvents",
+              workspace: effectiveWorkspace,
+              sinceSequence: lastSequenceRef.current,
+            })
+            .then((batch) => {
+              if (!active || batch.status !== "events") return;
+              lastSequenceRef.current = batch.sequence;
+              if (batch.reset) {
+                completedSubscribeKeysRef.current.clear();
+                inFlightSubscribeRef.current.clear();
+                void refreshContributionsRef.current();
+                for (const meta of subscribedKeysRef.current.values()) void subscribeSurface(meta);
+                return;
+              }
+              for (const ev of batch.events) handleEvent(ev);
+            })
+            .catch(() => undefined);
+        }
+        lastSequenceRef.current = packet.sequence;
       }
-      lastSequenceRef.current = packet.sequence;
       handleEvent(packet.event);
     });
 
@@ -252,16 +265,9 @@ export function PluginGuiDirectoryProvider({
       sub?.dispose();
     };
   }, [
-    effectiveWorkspace,
-    guiService,
-    initialContributions,
-    initialModes,
-    initialSurfaces,
-    initialToolLabels,
-    resetDirectoryState,
-    subscribeSurface,
-    surfaceStore,
-    workspaceKey,
+    effectiveWorkspace, guiService, initialContributions, initialModes,
+    initialSurfaces, initialToolLabels, resetDirectoryState,
+    subscribeSurface, surfaceStore, workspaceKey,
   ]);
 
   // 独立刷新目录（工作区或当前会话切换仅重算 hasBackend 与贡献列表，不清空既有表面状态）
@@ -269,6 +275,15 @@ export function PluginGuiDirectoryProvider({
     if (!guiService || !effectiveWorkspace) return;
     void refreshContributions();
   }, [effectiveWorkspace, guiService, refreshContributions]);
+
+  // 从设置/插件商店浮层返回工作区时补刷一次目录，覆盖离线或跨进程窗口期变更。
+  useEffect(() => {
+    const wasVisible = prevVisibleRef.current;
+    prevVisibleRef.current = isVisible;
+    if (!wasVisible && isVisible && guiService && effectiveWorkspace) {
+      void refreshContributionsRef.current();
+    }
+  }, [effectiveWorkspace, guiService, isVisible]);
 
   const call = useCallback<PluginGuiDirectoryValue["call"]>(
     async (input) => {
@@ -348,6 +363,7 @@ export function PluginGuiDirectoryProvider({
       modes,
       toolLabels,
       loading,
+      loadFailed,
       get surfaces() {
         return surfaceStore.getSurfacesRecord();
       },
@@ -362,7 +378,7 @@ export function PluginGuiDirectoryProvider({
       openSurface,
     }),
     [
-      activeSessionId, call, contributions, effectiveWorkspace, loading,
+      activeSessionId, call, contributions, effectiveWorkspace, loadFailed, loading,
       modes, openSurface, refreshContributions, resolveInteraction,
       subscribeSurface, surfaceStore, toolLabels, touchPageBudget, workspaceKey,
     ],

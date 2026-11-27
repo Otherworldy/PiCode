@@ -51,6 +51,8 @@ export interface NativePluginRuntimeGenerationStoreOptions {
   isDisposed: () => boolean;
   /** 占工作区 owner 租约：租约归 owner，存储不另存一份。 */
   ensureWorkspaceLease: (workspaceKey: string) => void;
+  /** 本工作区重新装配发现先前代次已禁用/卸载并退休时通知 owner 清理 runner/job/活跃模式。 */
+  onGenerationRemoved?: (input: { pluginId: string; workspaceKey: string }) => void;
 }
 
 /** 装配代次按（工作区, 插件）登记：同一 Host 上各工作区互不覆盖。 */
@@ -255,6 +257,10 @@ export class NativePluginRuntimeGenerations {
       if (generation.workspaceKey !== input.workspaceKey) continue;
       if (assembled.has(generation.pluginId)) continue;
       this.retire(key);
+      this.options.onGenerationRemoved?.({
+        pluginId: generation.pluginId,
+        workspaceKey: input.workspaceKey,
+      });
     }
     for (const [pluginId, record] of assembled) {
       if (this.options.isDisposed()) return;

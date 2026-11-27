@@ -30,6 +30,7 @@ import { isCoarseTouchDevice } from "@/lib/pickerFocus.js";
 import {
   resolvePluginModeDescription,
   resolvePluginModeTitle,
+  useOptionalPluginGuiDirectory,
   usePluginGuiModes,
 } from "@/native-plugin-gui/index.js";
 import { PluginUiIcon } from "@/native-plugin-ui/index.js";
@@ -71,6 +72,7 @@ function V4ComposerModeSwitchImpl({
   const { intl, locale } = useZCodeIntl();
   const displayProvider = provider ?? ZCODE_AGENT_PROVIDER;
   const modeShortcutLabel = useShortcutCommandLabel("cycleSessionMode");
+  const pluginGuiDir = useOptionalPluginGuiDirectory();
   const pluginModes = usePluginGuiModes();
   const modes = getZCodeAgentAvailableModes();
   const permissions = modes.filter((mode) => mode.id !== "plan");
@@ -116,7 +118,12 @@ function V4ComposerModeSwitchImpl({
     <div className="flex min-w-0 items-center gap-1">
       <DropdownMenu
         open={activeConfigPicker === "mode"}
-        onOpenChange={(open) => onConfigPickerOpenChange("mode", open)}
+        onOpenChange={(open) => {
+          if (open && pluginGuiDir?.loadFailed && !pluginGuiDir.loading) {
+            void pluginGuiDir.refreshContributions();
+          }
+          onConfigPickerOpenChange("mode", open);
+        }}
       >
         <ControlHintTooltip
           title={intl.formatMessage({ id: "chat.toolbar.mode.label" })}
