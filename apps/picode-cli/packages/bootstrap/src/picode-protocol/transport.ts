@@ -80,6 +80,14 @@ function readAction(message: ZCodeProtocolMessage): string | undefined {
 /** 设置页只读。改目录、查更新、装插件仍走串行队列。 */
 function isSettingsCatalogRead(message: ZCodeProtocolMessage): boolean {
   if (!("method" in message)) return false;
+  if (
+    message.method === zcodeProtocolMethods.pluginsList ||
+    message.method === zcodeProtocolMethods.pluginsOverview ||
+    message.method === zcodeProtocolMethods.pluginsCapabilities ||
+    message.method === zcodeProtocolMethods.pluginsDescribe
+  ) {
+    return true;
+  }
   const action = readAction(message);
   return (
     (message.method === zcodeProtocolMethods.piModelsMutate && action === "get") ||

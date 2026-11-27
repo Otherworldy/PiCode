@@ -351,7 +351,8 @@ export function PiPluginsSection({
             {reloadHint}
           </>
         ),
-        loading: plugins === null,
+        // 目标尚未连接就绪时不会发起加载请求，不能把未连接一直显示成「正在加载插件…」。
+        loading: rpcReady && plugins === null,
       })}
       <PiPluginUninstallDialog
         open={removingId !== null}

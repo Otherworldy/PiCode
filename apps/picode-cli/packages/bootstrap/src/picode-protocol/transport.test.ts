@@ -140,6 +140,63 @@ describe("MCP App NDJSON admission", () => {
       "pi/plugins:checkUpdates",
     ]);
   });
+
+  it("admits native plugin catalog reads while marketplace update is still running", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const reads = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const transport = new ZCodeProtocolNdjsonConnection({
+      input,
+      output,
+      async handleMessage(message) {
+        if (!("method" in message) || !("id" in message)) return;
+        order.push(message.method);
+        if (message.method === "plugins/marketplace/update") {
+          started.resolve();
+          await finish.promise;
+        }
+        if (message.method === "plugins/describe") reads.resolve();
+        return { id: message.id, result: {} };
+      },
+    });
+    transport.start();
+    try {
+      input.write(
+        [
+          JSON.stringify({ id: 1, method: "plugins/marketplace/update" }),
+          JSON.stringify({ id: 2, method: "plugins/list" }),
+          JSON.stringify({ id: 3, method: "plugins/overview" }),
+          JSON.stringify({ id: 4, method: "plugins/capabilities" }),
+          JSON.stringify({ id: 5, method: "plugins/describe" }),
+          JSON.stringify({ id: 6, method: "plugins/install" }),
+        ].join("\n") + "\n",
+      );
+      await started.promise;
+      await reads.promise;
+      expect(order).toEqual([
+        "plugins/marketplace/update",
+        "plugins/list",
+        "plugins/overview",
+        "plugins/capabilities",
+        "plugins/describe",
+      ]);
+    } finally {
+      finish.resolve();
+      input.end();
+      await transport.waitForClose();
+    }
+    expect(order).toEqual([
+      "plugins/marketplace/update",
+      "plugins/list",
+      "plugins/overview",
+      "plugins/capabilities",
+      "plugins/describe",
+      "plugins/install",
+    ]);
+  });
 });
 
 describe("native plugin gui bridge admission", () => {

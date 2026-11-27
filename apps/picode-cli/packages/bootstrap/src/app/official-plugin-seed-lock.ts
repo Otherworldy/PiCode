@@ -48,7 +48,12 @@ export function withOfficialPluginSeedLock<T>(
     );
     return action();
   } finally {
-    removeLockDirectory(lockRoot);
+    try {
+      removeLockDirectory(lockRoot);
+    } catch {
+      // Windows 上并发等待方短时读取 owner.json 可能触发瞬时占用；不能在 finally 掩盖主体结果，
+      // 遗留目录会由后续 tryTakeOverStaleLock 接管清理。
+    }
   }
 }
 

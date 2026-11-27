@@ -3450,10 +3450,18 @@ export function createZCodeAgentService(
     return (await getOrStartReadOnlyClient(params)).client;
   }
 
+  const PLUGIN_MANAGEMENT_READ_REQUEST_OPTIONS = {
+    timeoutMs: 30_000,
+    lifecycle: "observation" as const,
+  };
+
   async function requestPluginManagement<T>(
     method: ZCodeProtocolMethod,
     params: ZCodeAgentWorkspaceTarget,
     resultSchema: ZodType<T>,
+    requestOptions: { timeoutMs?: number; lifecycle?: "operation" | "observation" } = {
+      timeoutMs: 5 * 60_000,
+    },
   ): Promise<T> {
     // 管理进程的内部 cwd 不代表目标：保留调用方的 workspace ref，避免写到错误的配置层。
     const controlWorkspace = { workspacePath: ensurePluginManagementWorkspacePath() };
@@ -3467,7 +3475,7 @@ export function createZCodeAgentService(
         workspace: buildWorkspaceRef({ workspacePath, workspaceIdentity, remoteSessionId }),
       },
       resultSchema,
-      { timeoutMs: 5 * 60_000 },
+      requestOptions,
     );
   }
 
@@ -4092,8 +4100,10 @@ export function createZCodeAgentService(
           params.action === "install" ||
           params.action === "remove"
           ? { timeoutMs: 5 * 60_000 }
-          : params.action === "search"
-            ? { timeoutMs: 30_000 }
+          : params.action === "search" ||
+              params.action === "list" ||
+              params.action === "prerequisites"
+            ? { timeoutMs: 30_000, lifecycle: "observation" }
             : undefined,
       );
     },
@@ -4225,6 +4235,7 @@ export function createZCodeAgentService(
         zcodeProtocolMethods.pluginsList,
         params,
         zcodePluginsListResultSchema,
+        PLUGIN_MANAGEMENT_READ_REQUEST_OPTIONS,
       );
     },
 
@@ -4616,6 +4627,7 @@ export function createZCodeAgentService(
         zcodeProtocolMethods.pluginsOverview,
         params,
         zcodePluginsOverviewResultSchema,
+        PLUGIN_MANAGEMENT_READ_REQUEST_OPTIONS,
       );
     },
 
@@ -4746,6 +4758,7 @@ export function createZCodeAgentService(
         zcodeProtocolMethods.pluginsCapabilities,
         params,
         zcodePluginsCapabilitiesResultSchema,
+        PLUGIN_MANAGEMENT_READ_REQUEST_OPTIONS,
       );
     },
 
@@ -4774,6 +4787,7 @@ export function createZCodeAgentService(
         zcodeProtocolMethods.pluginsDescribe,
         params,
         zcodePluginsDescribeResultSchema,
+        PLUGIN_MANAGEMENT_READ_REQUEST_OPTIONS,
       );
     },
 
