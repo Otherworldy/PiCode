@@ -553,6 +553,7 @@ export function createSdkSessionFactory(
                 factory: (pi: ExtensionAPI) => {
                   pi.on("session_start", () => {
                     const names = new Set(pi.getAllTools().map((tool) => tool.name));
+                    const registered: typeof nativeTools = [];
                     for (const binding of nativeTools) {
                       const { name, description, inputSchema } = binding.tool;
                       // Pi 在 session_start 前尚未绑定工具目录，不能在 factory 阶段查重。
@@ -568,7 +569,9 @@ export function createSdkSessionFactory(
                         }),
                       });
                       names.add(name);
+                      registered.push(binding);
                     }
+                    input.onNativePluginToolsRegistered?.(registered);
                   });
                 },
               }]

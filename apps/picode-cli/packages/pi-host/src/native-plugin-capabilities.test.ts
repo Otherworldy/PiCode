@@ -172,6 +172,52 @@ describe("native plugin capability host", () => {
     await host.checkToolPolicy("picode_subagent", { agent: "scout", task: "inspect" });
     host.dispose();
   });
+
+  it("allows verified host-registered ask tools in readOnly mode by exact name without bypassing spoofs or revocation", async () => {
+    let askGranted = true;
+    const host = new NativePluginCapabilityHost({
+      workspacePath: WORKSPACE,
+      isReadOnlyHostTool: (toolName) => askGranted && toolName === "ask_user_question",
+      bindings: [
+        createBinding({
+          capabilities: ["toolPolicy"],
+          contributions: [
+            {
+              denyShell: true,
+              id: "plan-readonly",
+              kind: "toolPolicy",
+              pathPatterns: [],
+              readOnly: true,
+              required: true,
+              tools: ["plan_submit", "plan_progress"],
+              version: 1,
+              whenMode: "plan",
+            },
+          ],
+        }),
+      ],
+    });
+    host.setActiveMode({ pluginId: "sample@remote", modeId: "plan" });
+
+    // 已授权并由宿主注册的精确 ask_user_question 放行。
+    await host.checkToolPolicy("ask_user_question", { questions: [] });
+    // 同后缀冒名工具与 MCP 工具绝不放行。
+    await assert.rejects(
+      () => host.checkToolPolicy("evil__ask_user_question", {}),
+      /read-only mode blocks tool evil__ask_user_question/,
+    );
+    await assert.rejects(
+      () => host.checkToolPolicy("mcp__other__ask_user_question", {}),
+      /MCP tools from other servers are blocked/,
+    );
+    // 运行中撤销授权后立即重新拦截。
+    askGranted = false;
+    await assert.rejects(
+      () => host.checkToolPolicy("ask_user_question", { questions: [] }),
+      /read-only mode blocks tool ask_user_question/,
+    );
+    host.dispose();
+  });
 });
 
 describe("capability path patterns", () => {

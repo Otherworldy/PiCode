@@ -370,6 +370,10 @@ export interface CreatePiSessionInput {
     toolCallId: string,
     signal?: AbortSignal,
   ) => Promise<string>;
+  /** 汇报本会话实际由宿主 `picode-native-plugin-tools` 成功注册的原生插件工具绑定（含重载后刷新）。 */
+  onNativePluginToolsRegistered?: (
+    tools: readonly import("@picode/contracts").NativePluginToolBinding[],
+  ) => void;
 }
 
 export type CreatePiSession = (input: CreatePiSessionInput) => Promise<PiSessionPort>;

@@ -67,3 +67,23 @@ test("draft never spins", () => {
     "draft",
   );
 });
+
+test("a review-held primaryTurn keeps the list spinning until cleared", () => {
+  assert.equal(
+    deriveSessionRunPhase({
+      control: { phase: "completedSuccess", activeWorks: [{ kind: "primaryTurn" }] },
+      backgroundWorks: [],
+    }),
+    "running",
+  );
+});
+
+test("an interrupted turn does not spin even if activeWorks still lists residual work", () => {
+  assert.equal(
+    deriveSessionRunPhase({
+      control: { phase: "completedInterrupted", activeWorks: [{ kind: "primaryTurn" }] },
+      backgroundWorks: [{ kind: "subagent", status: "running" }],
+    }),
+    "completedInterrupted",
+  );
+});

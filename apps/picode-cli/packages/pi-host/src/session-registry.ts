@@ -698,9 +698,13 @@ export class HostSessionRegistry {
     }
   }
 
-  /** 插件被停用或卸载时立即清理所有活会话中归属于该插件的模式与挂起。 */
-  revokePluginMode(pluginId: string): void {
+  /**
+   * 插件被停用或卸载时立即清理匹配作用域的活会话中归属于该插件的模式与挂起。
+   * 传入 `workspaceKey` 时严格隔离到该工作区，绝不波及同 Host 上其他工作区的活跃模式与只读门禁。
+   */
+  revokePluginMode(pluginId: string, workspaceKey?: string): void {
     for (const hosted of this.sessions.values()) {
+      if (workspaceKey !== undefined && hosted.identity !== workspaceKey) continue;
       hosted.capabilities?.revoke(pluginId);
       this.pluginModeRevokers.get(hosted)?.(pluginId);
     }
@@ -915,9 +919,18 @@ export class HostSessionRegistry {
     const verifyNativeTool = this.options.capabilities?.verifyNativePluginTool;
     const verifyNativeInstall = this.options.capabilities?.verifyNativePluginToolInstall;
     const nativeTools = { lifetime: new AbortController() };
+    // 记录本会话由宿主 `picode-native-plugin-tools` 成功注册的 `ask` 工具，
+    // 只读模式（如 Plan / UI Design）按来源与实时授权状态精确放行，避免被未授权扩展冒名绕过。
+    const registeredAskTools = new Map<string, NativePluginToolBinding>();
+    const isReadOnlyAskTool = (toolName: string): boolean => {
+      const binding = registeredAskTools.get(toolName);
+      if (!binding || binding.kind !== "ask") return false;
+      return verifyNativeTool ? verifyNativeTool(binding) : false;
+    };
     const initialPolicies = await this.loadToolPolicies(
       input.workspacePath,
       input.cwd ?? input.workspacePath,
+      isReadOnlyAskTool,
     );
     let owner: HostedSession | undefined;
     const pi = await this.options.createSession({
@@ -929,6 +942,14 @@ export class HostSessionRegistry {
       !input.omitHostExtensions &&
       !isRemoteWorkspaceIdentity(input.identity)
         ? {
+            onNativePluginToolsRegistered: (tools) => {
+              registeredAskTools.clear();
+              for (const binding of tools) {
+                if (binding.kind === "ask") {
+                  registeredAskTools.set(binding.tool.name, binding);
+                }
+              }
+            },
             runNativePluginTool: async (binding, args, toolCallId, signal) => {
               const hosted = owner;
               const isCurrent = () => this.get(input.sessionId) === hosted;
@@ -1013,6 +1034,7 @@ export class HostSessionRegistry {
     const createPiSessionMs = elapsedMs(createStarted);
     const hosted = this.wrap(pi, {
       nativeTools,
+      isReadOnlyAskTool,
       subagentOwner,
       sessionId: input.sessionId,
       identity: input.identity,
@@ -1284,6 +1306,7 @@ export class HostSessionRegistry {
   private async loadToolPolicies(
     workspacePath: string,
     cwd: string,
+    isReadOnlyHostTool?: (toolName: string) => boolean,
   ): Promise<NativePluginCapabilityHost | undefined> {
     const load = this.options.capabilities?.capabilityBindings;
     if (!load) return undefined;
@@ -1293,6 +1316,7 @@ export class HostSessionRegistry {
     if (bindings.length === 0) return undefined;
     return new NativePluginCapabilityHost({
       bindings,
+      ...(isReadOnlyHostTool ? { isReadOnlyHostTool } : {}),
       verify: this.options.capabilities?.verifyCapabilityBinding,
       workspacePath,
     });
@@ -1302,6 +1326,7 @@ export class HostSessionRegistry {
     pi: PiSessionPort,
     meta: {
       nativeTools: { lifetime: AbortController };
+      isReadOnlyAskTool?: (toolName: string) => boolean;
       subagentOwner: LiveSubagentOwner;
       sessionId: string;
       identity: string;
@@ -1525,7 +1550,11 @@ export class HostSessionRegistry {
           ),
         );
       if (this.options.capabilities?.capabilityBindings && !hasBoundPolicy(hosted.capabilities)) {
-        const refreshed = await this.loadToolPolicies(hosted.workspacePath, hosted.cwd);
+        const refreshed = await this.loadToolPolicies(
+          hosted.workspacePath,
+          hosted.cwd,
+          meta.isReadOnlyAskTool,
+        );
         if (refreshed) {
           hosted.capabilities?.dispose();
           hosted.capabilities = refreshed;
@@ -1965,7 +1994,11 @@ export class HostSessionRegistry {
           hasBlockingWork: hasResidencyBlockingWork,
           beforeReload: () => meta.nativeTools.lifetime.abort(),
           afterReload: async () => {
-            const nextPolicies = await this.loadToolPolicies(hosted.workspacePath, hosted.cwd);
+            const nextPolicies = await this.loadToolPolicies(
+              hosted.workspacePath,
+              hosted.cwd,
+              meta.isReadOnlyAskTool,
+            );
             if (this.get(meta.sessionId) !== hosted) return;
             // 同一会话只在新策略已读取后切换；读取失败不撤掉旧门禁。
             hosted.capabilities?.dispose();
