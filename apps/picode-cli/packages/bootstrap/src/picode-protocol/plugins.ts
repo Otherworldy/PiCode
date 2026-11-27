@@ -332,13 +332,20 @@ export async function setPluginEnabled(
     scope: params.scope,
     workingDirectory: params.workspace.workspacePath,
   });
-  // 启用配置写入当前不可回滚；若取消在 IO 期间到达，只阻断后续响应和 UI 写入。
-  abortSignal?.throwIfAborted();
+  // 启用配置写入当前不可回滚：一旦写盘完成必须继续完成 mode/运行时与贡献广播结算，不因迟到取消而分裂状态。
+  const wKey = toWorkspaceKey(params.workspace);
+  const targetWorkspaceKey = params.scope === "workspace" ? wKey : undefined;
   if (!result.enabled) {
     context.piHost?.revokePluginMode?.(result.plugin.id);
+    await context.nativePluginRuntime?.notifyPluginDisabled(result.plugin.id, targetWorkspaceKey);
+    await context.nativePluginRuntime?.invalidate([result.plugin.id], targetWorkspaceKey);
+  } else {
+    await context.nativePluginRuntime?.prepare({
+      workspaceKey: wKey,
+      workspacePath: params.workspace.workspacePath,
+    });
   }
-  const wKey = params.workspace.workspaceKey || params.workspace.workspacePath;
-  if (wKey) context.pluginGuiHub?.notifyContributionsChanged?.(wKey);
+  context.pluginGuiHub?.notifyContributionsChanged?.(wKey);
   return {
     plugin: {
       ...toPluginInfo(result.plugin),

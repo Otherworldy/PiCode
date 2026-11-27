@@ -180,9 +180,13 @@ export class NativePluginJobRegistry {
     return cancelled;
   }
 
-  cancelPlugin(pluginId: string): void {
+  cancelPlugin(pluginId: string, workspaceKey?: string): void {
     for (const entry of this.jobs.values()) {
-      if (entry.snapshot.pluginId === pluginId && entry.snapshot.status === "running") {
+      if (
+        entry.snapshot.pluginId === pluginId &&
+        (workspaceKey === undefined || entry.workspaceKey === workspaceKey) &&
+        entry.snapshot.status === "running"
+      ) {
         entry.snapshot = {
           jobId: entry.snapshot.jobId,
           method: entry.snapshot.method,

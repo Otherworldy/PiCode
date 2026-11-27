@@ -90,7 +90,7 @@ async function fixture(t: test.TestContext) {
               renderer: "native",
               required: true,
               scope: "session",
-              slot: "session.panel",
+              slot: "workspace.sidePane.tab",
               version: 1,
               view: { text: "Hello", type: "text" },
             },
@@ -235,7 +235,7 @@ test("capability protocol keeps v1 kind identity and adds v2 shaped grants", asy
         version: 1,
       },
       {
-        available: false,
+        available: true,
         id: "session.input",
         required: true,
         scope: "session",
@@ -694,4 +694,83 @@ test("v1 default revoke only clears kinds and v1 shaped selectors are refused", 
     "plugin_capability_unsupported",
   );
   assert.equal((await host.pluginState(2)).uiCapabilities?.[0]?.state, "granted");
+});
+
+test("plugins/setEnabled prepares or invalidates nativePluginRuntime immediately", async (t) => {
+  const host = await fixture(t);
+  const attach = await host.call(zcodeProtocolMethods.nativePluginAttachment, {
+    action: "attach",
+    attachmentId: "att-toggle",
+    clientKind: "desktop",
+    connectionGeneration: 1,
+  });
+  assert.equal((attach as { result: { status: string } }).result.status, "ok");
+
+  const attachSecond = await host.callIn(host.secondWorkspace, zcodeProtocolMethods.nativePluginAttachment, {
+    action: "attach",
+    attachmentId: "att-toggle-b",
+    clientKind: "desktop",
+    connectionGeneration: 1,
+  });
+  assert.equal((attachSecond as { result: { status: string } }).result.status, "ok");
+
+  // 第二个工作区先装配一次，验证第一个工作区按 workspace 禁用不会波及第二个工作区。
+  await host.callIn(host.secondWorkspace, zcodeProtocolMethods.pluginsSetEnabled, {
+    enabled: true,
+    pluginId: host.record.id,
+    scope: "workspace",
+  });
+
+  await host.call(zcodeProtocolMethods.pluginsSetEnabled, {
+    enabled: false,
+    pluginId: host.record.id,
+    scope: "workspace",
+  });
+  const afterDisable = (await host.call(zcodeProtocolMethods.nativePluginGui, {
+    attachmentId: "att-toggle",
+    clientKind: "desktop",
+    connectionGeneration: 1,
+    operation: {
+      kind: "call",
+      workspace: { workspacePath: host.workspacePath },
+      pluginId: host.record.id,
+      method: "nonexistent",
+      commandId: "cmd-disabled",
+    },
+  })) as { result: { code?: string; outcome?: string } };
+  assert.equal(afterDisable.result.code, "plugin_unavailable");
+
+  const siblingAfterDisable = (await host.callIn(host.secondWorkspace, zcodeProtocolMethods.nativePluginGui, {
+    attachmentId: "att-toggle-b",
+    clientKind: "desktop",
+    connectionGeneration: 1,
+    operation: {
+      kind: "call",
+      workspace: { workspacePath: host.secondWorkspace.workspacePath, workspaceIdentity: host.secondWorkspace.workspaceIdentity },
+      pluginId: host.record.id,
+      method: "nonexistent",
+      commandId: "cmd-sibling-still-active",
+    },
+  })) as { result: { code?: string; outcome?: string } };
+  assert.equal(siblingAfterDisable.result.code, "method_not_found");
+
+  await host.call(zcodeProtocolMethods.pluginsSetEnabled, {
+    enabled: true,
+    pluginId: host.record.id,
+    scope: "workspace",
+  });
+  const afterEnable = (await host.call(zcodeProtocolMethods.nativePluginGui, {
+    attachmentId: "att-toggle",
+    clientKind: "desktop",
+    connectionGeneration: 1,
+    operation: {
+      kind: "call",
+      workspace: { workspacePath: host.workspacePath },
+      pluginId: host.record.id,
+      method: "nonexistent",
+      commandId: "cmd-enabled",
+    },
+  })) as { result: { code?: string; outcome?: string } };
+  // 启用后立即装配出当前代次，不再停留在 plugin_unavailable（只会因未声明 method 拒为 method_not_found）。
+  assert.equal(afterEnable.result.code, "method_not_found");
 });
