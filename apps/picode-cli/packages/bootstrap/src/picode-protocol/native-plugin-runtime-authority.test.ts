@@ -335,7 +335,7 @@ function prepare(
   harness: Harness,
   workspaceKey = WORKSPACE_KEY,
   workspacePath = harness.workspacePath,
-): Promise<void> {
+) {
   return harness.authority.prepare({ workspaceKey, workspacePath });
 }
 
@@ -839,6 +839,51 @@ test("a host-wide app grant stays scoped to the contribution prepared for the at
     },
     { capability: APP_CAPABILITY, slot: "app.mainView" },
   );
+});
+
+test("concurrent preparation shares a workspace flight until invalidation", async () => {
+  await withHarness(async (harness) => {
+    const input = { workspaceKey: WORKSPACE_KEY, workspacePath: harness.workspacePath };
+    const initial = harness.authority.prepare(input);
+    assert.equal(harness.authority.prepare(input), initial);
+    const invalidated = harness.authority.invalidate([harness.pluginId], WORKSPACE_KEY);
+    const refreshed = harness.authority.prepare(input);
+    assert.notEqual(refreshed, initial);
+    assert.equal(harness.authority.prepare(input), refreshed);
+    assert.equal(await initial, "ready");
+    await invalidated;
+    assert.equal(await refreshed, "ready");
+    assert.ok(harness.authority.generationSnapshot(harness.pluginId, WORKSPACE_KEY));
+  });
+});
+
+test("reimporting a plugin preserves the discovered package order", async () => {
+  await withHarness(async (harness) => {
+    const [first] = listInstalledPluginRecords(harness.pluginStorage);
+    assert.ok(first);
+    // 同名、不同市场的安装各自持有一代副本；这里只验证发现次序，不依赖授权。
+    const second = { ...first, id: `${PLUGIN_NAME}@other-market`, marketplace: "other-market" };
+    await writeRecords(harness.pluginStorage, [first, second]);
+    await writeFile(join(harness.workspacePath, ".PiCode", "config.json"), JSON.stringify({
+      plugins: { enabledPlugins: { [first.id]: true, [second.id]: true } },
+    }));
+    const packageOrder = () => harness.authority.listAssembledContributions(WORKSPACE_KEY)
+      .map((plugin) => plugin.pluginId);
+    await prepare(harness);
+    const discoveredOrder = packageOrder();
+    assert.equal(discoveredOrder.length, 2);
+    const oldGeneration = harness.authority.generationSnapshot(discoveredOrder[0]!, WORKSPACE_KEY);
+    const reinstalled = [first, second].map((record) => record.id === discoveredOrder[0]
+      ? { ...record, installGeneration: "generation-2" }
+      : record);
+    await writeRecords(harness.pluginStorage, reinstalled);
+    await prepare(harness);
+    assert.notEqual(
+      harness.authority.generationSnapshot(discoveredOrder[0]!, WORKSPACE_KEY)?.copyId,
+      oldGeneration?.copyId,
+    );
+    assert.deepEqual(packageOrder(), discoveredOrder);
+  });
 });
 
 test("concurrent assembly across workspaces converges on one current install generation", async () => {

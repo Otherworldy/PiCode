@@ -59,6 +59,10 @@ export const nativePluginAttachmentClients = new WeakMap<
 
 const GUI_UNAVAILABLE = "Plugin GUI bridge is unavailable";
 const NATIVE_PLUGIN_REQUEST_TIMEOUT_MS = 15_000;
+export const NATIVE_PLUGIN_DIRECTORY_REQUEST_OPTIONS = {
+  timeoutMs: NATIVE_PLUGIN_REQUEST_TIMEOUT_MS,
+  lifecycle: "observation" as const,
+};
 
 export interface NativePluginAttachmentFacade extends NativePluginSelectionAttestationMethods {
   readonly attachmentId: string;
@@ -93,6 +97,8 @@ export function createNativePluginAttachment(input: {
   connectionGeneration: number;
 }): NativePluginAttachmentFacade {
   const open = nativePluginAttachmentClients.get(input.base);
+  // 配对手机只复用桌面工作区进程，无 owner 时由 runtime available 事件触发重读。
+  const interactiveRuntimePolicy = input.clientKind === "desktop" ? "start-if-needed" : "existing-only";
   const registrations = new Map<
     string,
     { client: ZCodeProtocolClient; workspace: ZCodeWorkspaceRef }
@@ -119,6 +125,18 @@ export function createNativePluginAttachment(input: {
     emit: (packet) => guiEmitter.fire(packet),
   });
 
+  function clearClientRegistrations(client: ZCodeProtocolClient) {
+    for (const [key, entry] of registrations) {
+      if (entry.client !== client) continue;
+      registrations.delete(key);
+      clearWorkspaceOutcomes(key);
+    }
+    closeSubscriptions.get(client)?.dispose();
+    closeSubscriptions.delete(client);
+    notifSubscriptions.get(client)?.dispose();
+    notifSubscriptions.delete(client);
+  }
+
   async function send(
     client: ZCodeProtocolClient,
     params: unknown,
@@ -128,7 +146,7 @@ export function createNativePluginAttachment(input: {
         zcodeProtocolMethods.nativePluginAttachment,
         params,
         zcodeNativePluginAttachmentResultSchema,
-        { timeoutMs: NATIVE_PLUGIN_REQUEST_TIMEOUT_MS },
+        NATIVE_PLUGIN_DIRECTORY_REQUEST_OPTIONS,
       );
     } catch {
       return { status: "error", code: "attachment-failed" };
@@ -174,28 +192,19 @@ export function createNativePluginAttachment(input: {
       workspace,
     });
     if (!parsed.success) return { status: "error", code: "invalid-operation" };
+    // 并发打开可能已登记其他代次，迟到的 owner 不能覆盖它。
+    const current = registrations.get(key);
+    if (current && current.client !== client) return { status: "error", code: "invalid-operation" };
     if (!closeSubscriptions.has(client)) {
-      closeSubscriptions.set(
-        client,
-        client.onClose(() => {
-          closeSubscriptions.get(client)?.dispose();
-          closeSubscriptions.delete(client);
-          notifSubscriptions.get(client)?.dispose();
-          notifSubscriptions.delete(client);
-          for (const [trackedKey, entry] of registrations) {
-            if (entry.client === client) {
-              registrations.delete(trackedKey);
-              clearWorkspaceOutcomes(trackedKey);
-            }
-          }
-        }),
-      );
+      closeSubscriptions.set(client, client.onClose(() => clearClientRegistrations(client)));
     }
     if (!notifSubscriptions.has(client) && typeof client.onNotification === "function") {
       notifSubscriptions.set(
         client,
         client.onNotification(({ method, params }) => {
-          if (disposed || method !== zcodeProtocolMethods.nativePluginGui) return;
+          if (disposed || client.isDisposed || method !== zcodeProtocolMethods.nativePluginGui) {
+            return;
+          }
           const ev = guiNotificationParamsSchema.safeParse(params);
           if (!ev.success) return;
           if (registrations.get(ev.data.workspaceKey)?.client !== client) return;
@@ -203,11 +212,14 @@ export function createNativePluginAttachment(input: {
         }),
       );
     }
-    registrations.set(key, { client, workspace });
+    const owner = current ?? { client, workspace };
+    registrations.set(key, owner);
     const result = await send(client, parsed.data);
-    if (disposed || client.isDisposed) return { status: "error", code: "invalid-operation" };
+    if (disposed || client.isDisposed || registrations.get(key) !== owner) {
+      return { status: "error", code: "invalid-operation" };
+    }
     if (result.status !== "ok") {
-      if (!previous && result.code !== "attachment-failed") registrations.delete(key);
+      if (!current && result.code !== "attachment-failed") registrations.delete(key);
       return result;
     }
     return result.hostId === undefined
@@ -254,6 +266,9 @@ export function createNativePluginAttachment(input: {
   ): Promise<NativePluginAttachmentOutcome> {
     if (disposed) return Promise.resolve({ status: "error", code: "invalid-operation" });
     const key = workspaceKeyOf(workspace);
+    const client = registrations.get(key)?.client;
+    // disposeAndWait 可能不会触发 onClose，复用缓存前同步清理登记和两种策略的结果。
+    if (client?.isDisposed) clearClientRegistrations(client);
     const cacheKey = outcomeKeyOf(key, runtimePolicy);
     // 已有附着成功时优先复用另一策略的成功结论；失败的 existing-only 绝不能污染 start-if-needed。
     const shared =
@@ -279,7 +294,7 @@ export function createNativePluginAttachment(input: {
     connectionGeneration: input.connectionGeneration,
     pageTimeout,
     isDisposed: () => disposed,
-    attachWorkspace: (workspace) => attachWithPolicy(workspace, "start-if-needed"),
+    attachWorkspace: (workspace) => attachWithPolicy(workspace, interactiveRuntimePolicy),
     withPageOwner,
   });
 
@@ -303,8 +318,8 @@ export function createNativePluginAttachment(input: {
         workspaceKey: key,
         ...(ws.workspaceIdentity ? { workspaceIdentity: ws.workspaceIdentity } : {}),
       };
-      // 活跃工作区的 GUI 目录/表面请求按需拉起只读 CLI，避免新建会话页在进程未预热前丢失模式与插件入口。
-      const outcome = await attachWithPolicy(workspaceRef, "start-if-needed");
+      // 桌面允许目录先于会话拉起只读 CLI；手机请求不得启动运行时。
+      const outcome = await attachWithPolicy(workspaceRef, interactiveRuntimePolicy);
       if (outcome.status !== "attached" || disposed) throw new Error(GUI_UNAVAILABLE);
       const owner = registrations.get(key);
       if (!owner || owner.client.isDisposed) throw new Error(GUI_UNAVAILABLE);
@@ -321,9 +336,9 @@ export function createNativePluginAttachment(input: {
         zcodeProtocolMethods.nativePluginGui,
         frame.data,
         zcodeNativePluginGuiResultSchema,
-        pageTimeout,
+        target.data.kind === "listContributions" ? NATIVE_PLUGIN_DIRECTORY_REQUEST_OPTIONS : pageTimeout,
       );
-      if (disposed || client.isDisposed || registrations.get(key)?.client !== client) {
+      if (disposed || client.isDisposed || registrations.get(key) !== owner) {
         throw new Error(GUI_UNAVAILABLE);
       }
       return result;
@@ -369,6 +384,7 @@ export function createNativePluginAttachment(input: {
       guiSubscriberCounts.clear();
       outcomes.clear();
       for (const { client, workspace } of registrations.values()) {
+        if (client.isDisposed) continue;
         const params = detachParams(workspace);
         if (!params) continue;
         void send(client, params);

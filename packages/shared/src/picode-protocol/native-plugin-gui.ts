@@ -82,6 +82,13 @@ export type ZCodeNativePluginGuiFrozenContext = z.infer<
   typeof zcodeNativePluginGuiFrozenContextSchema
 >;
 
+export const zcodeNativePluginDirectoryChangedParamsSchema = z.strictObject({
+  workspace: zcodeWorkspaceRefSchema,
+});
+export const zcodeNativePluginDirectoryChangedResultSchema = z.strictObject({
+  acknowledged: z.literal(true),
+});
+
 export const zcodeNativePluginGuiWorkspaceSchema = z.strictObject({
   workspacePath: z.string().min(1).max(4096),
   workspaceIdentity: z.string().trim().min(1).max(4096).optional(),
@@ -340,6 +347,7 @@ export type ZCodeNativePluginGuiEvent = z.infer<typeof zcodeNativePluginGuiEvent
 export const zcodeNativePluginGuiResultSchema = z.discriminatedUnion("status", [
   z.strictObject({
     status: z.literal("contributions"),
+    partial: z.literal(true).optional(),
     contributions: z
       .array(zcodeNativePluginGuiContributionDescriptorSchema)
       .max(NATIVE_PLUGIN_GUI_MAX_CONTRIBUTIONS),

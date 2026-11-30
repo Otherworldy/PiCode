@@ -43,11 +43,7 @@ import {
   type PiCapabilityPorts,
 } from "@picode/pi-host";
 import { readLayeredPluginConfigSnapshot } from "./native-plugin-layered-config.js";
-import {
-  readNativePluginManifestContributions,
-  readNativePluginManifestPiExtensions,
-  readNativePluginManifestUserConfig,
-} from "./native-plugin-runtime-descriptor.js";
+import { readNativePluginManifestUserConfig } from "./native-plugin-runtime-descriptor.js";
 import { resolveHostBrowserCapability } from "../app/built-in-node-repl.js";
 import { getCliStorageRoot, getPluginStorageRoot } from "../app/paths.js";
 import { resolveStartupPlugins } from "../app/startup-marks.js";
@@ -403,191 +399,205 @@ export function createPiCapabilityPorts(
       const storageRoot = getPluginStorageRoot(
         getCliStorageRoot(resolvePath(configResult.config.storage.dir)),
       );
-      const outcome = resolveZCodePlugins({
-        configResult,
-        logger: context.logger,
-        workingDirectory: input.cwd,
-      });
+      const workspaceKey = input.workspaceIdentity?.trim() || input.cwd;
+      const runtime = context.nativePluginRuntime;
+      // 受管入口只接受 authority 的装配结果，失败时不能重新发现并加载已跳过的包。
+      const assembled =
+        runtime?.storageRoot === storageRoot &&
+        (await runtime.prepare({ workspaceKey, workspacePath: input.cwd })) !== "unavailable"
+          ? runtime.listAssembledContributions(workspaceKey).flatMap((entry) => {
+              if (entry.piExtensions.length === 0) return [];
+              const generation = runtime.generationSnapshot(entry.pluginId, workspaceKey);
+              return generation?.viewId === entry.viewId
+                ? [{ ...entry, copyId: generation.copyId }]
+                : [];
+            })
+          : [];
+      const entries: NativePluginPiExtensionEntry[] = [];
+      const cleanups: Array<() => void> = [];
+      const pluginConfig = configResult.config.plugins;
+      const inlinePlugins =
+        pluginConfig.enabled && pluginConfig.dirs.length > 0
+          ? resolveZCodePlugins({
+              configResult,
+              logger: context.logger,
+              workingDirectory: input.cwd,
+            }).plugins.filter((plugin) => plugin.source === "inline")
+          : [];
+      if (assembled.length === 0 && inlinePlugins.length === 0) {
+        return { entries, dispose: () => undefined };
+      }
       const records = new Map(
         listInstalledPluginRecords(storageRoot).map((record) => [record.id, record]),
       );
-      const workspaceKey = input.workspaceIdentity?.trim() || input.cwd;
-      const entries: NativePluginPiExtensionEntry[] = [];
-      const cleanups: Array<() => void> = [];
 
-      for (const plugin of outcome.plugins) {
-        if (!plugin.enabled || !plugin.piExtensions?.length) continue;
-        const record = records.get(plugin.id);
-        if (record) {
-          if (
-            !isCapabilitySourceEligible(
-              resolveCapabilitySourceKind(record, ZCODE_OFFICIAL_PLUGIN_MARKETPLACE),
-            )
-          ) {
-            continue;
+      for (const plugin of inlinePlugins) {
+        if (!plugin.enabled || !plugin.piExtensions?.length || !plugin.rootPath || records.has(plugin.id)) {
+          continue;
+        }
+        try {
+          const rootReal = await realpath(plugin.rootPath);
+          const resolvedPaths: string[] = [];
+          for (const rel of plugin.piExtensions) {
+            if (!isValidPluginPiExtensionEntry(rel)) continue;
+            const candidate = join(rootReal, rel);
+            const linkInfo = await lstat(candidate);
+            if (linkInfo.isSymbolicLink() || !linkInfo.isFile()) continue;
+            const resolvedEntry = await realpath(candidate);
+            if (!isPathInside(rootReal, resolvedEntry)) continue;
+            resolvedPaths.push(resolvedEntry);
           }
-          try {
-            const view = await getPluginInstallView({ pluginId: plugin.id, storageRoot });
-            let kept = false;
-            try {
-              const exts = await readNativePluginManifestPiExtensions({
-                name: record.name,
-                pluginId: plugin.id,
-                view,
-              });
-              if (exts.length > 0) {
-                const resolvedPaths: string[] = [];
-                for (const rel of exts) {
-                  resolvedPaths.push(await view.resolveExtensionEntry(rel));
-                }
-                const [userConfig, contributions] = await Promise.all([
-                  readNativePluginManifestUserConfig({
-                    name: record.name,
-                    pluginId: plugin.id,
-                    view,
-                  }),
-                  readNativePluginManifestContributions({
-                    name: record.name,
-                    pluginId: plugin.id,
-                    view,
-                  }),
-                ]);
-                const declarations = projectDeclaredUiCapabilities(contributions).declarations;
-                const minted = hub.mintSessionHandle({
+          if (resolvedPaths.length > 0) {
+            const minted = hub.mintSessionHandle({
+              pluginId: plugin.id,
+              workspaceKey,
+              sessionId: input.sessionId,
+              readConfig: () =>
+                readLayeredPluginConfigSnapshot({
+                  ...(context.deps.env ? { env: context.deps.env } : {}),
                   pluginId: plugin.id,
-                  workspaceKey,
-                  sessionId: input.sessionId,
-                  readConfig: () =>
-                    readLayeredPluginConfigSnapshot({
-                      ...(context.deps.env ? { env: context.deps.env } : {}),
-                      pluginId: plugin.id,
-                      storageRoot,
-                      ...(userConfig ? { userConfig } : {}),
-                      workspace: {
-                        workspacePath: input.cwd,
-                        ...(input.workspaceIdentity
-                          ? { workspaceIdentity: input.workspaceIdentity }
-                          : {}),
-                      },
-                    }),
-                  withWorkspaceFileLock: (fn) =>
-                    withScopedWorkspaceFileLock(
-                      { storageRoot, workspacePath: input.cwd },
-                      fn,
-                    ),
-                  completeModel: (request, signal) => {
-                    const gate = context.nativePluginModelGate ?? fallbackModelGate;
-                    return gate.execute({
-                      authorize: () => {
-                        view.assertCurrent();
-                        const grant = readPluginCapabilityGrants(storageRoot).plugins[plugin.id]?.ui;
-                        const currentRecord = listInstalledPluginRecords(storageRoot).find(
-                          (item) => item.id === plugin.id,
-                        );
-                        if (!currentRecord) {
-                          throw new NativePluginModelCompleteError(
-                            "capability_denied",
-                            "Plugin is not installed",
-                          );
-                        }
-                        const eligible = isCapabilitySourceEligible(
-                          resolveCapabilitySourceKind(
-                            currentRecord,
-                            ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
-                          ),
-                        );
-                        const state = resolvePluginUiCapabilityStates({
-                          declarations,
-                          ...(grant ? { grant } : {}),
-                          eligible,
-                          installDigest: view.installDigest,
-                          installIdentity: view.installIdentity,
-                          workspaceKey,
-                        }).find(
-                          (entry) =>
-                            entry.declaration.id === PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY,
-                        )?.state;
-                        if (state !== "granted") {
-                          throw new NativePluginModelCompleteError(
-                            "capability_denied",
-                            `Capability ${PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY} is not granted`,
-                          );
-                        }
-                      },
-                      pluginId: plugin.id,
-                      request,
-                      sessionId: input.sessionId,
-                      signal,
-                      workspaceKey,
-                    });
+                  storageRoot,
+                  ...(plugin.userConfig ? { userConfig: plugin.userConfig } : {}),
+                  workspace: {
+                    workspacePath: input.cwd,
+                    ...(input.workspaceIdentity
+                      ? { workspaceIdentity: input.workspaceIdentity }
+                      : {}),
                   },
-                });
-                cleanups.push(minted.dispose);
-                cleanups.push(() => {
-                  void view.release().catch(() => undefined);
-                });
-                for (const entryPath of resolvedPaths) {
-                  entries.push({ pluginId: plugin.id, entryPath, gui: minted.handle });
-                }
-                kept = true;
-              }
-            } finally {
-              if (!kept) void view.release().catch(() => undefined);
-            }
-          } catch (error) {
-            context.logger?.warn("failed to load package piExtension from install view", {
-              error: error instanceof Error ? error.message : String(error),
-              pluginId: plugin.id,
+                }),
+              withWorkspaceFileLock: (fn) =>
+                withScopedWorkspaceFileLock(
+                  { storageRoot, workspacePath: input.cwd },
+                  fn,
+                ),
             });
+            cleanups.push(minted.dispose);
+            for (const entryPath of resolvedPaths) {
+              entries.push({ pluginId: plugin.id, entryPath, gui: minted.handle });
+            }
           }
-        } else if (plugin.source === "inline" && plugin.rootPath) {
+        } catch (error) {
+          context.logger?.warn("failed to load inline package piExtension", {
+            error: error instanceof Error ? error.message : String(error),
+            pluginId: plugin.id,
+          });
+        }
+      }
+
+      for (const { pluginId, contributions, piExtensions, viewId, copyId } of assembled) {
+        if (!runtime) continue;
+        const record = records.get(pluginId);
+        if (
+          !record ||
+          !isCapabilitySourceEligible(
+            resolveCapabilitySourceKind(record, ZCODE_OFFICIAL_PLUGIN_MARKETPLACE),
+          )
+        ) continue;
+        try {
+          // 会话持有独立租约，但入口与声明必须来自装配时捕获的同一份副本。
+          const view = await getPluginInstallView({ pluginId, storageRoot });
+          let kept = false;
           try {
-            const rootReal = await realpath(plugin.rootPath);
+            if (view.viewId !== viewId || view.copyId !== copyId) continue;
             const resolvedPaths: string[] = [];
-            for (const rel of plugin.piExtensions) {
-              if (!isValidPluginPiExtensionEntry(rel)) continue;
-              const candidate = join(rootReal, rel);
-              const linkInfo = await lstat(candidate);
-              if (linkInfo.isSymbolicLink() || !linkInfo.isFile()) continue;
-              const resolvedEntry = await realpath(candidate);
-              if (!isPathInside(rootReal, resolvedEntry)) continue;
-              resolvedPaths.push(resolvedEntry);
+            for (const rel of piExtensions) {
+              resolvedPaths.push(await view.resolveExtensionEntry(rel));
             }
-            if (resolvedPaths.length > 0) {
-              const minted = hub.mintSessionHandle({
-                pluginId: plugin.id,
-                workspaceKey,
-                sessionId: input.sessionId,
-                readConfig: () =>
-                  readLayeredPluginConfigSnapshot({
-                    ...(context.deps.env ? { env: context.deps.env } : {}),
-                    pluginId: plugin.id,
-                    storageRoot,
-                    ...(plugin.userConfig ? { userConfig: plugin.userConfig } : {}),
-                    workspace: {
-                      workspacePath: input.cwd,
-                      ...(input.workspaceIdentity
-                        ? { workspaceIdentity: input.workspaceIdentity }
-                        : {}),
-                    },
-                  }),
-                withWorkspaceFileLock: (fn) =>
-                  withScopedWorkspaceFileLock(
-                    { storageRoot, workspacePath: input.cwd },
-                    fn,
-                  ),
-              });
-              cleanups.push(minted.dispose);
-              for (const entryPath of resolvedPaths) {
-                entries.push({ pluginId: plugin.id, entryPath, gui: minted.handle });
-              }
-            }
-          } catch (error) {
-            context.logger?.warn("failed to load inline package piExtension", {
-              error: error instanceof Error ? error.message : String(error),
-              pluginId: plugin.id,
+            const userConfig = await readNativePluginManifestUserConfig({
+              name: record.name,
+              pluginId,
+              view,
             });
+            view.assertCurrent();
+            if (runtime.generationSnapshot(pluginId, workspaceKey)?.copyId !== view.copyId) {
+              continue;
+            }
+            const declarations = projectDeclaredUiCapabilities(contributions).declarations;
+            const minted = hub.mintSessionHandle({
+              pluginId,
+              workspaceKey,
+              sessionId: input.sessionId,
+              readConfig: () =>
+                readLayeredPluginConfigSnapshot({
+                  ...(context.deps.env ? { env: context.deps.env } : {}),
+                  pluginId,
+                  storageRoot,
+                  ...(userConfig ? { userConfig } : {}),
+                  workspace: {
+                    workspacePath: input.cwd,
+                    ...(input.workspaceIdentity
+                      ? { workspaceIdentity: input.workspaceIdentity }
+                      : {}),
+                  },
+                }),
+              withWorkspaceFileLock: (fn) =>
+                withScopedWorkspaceFileLock(
+                  { storageRoot, workspacePath: input.cwd },
+                  fn,
+                ),
+              completeModel: (request, signal) => {
+                const gate = context.nativePluginModelGate ?? fallbackModelGate;
+                return gate.execute({
+                  authorize: () => {
+                    view.assertCurrent();
+                    const grant = readPluginCapabilityGrants(storageRoot).plugins[pluginId]?.ui;
+                    const currentRecord = listInstalledPluginRecords(storageRoot).find(
+                      (item) => item.id === pluginId,
+                    );
+                    if (!currentRecord) {
+                      throw new NativePluginModelCompleteError(
+                        "capability_denied",
+                        "Plugin is not installed",
+                      );
+                    }
+                    const eligible = isCapabilitySourceEligible(
+                      resolveCapabilitySourceKind(
+                        currentRecord,
+                        ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+                      ),
+                    );
+                    const state = resolvePluginUiCapabilityStates({
+                      declarations,
+                      ...(grant ? { grant } : {}),
+                      eligible,
+                      installDigest: view.installDigest,
+                      installIdentity: view.installIdentity,
+                      workspaceKey,
+                    }).find(
+                      (entry) =>
+                        entry.declaration.id === PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY,
+                    )?.state;
+                    if (state !== "granted") {
+                      throw new NativePluginModelCompleteError(
+                        "capability_denied",
+                        `Capability ${PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY} is not granted`,
+                      );
+                    }
+                  },
+                  pluginId,
+                  request,
+                  sessionId: input.sessionId,
+                  signal,
+                  workspaceKey,
+                });
+              },
+            });
+            cleanups.push(minted.dispose);
+            cleanups.push(() => {
+              void view.release().catch(() => undefined);
+            });
+            for (const entryPath of resolvedPaths) {
+              entries.push({ pluginId, entryPath, gui: minted.handle });
+            }
+            kept = true;
+          } finally {
+            if (!kept) void view.release().catch(() => undefined);
           }
+        } catch (error) {
+          context.logger?.warn("failed to load package piExtension from install view", {
+            error: error instanceof Error ? error.message : String(error),
+            pluginId,
+          });
         }
       }
 

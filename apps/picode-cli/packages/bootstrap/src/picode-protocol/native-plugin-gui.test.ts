@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
   computePluginInstallDigest,
+  getPluginInstallView,
   grantPluginCapabilities,
   installLocalPlugin,
+  invalidatePluginInstallView,
   resetPluginInstallViews,
   resolvePluginInstallIdentity,
   revokePluginCapabilities,
@@ -191,6 +193,53 @@ test("nativePlugin/gui routes self-contained state, streams, calls, interactions
       ["bottom-logs", "git-runner"],
     );
 
+    const brokenId = "broken-gui@fixture-market";
+    const brokenPath = join(root, "installs", "broken-gui");
+    const linkedDirectory = join(brokenPath, "linked-directory");
+    await mkdir(join(brokenPath, ".picode-plugin"), { recursive: true });
+    await writeFile(join(brokenPath, ".picode-plugin", "plugin.json"), JSON.stringify({
+      name: "broken-gui",
+      version: "1.0.0",
+      contributions: {
+        schemaVersion: 1,
+        entries: [{
+          id: "extra-logs",
+          kind: "ui",
+          version: 1,
+          slot: "workspace.bottomPane.tab",
+          scope: "session",
+          renderer: "native",
+          title: "Extra Logs",
+          view: { type: "log", streamId: "main" },
+        }],
+      },
+    }));
+    await symlink(env.HOME, linkedDirectory, "junction");
+    await writeFile(join(pluginStorage, "installed_plugins.json"), JSON.stringify({
+      plugins: [record, { ...record, id: brokenId, name: "broken-gui", installPath: brokenPath }],
+      version: 1,
+    }));
+    await writeFile(join(workspacePath, ".PiCode", "config.json"), JSON.stringify({
+      plugins: { enabledPlugins: { [pluginId]: true, [brokenId]: true } },
+    }));
+    const partial = await callGui({ kind: "listContributions" });
+    assert.equal(partial.status, "ok");
+    if (partial.result.status !== "contributions") throw new Error("expected contributions");
+    assert.equal(partial.result.partial, true);
+    assert.deepEqual(partial.result.contributions.map((c) => c.contributionId), ["bottom-logs", "git-runner"]);
+    await rm(linkedDirectory);
+    const recovered = await callGui({ kind: "listContributions" });
+    assert.equal(recovered.status, "ok");
+    if (recovered.result.status !== "contributions") throw new Error("expected contributions");
+    assert.equal(recovered.result.partial, undefined);
+    assert.ok(recovered.result.contributions.some((c) => c.contributionId === "extra-logs"));
+    await writeFile(join(brokenPath, ".picode-plugin", "plugin.json"), "{");
+    const undiscovered = await callGui({ kind: "listContributions" });
+    assert.equal(undiscovered.status, "ok");
+    if (undiscovered.result.status !== "contributions") throw new Error("expected contributions");
+    assert.equal(undiscovered.result.partial, true);
+    assert.deepEqual(undiscovered.result.contributions.map((c) => c.contributionId), ["bottom-logs", "git-runner"]);
+
     // 2. 会话内 Pi Extension handle：publishState + pushStream + onCall + requestInteraction
     const minted = hub.mintSessionHandle({ pluginId, workspaceKey: workspacePath, sessionId: "s-1" });
     minted.handle.publishState("bottom-logs", { running: 1 });
@@ -372,6 +421,7 @@ test("rejects symlink or escaping piExtensions in nativePluginPiExtensions", asy
     mkdir(join(pluginDir, ".picode-plugin"), { recursive: true }),
   ]);
   await writeFile(outsideFile, "export default () => {};\n");
+  await writeFile(join(pluginDir, "valid.ts"), "export default () => {};\n");
   await writeFile(join(pluginDir, "link.ts"), "export default () => {};\n").catch(() => undefined);
   await rm(join(pluginDir, "link.ts"), { force: true });
   let symlinkCreated = false;
@@ -386,7 +436,7 @@ test("rejects symlink or escaping piExtensions in nativePluginPiExtensions", asy
     JSON.stringify({
       name: "sec-ext",
       version: "1.0.0",
-      piExtensions: ["../outside.ts", ...(symlinkCreated ? ["link.ts"] : [])],
+      piExtensions: ["valid.ts", "../outside.ts", ...(symlinkCreated ? ["link.ts"] : [])],
     }),
   );
   await writeFile(
@@ -398,9 +448,14 @@ test("rejects symlink or escaping piExtensions in nativePluginPiExtensions", asy
   const ctx = { deps: { env }, logger: silentLogger, pluginGuiHub: hub } as unknown as ZCodeProtocolAgentServerContext;
   const ports = createPiCapabilityPorts(() => ctx);
   const plan = await ports.nativePluginPiExtensions!({ cwd: workspacePath, sessionId: "s-sec" });
-  assert.equal(plan.entries.length, 0);
-  plan.dispose();
-  hub.dispose();
+  try {
+    assert.equal(plan.entries.length, 1);
+    assert.equal(plan.entries[0]?.pluginId, "sec-ext@inline");
+    assert.equal(plan.entries[0]?.entryPath, join(pluginDir, "valid.ts"));
+  } finally {
+    plan.dispose();
+    hub.dispose();
+  }
   void zcodeProtocolMethods;
 });
 
@@ -631,11 +686,21 @@ test("pi.gui.readConfig reads live User + Workspace non-sensitive config without
     JSON.stringify({ plugins: { enabledPlugins: { [record.id]: true } } }),
   );
 
+  const authority = new NativePluginRuntimeAuthority({ env, storageRoot: pluginStorage });
   const hub = new PluginGuiHub();
-  const ctx = { deps: { env }, logger: silentLogger, pluginGuiHub: hub } as unknown as ZCodeProtocolAgentServerContext;
+  const ctx = { deps: { env }, logger: silentLogger, pluginGuiHub: hub, nativePluginRuntime: authority } as unknown as ZCodeProtocolAgentServerContext;
   const ports = createPiCapabilityPorts(() => ctx);
+  const prepare = authority.prepare.bind(authority);
+  const preparing = prepare({ workspaceKey: workspacePath, workspacePath });
+  const reusePreparation = t.mock.method(authority, "prepare", (input) => {
+    const pending = prepare(input);
+    assert.equal(pending, preparing);
+    return pending;
+  });
   const plan = await ports.nativePluginPiExtensions!({ cwd: workspacePath, sessionId: "s-cfg" });
   try {
+    assert.equal(reusePreparation.mock.callCount(), 1);
+    reusePreparation.mock.restore();
     assert.equal(plan.entries.length, 1);
     const gui = plan.entries[0]!.gui;
     assert.deepEqual(await gui.readConfig(), {
@@ -674,9 +739,55 @@ test("pi.gui.readConfig reads live User + Workspace non-sensitive config without
       sinceSequence: 0,
     });
     assert.equal(polledWithSession.events.length, 1);
+
+    await t.test("loads healthy managed entries from partial preparation", async (subtest) => {
+      subtest.mock.method(authority, "prepare", async () => "partial" as const);
+      const partial = await ports.nativePluginPiExtensions!({ cwd: workspacePath, sessionId: "s-partial" });
+      try {
+        assert.deepEqual(partial.entries.map(({ pluginId }) => pluginId), [record.id]);
+      } finally {
+        partial.dispose();
+      }
+    });
+
+    await t.test("skips managed entries when preparation is unavailable", async (subtest) => {
+      subtest.mock.method(authority, "prepare", async () => "unavailable" as const);
+      const unavailable = await ports.nativePluginPiExtensions!({ cwd: workspacePath, sessionId: "s-unavailable" });
+      try {
+        assert.deepEqual(unavailable.entries, []);
+      } finally {
+        unavailable.dispose();
+      }
+    });
+
+    await t.test("rejects a replacement copy with the same install generation", async (subtest) => {
+      const list = authority.listAssembledContributions.bind(authority);
+      const original = authority.generationSnapshot(record.id, workspacePath);
+      assert.ok(original);
+      subtest.mock.method(authority, "listAssembledContributions", (workspaceKey) => {
+        const assembled = list(workspaceKey);
+        assert.equal(assembled[0]?.viewId, original.viewId);
+        void invalidatePluginInstallView(pluginStorage, record.id);
+        return assembled;
+      });
+      const replaced = await ports.nativePluginPiExtensions!({ cwd: workspacePath, sessionId: "s-replaced" });
+      const replacementView = await getPluginInstallView({ pluginId: record.id, storageRoot: pluginStorage });
+      try {
+        assert.equal(replacementView.viewId, original.viewId);
+        assert.notEqual(replacementView.copyId, original.copyId);
+        assert.deepEqual(replaced.entries, []);
+      } finally {
+        replaced.dispose();
+        await replacementView.release();
+      }
+    });
+
+    await authority.invalidate([record.id]);
+    assert.equal(await readFile(plan.entries[0]!.entryPath, "utf8"), "export default function () {}\n");
   } finally {
     plan.dispose();
     hub.dispose();
+    await authority.dispose();
   }
 });
 
@@ -748,10 +859,12 @@ test("pi.gui.completeModel shares app.models.complete workspace grant and reject
   const modelGate = new NativePluginModelCompletionGate({
     completePrompt: async ({ providerId, modelId }) => `ext:${providerId}/${modelId}`,
   });
+  const authority = new NativePluginRuntimeAuthority({ env, storageRoot: pluginStorage });
   const ctx = {
     deps: { env },
     logger: silentLogger,
     nativePluginModelGate: modelGate,
+    nativePluginRuntime: authority,
     pluginGuiHub: hub,
   } as unknown as ZCodeProtocolAgentServerContext;
   const ports = createPiCapabilityPorts(() => ctx);
@@ -806,6 +919,7 @@ test("pi.gui.completeModel shares app.models.complete workspace grant and reject
   } finally {
     plan.dispose();
     hub.dispose();
+    await authority.dispose();
   }
 });
 

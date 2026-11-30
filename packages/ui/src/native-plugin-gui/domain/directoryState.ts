@@ -1,6 +1,7 @@
 import type { ZCodeNativePluginGuiEvent, ZCodeNativePluginGuiResult } from "@picode/shared";
 import type {
   PluginGuiContribution,
+  PluginGuiHostWorkspace,
   PluginGuiModeDescriptor,
   PluginGuiSurfaceSnapshot,
   PluginGuiToolLabel,
@@ -24,6 +25,15 @@ export interface GuiDirectoryState {
   contributions: PluginGuiContribution[];
   surfaces: Record<string, PluginGuiSurfaceSnapshot>;
   loading: boolean;
+}
+
+export function resolveLocalGuiWorkspace(
+  workspacePath: string,
+  workspaceIdentity: string,
+  remoteSessionId: string,
+): PluginGuiHostWorkspace | null {
+  if (!workspacePath || remoteSessionId || workspaceIdentity.startsWith("remote:")) return null;
+  return { workspacePath, ...(workspaceIdentity ? { workspaceIdentity } : {}) };
 }
 
 export function guiSurfaceKeyOf(pluginId: string, surfaceId: string, sessionId?: string): string {

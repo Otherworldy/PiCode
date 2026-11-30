@@ -200,6 +200,277 @@ describe("MCP App NDJSON admission", () => {
 });
 
 describe("native plugin gui bridge admission", () => {
+  it("admits attachment lifecycle and the GUI directory ahead of a session backlog", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const releaseRead = Promise.withResolvers<void>();
+    const releaseSend = Promise.withResolvers<void>();
+    const entered: Array<string | number> = [];
+    const responded: Array<string | number> = [];
+    output.on("data", (line: Buffer) => responded.push(JSON.parse(line.toString()).id));
+    const transport = new ZCodeProtocolNdjsonConnection({
+      input,
+      output,
+      async handleMessage(message) {
+        if (!("method" in message) || !("id" in message)) return;
+        entered.push(message.id);
+        if (message.id === "read") await releaseRead.promise;
+        if (message.id === "send") await releaseSend.promise;
+        return { id: message.id, result: {} };
+      },
+    });
+    const target = { workspacePath: "/work" };
+    const workspace = { ...target, workspaceKey: "/work" };
+    const connection = { attachmentId: "window", connectionGeneration: 1, workspace };
+    const owner = { ...connection, clientKind: "desktop" };
+    const session = { sessionId: "session" };
+    const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+    transport.start();
+    try {
+      input.write(`${JSON.stringify({ id: "read", method: "session/read", params: session })}\n`);
+      await flush();
+      expect(entered).toEqual(["read"]);
+
+      input.write(
+        [
+          { id: "send", method: "session/send", params: { ...session, content: "queued" } },
+          {
+            id: "attach",
+            method: "nativePlugin/attachment",
+            params: { ...owner, action: "attach" },
+          },
+          {
+            id: "change",
+            method: "nativePlugin/directoryChanged",
+            params: { workspace },
+          },
+          {
+            id: "directory",
+            method: "nativePlugin/gui",
+            params: { ...owner, operation: { kind: "listContributions", workspace: target } },
+          },
+          { id: "stop", method: "session/stop", params: session },
+          {
+            id: "mutate",
+            method: "plugins/setEnabled",
+            params: { workspace, pluginId: "plugin", enabled: false },
+          },
+          {
+            id: "open",
+            method: "nativePlugin/gui",
+            params: {
+              ...owner,
+              operation: {
+                kind: "openSurface",
+                workspace: target,
+                pluginId: "plugin",
+                surfaceId: "panel",
+              },
+            },
+          },
+          {
+            id: "detach",
+            method: "nativePlugin/attachment",
+            params: { ...connection, action: "detach" },
+          },
+        ]
+          .map((frame) => `${JSON.stringify(frame)}\n`)
+          .join(""),
+      );
+      await flush();
+      expect([...entered]).toEqual(["read", "attach", "change", "directory", "detach"]);
+      expect(responded).toEqual(["attach", "change", "directory", "detach"]);
+
+      releaseRead.resolve();
+      await flush();
+      expect(entered).toEqual(["read", "attach", "change", "directory", "detach", "send", "stop"]);
+    } finally {
+      releaseRead.resolve();
+      releaseSend.resolve();
+      input.end();
+      await transport.waitForClose();
+    }
+    expect(entered).toEqual([
+      "read",
+      "attach",
+      "change",
+      "directory",
+      "detach",
+      "send",
+      "stop",
+      "mutate",
+      "open",
+    ]);
+  });
+
+  it("waits for earlier queued and in-flight native plugin writes, not the remaining session FIFO", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const session = Promise.withResolvers<void>();
+    const disable = Promise.withResolvers<void>();
+    const uninstall = Promise.withResolvers<void>();
+    const configure = Promise.withResolvers<void>();
+    const backlog = Promise.withResolvers<void>();
+    const entered: Array<string | number> = [];
+    const responded: Array<string | number> = [];
+    output.on("data", (line: Buffer) => responded.push(JSON.parse(line.toString()).id));
+    const transport = new ZCodeProtocolNdjsonConnection({
+      input,
+      output,
+      async handleMessage(message) {
+        if (!("method" in message) || !("id" in message)) return;
+        entered.push(message.id);
+        if (message.id === "session") await session.promise;
+        if (message.id === "disable") await disable.promise;
+        if (message.id === "uninstall") await uninstall.promise;
+        if (message.id === "configure") await configure.promise;
+        if (message.id === "backlog") await backlog.promise;
+        return { id: message.id, result: {} };
+      },
+    });
+    const target = { workspacePath: "/work" };
+    const workspace = { ...target, workspaceKey: "/work" };
+    const owner = {
+      attachmentId: "window",
+      connectionGeneration: 1,
+      clientKind: "desktop",
+      workspace,
+    };
+    const directory = {
+      method: "nativePlugin/gui",
+      params: { ...owner, operation: { kind: "listContributions", workspace: target } },
+    };
+    const send = (...frames: { id: string; method: string; params?: unknown }[]) =>
+      input.write(frames.map((frame) => `${JSON.stringify(frame)}\n`).join(""));
+    const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+    transport.start();
+    try {
+      send(
+        { id: "session", method: "session/read" },
+        {
+          id: "disable",
+          method: "plugins/setEnabled",
+          params: { workspace, pluginId: "plugin", enabled: false },
+        },
+        {
+          id: "uninstall",
+          method: "plugins/uninstall",
+          params: { workspace, pluginId: "plugin" },
+        },
+      );
+      await flush();
+      expect(entered).toEqual(["session"]);
+
+      session.resolve();
+      await flush();
+      expect(entered).toEqual(["session", "disable"]);
+      send(
+        { id: "backlog", method: "session/send" },
+        {
+          id: "attach",
+          method: "nativePlugin/attachment",
+          params: { ...owner, action: "attach" },
+        },
+        { id: "change", method: "nativePlugin/directoryChanged", params: { workspace } },
+        { id: "directory", ...directory },
+        {
+          id: "configure",
+          method: "nativePlugin/page",
+          params: {
+            kind: "configureSettingsPage",
+            workspace: target,
+            connectionAttachmentId: owner.attachmentId,
+            connectionGeneration: owner.connectionGeneration,
+            instanceId: "settings-page",
+            scope: "workspace",
+            options: { enabled: true },
+          },
+        },
+        { id: "configured-directory", ...directory },
+        {
+          id: "install",
+          method: "plugins/installLocal",
+          params: { workspace, path: "/plugin" },
+        },
+      );
+      await flush();
+      expect([...entered]).toEqual(["session", "disable", "attach", "change"]);
+
+      disable.resolve();
+      await flush();
+      expect([...entered]).toEqual(["session", "disable", "attach", "change", "uninstall"]);
+
+      uninstall.resolve();
+      await flush();
+      expect(entered).toContain("backlog");
+      expect(entered).toContain("configure");
+      expect(entered).not.toContain("configured-directory");
+      const beforeSave = ["session", "attach", "change", "disable", "uninstall", "directory"];
+      expect([...responded]).toEqual(beforeSave);
+
+      configure.resolve();
+      await flush();
+      expect(responded).toEqual([...beforeSave, "configure", "configured-directory"]);
+    } finally {
+      session.resolve();
+      disable.resolve();
+      uninstall.resolve();
+      configure.resolve();
+      backlog.resolve();
+      input.end();
+      await transport.waitForClose();
+    }
+    expect(responded.slice(-2)).toEqual(["backlog", "install"]);
+  });
+
+  it("drains short attachment and write-ordered directory responses after EOF", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const responded: Array<string | number> = [];
+    output.on("data", (line: Buffer) => responded.push(JSON.parse(line.toString()).id));
+    const transport = new ZCodeProtocolNdjsonConnection({
+      input,
+      output,
+      async handleMessage(message) {
+        if (!("method" in message) || !("id" in message)) return;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return { id: message.id, result: { status: "ok" } };
+      },
+    });
+    const target = { workspacePath: "/work" };
+    const workspace = { ...target, workspaceKey: "/work" };
+    const owner = {
+      attachmentId: "window",
+      clientKind: "desktop",
+      connectionGeneration: 1,
+      workspace,
+    };
+    transport.start();
+    input.end(
+      [
+        {
+          id: "attach",
+          method: "nativePlugin/attachment",
+          params: { ...owner, action: "attach" },
+        },
+        {
+          id: "disable",
+          method: "plugins/setEnabled",
+          params: { workspace, pluginId: "plugin", enabled: false },
+        },
+        {
+          id: "directory",
+          method: "nativePlugin/gui",
+          params: { ...owner, operation: { kind: "listContributions", workspace: target } },
+        },
+      ]
+        .map((frame) => JSON.stringify(frame))
+        .join("\n"),
+    );
+    await transport.waitForClose();
+    expect(responded).toEqual(["attach", "disable", "directory"]);
+  });
+
   it("lets attachment detach and surface unsubscribe through while a gui call is pending", async () => {
     const input = new PassThrough();
     const output = new PassThrough();

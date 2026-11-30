@@ -15,7 +15,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../../../..");
 
 /** 启动夹具，返回 `{ app, page, fixtureUrl, dispose }`；`onPhase` 用于超时诊断。 */
-export async function launchNativePluginPanelFixture({ onPhase } = {}) {
+export async function launchNativePluginPanelFixture({
+  onPhase,
+  entryPoint = join(here, "fixture.tsx"),
+} = {}) {
   onPhase?.("bundle");
   const tempRoot = process.platform === "win32" ? "D:/tmp" : "/tmp";
   await mkdir(tempRoot, { recursive: true });
@@ -36,7 +39,7 @@ export async function launchNativePluginPanelFixture({ onPhase } = {}) {
       "import.meta.env": '{"PROD":true,"DEV":false}',
       "process.env.NODE_ENV": '"production"',
     },
-    entryPoints: [join(here, "fixture.tsx")],
+    entryPoints: [entryPoint],
     format: "iife",
     jsx: "automatic",
     logLevel: "warning",

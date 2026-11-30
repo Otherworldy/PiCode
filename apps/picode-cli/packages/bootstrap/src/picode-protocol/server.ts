@@ -4,6 +4,7 @@ import { resolveZCodeCustomCommandPrompt } from "../custom-command-prompt.js";
 import {
   NATIVE_PLUGIN_WORKSPACE_CHANGES_LIMITS,
   zcodeProtocolMethods,
+  zcodeNativePluginDirectoryChangedParamsSchema,
   zcodeNativePluginAutomationReadResultSchema,
   zcodeNativePluginTodoReadResultSchema,
   zcodeNativePluginWorkspaceChangesParamsSchema,
@@ -76,7 +77,10 @@ import {
   resolveHostPluginStorageRoot,
 } from "./native-plugin-runtime-authority.js";
 import { createProtocolPiProviderAuth } from "./pi-provider-auth.js";
-import { createProtocolNativePluginAttachment } from "./native-plugin-attachment.js";
+import {
+  createProtocolNativePluginAttachment,
+  isUnsupportedNativePluginScope,
+} from "./native-plugin-attachment.js";
 import {
   createProtocolNativePluginGui,
   type NativePluginGuiProtocolOptions,
@@ -907,6 +911,16 @@ export class ZCodeProtocolAgentServer {
         ? { status: "error", code: "invalid-operation" }
         : await this.nativePluginAttachment.request(request.params);
       return this.ok(request.id, result);
+    }
+    if (request.method === zcodeProtocolMethods.nativePluginDirectoryChanged) {
+      // 管理进程写盘后的 Host 私有帧。新目录读取不得搭上写盘前的装配。
+      const parsed = zcodeNativePluginDirectoryChangedParamsSchema.safeParse(request.params);
+      if (this.clientDisconnectError || !parsed.success || isUnsupportedNativePluginScope(parsed.data.workspace)) {
+        return this.fail(request.id, -32602, "Invalid native plugin directory target");
+      }
+      const { workspacePath, workspaceIdentity } = parsed.data.workspace;
+      this.context.nativePluginRuntime?.forgetPreparation(workspaceIdentity?.trim() || workspacePath);
+      return this.ok(request.id, { acknowledged: true });
     }
     if (request.method === zcodeProtocolMethods.nativePluginGui) {
       if (this.clientDisconnectError) {

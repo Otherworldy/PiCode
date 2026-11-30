@@ -1,3 +1,4 @@
+import { createUuid } from "@picode/shared";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useServices } from "@/hooks/useServices.js";
 import type {
@@ -16,15 +17,15 @@ import {
   EMPTY_GUI_MODES,
   EMPTY_GUI_TOOL_LABELS,
   guiSurfaceKeyOf,
+  resolveLocalGuiWorkspace,
 } from "../domain/directoryState.js";
 import { buildOpenSurfaceRequestFromEvent, enrichOpenSurfaceRequest } from "../domain/localizeContribution.js";
 import { DirectorySurfaceStore } from "./directorySurfaceStore.js";
 import { PluginGuiDirectoryContext, PluginGuiSurfaceStoreContext, type PluginGuiDirectoryValue } from "./pluginGuiDirectoryContext.js";
 
 export {
-  surfaceKeyOf, useHasVisibleGuiSection, useOptionalPluginGuiDirectory,
-  usePluginGuiModes, usePluginGuiPageBudget, usePluginGuiSlot,
-  usePluginGuiSurface, type PluginGuiDirectoryValue,
+  surfaceKeyOf, useHasVisibleGuiSection, useOptionalPluginGuiDirectory, usePluginGuiModes,
+  usePluginGuiPageBudget, usePluginGuiSlot, usePluginGuiSurface, type PluginGuiDirectoryValue,
 } from "./pluginGuiDirectoryContext.js";
 
 export function PluginGuiDirectoryProvider({
@@ -54,16 +55,9 @@ export function PluginGuiDirectoryProvider({
   const rawPath = workspace?.workspacePath?.trim() ?? "";
   const rawIdentity = workspace?.workspaceIdentity?.trim() ?? "";
   const rawRemote = workspace?.remoteSessionId?.trim() ?? "";
-  const isRemote = Boolean(rawRemote || rawIdentity.startsWith("remote:"));
-  const effectiveWorkspace = useMemo<PluginGuiHostWorkspace | null>(
-    () =>
-      rawPath && !isRemote
-        ? {
-            workspacePath: rawPath,
-            ...(rawIdentity ? { workspaceIdentity: rawIdentity } : {}),
-          }
-        : null,
-    [isRemote, rawIdentity, rawPath],
+  const effectiveWorkspace = useMemo(
+    () => resolveLocalGuiWorkspace(rawPath, rawIdentity, rawRemote),
+    [rawIdentity, rawPath, rawRemote],
   );
   const workspaceKey = effectiveWorkspace
     ? effectiveWorkspace.workspaceIdentity || effectiveWorkspace.workspacePath
@@ -86,18 +80,20 @@ export function PluginGuiDirectoryProvider({
   );
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+  const scope = useMemo(() => ({ workspaceKey, guiService }), [workspaceKey, guiService]);
+  const [directoryScope, setDirectoryScope] = useState(scope);
+  const isCurrentDirectory = directoryScope === scope;
 
   const lastSequenceRef = useRef<number>(0);
   const workspaceGenerationRef = useRef<number>(0);
   const refreshSeqRef = useRef<number>(0);
-  const prevWorkspaceKeyRef = useRef<string>(workspaceKey);
+  const prevScopeRef = useRef(scope);
   const prevVisibleRef = useRef<boolean>(isVisible);
   const subscribedKeysRef = useRef<
     Map<string, { pluginId: string; surfaceId: string; sessionId?: string }>
   >(new Map());
   const completedSubscribeKeysRef = useRef<Set<string>>(new Set());
   const inFlightSubscribeRef = useRef<Map<string, Promise<void>>>(new Map());
-  const commandSeqRef = useRef(0);
   const onOpenSurfaceRef = useRef(onOpenSurface);
   onOpenSurfaceRef.current = onOpenSurface;
 
@@ -136,7 +132,7 @@ export function PluginGuiDirectoryProvider({
         setContributions((prev) => (areGuiContributionsEqual(prev, nextContributions) ? prev : nextContributions));
         setModes((prev) => (areGuiModesEqual(prev, nextModes) ? prev : nextModes));
         setToolLabels((prev) => (areGuiToolLabelsEqual(prev, nextLabels) ? prev : nextLabels));
-        setLoadFailed(false);
+        setLoadFailed(res.partial === true);
       } else {
         setLoadFailed(true);
       }
@@ -147,7 +143,6 @@ export function PluginGuiDirectoryProvider({
       setLoading(false);
     }
   }, [activeSessionId, effectiveWorkspace, guiService, resetDirectoryState]);
-
   const refreshContributionsRef = useRef(refreshContributions);
   refreshContributionsRef.current = refreshContributions;
 
@@ -192,7 +187,6 @@ export function PluginGuiDirectoryProvider({
     },
     [effectiveWorkspace, guiService, surfaceStore],
   );
-
   // 工作区或传输通道切换时重置快照与事件订阅（不随 activeSessionId 切换反复重建事件通道）
   useEffect(() => {
     workspaceGenerationRef.current += 1;
@@ -201,23 +195,27 @@ export function PluginGuiDirectoryProvider({
     completedSubscribeKeysRef.current.clear();
     inFlightSubscribeRef.current.clear();
 
-    const workspaceChanged = prevWorkspaceKeyRef.current !== workspaceKey;
-    prevWorkspaceKeyRef.current = workspaceKey;
+    const scopeChanged = prevScopeRef.current !== scope;
+    if (scopeChanged) {
+      prevScopeRef.current = scope;
+      setDirectoryScope(scope);
+    }
 
     if (!guiService || !effectiveWorkspace) {
-      if (workspaceChanged || initialSurfaces === undefined) surfaceStore.reset();
-      if (workspaceChanged || initialContributions === undefined)
+      if (scopeChanged || initialSurfaces === undefined) surfaceStore.reset();
+      if (scopeChanged || initialContributions === undefined)
         setContributions((prev) => (prev.length === 0 ? prev : EMPTY_GUI_CONTRIBUTIONS));
-      if (workspaceChanged || initialModes === undefined)
+      if (scopeChanged || initialModes === undefined)
         setModes((prev) => (prev.length === 0 ? prev : EMPTY_GUI_MODES));
-      if (workspaceChanged || initialToolLabels === undefined)
+      if (scopeChanged || initialToolLabels === undefined)
         setToolLabels((prev) => (Object.keys(prev).length === 0 ? prev : EMPTY_GUI_TOOL_LABELS));
       setLoadFailed(false);
       setLoading(false);
       return;
     }
 
-    if (workspaceChanged) {
+    if (scopeChanged) {
+      // 同一工作区重连时也要清理旧连接的快照。
       surfaceStore.reset();
       resetDirectoryState();
       setLoadFailed(false);
@@ -267,7 +265,7 @@ export function PluginGuiDirectoryProvider({
   }, [
     effectiveWorkspace, guiService, initialContributions, initialModes,
     initialSurfaces, initialToolLabels, resetDirectoryState,
-    subscribeSurface, surfaceStore, workspaceKey,
+    scope, subscribeSurface, surfaceStore, workspaceKey,
   ]);
 
   // 独立刷新目录（工作区或当前会话切换仅重算 hasBackend 与贡献列表，不清空既有表面状态）
@@ -287,8 +285,8 @@ export function PluginGuiDirectoryProvider({
 
   const call = useCallback<PluginGuiDirectoryValue["call"]>(
     async (input) => {
-      commandSeqRef.current += 1;
-      const commandId = `ui-cmd-${commandSeqRef.current}`;
+      // 菜单重开会重建目录，与同附件上仍缓存的旧命令必须使用不同 ID。
+      const commandId = createUuid();
       if (!guiService || !effectiveWorkspace) {
         return {
           status: "called",
@@ -348,7 +346,6 @@ export function PluginGuiDirectoryProvider({
   const openSurface = useCallback((request: PluginGuiOpenSurfaceRequest) => {
     onOpenSurfaceRef.current?.(enrichOpenSurfaceRequest(contributionsRef.current, request));
   }, []);
-
   const touchPageBudget = useCallback(
     (pageKey: string) => surfaceStore.touchPageBudget(pageKey),
     [surfaceStore],
@@ -359,11 +356,11 @@ export function PluginGuiDirectoryProvider({
       workspace: effectiveWorkspace,
       workspaceKey,
       activeSessionId,
-      contributions,
-      modes,
-      toolLabels,
-      loading,
-      loadFailed,
+      contributions: isCurrentDirectory ? contributions : EMPTY_GUI_CONTRIBUTIONS,
+      modes: isCurrentDirectory ? modes : EMPTY_GUI_MODES,
+      toolLabels: isCurrentDirectory ? toolLabels : EMPTY_GUI_TOOL_LABELS,
+      loading: isCurrentDirectory && loading,
+      loadFailed: isCurrentDirectory && loadFailed,
       get surfaces() {
         return surfaceStore.getSurfacesRecord();
       },
@@ -378,7 +375,7 @@ export function PluginGuiDirectoryProvider({
       openSurface,
     }),
     [
-      activeSessionId, call, contributions, effectiveWorkspace, loadFailed, loading,
+      activeSessionId, call, contributions, effectiveWorkspace, isCurrentDirectory, loadFailed, loading,
       modes, openSurface, refreshContributions, resolveInteraction,
       subscribeSurface, surfaceStore, toolLabels, touchPageBudget, workspaceKey,
     ],

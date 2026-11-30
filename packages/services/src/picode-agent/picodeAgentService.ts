@@ -1,5 +1,6 @@
 import { piProviderAuthClients } from "./piProviderAuthAttachment.js";
 import {
+  NATIVE_PLUGIN_DIRECTORY_REQUEST_OPTIONS,
   nativePluginAttachmentClients,
   nativePluginCatalogChangeEvents,
   type NativePluginAttachmentRuntimePolicy,
@@ -128,6 +129,7 @@ import {
   summarizeOfficialMcpIdentityHeaders,
   zcodeProtocolEmptyResultSchema,
   zcodeProtocolMethods,
+  zcodeNativePluginDirectoryChangedResultSchema,
   type ZCodeProtocolMethod,
   zcodeProtocolNotifications,
   zcodeSessionCloseResultSchema,
@@ -1240,7 +1242,31 @@ export function createZCodeAgentService(
   // 插件安装/卸载/启停/授权跑在独立 `pluginProcessManager` 控制面进程，与工作区进程隔离；
   // 写盘成功后通过本服务级事件通知各端口的 `nativePluginAttachment` 刷新活跃工作区目录。
   const nativePluginCatalogChangedEmitter = new Emitter<NativePluginCatalogChangeEvent>();
-  const emitNativePluginCatalogChanged = (workspaceKey?: string): void => {
+  const emitNativePluginCatalogChanged = async (workspaceKey?: string): Promise<void> => {
+    // 已写盘的变更必须先越过工作区 CLI 的装配边界，再通知各连接重读。
+    await Promise.all(
+      [...activeClientsByWorkspaceKey].flatMap(([key, { client, workspace }]) => {
+        if (
+          (workspaceKey && key !== workspaceKey) ||
+          client.isDisposed ||
+          workspace.remoteSessionId ||
+          isRemoteWorkspaceIdentity(key)
+        ) return [];
+        return [client.request(
+          zcodeProtocolMethods.nativePluginDirectoryChanged,
+          { workspace: buildWorkspaceRef(workspace) },
+          zcodeNativePluginDirectoryChangedResultSchema,
+          NATIVE_PLUGIN_DIRECTORY_REQUEST_OPTIONS,
+        ).catch((error: unknown) => {
+          if (!client.isDisposed && !isProtocolMethodNotFoundError(error)) {
+            logger.warn(undefined, "原生插件目录换代未确认", {
+              workspaceKey: key,
+              message: error instanceof Error ? error.message : String(error),
+            });
+          }
+        })];
+      }),
+    );
     nativePluginCatalogChangedEmitter.fire(workspaceKey ? { workspaceKey } : {});
   };
   // v4 conversation 帧 fan-out：workspace 级 emitter，renderer 侧按 topic 自行路由。
@@ -4662,7 +4688,7 @@ export function createZCodeAgentService(
         zcodePluginsInstallResultSchema,
       );
       if (result.installedPlugins.length > 0) {
-        emitNativePluginCatalogChanged(
+        await emitNativePluginCatalogChanged(
           params.scope === "workspace" ? resolveWorkspaceKey(params) : undefined,
         );
       }
@@ -4684,7 +4710,7 @@ export function createZCodeAgentService(
         zcodePluginsInstallResultSchema,
       );
       if (result.installedPlugins.length > 0) {
-        emitNativePluginCatalogChanged();
+        await emitNativePluginCatalogChanged();
       }
       return result;
     },
@@ -4700,7 +4726,7 @@ export function createZCodeAgentService(
         zcodePluginsUninstallResultSchema,
       );
       if (result.removedPlugin) {
-        emitNativePluginCatalogChanged();
+        await emitNativePluginCatalogChanged();
       }
       return result;
     },
@@ -4712,7 +4738,7 @@ export function createZCodeAgentService(
         zcodePluginsInstallResultSchema,
       );
       if (result.installedPlugins.length > 0) {
-        emitNativePluginCatalogChanged();
+        await emitNativePluginCatalogChanged();
       }
       return result;
     },
@@ -4724,7 +4750,7 @@ export function createZCodeAgentService(
         zcodePluginsRestoreBuiltinResultSchema,
       );
       if (!result.diagnostics.some((diagnostic) => diagnostic.severity === "error")) {
-        emitNativePluginCatalogChanged();
+        await emitNativePluginCatalogChanged();
       }
       return result;
     },
@@ -4768,7 +4794,7 @@ export function createZCodeAgentService(
         params,
         zcodePluginsGrantCapabilitiesResultSchema,
       );
-      emitNativePluginCatalogChanged();
+      await emitNativePluginCatalogChanged();
       return result;
     },
 
@@ -4778,7 +4804,7 @@ export function createZCodeAgentService(
         params,
         zcodePluginsRevokeCapabilitiesResultSchema,
       );
-      emitNativePluginCatalogChanged();
+      await emitNativePluginCatalogChanged();
       return result;
     },
 
@@ -4797,7 +4823,7 @@ export function createZCodeAgentService(
         params,
         zcodePluginsSetEnabledResultSchema,
       );
-      emitNativePluginCatalogChanged(
+      await emitNativePluginCatalogChanged(
         params.scope === "workspace" ? resolveWorkspaceKey(params) : undefined,
       );
       return result;
@@ -6052,8 +6078,8 @@ export function createZCodeAgentService(
     },
   };
   piProviderAuthClients.set(service, getReadOnlyClient);
-  // 原生插件附件同样只经受信 stdio client：被动观察走 existing-only，
-  // 活跃工作区的 GUI/Page 显式请求允许按需拉起只读 client，不提升模型执行权限。
+  // 原生插件附件同样只经受信 stdio client：手机与被动观察只用现有运行时，
+  // 桌面 GUI/Page 显式请求允许按需拉起只读 client，不提升模型执行权限。
   nativePluginAttachmentClients.set(
     service,
     Object.assign(

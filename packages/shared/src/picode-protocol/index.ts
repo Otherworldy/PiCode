@@ -3802,6 +3802,7 @@ export const zcodeProtocolMethods = {
   // 有界变更监听的停等接收（subscribe/next/release）：只回答合并且无路径的失效事件。
   nativePluginWorkspaceChanges: "nativePlugin/workspaceChanges",
   nativePluginGui: "nativePlugin/gui",
+  nativePluginDirectoryChanged: "nativePlugin/directoryChanged",
   nativePluginPageSettings: "nativePlugin/pageSettings",
   nativePluginPage: "nativePlugin/page",
   // 选择票据签发与交接的 Host→CLI 复核帧（task 4.6）：只复核实例、附件、来源与授权，
