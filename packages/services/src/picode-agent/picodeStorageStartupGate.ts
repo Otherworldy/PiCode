@@ -88,22 +88,29 @@ export class ZCodeStorageStartupGate {
     return true;
   }
 
-  async wait(signal?: AbortSignal): Promise<void> {
+  async wait(signal?: AbortSignal, deadline?: { at: number; error: () => Error }): Promise<void> {
     signal?.throwIfAborted();
     if (this.terminalError) throw this.terminalError;
     if (!this.pending || this.current?.phase === "ready") return;
-    if (!signal) return this.pending;
-    let abort!: () => void;
+    if (!signal && !deadline) return this.pending;
+    // 等锁可能持续很久；取消或到期时移除订阅，避免在共享 pending 上留下回调。
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const subscription = this.onDidChange((state) => {
+      if (this.terminalError) reject(this.terminalError);
+      else if (state.phase === "ready") resolve();
+    });
+    const abort = () => reject(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
+    // 只结束这次等待，不改变 gate 和进程的启动状态。
+    const timer =
+      deadline &&
+      setTimeout(() => reject(deadline.error()), Math.ceil(deadline.at - performance.now()));
     try {
-      await Promise.race([
-        this.pending,
-        new Promise<never>((_, reject) => {
-          abort = () => reject(signal.reason);
-          signal.addEventListener("abort", abort, { once: true });
-        }),
-      ]);
+      await promise;
     } finally {
-      signal.removeEventListener("abort", abort);
+      clearTimeout(timer);
+      subscription.dispose();
+      signal?.removeEventListener("abort", abort);
     }
   }
 

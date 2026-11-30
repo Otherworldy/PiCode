@@ -9,6 +9,12 @@ import type {
 import { zcodeProtocolMessageSchema, zcodeProtocolMethods } from "@picode/shared";
 import { StringDecoder } from "node:string_decoder";
 import type { Logger } from "@picode/contracts";
+import {
+  isNativePluginWrite,
+  readNativePluginGuiOperationKind,
+  readNativePluginPageKind,
+  shouldBypassProcessingQueue,
+} from "./transport-routing.js";
 
 type ZCodeProtocolOutgoingMessage =
   | ZCodeProtocolError
@@ -47,86 +53,6 @@ function extractRequestId(decoded: unknown): string | null {
   }
   return null;
 }
-// MCP App 的请求由实例凭证和 callId 隔离；若与普通命令一起等待完成，
-// uiCallTool 会挡住自己的 cancel/close，真实 stdio 链路将死锁。
-const MCP_APP_CONCURRENT_METHODS = new Set<string>([
-  zcodeProtocolMethods.mcpReadResource,
-  zcodeProtocolMethods.mcpUiOpenInstance,
-  zcodeProtocolMethods.mcpUiCloseInstance,
-  zcodeProtocolMethods.mcpUiValidateInstance,
-  zcodeProtocolMethods.mcpUiCallTool,
-  zcodeProtocolMethods.mcpUiSampling,
-  zcodeProtocolMethods.mcpUiCancelSampling,
-  zcodeProtocolMethods.mcpUiCancelCall,
-  zcodeProtocolMethods.mcpUiReadResource,
-  zcodeProtocolMethods.mcpUiListResources,
-  zcodeProtocolMethods.mcpUiListResourceTemplates,
-  zcodeProtocolMethods.mcpUiSubscribeResource,
-  zcodeProtocolMethods.mcpUiUnsubscribeResource,
-  zcodeProtocolMethods.mcpUiRegisterAppTools,
-  zcodeProtocolMethods.mcpUiUnregisterAppTools,
-  zcodeProtocolMethods.mcpUiClaimAppToolCall,
-  zcodeProtocolMethods.mcpUiResolveAppToolCall,
-]);
-
-function readAction(message: ZCodeProtocolMessage): string | undefined {
-  if (!("params" in message)) return undefined;
-  const params = message.params;
-  if (!params || typeof params !== "object" || Array.isArray(params)) return undefined;
-  const action = (params as { action?: unknown }).action;
-  return typeof action === "string" ? action : undefined;
-}
-
-/** 设置页只读。改目录、查更新、装插件仍走串行队列。 */
-function isSettingsCatalogRead(message: ZCodeProtocolMessage): boolean {
-  if (!("method" in message)) return false;
-  if (
-    message.method === zcodeProtocolMethods.pluginsList ||
-    message.method === zcodeProtocolMethods.pluginsOverview ||
-    message.method === zcodeProtocolMethods.pluginsCapabilities ||
-    message.method === zcodeProtocolMethods.pluginsDescribe
-  ) {
-    return true;
-  }
-  const action = readAction(message);
-  return (
-    (message.method === zcodeProtocolMethods.piModelsMutate && action === "get") ||
-    (message.method === zcodeProtocolMethods.piPlugins &&
-      (action === "list" || action === "search" || action === "prerequisites"))
-  );
-}
-
-/**
- * 面板动作调用是长活 runner 调用：让它进串行队列就会把同一连接上的 detach 与面板 close 挡在
- * 后面，用户关掉面板也停不下子进程。只旁路 `invoke`；list/open/close 仍走原有 FIFO，
- * 其它方法（含附件帧）语义不变。
- *
- * 这里只读未校验载荷里的 `operation.kind` 作分派提示，真正的形状校验仍由 server 侧 schema 完成。
- */
-function isConcurrentNativePluginGui(message: ZCodeProtocolMessage): boolean {
-  if (!("method" in message)) return false;
-  if (message.method !== zcodeProtocolMethods.nativePluginGui) return false;
-  const params = (message as { params?: unknown }).params;
-  if (typeof params !== "object" || params === null) return false;
-  const operation = (params as { operation?: unknown }).operation;
-  if (typeof operation !== "object" || operation === null) return false;
-  const kind = (operation as { kind?: unknown }).kind;
-  return (
-    kind === "listContributions" ||
-    kind === "subscribeSurface" ||
-    kind === "call" ||
-    kind === "resolveInteraction" ||
-    kind === "pollEvents"
-  );
-}
-
-function isNativePluginPageSettings(message: ZCodeProtocolMessage): boolean {
-  return (
-    "id" in message &&
-    "method" in message &&
-    message.method === zcodeProtocolMethods.nativePluginPageSettings
-  );
-}
 
 interface ZCodeProtocolNdjsonConnectionOptions {
   signal?: AbortSignal;
@@ -153,6 +79,9 @@ export class ZCodeProtocolNdjsonConnection {
   private readonly stdinDecoder = new StringDecoder("utf8");
   private processing: Promise<void> = Promise.resolve();
   private lastQueuedMessageStarted: Promise<void> = Promise.resolve();
+  private lastNativePluginWrite?: Promise<void>;
+  private readonly nativePluginPageWrites = new Set<Promise<void>>();
+  private readonly nativePluginStartupRequests = new Set<Promise<void>>();
   private readonly subagentDirectoryReads = new Set<Promise<void>>();
   private readonly closedPromise: Promise<void>;
   private resolveClosed!: () => void;
@@ -246,7 +175,11 @@ export class ZCodeProtocolNdjsonConnection {
     this.notifyTransportClosed(new Error("PiCode Protocol client connection closed"));
     // EOF 保留短请求半关闭响应，但挂起 handler 不能让进程永久保活。
     this.drainTimer = setTimeout(() => this.finish(), PROTOCOL_EOF_DRAIN_MS);
-    void Promise.all([this.processing, ...this.subagentDirectoryReads]).then(
+    void Promise.all([
+      this.processing,
+      ...this.nativePluginStartupRequests,
+      ...this.subagentDirectoryReads,
+    ]).then(
       () => this.finish(),
       (error: Error) => this.fail(error),
     );
@@ -324,6 +257,26 @@ export class ZCodeProtocolNdjsonConnection {
       void this.handleMessage(message).catch(() => this.fail(new Error(label)));
       return;
     }
+    if ("id" in message && "method" in message) {
+      const isDirectoryRead = readNativePluginGuiOperationKind(message) === "listContributions";
+      if (
+        message.method === zcodeProtocolMethods.nativePluginAttachment ||
+        message.method === zcodeProtocolMethods.nativePluginDirectoryChanged ||
+        isDirectoryRead
+      ) {
+        // 附件和目录失效在 handler 的首个 await 前生效，不等会话 FIFO。
+        // 目录只等收到此帧时已登记的插件写入结算，既不越过这些写入，也不等其后的请求。
+        const earlierWrites = isDirectoryRead ? this.nativePluginWriteBarrier() : undefined;
+        const handle = () => this.handleMessage(message);
+        const handling = (earlierWrites ? earlierWrites.then(handle) : handle())
+          .catch((error: unknown) => {
+            this.fail(error instanceof Error ? error : new Error(String(error)));
+          })
+          .finally(() => this.nativePluginStartupRequests.delete(handling));
+        this.nativePluginStartupRequests.add(handling);
+        return;
+      }
+    }
     const directoryRead =
       "id" in message &&
       "method" in message &&
@@ -338,14 +291,20 @@ export class ZCodeProtocolNdjsonConnection {
       }
       this.logDirectoryStage(directoryRead, "queued_fifo");
     }
-    if (this.shouldBypassProcessingQueue(message)) {
+    if (shouldBypassProcessingQueue(message)) {
       // 停止/取消控制必须等它前面的普通请求真正进入 handler、建立 abort
       // controller，再越过该请求的异步执行；只延后一轮微任务会让控制请求提前成为空操作。
-      void this.lastQueuedMessageStarted
+      const handling = this.lastQueuedMessageStarted
         .then(() => this.handleMessage(message))
         .catch((error: unknown) => {
           this.fail(error instanceof Error ? error : new Error(String(error)));
         });
+      // 设置页保存也会写插件配置，但其原有的旁路调度不变。
+      if (readNativePluginPageKind(message) === "configureSettingsPage") {
+        this.nativePluginPageWrites.add(handling);
+        const settled = () => this.nativePluginPageWrites.delete(handling);
+        void handling.then(settled, settled);
+      }
       return;
     }
     let markStarted!: () => void;
@@ -363,6 +322,20 @@ export class ZCodeProtocolNdjsonConnection {
         markStarted();
         this.fail(error instanceof Error ? error : new Error(String(error)));
       });
+    if (isNativePluginWrite(message)) {
+      // 复用该写入在 FIFO 上的完成点；它已涵盖更早的写入（含尚未进入 handler 的请求）。
+      const write = this.processing;
+      this.lastNativePluginWrite = write;
+      const settled = () => {
+        if (this.lastNativePluginWrite === write) this.lastNativePluginWrite = undefined;
+      };
+      void write.then(settled, settled);
+    }
+  }
+
+  private nativePluginWriteBarrier(): Promise<unknown> | undefined {
+    if (this.nativePluginPageWrites.size === 0) return this.lastNativePluginWrite;
+    return Promise.all([this.lastNativePluginWrite, ...this.nativePluginPageWrites]);
   }
 
   private dispatchPiSubagentDirectoryRead(
@@ -436,28 +409,6 @@ export class ZCodeProtocolNdjsonConnection {
     }
 
     return parsed.data;
-  }
-
-  private shouldBypassProcessingQueue(message: ZCodeProtocolMessage): boolean {
-    // 模型任务占住串行队列时，停止/取消请求必须仍能进入 server，
-    // 才能把底层 AbortSignal 传给真实模型请求。控制面只旁路当前执行，普通请求仍保持串行。
-    // 设置页的模型目录、插件列表和市场搜索是只读。跟会话命令排队会让首次打开一直停在「正在读取」。
-    return (
-      "id" in message &&
-      "method" in message &&
-      (message.method === zcodeProtocolMethods.sessionStop ||
-        message.method === zcodeProtocolMethods.workspaceCancelGenerateText ||
-        MCP_APP_CONCURRENT_METHODS.has(message.method) ||
-        isConcurrentNativePluginGui(message) ||
-        (message.method === zcodeProtocolMethods.nativePluginPage &&
-          typeof message.params === "object" &&
-          message.params !== null &&
-          ["read", "configureSettingsPage"].includes(
-            String((message.params as { kind?: unknown }).kind),
-          )) ||
-        isNativePluginPageSettings(message) ||
-        isSettingsCatalogRead(message))
-    );
   }
 
   private async handleMessage(

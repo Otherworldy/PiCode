@@ -175,7 +175,10 @@ import {
   createRemotePromptAttachmentTaskService,
   materializeRemotePromptAttachments,
 } from "./remotePromptAttachments.js";
-import { createWindowHostAttachmentRegistry } from "./windowHostAttachmentRegistry.js";
+import {
+  createWindowHostAttachmentRegistry,
+  type NativePluginWarmupTarget,
+} from "./windowHostAttachmentRegistry.js";
 import { createNativePluginPageRoutes } from "./nativePluginPageRoutes.js";
 import { createNativePluginPlatformSelectionForAttachment } from "./nativePluginPlatformSelection.js";
 import { createNativePluginPlatformSelectionService } from "./nativePluginPlatformSelectionService.js";
@@ -2085,7 +2088,11 @@ function exposeServicesOnMessagePort(
   clientMode: ZCodeAgentV4ClientMode = "desktop-continuous",
   attachmentScope: WindowHostAttachmentScope = { kind: "local" },
   capabilities?: HostRemoteConnectionCapabilities,
-  attachment?: { attachmentId: string; connectionGeneration: number },
+  portAttachment?: {
+    attachmentId: string;
+    connectionGeneration: number;
+    nativePluginWarmupTargets?: readonly NativePluginWarmupTarget[];
+  },
 ): ExposedServicePortHandle {
   const wrappedPort = wrapElectronPort(port);
   const protocol = new MessagePortProtocol(wrappedPort);
@@ -2109,12 +2116,12 @@ function exposeServicesOnMessagePort(
     agentService &&
     attachmentScope.kind === "local" &&
     nativePluginAttachmentClients.has(agentService) &&
-    attachment
+    portAttachment
       ? createNativePluginAttachment({
-          attachmentId: attachment.attachmentId,
+          attachmentId: portAttachment.attachmentId,
           base: agentService,
           clientKind: clientMode === "desktop-continuous" ? "desktop" : "mobile",
-          connectionGeneration: attachment.connectionGeneration,
+          connectionGeneration: portAttachment.connectionGeneration,
         })
       : undefined;
   const settingService = services.getOptional(ISettingService);
@@ -2183,6 +2190,16 @@ function exposeServicesOnMessagePort(
     });
   }
   if (nativePluginAttachment) {
+    // 复用实际桌面附件提前装配目录，避免把第一次装配留给界面或历史会话恢复。
+    for (const workspace of portAttachment?.nativePluginWarmupTargets ?? []) {
+      if (isRemoteWorkspaceIdentity(workspace.workspaceIdentity ?? "")) continue;
+      void nativePluginAttachment.requestGui({ kind: "listContributions", workspace }).catch((error) => {
+        logger.warn("Native plugin directory warmup failed", {
+          workspaceKey: workspace.workspaceIdentity?.trim() || workspace.workspacePath,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
     const attachment = nativePluginAttachment;
     server.registerChannel(ServiceChannels.NativePluginGui, {
       call: async <T>(_context: string, command: string, target?: unknown): Promise<T> => {
@@ -2395,10 +2412,12 @@ const windowHostAttachmentRegistry = createWindowHostAttachmentRegistry<
     capabilities,
     attachmentId,
     connectionGeneration,
+    nativePluginWarmupTargets,
   }) =>
     exposeServicesOnMessagePort(port, services, false, clientMode, scope, capabilities, {
       attachmentId,
       connectionGeneration,
+      ...(nativePluginWarmupTargets ? { nativePluginWarmupTargets } : {}),
     }),
 });
 
@@ -3280,6 +3299,7 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
             attachmentId: `base-${randomUUID()}`,
             clientMode: "desktop-continuous",
             scope: { kind: "local" },
+            nativePluginWarmupTargets: agentWarmupTargets,
             port,
           });
         logWindowHostTopology("base-attachment-ready");

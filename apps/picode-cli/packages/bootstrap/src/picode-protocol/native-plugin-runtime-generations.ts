@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createConfig, resolvePath } from "@picode/adapters/config";
 import {
   getPluginInstallView,
   invalidatePluginInstallView,
@@ -16,6 +17,8 @@ import {
   type PluginToolLabelEntry,
 } from "@picode/contracts";
 import type { NativePluginBinding } from "@picode/pi-host";
+import { DEFAULT_ENABLED_OFFICIAL_PLUGIN_IDS } from "../app/official-plugin-definitions.js";
+import { getCliStorageRoot, getPluginStorageRoot } from "../app/paths.js";
 import { resolveZCodePlugins } from "../plugins.js";
 import {
   readNativePluginManifestContributions,
@@ -23,7 +26,6 @@ import {
   readNativePluginManifestToolLabels,
 } from "./native-plugin-runtime-descriptor.js";
 import {
-  resolveHostPluginStorageRoot,
   type NativePluginRuntimeGeneration,
   type NativePluginRuntimeGenerationLease,
 } from "./native-plugin-runtime-contract.js";
@@ -70,24 +72,40 @@ export function bindingWorkspaceKey(binding: NativePluginBinding): string {
     : (binding.scope.workspaceKey ?? binding.attachment.workspaceKey);
 }
 
+type PreparationResult = "ready" | "partial" | "unavailable";
+
 export class NativePluginRuntimeGenerations {
   private readonly generations = new Map<string, PreparedNativePluginGeneration>();
+  private readonly preparing = new Map<
+    string,
+    { workspacePath: string; result: Promise<PreparationResult> }
+  >();
   private prepareQueue: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: NativePluginRuntimeGenerationStoreOptions) {}
 
-  /** 按当前安装重新装配；并发装配不会重建出两份互为「当前代次」的副本。 */
-  prepare(input: { workspaceKey: string; workspacePath: string }): Promise<void> {
-    const run = this.prepareQueue
+  /** 启动、目录和会话共用同一工作区的在途装配。 */
+  prepare(input: { workspaceKey: string; workspacePath: string }): Promise<PreparationResult> {
+    const current = this.preparing.get(input.workspaceKey);
+    if (current?.workspacePath === input.workspacePath) return current.result;
+    const result = this.prepareQueue
       .catch(() => undefined)
       .then(() => this.prepareNow(input))
       .catch((error: unknown) => {
         this.options.logger?.warn("native plugin runtime assembly failed", {
+          workspaceKey: input.workspaceKey,
           error: error instanceof Error ? error.message : String(error),
         });
+        return "unavailable" as const;
+      })
+      .finally(() => {
+        if (this.preparing.get(input.workspaceKey)?.result === result) {
+          this.preparing.delete(input.workspaceKey);
+        }
       });
-    this.prepareQueue = run;
-    return run;
+    this.preparing.set(input.workspaceKey, { workspacePath: input.workspacePath, result });
+    this.prepareQueue = result.then(() => undefined);
+    return result;
   }
 
   /** 只等待已经入队的装配，不启动新会话或重新读取工作区配置。 */
@@ -149,8 +167,15 @@ export class NativePluginRuntimeGenerations {
     return this.snapshot(bindingWorkspaceKey(binding), binding.pluginId);
   }
 
+  /** 后续读取排在当前装配之后，重新读取安装和工作区配置。 */
+  forgetPreparation(workspaceKey?: string): void {
+    if (workspaceKey === undefined) this.preparing.clear();
+    else this.preparing.delete(workspaceKey);
+  }
+
   /** 撤销、卸载、重导入或会话重载后的失效：与装配串行排队，避免与在途 prepare 交错覆盖。 */
   invalidate(pluginIds?: readonly string[], workspaceKey?: string): Promise<void> {
+    this.forgetPreparation(workspaceKey);
     const run = this.prepareQueue
       .catch(() => undefined)
       .then(() => this.invalidateNow(pluginIds, workspaceKey));
@@ -206,22 +231,27 @@ export class NativePluginRuntimeGenerations {
     return Promise.allSettled(releases).then(() => undefined);
   }
 
-  private async prepareNow(input: { workspaceKey: string; workspacePath: string }): Promise<void> {
-    if (this.options.isDisposed()) return;
+  private async prepareNow(input: {
+    workspaceKey: string;
+    workspacePath: string;
+  }): Promise<PreparationResult> {
+    if (this.options.isDisposed()) return "unavailable";
     // 同一 Host 只认自己那份插件存储根：工作区解析出别的根时不装配，也不跨根读授权。
-    const workspaceRoot = resolveHostPluginStorageRoot({
+    const configResult = createConfig({
       env: this.options.env,
       workingDirectory: input.workspacePath,
     });
+    const workspaceRoot = getPluginStorageRoot(getCliStorageRoot(resolvePath(configResult.config.storage.dir)));
     if (workspaceRoot !== this.options.storageRoot) {
       this.options.logger?.warn("native plugin runtime storage root mismatch", {
         hostRoot: this.options.storageRoot,
         workspaceRoot,
       });
-      return;
+      return "unavailable";
     }
     this.options.ensureWorkspaceLease(input.workspaceKey);
     const outcome = resolveZCodePlugins({
+      configResult,
       env: this.options.env,
       logger: this.options.logger,
       pluginStorageRoot: this.options.storageRoot,
@@ -262,18 +292,45 @@ export class NativePluginRuntimeGenerations {
         workspaceKey: input.workspaceKey,
       });
     }
+    // 安装根或清单损坏时，发现阶段可能直接跳过整个包，不能把它当成已停用。
+    const config = configResult.config.plugins;
+    const discoveredIds = new Set(outcome.plugins.map((plugin) => plugin.id));
+    let failed = false;
+    for (const record of records.values()) {
+      const enabled = config.enabledPlugins[record.id] ?? DEFAULT_ENABLED_OFFICIAL_PLUGIN_IDS.has(record.id);
+      if (!config.enabled || !enabled || discoveredIds.has(record.id) ||
+        config.suppressedBuiltins.includes(record.id) ||
+        !isCapabilitySourceEligible(resolveCapabilitySourceKind(record, ZCODE_OFFICIAL_PLUGIN_MARKETPLACE))) continue;
+      failed = true;
+      this.options.logger?.warn("native plugin install not discovered", {
+        workspaceKey: input.workspaceKey,
+        pluginId: record.id,
+      });
+    }
     for (const [pluginId, record] of assembled) {
-      if (this.options.isDisposed()) return;
+      if (this.options.isDisposed()) return "unavailable";
       try {
         await this.ensureGeneration({ pluginId, record, workspaceKey: input.workspaceKey });
       } catch (error) {
         // 链接、越界、超限或安装已换代：这一份安装不装配，等下一次装配重试。
+        failed = true;
         this.options.logger?.warn("native plugin install view unavailable", {
+          workspaceKey: input.workspaceKey,
           error: error instanceof Error ? error.message : String(error),
           pluginId,
         });
       }
     }
+    if (this.options.isDisposed()) return "unavailable";
+    // 重装会摘除旧副本并把新副本插到 Map 末尾；一次装配结算时按本轮发现顺序发布。
+    for (const pluginId of assembled.keys()) {
+      const key = generationKey(input.workspaceKey, pluginId);
+      const generation = this.generations.get(key);
+      if (!generation) continue;
+      this.generations.delete(key);
+      this.generations.set(key, generation);
+    }
+    return failed ? "partial" : "ready";
   }
 
   /**

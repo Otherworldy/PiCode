@@ -1,4 +1,4 @@
-import type { WindowHostAttachmentScope } from "@picode/shared";
+import type { WindowHostAttachmentScope, ZCodeWorkspaceRef } from "@picode/shared";
 import type { ZCodeAgentV4ClientMode } from "@picode/services";
 
 interface WindowHostAttachmentPort {
@@ -15,6 +15,8 @@ interface WindowHostResolvedAttachmentScope<TServices, TCapabilities = never> {
   capabilities?: TCapabilities;
 }
 
+export type NativePluginWarmupTarget = Pick<ZCodeWorkspaceRef, "workspacePath" | "workspaceIdentity">;
+
 interface WindowHostExposeAttachmentParams<TServices, TPort, TCapabilities = never> {
   requestId: string;
   attachmentId: string;
@@ -29,6 +31,7 @@ interface WindowHostExposeAttachmentParams<TServices, TPort, TCapabilities = nev
   services: TServices;
   generation: number;
   capabilities?: TCapabilities;
+  nativePluginWarmupTargets?: readonly NativePluginWarmupTarget[];
   port: TPort;
 }
 
@@ -66,6 +69,7 @@ export function createWindowHostAttachmentRegistry<
     attachmentId: string;
     clientMode: ZCodeAgentV4ClientMode;
     scope: WindowHostAttachmentScope;
+    nativePluginWarmupTargets?: readonly NativePluginWarmupTarget[];
     port: TPort;
   }): void {
     // scope 必须先由 Host registry 验证；验证失败时不能影响同 attachmentId 的现有端口。

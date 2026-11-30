@@ -147,7 +147,22 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
 
       switch (op.kind) {
         case "listContributions": {
-          await runtime.prepare({ workspaceKey: wKey, workspacePath: op.workspace.workspacePath });
+          const preparation = await runtime.prepare({
+            workspaceKey: wKey,
+            workspacePath: op.workspace.workspacePath,
+          });
+          // 装配期间连接可能已断开或换代，迟到的目录不能越过附件鉴权。
+          const current = verifyAttachment(params);
+          if (!current.ok) {
+            return { status: "error", code: current.code, message: "Native plugin GUI attachment is unavailable" };
+          }
+          if (preparation === "unavailable") {
+            return {
+              status: "error",
+              code: "plugin_gui_directory_unavailable",
+              message: "Native plugin directory is unavailable",
+            };
+          }
           const assembled = runtime.listAssembledContributions(wKey);
           const descriptors: ZCodeNativePluginGuiContributionDescriptor[] = [];
           const modes: ZCodeNativePluginModeDescriptor[] = [];
@@ -221,6 +236,7 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
             result: {
               status: "contributions",
               contributions: descriptors,
+              ...(preparation === "partial" ? { partial: true } : {}),
               ...(Object.keys(toolLabels).length > 0 ? { toolLabels } : {}),
               ...(modes.length > 0 ? { modes } : {}),
             },

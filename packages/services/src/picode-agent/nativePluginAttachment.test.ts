@@ -1,5 +1,5 @@
 import { Emitter } from "@picode/rpc";
-import { zcodeProtocolMethods, type ZCodeWorkspaceRef } from "@picode/shared";
+import { zcodeProtocolMethods, type ZCodeProtocolMessage, type ZCodeWorkspaceRef } from "@picode/shared";
 import { expect, it, vi } from "vitest";
 import {
   createNativePluginAttachment,
@@ -8,7 +8,8 @@ import {
   withNativePluginAttachment,
 } from "./nativePluginAttachment.js";
 import type { IZCodeAgentService } from "./picodeAgent.js";
-import type { ZCodeProtocolClient } from "./picodeProtocolClient.js";
+import { ZCodeProtocolClient } from "./picodeProtocolClient.js";
+import type { ZCodeProtocolTransportClosedEvent } from "./picodeProtocolTransport.js";
 
 const workspace: ZCodeWorkspaceRef = { workspacePath: "/fixture", workspaceKey: "/fixture" };
 const otherWorkspace: ZCodeWorkspaceRef = {
@@ -23,9 +24,12 @@ function fakeClient(
 ) {
   const closed = new Emitter<void>();
   const notified = new Emitter<{ method: string; params: unknown }>();
-  const request = vi.fn(async (method: string, params: { action: string; attachmentId: string }) =>
-    respond(params, method),
-  );
+  const request = vi.fn(async (
+    method: string,
+    params: { action: string; attachmentId: string },
+    _schema?: unknown,
+    _options?: unknown,
+  ) => respond(params, method));
   let disposed = false;
   const client = {
     request,
@@ -41,8 +45,8 @@ function fakeClient(
     notify(method: string, params: unknown) {
       notified.fire({ method, params });
     },
-    close() {
-      disposed = true;
+    close(dispose = true) {
+      disposed = dispose;
       closed.fire();
     },
   };
@@ -423,7 +427,7 @@ it("attaches each workspace through its own owner client and detaches on dispose
       workspace,
     },
     expect.anything(),
-    { timeoutMs: expect.any(Number) },
+    { timeoutMs: expect.any(Number), lifecycle: "observation" },
   );
   // 幂等：同一工作区不重复发帧。
   expect(await facade.attachWorkspace(workspace)).toEqual({ status: "attached" });
@@ -445,13 +449,13 @@ it("attaches each workspace through its own owner client and detaches on dispose
       workspace,
     },
     expect.anything(),
-    { timeoutMs: expect.any(Number) },
+    { timeoutMs: expect.any(Number), lifecycle: "observation" },
   );
   expect(remote.request).toHaveBeenLastCalledWith(
     zcodeProtocolMethods.nativePluginAttachment,
     expect.objectContaining({ action: "detach", connectionGeneration: 4 }),
     expect.anything(),
-    { timeoutMs: expect.any(Number) },
+    { timeoutMs: expect.any(Number), lifecycle: "observation" },
   );
   // 关闭之后不再登记，也不会补发帧。
   expect(await facade.attachWorkspace(workspace)).toEqual({
@@ -517,6 +521,97 @@ it("registers again against a replacement owner after the previous CLI closes", 
   facade.dispose();
 });
 
+it("discards a late attach acknowledgement after its transport closes", async () => {
+  const reply = Promise.withResolvers<{ status: "ok"; hostId: string }>();
+  const sent = Promise.withResolvers<void>();
+  const first = fakeClient(() => {
+    sent.resolve();
+    return reply.promise;
+  });
+  const second = fakeClient(() => ({ status: "ok", hostId: "replacement" }));
+  const base = {} as IZCodeAgentService;
+  const open = vi.fn(async () => second.client).mockResolvedValueOnce(first.client);
+  nativePluginAttachmentClients.set(base, open);
+  const facade = createNativePluginAttachment({
+    attachmentId: "connection-stale-ack",
+    base,
+    clientKind: "desktop",
+    connectionGeneration: 2,
+  });
+  try {
+    const initial = facade.attachWorkspace(workspace);
+    await sent.promise;
+    first.close(false);
+    const next = facade.attachWorkspace(workspace);
+    reply.resolve({ status: "ok", hostId: "stale" });
+    await expect(initial).resolves.toEqual({ status: "error", code: "invalid-operation" });
+    await expect(next).resolves.toEqual({ status: "attached", hostId: "replacement" });
+    expect(facade.attachWorkspace(workspace)).toBe(next);
+  } finally {
+    facade.dispose();
+  }
+});
+
+it.each(["acknowledged", "pending"])(
+  "reopens a silently disposed owner with a %s registration",
+  async (state) => {
+    const messages = new Emitter<ZCodeProtocolMessage>();
+    const close = new Emitter<ZCodeProtocolTransportClosedEvent>();
+    const sent = Promise.withResolvers<void>();
+    const disposeAndWait = vi.fn(async () => {});
+    const first = new ZCodeProtocolClient({
+      kind: "memory",
+      onMessage: messages.event,
+      onClose: close.event,
+      async send(frame) {
+        if (!("id" in frame) || !("method" in frame)) return;
+        if (state === "acknowledged") messages.fire({ id: frame.id, result: { status: "ok" } });
+        sent.resolve();
+      },
+      dispose: () => {},
+      disposeAndWait,
+    });
+    const onClose = vi.fn();
+    first.onClose(onClose);
+    const replacement = fakeClient(() => ({ status: "ok", hostId: "replacement" }));
+    const open = vi.fn(async () => (first.isDisposed ? replacement.client : first));
+    const base = {} as IZCodeAgentService;
+    nativePluginAttachmentClients.set(base, open);
+    const facade = createNativePluginAttachment({
+      attachmentId: "connection-dispose",
+      base,
+      clientKind: "desktop",
+      connectionGeneration: 3,
+    });
+    try {
+      const initial = facade.attachWorkspace(workspace);
+      await sent.promise;
+      if (state === "acknowledged") await expect(initial).resolves.toEqual({ status: "attached" });
+      await first.disposeAndWait();
+      expect(disposeAndWait).toHaveBeenCalledOnce();
+      expect(onClose).not.toHaveBeenCalled();
+      const next = facade.attachWorkspace(workspace);
+      await expect(initial).resolves.toEqual(
+        state === "acknowledged"
+          ? { status: "attached" }
+          : { status: "error", code: "invalid-operation" },
+      );
+      await expect(next).resolves.toEqual({ status: "attached", hostId: "replacement" });
+      await expect(facade.attachWorkspace(workspace)).resolves.toEqual({
+        status: "attached",
+        hostId: "replacement",
+      });
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(replacement.request).toHaveBeenCalledOnce();
+    } finally {
+      facade.dispose();
+      first.dispose();
+      messages.dispose();
+      close.dispose();
+    }
+  },
+);
+
 it("surfaces unsupported scope once and does not retry it", async () => {
   const client = fakeClient(() => ({ status: "error", code: "unsupported-scope" }));
   const base = {} as unknown as IZCodeAgentService;
@@ -548,7 +643,8 @@ it("retries a transient failure but never registers an unopened host", async () 
     return attempt === 1 ? { status: "error", code: "attachment-failed" } : { status: "ok" };
   });
   const base = {} as unknown as IZCodeAgentService;
-  nativePluginAttachmentClients.set(base, async () => client.client);
+  const open = vi.fn(async () => client.client);
+  nativePluginAttachmentClients.set(base, open);
   const facade = createNativePluginAttachment({
     attachmentId: "connection-3",
     base,
@@ -560,7 +656,11 @@ it("retries a transient failure but never registers an unopened host", async () 
     code: "attachment-failed",
   });
   expect(await facade.attachWorkspace(workspace)).toEqual({ status: "attached" });
-  expect(client.request).toHaveBeenCalledTimes(2);
+  expect(open).toHaveBeenCalledOnce();
+  expect(client.request.mock.calls.map(([, frame]) => frame)).toEqual([
+    expect.objectContaining({ action: "attach", connectionGeneration: 7 }),
+    expect.objectContaining({ action: "attach", connectionGeneration: 7 }),
+  ]);
   facade.dispose();
 
   // 没有受信 client 的 Host（例如远端 scoped services）不登记任何附件。
@@ -861,6 +961,41 @@ it("answers unattested when a selection frame fails or never reaches the CLI", a
   facade.dispose();
 });
 
+it("mobile directory waits for an existing workspace runtime and retries without spawning", async () => {
+  const client = fakeClient((_params, method) =>
+    method === zcodeProtocolMethods.nativePluginGui
+      ? { status: "contributions", contributions: [] }
+      : { status: "ok" },
+  );
+  const policies: Array<string | undefined> = [];
+  const base = {} as IZCodeAgentService;
+  let available = false;
+  nativePluginAttachmentClients.set(base, async (_ws, policy) => {
+    policies.push(policy);
+    if (!available) throw new Error("runtime unavailable");
+    return client.client;
+  });
+  const facade = createNativePluginAttachment({
+    attachmentId: "mobile-directory",
+    base,
+    clientKind: "mobile",
+    connectionGeneration: 2,
+  });
+  const read = () => facade.requestGui({
+    kind: "listContributions",
+    workspace: { workspacePath: workspace.workspacePath },
+  });
+  try {
+    await expect(read()).rejects.toThrow("Plugin GUI bridge is unavailable");
+    expect(client.request).not.toHaveBeenCalled();
+    available = true;
+    await expect(read()).resolves.toEqual({ status: "contributions", contributions: [] });
+    expect(policies).toEqual(["existing-only", "existing-only"]);
+  } finally {
+    facade.dispose();
+  }
+});
+
 it("starts read-only client for requestGui without letting existing-only failure poison it", async () => {
   const client = fakeClient((_params, method) =>
     method === zcodeProtocolMethods.nativePluginGui
@@ -892,6 +1027,10 @@ it("starts read-only client for requestGui without letting existing-only failure
   expect(passive).toEqual({ status: "error", code: "attachment-failed" });
   expect(gui).toEqual({ status: "contributions", contributions: [], modes: [] });
   expect(policies).toEqual(["existing-only", "start-if-needed"]);
+  expect(client.request.mock.calls.map(([method, , , options]) => [method, options])).toEqual([
+    [zcodeProtocolMethods.nativePluginAttachment, { timeoutMs: 15_000, lifecycle: "observation" }],
+    [zcodeProtocolMethods.nativePluginGui, { timeoutMs: 15_000, lifecycle: "observation" }],
+  ]);
   facade.dispose();
 });
 

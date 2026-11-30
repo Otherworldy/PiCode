@@ -390,8 +390,12 @@ export class NativePluginRuntimeAuthority implements NativePluginAuthoritySource
   }
 
   /** 按已启用、来源受信且有 UI 贡献声明的插件重新装配安装代次（串行）。 */
-  prepare(input: { workspaceKey: string; workspacePath: string }): Promise<void> {
+  prepare(input: { workspaceKey: string; workspacePath: string }) {
     return this.generations.prepare(input);
+  }
+
+  forgetPreparation(workspaceKey: string): void {
+    this.generations.forgetPreparation(workspaceKey);
   }
 
   /** 撤销、卸载、重导入或会话重载后的失效：退休代次，下一次装配按当前安装重建。 */

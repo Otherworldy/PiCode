@@ -36,6 +36,10 @@ export * from "./cuaPermission.js";
 export * from "./turn-usage.js";
 export * from "./turnLifecycle.js";
 export * from "../picode-protocol/native-plugin-page.js";
+export {
+  zcodeNativePluginDirectoryChangedParamsSchema,
+  zcodeNativePluginDirectoryChangedResultSchema,
+} from "../picode-protocol/native-plugin-gui.js";
 
 export {
   executionOutputPreviewSchema,

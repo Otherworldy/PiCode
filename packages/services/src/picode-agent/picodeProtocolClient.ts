@@ -161,16 +161,28 @@ export class ZCodeProtocolClient implements IDisposable {
     resultSchema?: z.ZodType<T>,
     options?: ZCodeProtocolClientRequestOptions,
   ): Promise<T> {
+    const requestTimeoutMs = options?.timeoutMs ?? this.requestTimeoutMs;
+    const deadline =
+      options?.lifecycle === "observation" ? performance.now() + requestTimeoutMs : undefined;
     this.assertNotDisposed();
     const directoryId =
       method === zcodeProtocolMethods.sessionSubagents
         ? `${DIRECTORY_REQUEST_ID_PREFIX}${randomUUID()}`
         : undefined;
-    // 目录观测先分配关联 ID，但仍在真实 COMMIT 后才登记 pending 请求、启动原超时计时器。
+    // 观测从进入请求起共用一个截止时间，不能等 SQLite 就绪后再给完整预算。
+    const observation =
+      deadline === undefined ? undefined : { deadline, id: directoryId ?? this.nextRequestId++ };
+    const timeoutError = (id: ZCodeProtocolRequestId) =>
+      new ZCodeProtocolRequestTimeoutError(method, id, requestTimeoutMs);
     const readinessStartedAt = directoryId ? performance.now() : undefined;
     if (directoryId) logDirectoryStage(directoryId, "waiting_for_readiness", readinessStartedAt);
     try {
-      if (this.storageStartup.isWaiting) await this.storageStartup.wait(options?.signal);
+      if (this.storageStartup.isWaiting) {
+        await this.storageStartup.wait(
+          options?.signal,
+          observation && { at: observation.deadline, error: () => timeoutError(observation.id) },
+        );
+      }
       this.assertNotDisposed();
       options?.signal?.throwIfAborted();
       if (directoryId) logDirectoryStage(directoryId, "ready", readinessStartedAt);
@@ -178,18 +190,18 @@ export class ZCodeProtocolClient implements IDisposable {
       if (directoryId) logDirectoryStage(directoryId, "not_ready", readinessStartedAt);
       throw error;
     }
-    const id = directoryId ?? this.nextRequestId++;
+    const id = observation?.id ?? directoryId ?? this.nextRequestId++;
     const requestKey = String(id);
-    const requestTimeoutMs = options?.timeoutMs ?? this.requestTimeoutMs;
-    const observation = options?.lifecycle === "observation";
     const sentAt = directoryId ? performance.now() : undefined;
+    const timeoutMs = observation
+      ? Math.ceil(observation.deadline - performance.now())
+      : requestTimeoutMs;
+    if (observation && timeoutMs <= 0) throw timeoutError(id);
 
     const resultPromise = new Promise<T>((resolve, reject) => {
       const expire = () => {
-        const pending = this.pending.get(requestKey);
-        pending?.cleanupAbort?.();
-        this.deletePending(requestKey);
-        const error = new ZCodeProtocolRequestTimeoutError(method, id, requestTimeoutMs);
+        this.takePending(requestKey);
+        const error = timeoutError(id);
         if (directoryId) logDirectoryStage(directoryId, "timed_out", sentAt);
         // 子进程仍存活但协议 event loop 已无响应时，只让单次 request 超时是不够的：
         // process manager 仍复用这个 stale client，导致后续 plugins/list 等请求连续卡在超时窗口。
@@ -200,14 +212,10 @@ export class ZCodeProtocolClient implements IDisposable {
         }
         reject(error);
       };
-      const timeout = setTimeout(expire, requestTimeoutMs);
+      const timeout = setTimeout(expire, timeoutMs);
 
       const abortHandler = () => {
-        const pending = this.pending.get(requestKey);
-        if (!pending) return;
-        clearTimeout(pending.timeout);
-        pending.cleanupAbort?.();
-        this.deletePending(requestKey);
+        if (!this.takePending(requestKey)) return;
         const reason = options?.signal?.reason;
         reject(
           reason instanceof Error ? reason : new DOMException("Request aborted", "AbortError"),
@@ -215,7 +223,7 @@ export class ZCodeProtocolClient implements IDisposable {
       };
       const pending: PendingRequest<T> = {
         method,
-        observation,
+        observation: Boolean(observation),
         timeout,
         resumeTimeout: () => {
           pending.timeout = setTimeout(expire, requestTimeoutMs);
@@ -240,25 +248,28 @@ export class ZCodeProtocolClient implements IDisposable {
       return resultPromise;
     }
 
-    try {
-      if (directoryId) logDirectoryStage(directoryId, "sending", sentAt);
-      await this.transport.send({
-        id,
-        method,
-        params,
-        ...(options?.trace ? { trace: options.trace } : {}),
-      });
-    } catch (error) {
-      if (directoryId) logDirectoryStage(directoryId, "send_failed", sentAt);
-      const pending = this.pending.get(requestKey);
-      if (pending) {
-        clearTimeout(pending.timeout);
-        pending.cleanupAbort?.();
-        this.deletePending(requestKey);
+    const sending = (async () => {
+      try {
+        if (directoryId) logDirectoryStage(directoryId, "sending", sentAt);
+        await this.transport.send({
+          id,
+          method,
+          params,
+          ...(options?.trace ? { trace: options.trace } : {}),
+        });
+      } catch (error) {
+        if (directoryId) logDirectoryStage(directoryId, "send_failed", sentAt);
+        this.takePending(requestKey);
+        throw error;
       }
-      throw error;
-    }
+    })();
 
+    // transport 写入可能仍在等回调。观测到期后立即结束调用，迟到的写入失败也有处理器。
+    if (observation) return Promise.race([resultPromise, sending.then(() => resultPromise)]);
+
+    // 业务请求仍先等写入，但这期间超时或后端拒绝也可能先结算 resultPromise。
+    void resultPromise.catch(() => undefined);
+    await sending;
     return resultPromise;
   }
 
@@ -356,8 +367,9 @@ export class ZCodeProtocolClient implements IDisposable {
         this.storageStartup.accept((message as ZCodeProtocolNotification).params)
       ) {
         // 自定义/旧部署命令无法事先声明能力；首个请求可能已发出。只有首次合法启动帧
-        // 能暂停这些计时器，ready 后恢复；该进程的终态不能被后续通知重新续期。
+        // 能暂停业务计时器，ready 后恢复；观测的绝对截止时间不受启动帧影响。
         for (const pending of this.pending.values()) {
+          if (pending.observation) continue;
           clearTimeout(pending.timeout);
           if (this.storageStartup.snapshot?.phase === "ready") pending.resumeTimeout();
         }
@@ -372,14 +384,8 @@ export class ZCodeProtocolClient implements IDisposable {
   }
 
   private resolveResponse(id: ZCodeProtocolRequestId, result: unknown): void {
-    const requestKey = String(id);
-    const pending = this.pending.get(requestKey);
-    if (!pending) {
-      return;
-    }
-    clearTimeout(pending.timeout);
-    pending.cleanupAbort?.();
-    this.deletePending(requestKey);
+    const pending = this.takePending(String(id));
+    if (!pending) return;
 
     try {
       const parsed = pending.resultSchema ? pending.resultSchema.parse(result) : result;
@@ -394,15 +400,19 @@ export class ZCodeProtocolClient implements IDisposable {
   }
 
   private rejectResponse(id: ZCodeProtocolRequestId, error: Error): void {
-    const requestKey = String(id);
+    this.takePending(String(id))?.reject(error);
+  }
+
+  private takePending(requestKey: string): PendingRequest<unknown> | undefined {
     const pending = this.pending.get(requestKey);
-    if (!pending) {
-      return;
-    }
+    if (!pending) return;
     clearTimeout(pending.timeout);
     pending.cleanupAbort?.();
-    this.deletePending(requestKey);
-    pending.reject(error);
+    this.pending.delete(requestKey);
+    if (!pending.observation && this.pendingOperationRequestCount === 0 && !this.disposed) {
+      this.pendingDrainedEmitter.fire();
+    }
+    return pending;
   }
 
   private rejectAll(error: Error): void {
@@ -414,16 +424,6 @@ export class ZCodeProtocolClient implements IDisposable {
     }
     this.pending.clear();
     if (hadPending && !this.disposed) {
-      this.pendingDrainedEmitter.fire();
-    }
-  }
-
-  private deletePending(requestKey: string): void {
-    const pending = this.pending.get(requestKey);
-    if (!this.pending.delete(requestKey)) {
-      return;
-    }
-    if (!pending?.observation && this.pendingOperationRequestCount === 0 && !this.disposed) {
       this.pendingDrainedEmitter.fire();
     }
   }
