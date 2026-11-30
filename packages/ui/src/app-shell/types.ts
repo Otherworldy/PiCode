@@ -226,7 +226,7 @@ export interface WorkspaceShellLayoutProps extends Omit<AppProps, "baseFeedbackS
   handleTaskNavForward: () => void;
   handleStartDraftInWorkspace: (
     targetWorkspacePath: string,
-    targetWorkspaceIdentity?: string,
+    targetWorkspaceIdentity?: string | null,
     targetWorkspacePurpose?: import("@picode/shared").WorkspacePurpose,
     createSource?: SessionCreateSource,
   ) => void;

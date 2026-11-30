@@ -14,6 +14,7 @@ export { restrictVerticalDragWithinContainer } from "@/lib/restrictVerticalDragW
 export const SortableWorkspaceSidebarItem = memo(function SortableWorkspaceSidebarItem({
   tab,
   isActiveWorkspace,
+  isDesktop,
   isExpanded,
   activateTab,
   closeTab,
@@ -34,6 +35,7 @@ export const SortableWorkspaceSidebarItem = memo(function SortableWorkspaceSideb
 }: {
   tab: WorkspaceTabState;
   isActiveWorkspace: boolean;
+  isDesktop: boolean;
   isExpanded: boolean;
   activateTab: (tabId: string) => void;
   closeTab: (tabId: string) => void;
@@ -43,7 +45,7 @@ export const SortableWorkspaceSidebarItem = memo(function SortableWorkspaceSideb
     taskId: string,
     targetWorkspaceIdentity?: string,
   ) => void;
-  onStartDraftInWorkspace: (targetWorkspacePath: string, targetWorkspaceIdentity?: string) => void;
+  onStartDraftInWorkspace: (targetWorkspacePath: string, targetWorkspaceIdentity?: string | null) => void;
   taskItems: ZCodeTaskMeta[];
   taskListLoading: boolean;
   taskListHasMore: boolean;
@@ -106,6 +108,7 @@ export const SortableWorkspaceSidebarItem = memo(function SortableWorkspaceSideb
     <WorkspaceSidebarItem
       tab={tab}
       isActiveWorkspace={isActiveWorkspace}
+      isDesktop={isDesktop}
       isExpanded={isExpanded}
       activateTab={activateTab}
       closeTab={closeTab}

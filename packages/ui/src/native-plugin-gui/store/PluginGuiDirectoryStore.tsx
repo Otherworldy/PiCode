@@ -36,6 +36,7 @@ export function PluginGuiDirectoryProvider({
   initialSurfaces,
   initialToolLabels,
   isVisible = true,
+  observeOpenSurfaceEvents = true,
   onOpenSurface,
   workspace,
 }: {
@@ -47,7 +48,8 @@ export function PluginGuiDirectoryProvider({
   initialToolLabels?: Readonly<Record<string, PluginGuiToolLabel>>;
   /** 工作区壳层是否可见（从设置/插件商店覆盖层返回时从 false 变为 true，触发目录对齐）。 */
   isVisible?: boolean;
-  onOpenSurface?: (request: PluginGuiOpenSurfaceRequest) => void;
+  observeOpenSurfaceEvents?: boolean;
+  onOpenSurface?: (request: PluginGuiOpenSurfaceRequest, target?: PluginGuiHostWorkspace) => void;
   children: ReactNode;
 }) {
   const services = useServices();
@@ -224,9 +226,11 @@ export function PluginGuiDirectoryProvider({
     let active = true;
     const handleEvent = (ev: Parameters<typeof surfaceStore.applyEvent>[0]) => {
       if (ev.type === "contributionsChanged") void refreshContributionsRef.current();
-      else if (ev.type === "openSurface")
-        onOpenSurfaceRef.current?.(buildOpenSurfaceRequestFromEvent(contributionsRef.current, ev));
-      else surfaceStore.applyEvent(ev, subscribedKeysRef.current);
+      else if (ev.type === "openSurface") {
+        if (observeOpenSurfaceEvents) {
+          onOpenSurfaceRef.current?.(buildOpenSurfaceRequestFromEvent(contributionsRef.current, ev));
+        }
+      } else surfaceStore.applyEvent(ev, subscribedKeysRef.current);
     };
     const sub = guiService.onGuiEvent?.(workspaceKey)((packet) => {
       if (!active) return;
@@ -264,7 +268,7 @@ export function PluginGuiDirectoryProvider({
     };
   }, [
     effectiveWorkspace, guiService, initialContributions, initialModes,
-    initialSurfaces, initialToolLabels, resetDirectoryState,
+    initialSurfaces, initialToolLabels, observeOpenSurfaceEvents, resetDirectoryState,
     scope, subscribeSurface, surfaceStore, workspaceKey,
   ]);
 
@@ -343,8 +347,12 @@ export function PluginGuiDirectoryProvider({
 
   const contributionsRef = useRef(contributions);
   contributionsRef.current = contributions;
-  const openSurface = useCallback((request: PluginGuiOpenSurfaceRequest) => {
-    onOpenSurfaceRef.current?.(enrichOpenSurfaceRequest(contributionsRef.current, request));
+  // 显式目标的请求已由源目录补齐。
+  const openSurface = useCallback<PluginGuiDirectoryValue["openSurface"]>((request, target) => {
+    onOpenSurfaceRef.current?.(
+      target ? request : enrichOpenSurfaceRequest(contributionsRef.current, request),
+      target,
+    );
   }, []);
   const touchPageBudget = useCallback(
     (pageKey: string) => surfaceStore.touchPageBudget(pageKey),

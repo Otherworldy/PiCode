@@ -28,6 +28,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { PluginActionItems } from "@/native-plugin-gui/index.js";
+import { InactiveWorkspacePluginMenu } from "@/WorkspaceSidebar/InactiveWorkspacePluginMenu.js";
 import type { useSortable } from "@dnd-kit/sortable";
 import { BorderBeam } from "border-beam";
 import { Button, buttonVariants } from "@/components/ui/button.js";
@@ -139,6 +140,7 @@ function getSshWorkspaceTooltipDetails(tab: WorkspaceTabState): SshWorkspaceTool
 export const WorkspaceSidebarItem = memo(function WorkspaceSidebarItem({
   tab,
   isActiveWorkspace,
+  isDesktop,
   isExpanded,
   closeTab,
   toggleWorkspaceExpanded,
@@ -161,6 +163,7 @@ export const WorkspaceSidebarItem = memo(function WorkspaceSidebarItem({
 }: {
   tab: WorkspaceTabState;
   isActiveWorkspace: boolean;
+  isDesktop: boolean;
   isExpanded: boolean;
   activateTab: (tabId: string) => void;
   closeTab: (tabId: string) => void;
@@ -170,7 +173,7 @@ export const WorkspaceSidebarItem = memo(function WorkspaceSidebarItem({
     taskId: string,
     targetWorkspaceIdentity?: string,
   ) => void;
-  onStartDraftInWorkspace: (targetWorkspacePath: string, targetWorkspaceIdentity?: string) => void;
+  onStartDraftInWorkspace: (targetWorkspacePath: string, targetWorkspaceIdentity?: string | null) => void;
   taskItems: ZCodeTaskMeta[];
   taskListLoading: boolean;
   taskListHasMore: boolean;
@@ -232,6 +235,7 @@ export const WorkspaceSidebarItem = memo(function WorkspaceSidebarItem({
   const isRemoteWorkspace = Boolean(
     tab.remoteSessionId || tab.remoteTarget || tab.workspaceIdentity,
   );
+  const isDesktopLocalProject = isDesktop && !isRemoteWorkspace;
   const isDisconnectedRemoteWorkspace = Boolean(isRemoteWorkspace && !tab.remoteSessionId);
   const isReconnectPending = Boolean(
     isDisconnectedRemoteWorkspace && reconnectingRemoteWorkspaceKeys.includes(remoteWorkspaceKey),
@@ -322,25 +326,25 @@ export const WorkspaceSidebarItem = memo(function WorkspaceSidebarItem({
         return;
       }
 
-      // workspace 草稿导航本身会把 workspace 标记为展开。
-      // 之前在 Collapsible 的 onOpenChange 里无论展开/收起都先激活 workspace，
-      // 收起后的下一次点击会先被激活路径展开，再被 toggleWorkspaceExpanded 反向切回收起，
-      // 表现出来就是"收起后再也打不开"。
-      // 这里把职责拆开：展开时只走草稿导航；收起时只做 toggle，避免两条状态更新互相抵消。
-      if (nextOpen) {
-        if (!isExpanded) {
-          // workspace 行表达“打开这个 workspace”，不是恢复它上次选中的 session。
-          // 统一走上层草稿导航事务，让 workspace identity、group/pane 清理和 draft 聚焦一起收口。
-          onStartDraftInWorkspace(tab.workspacePath, tab.workspaceIdentity);
-        }
-      } else if (isExpanded) {
+      // 已展开的非当前本地项目也要先激活，否则壳层和插件目录仍然指向上一项目。
+      const shouldActivateProject = isDesktopLocalProject && !isActiveWorkspace && !readOnlyReason;
+      if (shouldActivateProject || (nextOpen && !isExpanded)) {
+        // 草稿导航会展开目标项目，本次点击只走这一条写入路径。
+        onStartDraftInWorkspace(
+          tab.workspacePath,
+          isDesktopLocalProject ? null : tab.workspaceIdentity,
+        );
+      } else if (!nextOpen && isExpanded) {
         toggleWorkspaceExpanded(tab.workspacePath);
       }
     },
     [
+      isActiveWorkspace,
+      isDesktopLocalProject,
       isDisconnectedRemoteWorkspace,
       isExpanded,
       onStartDraftInWorkspace,
+      readOnlyReason,
       tab.workspaceIdentity,
       tab.workspacePath,
       toggleWorkspaceExpanded,
@@ -879,6 +883,20 @@ export const WorkspaceSidebarItem = memo(function WorkspaceSidebarItem({
                 }}
                 {...(sortableBindings?.attributes ?? {})}
                 {...(sortableBindings?.listeners ?? {})}
+                onKeyDown={(event) => {
+                  sortableBindings?.listeners?.onKeyDown?.(event);
+                  if (
+                    event.defaultPrevented ||
+                    !isDesktopLocalProject ||
+                    readOnlyReason ||
+                    event.target !== event.currentTarget ||
+                    (event.key !== "Enter" && event.key !== " ")
+                  ) {
+                    return;
+                  }
+                  event.preventDefault();
+                  if (!event.repeat) event.currentTarget.click();
+                }}
               >
                 {sshWorkspaceTooltipDetails ? (
                   <TooltipProvider>
@@ -959,12 +977,16 @@ export const WorkspaceSidebarItem = memo(function WorkspaceSidebarItem({
                           </DropdownMenuTrigger>
                         </ControlHintTooltip>
                         <DropdownMenuContent align="end" onClick={handleActionMenuClick}>
-                          {/* PluginGuiDirectoryProvider 仅绑定当前激活的本地工作区；非激活/远端工作区行不挂载，避免误开当前激活工作区的面板。 */}
                           {isActiveWorkspace && !isRemoteWorkspace ? (
                             <PluginActionItems
                               mode="dropdownItems"
                               onAfterTrigger={() => setWorkspaceActionMenuOpen(false)}
                               slot="workspace.menu"
+                            />
+                          ) : isDesktopLocalProject && !readOnlyReason && workspaceActionMenuOpen ? (
+                            <InactiveWorkspacePluginMenu
+                              services={baseServices}
+                              workspace={{ workspacePath: tab.workspacePath }}
                             />
                           ) : null}
                           <RemoteSyncMenuItems

@@ -13,6 +13,25 @@ function onlyWorkspaceTab(store: ReturnType<typeof createStore>) {
   return tab;
 }
 
+describe("项目路径激活", () => {
+  it("resolves an explicitly local tab even when an earlier remote tab has the same path", () => {
+    const store = createStore();
+    const path = "/srv/project";
+    store
+      .getState()
+      .restoreTabs([{ workspacePath: path, workspaceIdentity: "ssh:remote-project" }, path], 0);
+    const [remote, local] = store.getState().tabs;
+    expect(store.getState().activeTabId).toBe(remote?.id);
+    expect(store.getState().activateTabByPath(path, { workspaceIdentity: null })).toBe(true);
+    expect(store.getState().activeTabId).toBe(local?.id);
+    expect(store.getState().activeWorkspaceIdentity).toBeNull();
+    expect(
+      store.getState().activateTabByPath(path, { workspaceIdentity: "ssh:remote-project" }),
+    ).toBe(true);
+    expect(store.getState().activeTabId).toBe(remote?.id);
+  });
+});
+
 describe("项目显示名", () => {
   it("renames a local project and clears back to the derived name", () => {
     const store = createStore();
