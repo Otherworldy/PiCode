@@ -62,7 +62,7 @@ export interface PluginGuiDirectoryValue {
     outcome: "submitted" | "cancelled";
     values?: Record<string, string | number | boolean | null>;
   }) => Promise<boolean>;
-  openSurface: (request: PluginGuiOpenSurfaceRequest) => void;
+  openSurface: (request: PluginGuiOpenSurfaceRequest, target?: PluginGuiHostWorkspace) => void;
 }
 
 export const PluginGuiDirectoryContext = createContext<PluginGuiDirectoryValue | null>(null);

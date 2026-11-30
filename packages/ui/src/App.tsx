@@ -3,6 +3,7 @@ import {
   isNarrowPluginViewport,
   PluginGlobalDialogHost,
   PluginGuiDirectoryProvider,
+  type PluginGuiHostWorkspace,
   type PluginGuiOpenSurfaceRequest,
 } from "@/native-plugin-gui/index.js";
 /* eslint-disable max-lines -- App 当前集中编排 workspace 级状态、导航、Git 派生数据和 shell wiring；已将新增 side pane memory 桥接抽出，剩余拆分需要按 shell 边界单独重构。 */
@@ -419,6 +420,7 @@ export function App({
     platform,
   });
   const tabs = useTabStore((s) => s.tabs);
+  const activeTabId = useTabStore((s) => s.activeTabId);
   const addTab = useTabStore((s) => s.addTab);
   const activateTabByPath = useTabStore((s) => s.activateTabByPath);
 
@@ -758,15 +760,18 @@ export function App({
   const handleStartDraftInWorkspace = useCallback(
     (
       targetWorkspacePath: string,
-      targetWorkspaceIdentity?: string,
+      targetWorkspaceIdentity?: string | null,
       targetWorkspacePurpose?: WorkspacePurpose,
       createSource?: import("@picode/shared").SessionCreateSource,
     ) => {
       const store = useZCodeSessionStore.getState();
+      // 项目行可明确指定本地标签；不能因同路径远端标签排在前面而借用其 identity。
       const resolvedTargetWorkspaceIdentity =
-        targetWorkspaceIdentity ??
-        tabs.filter(isWorkspaceTab).find((tab) => tab.workspacePath === targetWorkspacePath)
-          ?.workspaceIdentity;
+        targetWorkspaceIdentity === null
+          ? undefined
+          : targetWorkspaceIdentity ??
+            tabs.filter(isWorkspaceTab).find((tab) => tab.workspacePath === targetWorkspacePath)
+              ?.workspaceIdentity;
       if (isWorkspaceReadOnly({ tabs }, targetWorkspacePath, resolvedTargetWorkspaceIdentity)) {
         return;
       }
@@ -804,11 +809,12 @@ export function App({
       } else if (
         !activateTabByPath(
           targetWorkspacePath,
-          resolvedTargetWorkspaceIdentity
-            ? { workspaceIdentity: resolvedTargetWorkspaceIdentity }
+          targetWorkspaceIdentity === null || resolvedTargetWorkspaceIdentity
+            ? { workspaceIdentity: resolvedTargetWorkspaceIdentity ?? null }
             : undefined,
         )
       ) {
+        if (targetWorkspaceIdentity === null) return;
         addTab(targetWorkspacePath, targetTabOptions);
       }
       // workspace 行“新建对话”以前由叶子组件直接 activateTab + startDraft，
@@ -834,6 +840,7 @@ export function App({
         // 迁移到目标 workspace 后清理来源桶，避免切回旧 workspace 时出现两个临时 New task 行。
         store.clearGroupedDraftTask(workspaceAbsPath, workspaceIdentity);
       }
+      return true;
     },
     [
       activateTabByPath,
@@ -1215,6 +1222,40 @@ export function App({
     [handleOpenPluginGuiSidePane, openSettingsTab, setIsTerminalOpen],
   );
 
+  const [workspacePluginOpen, setWorkspacePluginOpen] = useState<{
+    tabId: string;
+    workspaceKey: string;
+    request: PluginGuiOpenSurfaceRequest;
+  } | null>(null);
+  const handleOpenWorkspacePluginSurface = useCallback(
+    (request: PluginGuiOpenSurfaceRequest, target?: PluginGuiHostWorkspace) => {
+      if (!target) {
+        handleOpenPluginGuiSurface(request);
+        return;
+      }
+      // 菜单请求绑定已打开的本地项目行，不能回退到同路径的远程标签或原工作区。
+      if (target.remoteSessionId || target.workspaceIdentity || request.sessionId) return;
+      const tab = tabs.find((entry) =>
+        isWorkspaceTab(entry) && entry.workspacePath === target.workspacePath &&
+        !entry.workspaceIdentity && !entry.remoteTarget && !entry.remoteSessionId,
+      );
+      if (!tab || !handleStartDraftInWorkspace(target.workspacePath, null)) return;
+      setWorkspacePluginOpen({ tabId: tab.id, workspaceKey: target.workspacePath, request });
+    },
+    [handleOpenPluginGuiSurface, handleStartDraftInWorkspace, tabs],
+  );
+
+  useEffect(() => {
+    if (!workspacePluginOpen) return;
+    if (activeTabId !== workspacePluginOpen.tabId) {
+      setWorkspacePluginOpen(null);
+      return;
+    }
+    if (workspaceKey !== workspacePluginOpen.workspaceKey) return;
+    setWorkspacePluginOpen(null);
+    if (activeTaskId === null) handleOpenPluginGuiSurface(workspacePluginOpen.request);
+  }, [activeTabId, activeTaskId, handleOpenPluginGuiSurface, workspaceKey, workspacePluginOpen]);
+
   const pluginDirectoryWorkspace = useMemo(
     () => ({
       workspacePath: workspaceAbsPath,
@@ -1228,7 +1269,7 @@ export function App({
     <PluginGuiDirectoryProvider
       activeSessionId={activeTaskId ?? undefined}
       isVisible={isWorkspaceVisible}
-      onOpenSurface={handleOpenPluginGuiSurface}
+      onOpenSurface={handleOpenWorkspacePluginSurface}
       workspace={pluginDirectoryWorkspace}
     >
       <CommandCenterDialog

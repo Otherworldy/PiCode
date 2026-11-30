@@ -1011,7 +1011,7 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
   const handleStartDraftInWorkspaceInChat = useCallback(
     (
       targetWorkspacePath: string,
-      targetWorkspaceIdentity?: string,
+      targetWorkspaceIdentity?: string | null,
       targetWorkspacePurpose?: import("@picode/shared").WorkspacePurpose,
       createSource?: import("@picode/shared").SessionCreateSource,
     ) => {
@@ -1026,7 +1026,7 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
     [handleStartDraftInWorkspace, showChatMainView],
   );
   const handleCreateProjectDraft = useCallback(
-    (path: string, identity?: string) =>
+    (path: string, identity?: string | null) =>
       handleStartDraftInWorkspaceInChat(path, identity, undefined, "project"),
     [handleStartDraftInWorkspaceInChat],
   );

@@ -283,7 +283,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
     targetRemoteSessionId?: string,
     expectedUnreadAt?: number,
   ) => void;
-  onStartDraftInWorkspace: (targetWorkspacePath: string, targetWorkspaceIdentity?: string) => void;
+  onStartDraftInWorkspace: (targetWorkspacePath: string, targetWorkspaceIdentity?: string | null) => void;
   onOpenCodeViewer?: (source: CodeViewerSource) => void;
   onOpenBrowserUrl?: (url: string) => void;
   fileTreeOpenRequest?: SidebarFileTreeOpenRequest | null;
@@ -1557,6 +1557,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebarComponent({
                                             key={tab.id}
                                             tab={tab}
                                             isActiveWorkspace={workspaceKey === buildTaskWorkspaceKey(workspacePath, workspaceIdentity)}
+                                            isDesktop={isDesktop}
                                             isExpanded={resolveWorkspaceDragExpanded({
                                               activeDragId: activeWorkspaceDragId,
                                               expanded: expandedWorkspacePaths.has(

@@ -697,6 +697,8 @@ const enUS: Record<string, string> = {
   "pluginUi.gui.openPanel": "Open panel",
   "pluginUi.gui.addPanel": "Add plugin tab",
   "pluginUi.gui.closePanel": "Close",
+  "pluginUi.gui.loadingWorkspaceMenu": "Loading project plugins…",
+  "pluginUi.gui.retryWorkspaceMenu": "Retry loading project plugins",
   "pluginUi.gui.mentionEmpty": "No matching plugin context items",
   "pluginUi.gui.mentionHint": "Plugin context",
   "pluginUi.page.unavailable":

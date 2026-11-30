@@ -640,6 +640,8 @@ const zhCN: Record<string, string> = {
   "pluginUi.gui.openPanel": "打开面板",
   "pluginUi.gui.addPanel": "添加插件标签页",
   "pluginUi.gui.closePanel": "关闭",
+  "pluginUi.gui.loadingWorkspaceMenu": "正在读取项目插件…",
+  "pluginUi.gui.retryWorkspaceMenu": "重试读取项目插件",
   "pluginUi.gui.mentionEmpty": "未找到匹配的插件上下文条目",
   "pluginUi.gui.mentionHint": "插件上下文",
   "pluginUi.page.unavailable": "该插件页面需要宿主提供隔离环境，当前不可用。",

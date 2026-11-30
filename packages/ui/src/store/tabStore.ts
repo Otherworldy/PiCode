@@ -127,8 +127,8 @@ export interface TabStoreState {
   reorderWorkspaceTabs: (fromIndex: number, toIndex: number) => void;
   /** 打开设置标签页（窗口内唯一） */
   openSettingsTab: () => void;
-  /** 通过 workspace 路径激活 tab（跨窗口 focus 用），返回是否找到 */
-  activateTabByPath: (path: string, options?: { workspaceIdentity?: string }) => boolean;
+  /** 通过 workspace 路径激活标签。identity 为 null 时仅匹配本地，省略时按路径查找。 */
+  activateTabByPath: (path: string, options?: { workspaceIdentity?: string | null }) => boolean;
   /** 切换 workspace 的展开/收起态 */
   toggleWorkspaceExpanded: (path: string) => void;
   /** 展开当前任务区里的全部 workspace */
@@ -574,6 +574,11 @@ export function createTabStore(storage: StorageLike | null | undefined = undefin
           return false;
         }
 
+        if (options?.workspaceIdentity === null) {
+          return (
+            !currentTab.workspaceIdentity && !currentTab.remoteSessionId && !currentTab.remoteTarget
+          );
+        }
         if (options?.workspaceIdentity) {
           return currentTab.workspaceIdentity === options.workspaceIdentity;
         }
