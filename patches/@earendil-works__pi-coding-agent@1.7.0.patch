@@ -1,8 +1,33 @@
 diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
-index fc41fb4..6d17865 100644
+index fc41fb4..a0585fc 100644
 --- a/dist/core/agent-session.js
 +++ b/dist/core/agent-session.js
-@@ -3499,17 +3499,33 @@ export class AgentSession {
+@@ -2576,10 +2576,12 @@ export class AgentSession {
+                 this._failedResponse = assistantMessage;
+             return retry;
+         }
++        // 普通错误和未知窗口（例如虚拟模型路由失败）不能作为阈值压缩的依据。
++        if (assistantMessage.stopReason === "error" || !(contextWindow > 0)) {
++            return false;
++        }
+         // Case 3: threshold compaction without retry.
+-        // For error messages or all-zero usage messages, estimate from the last valid response.
+-        // This ensures sessions that hit persistent API errors (e.g. 529) or malformed zero-usage
+-        // responses can still compact and do not reset context accounting.
++        // For all-zero usage messages, estimate from the last valid response.
+         let contextTokens;
+         const projection = currentProjection;
+         const hasContextEdits = projection.entries.some((entry) => entry.sourceEntry.type === "context_edit");
+@@ -2587,7 +2589,7 @@ export class AgentSession {
+         if (hasContextEdits) {
+             contextTokens = estimateProjectedContextTokens(projection, branch).tokens;
+         }
+-        else if (assistantMessage.stopReason === "error" || directContextTokens === 0) {
++        else if (directContextTokens === 0) {
+             const messages = this.agent.state.messages;
+             const estimate = estimateContextTokens(messages);
+             // Without provider usage, estimate.tokens is the pure message-size estimate.
+@@ -3499,17 +3501,33 @@ export class AgentSession {
                      this.sessionManager.appendLabelChange(summaryId, label);
                  }
              }
