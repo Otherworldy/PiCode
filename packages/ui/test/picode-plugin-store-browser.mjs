@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { launchPluginStoreFixture } from "./picode-plugin-store-browser/launch.mjs";
+import { runMarketplaceSourceToggles } from "./picode-plugin-store-browser/sourceToggles.mjs";
 
 const fixture = await launchPluginStoreFixture();
 try {
@@ -363,6 +364,7 @@ try {
   await page.getByTestId("picode-plugin-install-local-file").click();
   await page.getByTestId("picode-plugin-store-error").waitFor();
   assert.equal(await card("reject@picode-local").count(), 0);
+  await runMarketplaceSourceToggles(page, { pageUrl });
   // 旧宿主兼容：不理解 v2 时退回 v1 的 kind 视图，保留逐项授权，不声称 UI 能力可用。
   await page.goto(`${pageUrl}?locale=en-US&legacyHost=1`);
   await ready.waitFor();

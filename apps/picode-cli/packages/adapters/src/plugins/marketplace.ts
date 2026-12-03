@@ -67,6 +67,10 @@ import { resolveCapabilitySourceKind } from "./capability-grants.js";
 
 const execFileAsync = promisify(execFile);
 const KNOWN_MARKETPLACES_FILE = "known_marketplaces.json";
+// 来源启停状态与 known_marketplaces.json 是两个独立文件：登记和开关分别提交，
+// 不做跨文件事务。登记流程（刷新、默认补齐、声明物化、重复添加）一律不碰它，
+// 只有显式开关提交与“来源真正消失”的移除编排才会改写。
+const DISABLED_MARKETPLACES_FILE = "disabled_marketplaces.json";
 export const INSTALLED_PLUGINS_FILE = "installed_plugins.json";
 const MARKETPLACE_FILE = "marketplace.json";
 const MARKETPLACE_JSON_MAX_BYTES = 10 * 1024 * 1024;
@@ -302,6 +306,69 @@ export function loadKnownMarketplacesSync(storageRoot: string): KnownMarketplace
   return [];
 }
 
+export class MarketplaceSourceDisabledError extends Error {
+  readonly diagnosticCode = "plugin_marketplace_source_disabled" as const;
+
+  constructor(readonly marketplace: string) {
+    super(`Marketplace source is disabled: ${marketplace}`);
+    this.name = "MarketplaceSourceDisabledError";
+  }
+}
+
+export function isMarketplaceSourceDisabledError(
+  error: unknown,
+): error is MarketplaceSourceDisabledError {
+  return error instanceof MarketplaceSourceDisabledError;
+}
+
+/** 已关闭来源的 id 集合；文件缺失或损坏一律视为全开，避免把读失败升级成产品状态。 */
+export function listDisabledMarketplaceIdsSync(storageRoot: string): string[] {
+  const parsed = readJsonFileSync(join(storageRoot, DISABLED_MARKETPLACES_FILE));
+  if (!isRecord(parsed)) return [];
+  const value = parsed.disabledMarketplaceIds;
+  if (!Array.isArray(value)) return [];
+  return value.filter((id): id is string => typeof id === "string" && id.length > 0);
+}
+
+export function isMarketplaceSourceEnabled(input: {
+  marketplace: string;
+  storageRoot: string;
+}): boolean {
+  return !listDisabledMarketplaceIdsSync(input.storageRoot).includes(input.marketplace);
+}
+
+export function assertMarketplaceSourceEnabled(input: {
+  marketplace: string;
+  storageRoot: string;
+}): void {
+  if (!isMarketplaceSourceEnabled(input)) {
+    throw new MarketplaceSourceDisabledError(input.marketplace);
+  }
+}
+
+/**
+ * 提交显式目标值（幂等）。调用方负责加 `withPluginStorageLock`：协议层写命令已加锁，
+ * 这里再嵌套会自等待。
+ */
+export async function setMarketplaceSourceEnabled(input: {
+  enabled: boolean;
+  marketplace: string;
+  storageRoot: string;
+}): Promise<{ enabled: boolean; marketplace: string }> {
+  const current = listDisabledMarketplaceIdsSync(input.storageRoot);
+  const next = new Set(current);
+  if (input.enabled) next.delete(input.marketplace);
+  else next.add(input.marketplace);
+  const sorted = [...next].sort();
+  if (sorted.join("\n") !== [...current].sort().join("\n")) {
+    await writeJsonFile(join(input.storageRoot, DISABLED_MARKETPLACES_FILE), {
+      disabledMarketplaceIds: sorted,
+      version: 1,
+    });
+  }
+  return { enabled: input.enabled, marketplace: input.marketplace };
+}
+
 export function ensureDefaultPluginMarketplaces(storageRoot: string): KnownMarketplaceRecord[] {
   const known = loadKnownMarketplacesSync(storageRoot);
   const existingIds = new Set(known.map((record) => record.id));
@@ -332,6 +399,9 @@ export async function ensureMarketplaceManifestAvailable(input: {
 }): Promise<KnownMarketplaceRecord | null> {
   throwIfPluginOperationAborted(input.signal);
   ensureDefaultPluginMarketplaces(input.storageRoot);
+  // 主闸点：关闭的来源不能借既有目录缓存拿清单。放在默认补齐之后，
+  // 未知来源仍按原有“Marketplace not found”语义处理。
+  assertMarketplaceSourceEnabled(input);
   if (loadMarketplaceManifestSync(input.storageRoot, input.marketplace)) {
     return (
       loadKnownMarketplacesSync(input.storageRoot).find(
@@ -353,7 +423,96 @@ export async function ensureMarketplaceManifestAvailable(input: {
   });
 }
 
+/**
+ * 登记前的统一守卫：真实新增、dryRun 预览与受信任刷新共用同一份判定，
+ * 避免「预览说能加、真正添加才报错」两套规则漂移。
+ */
+function assertMarketplaceRegistrationAllowed(input: {
+  existingIds?: ReadonlySet<string>;
+  expectedId?: string;
+  marketplaceName: string;
+  storageRoot: string;
+  trustedId?: string;
+}): void {
+  const { marketplaceName, storageRoot } = input;
+  if (
+    (isOfficialMarketplaceId(marketplaceName) ||
+      RESERVED_DEFAULT_MARKETPLACE_IDS.has(marketplaceName)) &&
+    marketplaceName !== input.trustedId
+  ) {
+    throw new Error(
+      `Cannot add a marketplace named "${marketplaceName}": that id is reserved for an official marketplace.`,
+    );
+  }
+  // picode-local 只由本机导入写入（没有 marketplace 目录，也没有已知来源）；
+  // 允许外部源声明同名市场就能伪造本地导入来源，进而拿到本地来源才有的授权路径。
+  if (marketplaceName === PICODE_LOCAL_PLUGIN_MARKETPLACE) {
+    throw new Error(
+      `Cannot add a marketplace named "${marketplaceName}": that id is reserved for local plugin imports.`,
+    );
+  }
+  if (input.expectedId && marketplaceName !== input.expectedId) {
+    throw new Error(
+      `Marketplace declaration id mismatch: expected ${input.expectedId}, received ${marketplaceName}`,
+    );
+  }
+  // 显式重复登记一个已关闭的来源：给出明确结果，而不是静默成功但保持关闭。
+  // 内部刷新（trustedId）与声明物化（expectedId）不在此列，保持既有行为。
+  if (!input.trustedId && !input.expectedId) {
+    const alreadyExists =
+      (input.existingIds?.has(marketplaceName) ?? false) ||
+      loadKnownMarketplacesSync(storageRoot).some((record) => record.id === marketplaceName);
+    if (
+      alreadyExists &&
+      !isMarketplaceSourceEnabled({ marketplace: marketplaceName, storageRoot })
+    ) {
+      throw new MarketplaceSourceDisabledError(marketplaceName);
+    }
+  }
+  if (
+    input.trustedId &&
+    RESERVED_DEFAULT_MARKETPLACE_IDS.has(input.trustedId) &&
+    marketplaceName !== input.trustedId
+  ) {
+    throw new Error(
+      `Official marketplace source must provide ${input.trustedId}, received ${marketplaceName}`,
+    );
+  }
+}
+
+/**
+ * dryRun 预览：只解析 marketplace manifest 并跑登记守卫，**不**激活缓存、
+ * 不解析任何插件包来源。这样预览既受来源开关约束，又不会因为预览而去下载/读取
+ * 每个插件的包，更不会把插件依赖市场的状态误报成「本次要添加的市场已关闭」。
+ */
+export async function previewMarketplaceAdd(input: {
+  existingIds?: ReadonlySet<string>;
+  signal?: AbortSignal;
+  source: MarketplaceSource;
+  storageRoot: string;
+}): Promise<string> {
+  throwIfPluginOperationAborted(input.signal);
+  const loaded = await loadMarketplaceFromSource(input.source, input.storageRoot, {
+    persist: false,
+    signal: input.signal,
+  });
+  try {
+    assertMarketplaceRegistrationAllowed({
+      existingIds: input.existingIds,
+      marketplaceName: loaded.manifest.name,
+      storageRoot: input.storageRoot,
+    });
+    return loaded.manifest.name;
+  } finally {
+    await cleanupPluginSourceBestEffort(loaded.cleanup);
+  }
+}
+
 export async function addMarketplace(input: {
+  // 调用方已知的其它既有来源 id（例如仅存在于配置声明、尚未物化的来源）。
+  // 显式新增时与 known 登记一起参与“重复登记已关闭来源”的判定，避免只声明过的
+  // 来源绕过门禁被重新登记。内部刷新/声明物化不传，保持既有语义。
+  existingIds?: ReadonlySet<string>;
   expectedId?: string;
   signal?: AbortSignal;
   source: MarketplaceSource;
@@ -379,36 +538,13 @@ export async function addMarketplace(input: {
       signal: operationSignal,
     });
     throwIfPluginOperationAborted(operationSignal);
-    if (
-      (isOfficialMarketplaceId(loaded.manifest.name) ||
-        RESERVED_DEFAULT_MARKETPLACE_IDS.has(loaded.manifest.name)) &&
-      loaded.manifest.name !== input.trustedId
-    ) {
-      throw new Error(
-        `Cannot add a marketplace named "${loaded.manifest.name}": that id is reserved for an official marketplace.`,
-      );
-    }
-    // picode-local 只由本机导入写入（没有 marketplace 目录，也没有已知来源）；
-    // 允许外部源声明同名市场就能伪造本地导入来源，进而拿到本地来源才有的授权路径。
-    if (loaded.manifest.name === PICODE_LOCAL_PLUGIN_MARKETPLACE) {
-      throw new Error(
-        `Cannot add a marketplace named "${loaded.manifest.name}": that id is reserved for local plugin imports.`,
-      );
-    }
-    if (input.expectedId && loaded.manifest.name !== input.expectedId) {
-      throw new Error(
-        `Marketplace declaration id mismatch: expected ${input.expectedId}, received ${loaded.manifest.name}`,
-      );
-    }
-    if (
-      input.trustedId &&
-      RESERVED_DEFAULT_MARKETPLACE_IDS.has(input.trustedId) &&
-      loaded.manifest.name !== input.trustedId
-    ) {
-      throw new Error(
-        `Official marketplace source must provide ${input.trustedId}, received ${loaded.manifest.name}`,
-      );
-    }
+    assertMarketplaceRegistrationAllowed({
+      existingIds: input.existingIds,
+      expectedId: input.expectedId,
+      marketplaceName: loaded.manifest.name,
+      storageRoot: input.storageRoot,
+      trustedId: input.trustedId,
+    });
     const persistedManifest =
       loaded.manifest.name === ZCODE_OFFICIAL_PLUGIN_MARKETPLACE
         ? parseRequiredMarketplaceManifest(
@@ -544,8 +680,17 @@ export async function updateMarketplace(input: {
   if (input.marketplace && selected.length === 0) {
     throw new Error(`Marketplace not found: ${input.marketplace}`);
   }
+  // 全量刷新在这里直接跳过关闭来源（有缓存也不是回源理由）；
+  // 显式单源仍返回带类型的“来源已关闭”，不做静默跳过。
+  const explicit = input.marketplace;
+  if (explicit) {
+    assertMarketplaceSourceEnabled({ marketplace: explicit, storageRoot: input.storageRoot });
+  }
+  const refreshable = selected.filter(
+    (record) => isMarketplaceSourceEnabled({ marketplace: record.id, storageRoot: input.storageRoot }),
+  );
   const updated: KnownMarketplaceRecord[] = [];
-  for (const record of selected) {
+  for (const record of refreshable) {
     throwIfPluginOperationAborted(input.signal);
 
     // 受信任的刷新会重新拉取已知 marketplace 自带的 source；record.id 作为 trustedId，
@@ -815,6 +960,10 @@ export async function validateMarketplacePlugin(input: {
   storageRoot: string;
 }): Promise<PluginValidationDiagnostic[]> {
   const diagnostics: PluginValidationDiagnostic[] = [];
+  // 关闭时以诊断返回（校验接口不抛错），且不进入任何包源解析。
+  if (!isMarketplaceSourceEnabled(input)) {
+    return [toValidationDiagnostic(new MarketplaceSourceDisabledError(input.marketplace), input.name)];
+  }
   try {
     await ensureMarketplaceManifestAvailable({
       marketplace: input.marketplace,
@@ -845,12 +994,17 @@ export async function validateMarketplacePlugin(input: {
     return diagnostics;
   }
 
-  pushDependencyDiagnostics({
-    diagnostics,
-    marketplace: input.marketplace,
-    name: input.name,
-    storageRoot: input.storageRoot,
-  });
+  // 依赖来源关闭时闭包已不可用：直接返回诊断，不再解析本插件的包源。
+  if (
+    !pushDependencyDiagnostics({
+      diagnostics,
+      marketplace: input.marketplace,
+      name: input.name,
+      storageRoot: input.storageRoot,
+    })
+  ) {
+    return diagnostics;
+  }
 
   let resolved: ResolvedPluginSourceRoot | null = null;
   try {
@@ -1030,6 +1184,21 @@ export async function validateMarketplaceSource(input: {
   storageRoot: string;
 }): Promise<PluginValidationDiagnostic[]> {
   const diagnostics: PluginValidationDiagnostic[] = [];
+  // 只有“已识别出同 id 且该 id 关闭”才受开关约束；尚未识别 id 的新地址保持既有校验语义。
+  if (
+    input.expectedId &&
+    !isMarketplaceSourceEnabled({
+      marketplace: input.expectedId,
+      storageRoot: input.storageRoot,
+    })
+  ) {
+    return [
+      toValidationDiagnostic(
+        new MarketplaceSourceDisabledError(input.expectedId),
+        input.expectedId,
+      ),
+    ];
+  }
   let loaded: LoadMarketplaceResult | null = null;
   try {
     loaded = await loadMarketplaceFromSource(input.source, input.storageRoot, {
@@ -1046,6 +1215,21 @@ export async function validateMarketplaceSource(input: {
         severity: "error",
       });
       return diagnostics;
+    }
+    // 新地址解析后若落在已关闭的同 id 上，同样按关闭结束，不继续解析包源。
+    if (loaded.manifest.name !== input.expectedId) {
+      const disabled = !isMarketplaceSourceEnabled({
+        marketplace: loaded.manifest.name,
+        storageRoot: input.storageRoot,
+      });
+      if (disabled) {
+        return [
+          toValidationDiagnostic(
+            new MarketplaceSourceDisabledError(loaded.manifest.name),
+            loaded.manifest.name,
+          ),
+        ];
+      }
     }
     if (loaded.manifest.plugins.length === 0) {
       diagnostics.push({
@@ -1072,13 +1256,15 @@ export async function validateMarketplaceSource(input: {
           includeEntryCompatibility: false,
         }),
       );
-      pushDependencyDiagnosticsFromManifest({
+      const closureUsable = pushDependencyDiagnosticsFromManifest({
         diagnostics,
         manifest: loaded.manifest,
         marketplace: loaded.manifest.name,
         name: entry.name,
         storageRoot: input.storageRoot,
       });
+      // 依赖来源关闭：该条目不进入包源解析，避免借缓存清单访问来源。
+      if (!closureUsable) continue;
       const deferred = getMarketplaceSourceValidationDeferral(entry, loaded.manifest.name);
       if (deferred) {
         diagnostics.push(deferred);
@@ -1222,6 +1408,8 @@ function resolveDependencyClosure(input: {
         `Cross-marketplace dependency is blocked: ${pluginId} required by ${requiredBy}`,
       );
     }
+    // 依赖来源关闭时按同一错误结束；即使该来源有有效目录缓存也不读清单。
+    assertMarketplaceSourceEnabled({ marketplace, storageRoot: input.storageRoot });
     if (visiting.includes(pluginId)) {
       throw new Error(`Plugin dependency cycle: ${[...visiting, pluginId].join(" -> ")}`);
     }
@@ -2652,13 +2840,14 @@ function getMarketplaceSourceValidationDeferral(
   };
 }
 
+/** 返回闭包是否可用：false 时调用方必须停止解析包源。 */
 function pushDependencyDiagnosticsFromManifest(input: {
   diagnostics: PluginValidationDiagnostic[];
   manifest: PluginMarketplaceManifest;
   marketplace: string;
   name: string;
   storageRoot: string;
-}): void {
+}): boolean {
   try {
     resolveDependencyClosureFromManifest({
       allowCrossMarketplaces: new Set(input.manifest.allowCrossMarketplaceDependenciesOn ?? []),
@@ -2667,8 +2856,10 @@ function pushDependencyDiagnosticsFromManifest(input: {
       name: input.name,
       storageRoot: input.storageRoot,
     });
+    return true;
   } catch (error) {
     input.diagnostics.push(toValidationDiagnostic(error, `${input.name}@${input.marketplace}`));
+    return false;
   }
 }
 
@@ -2696,6 +2887,7 @@ function resolveDependencyClosureFromManifest(input: {
         `Cross-marketplace dependency is blocked: ${pluginId} required by ${requiredBy}`,
       );
     }
+    assertMarketplaceSourceEnabled({ marketplace, storageRoot: input.storageRoot });
     if (visiting.includes(pluginId)) {
       throw new Error(`Plugin dependency cycle: ${[...visiting, pluginId].join(" -> ")}`);
     }
@@ -2719,12 +2911,13 @@ function resolveDependencyClosureFromManifest(input: {
   return closure;
 }
 
+/** 返回闭包是否可用：false 时调用方必须停止解析包源。 */
 function pushDependencyDiagnostics(input: {
   diagnostics: PluginValidationDiagnostic[];
   marketplace: string;
   name: string;
   storageRoot: string;
-}): void {
+}): boolean {
   try {
     const rootManifest = loadMarketplaceManifestSync(input.storageRoot, input.marketplace);
     resolveDependencyClosure({
@@ -2733,8 +2926,10 @@ function pushDependencyDiagnostics(input: {
       name: input.name,
       storageRoot: input.storageRoot,
     });
+    return true;
   } catch (error) {
     input.diagnostics.push(toValidationDiagnostic(error, `${input.name}@${input.marketplace}`));
+    return false;
   }
 }
 
@@ -2745,6 +2940,14 @@ function toValidationDiagnostic(error: unknown, pluginId?: string): PluginValida
   ) {
     return {
       code: "plugin_marketplace_source_unsupported",
+      message: error.message,
+      ...(pluginId ? { pluginId } : {}),
+      severity: "error",
+    };
+  }
+  if (isMarketplaceSourceDisabledError(error)) {
+    return {
+      code: error.diagnosticCode,
       message: error.message,
       ...(pluginId ? { pluginId } : {}),
       severity: "error",

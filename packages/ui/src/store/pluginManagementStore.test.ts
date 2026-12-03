@@ -287,3 +287,225 @@ describe("plugin inventory Host ownership", () => {
     expect(store.getState().marketplaces.map((m) => m.id)).toEqual(["other-market"]);
   });
 });
+
+describe("marketplace source toggles", () => {
+  it("reads source states from the new read method", async () => {
+    const current = service("market");
+    const getPluginsOverviewWithSources = vi.fn(async () => ({
+      ...overview("market"),
+      marketplaceSources: [{ enabled: false, id: "market" }],
+    }));
+    await open(
+      { ...current.api, getPluginsOverviewWithSources } as unknown as IPluginManagementService,
+      "attachment-A",
+    );
+    expect(getPluginsOverviewWithSources).toHaveBeenCalledTimes(1);
+    expect(current.getPluginsOverview).not.toHaveBeenCalled();
+    expect(store.getState().marketplaceSources).toEqual([{ enabled: false, id: "market" }]);
+  });
+
+  it("falls back to the legacy read only when the method is missing", async () => {
+    const current = service("market");
+    const getPluginsOverviewWithSources = vi.fn(async () => {
+      throw Object.assign(new Error("Method not found: getPluginsOverviewWithSources"), {
+        code: -32601,
+      });
+    });
+    await open(
+      { ...current.api, getPluginsOverviewWithSources } as unknown as IPluginManagementService,
+      "attachment-A",
+    );
+    expect(current.getPluginsOverview).toHaveBeenCalledTimes(1);
+    // null = 对端不支持来源状态，界面隐藏开关。
+    expect(store.getState().marketplaceSources).toBeNull();
+    expect(store.getState().marketplaces).toEqual([source("market")]);
+  });
+
+  it("keeps the loaded catalog when a source-state read fails for a real reason", async () => {
+    const current = service("market");
+    const getPluginsOverviewWithSources = vi.fn(async () => ({
+      ...overview("market"),
+      marketplaceSources: [{ enabled: true, id: "market" }],
+    }));
+    const api = {
+      ...current.api,
+      getPluginsOverviewWithSources,
+    } as unknown as IPluginManagementService;
+    await open(api, "attachment-A");
+    getPluginsOverviewWithSources.mockRejectedValueOnce(new Error("read timeout"));
+    await store.getState().refresh(api);
+    expect(current.getPluginsOverview).not.toHaveBeenCalled();
+    expect(store.getState().marketplaces).toEqual([source("market")]);
+    expect(store.getState().marketplaceSources).toEqual([{ enabled: true, id: "market" }]);
+    // overview 失败仍标记来源存在性未知（沿用既有语义），但已显示的目录与开关状态保留。
+    expect(store.getState().marketplaceAvailabilityKnown).toBe(false);
+  });
+
+  it("writes the explicit target value and re-reads instead of trusting optimism", async () => {
+    const current = service("market");
+    const setMarketplaceSourceEnabled = vi.fn(async () => ({
+      marketplace: { enabled: false, id: "market" },
+    }));
+    const getPluginsOverviewWithSources = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...overview("market"),
+        marketplaceSources: [{ enabled: true, id: "market" }],
+      })
+      .mockResolvedValueOnce({
+        ...overview("market"),
+        marketplaceSources: [{ enabled: false, id: "market" }],
+      });
+    const api = {
+      ...current.api,
+      getPluginsOverviewWithSources,
+      setMarketplaceSourceEnabled,
+    } as unknown as IPluginManagementService;
+    await open(api, "attachment-A");
+    expect(await store.getState().setSourceEnabled("market", false, api)).toBe(true);
+    expect(setMarketplaceSourceEnabled).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: false, marketplace: "market", workspacePath: "/workspace" }),
+    );
+    expect(store.getState().marketplaceSources).toEqual([{ enabled: false, id: "market" }]);
+  });
+});
+
+describe("marketplace source read resilience", () => {
+  it("keeps the catalog and confirmed source states across consecutive failures", async () => {
+    const current = service("market");
+    const getPluginsOverviewWithSources = vi.fn(async () => ({
+      ...overview("market"),
+      marketplaceSources: [{ enabled: false, id: "market" }],
+    }));
+    const api = {
+      ...current.api,
+      getPluginsOverviewWithSources,
+    } as unknown as IPluginManagementService;
+    await open(api, "attachment-A");
+    getPluginsOverviewWithSources.mockRejectedValue(new Error("read timeout"));
+    await store.getState().refresh(api);
+    await store.getState().refresh(api);
+    // 连续失败不得把已确认的目录与开关状态清空或复位。
+    expect(store.getState().marketplaces).toEqual([source("market")]);
+    expect(store.getState().marketplaceSources).toEqual([{ enabled: false, id: "market" }]);
+    expect(store.getState().error).toContain("read timeout");
+  });
+
+  it("drops source states when the binding moves to another target", async () => {
+    const first = service("first");
+    const getPluginsOverviewWithSources = vi.fn(async () => ({
+      ...overview("first"),
+      marketplaceSources: [{ enabled: true, id: "first" }],
+    }));
+    await open(
+      { ...first.api, getPluginsOverviewWithSources } as unknown as IPluginManagementService,
+      "attachment-A",
+    );
+    expect(store.getState().marketplaceSources).toEqual([{ enabled: true, id: "first" }]);
+    const second = service("second");
+    await open(second.api, "attachment-B");
+    expect(store.getState().marketplaceSources).toBeNull();
+    expect(store.getState().marketplaces).toEqual([source("second")]);
+  });
+});
+
+describe("marketplace source read failure semantics", () => {
+  it("surfaces the original failure when the fallback list read also fails", async () => {
+    const current = service("market");
+    const getPluginsOverviewWithSources = vi.fn(async () => {
+      throw new Error("overview unavailable");
+    });
+    // 首轮读取里 overview 先失败：list 的失败要晚于它，才能验证呈现的是首次原因。
+    const listPlugins = vi
+      .fn<IPluginManagementService["listPlugins"]>()
+      .mockResolvedValueOnce({ plugins: [], diagnostics: [] })
+      .mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        throw new Error("list unavailable");
+      });
+    const api = {
+      ...current.api,
+      getPluginsOverviewWithSources,
+      listPlugins,
+    } as unknown as IPluginManagementService;
+    await open(api, "attachment-A");
+    await store.getState().refresh(api);
+    // 首次失败原因才是这次读取的原因；回退失败只是次生错误。
+    expect(store.getState().error).toContain("overview unavailable");
+    expect(store.getState().marketplaceSources).toBeNull();
+  });
+
+  it("discards a late automatic refresh that resolves after a toggle commits", async () => {
+    const current = service("market");
+    const getPluginsOverviewWithSources = vi
+      .fn()
+      // 首次加载：来源开启。
+      .mockResolvedValueOnce({
+        ...overview("market"),
+        marketplaceSources: [{ enabled: true, id: "market" }],
+      })
+      // 开关提交后的重读：已关闭。
+      .mockResolvedValueOnce({
+        ...overview("market"),
+        marketplaceSources: [{ enabled: false, id: "market" }],
+      })
+      // 静默刷新自己的读取：仍是切换前的旧快照，写回去就会把开关覆盖成开启。
+      .mockResolvedValue({
+        ...overview("market"),
+        marketplaceSources: [{ enabled: true, id: "market" }],
+      });
+    const setMarketplaceSourceEnabled = vi.fn(async () => ({
+      marketplace: { enabled: false, id: "market" },
+    }));
+    let releaseRefresh: (() => void) | undefined;
+    const updatePluginMarketplace = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          releaseRefresh = () => resolve({ diagnostics: [] });
+        }),
+    );
+    const api = {
+      ...current.api,
+      getPluginsOverviewWithSources,
+      setMarketplaceSourceEnabled,
+      updatePluginMarketplace,
+    } as unknown as IPluginManagementService;
+    await open(api, "attachment-A");
+    const pending = store.getState().autoRefreshMarketplace("market", api);
+    await Promise.resolve();
+    // 静默刷新在途时用户提交开关：读取代次推进，旧结果必须被丢弃。
+    expect(await store.getState().setSourceEnabled("market", false, api)).toBe(true);
+    releaseRefresh?.();
+    expect(await pending).toBe(false);
+    expect(store.getState().marketplaceSources).toEqual([{ enabled: false, id: "market" }]);
+    expect(store.getState().error).toBeNull();
+  });
+
+  it("does not resurrect the previous target's catalog when the new target read fails", async () => {
+    const first = service("first");
+    const getPluginsOverviewWithSources = vi.fn(async () => ({
+      ...overview("first"),
+      marketplaceSources: [{ enabled: true, id: "first" }],
+    }));
+    await open(
+      { ...first.api, getPluginsOverviewWithSources } as unknown as IPluginManagementService,
+      "attachment-A",
+    );
+    expect(store.getState().marketplaces).toEqual([source("first")]);
+    const second = service("second");
+    const secondApi = {
+      ...second.api,
+      getPluginsOverviewWithSources: vi.fn(async () => {
+        throw new Error("target B unavailable");
+      }),
+      listPlugins: vi.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        throw new Error("target B list unavailable");
+      }),
+    } as unknown as IPluginManagementService;
+    await open(secondApi, "attachment-B");
+    expect(store.getState().marketplaces).toEqual([]);
+    expect(store.getState().marketplaceSources).toBeNull();
+    expect(store.getState().error).toContain("target B unavailable");
+  });
+});

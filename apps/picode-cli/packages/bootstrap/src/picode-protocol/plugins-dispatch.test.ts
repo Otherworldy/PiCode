@@ -13,6 +13,8 @@ test("stdio routes plugin management through strict handlers without starting a 
     const methods = [
       zcodeProtocolMethods.pluginsList,
       zcodeProtocolMethods.pluginsOverview,
+      zcodeProtocolMethods.pluginsOverviewWithSources,
+      zcodeProtocolMethods.pluginsMarketplaceSetSourceEnabled,
       zcodeProtocolMethods.pluginsMarketplaceAdd,
       zcodeProtocolMethods.pluginsMarketplaceRemove,
       zcodeProtocolMethods.pluginsMarketplaceUpdate,

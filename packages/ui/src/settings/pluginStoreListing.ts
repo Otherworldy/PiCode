@@ -4,6 +4,7 @@ import type {
   ZCodeAvailablePluginSummary,
   ZCodeInstalledPluginSummaryWithIdentity,
   ZCodePluginInfo,
+  ZCodePluginMarketplaceSourceState,
   ZCodePluginMarketplaceSummary,
   ZCodePluginStoreListing,
 } from "@picode/shared";
@@ -186,6 +187,19 @@ const OFFICIAL_MARKETPLACE_ORDER: readonly string[] = [
   PICODE_OFFICIAL_PLUGIN_MARKETPLACE_ID,
   ZCODE_OFFICIAL_PLUGIN_MARKETPLACE_ID,
 ];
+
+/**
+ * 关闭来源从可安装目录与自动刷新中隐去；`sources` 为 null 表示对端不支持来源状态，
+ * 此时保持原有“全部可见”的行为。来源管理弹窗不受影响，仍展示全部来源。
+ */
+export function filterEnabledMarketplaceSources(
+  marketplaces: readonly ZCodePluginMarketplaceSummary[],
+  sources: readonly ZCodePluginMarketplaceSourceState[] | null,
+): ZCodePluginMarketplaceSummary[] {
+  if (sources === null) return [...marketplaces];
+  const enabled = new Set(sources.filter((source) => source.enabled).map((source) => source.id));
+  return marketplaces.filter((marketplace) => enabled.has(marketplace.id));
+}
 
 /**
  * 市场源管理排序：官方源固定置顶；自定义源按最近刷新时间倒序，未刷新过的沉底。

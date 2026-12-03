@@ -134,6 +134,8 @@ import {
   describePlugin,
   getPluginCapabilities,
   getPluginsOverview,
+  getPluginsOverviewWithSources,
+  setPluginMarketplaceSourceEnabled,
   grantPluginCapabilitiesCommand,
   installLocalPlugin,
   installPlugin,
@@ -1222,10 +1224,14 @@ export class ZCodeProtocolAgentServer {
         return await listPlugins(this.context, request.params);
       case zcodeProtocolMethods.pluginsOverview:
         return await getPluginsOverview(this.context, request.params);
+      case zcodeProtocolMethods.pluginsOverviewWithSources:
+        return await getPluginsOverviewWithSources(this.context, request.params);
       case zcodeProtocolMethods.pluginsSetEnabled:
         return await setPluginEnabled(this.context, request.params);
       case zcodeProtocolMethods.pluginsMarketplaceAdd:
         return await addPluginMarketplace(this.context, request.params);
+      case zcodeProtocolMethods.pluginsMarketplaceSetSourceEnabled:
+        return await setPluginMarketplaceSourceEnabled(this.context, request.params);
       case zcodeProtocolMethods.pluginsMarketplaceRemove:
         return await removePluginMarketplace(this.context, request.params);
       case zcodeProtocolMethods.pluginsMarketplaceUpdate:

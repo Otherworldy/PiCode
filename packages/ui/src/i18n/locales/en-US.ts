@@ -4144,6 +4144,13 @@ const enUS: Record<string, string> = {
   "settings.plugins.store.sources.refreshFailed": "Refresh failed at {time}",
   "settings.plugins.store.sources.update": "Refresh this marketplace",
   "settings.plugins.store.sources.remove": "Remove this marketplace",
+  "settings.plugins.store.sources.toggle": "Enable marketplace source {name}",
+  "settings.plugins.store.sources.disabledHint":
+    "Disabled: no refreshes, installs or updates; installed plugins keep running",
+  "settings.plugins.store.sources.refreshDisabled":
+    "Marketplace source is disabled; enable it before refreshing",
+  "settings.plugins.store.sources.allDisabled":
+    "All marketplace sources are disabled; enable any of them here.",
   "settings.plugins.store.section.mcp": "MCP servers",
   "settings.plugins.store.section.skills": "Skills",
   "settings.plugins.store.section.commands": "Commands",

@@ -38,6 +38,12 @@ export interface ZCodeAgentUpdatePluginMarketplaceParams extends ZCodeAgentWorks
   operationId?: string;
 }
 
+export interface ZCodeAgentSetMarketplaceSourceEnabledParams extends ZCodeAgentWorkspaceTarget {
+  enabled: boolean;
+  marketplace: string;
+  operationId?: string;
+}
+
 export interface ZCodeAgentInstallPluginParams extends ZCodeAgentWorkspaceTarget {
   dryRun?: boolean;
   marketplace: string;

@@ -3,6 +3,7 @@ import { zcodeProtocolMethods, type ZCodeProtocolMessage } from "@picode/shared"
 const NATIVE_PLUGIN_WRITE_METHODS = new Set<string>([
   zcodeProtocolMethods.pluginsSetEnabled,
   zcodeProtocolMethods.pluginsMarketplaceAdd,
+  zcodeProtocolMethods.pluginsMarketplaceSetSourceEnabled,
   zcodeProtocolMethods.pluginsMarketplaceRemove,
   zcodeProtocolMethods.pluginsMarketplaceUpdate,
   zcodeProtocolMethods.pluginsInstall,
@@ -56,6 +57,7 @@ function isSettingsCatalogRead(message: ZCodeProtocolMessage): boolean {
   if (
     message.method === zcodeProtocolMethods.pluginsList ||
     message.method === zcodeProtocolMethods.pluginsOverview ||
+    message.method === zcodeProtocolMethods.pluginsOverviewWithSources ||
     message.method === zcodeProtocolMethods.pluginsCapabilities ||
     message.method === zcodeProtocolMethods.pluginsDescribe
   ) {

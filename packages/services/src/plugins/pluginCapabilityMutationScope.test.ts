@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ProxyChannel } from "@picode/rpc";
+import type { IPluginManagementService } from "./pluginManagement.js";
 import {
   assertShapedCapabilityMutationAllowed,
   guardPluginManagementShapedMutations,
@@ -137,4 +139,51 @@ test("the actual non-local management service rejects shaped mutations before th
     workspacePath: "/workspace",
   });
   assert.equal(calls.length, 2);
+});
+
+test("a restricted desktop attachment forwards the remote plugin service methods", async () => {
+  const calls: Array<{ method: string; args: unknown }> = [];
+  const upstream = ProxyChannel.toService<IPluginManagementService>({
+    async call<T>(method: string, args: unknown) {
+      calls.push({ method, args });
+      return method as T;
+    },
+    listen() {
+      throw new Error("Unexpected subscription");
+    },
+  });
+  const exposed = ProxyChannel.fromService(
+    guardPluginManagementShapedMutations(upstream, { localHost: false, denyLocalInstall: true }),
+  );
+  const workspace = {
+    workspacePath: "/project",
+    workspaceIdentity: "remote-project",
+    remoteSessionId: "remote-session",
+  };
+  const selection = { ...workspace, marketplace: "fixture", enabled: false };
+  const legacyGrant = { ...workspace, pluginId: "sample@fixture", capabilities: ["ask"] };
+  for (const [method, params] of [
+    ["listPlugins", workspace],
+    ["getPluginsOverview", workspace],
+    ["getPluginsOverviewWithSources", workspace],
+    ["setMarketplaceSourceEnabled", selection],
+    ["grantPluginCapabilities", legacyGrant],
+  ] as const) {
+    assert.equal(await exposed.call("attachment", method, [params]), method);
+    assert.deepEqual(calls.at(-1), { method, args: [params] });
+  }
+  const blockedCallCount = calls.length;
+  await assert.rejects(
+    async () =>
+      exposed.call("attachment", "installLocalPlugin", [{ ...workspace, path: "/plugin" }]),
+    /Local plugin installation is only available on the local Desktop Host/u,
+  );
+  await assert.rejects(
+    async () =>
+      exposed.call("attachment", "revokePluginCapabilities", [
+        { ...legacyGrant, uiCapabilityIds: [] },
+      ]),
+    /Shaped native capability grants are only available on the local Desktop Host/u,
+  );
+  assert.equal(calls.length, blockedCallCount);
 });

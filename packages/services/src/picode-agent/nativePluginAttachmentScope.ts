@@ -71,6 +71,7 @@ export function withNativePluginAttachment<
         const shouldAttach =
           property === "listPlugins" ||
           property === "getPluginsOverview" ||
+          property === "getPluginsOverviewWithSources" ||
           property === "getPluginCapabilities";
         const workspace = shouldAttach ? readWorkspaceRef(args[0]) : undefined;
         if (workspace) {

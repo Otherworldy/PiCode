@@ -1,7 +1,10 @@
 /* eslint-disable max-lines -- 插件页夹具集中承载市场、安装、配置与作用域场景的假服务；拆分会把同一场景的预期和桩分到两处。 */
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE_ID as official } from "@picode/shared";
+import {
+  PICODE_OFFICIAL_PLUGIN_MARKETPLACE_ID as picodeOfficial,
+  ZCODE_OFFICIAL_PLUGIN_MARKETPLACE_ID as official,
+} from "@picode/shared";
 import type { ZCodeNativePluginPageTarget, ZCodePluginInstallReview } from "@picode/shared";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
 import { ServiceProvider } from "../../src/hooks/useServices.js";
@@ -105,9 +108,43 @@ const reviews: string[] = [];
 const capabilities = createCapabilityFixture();
 const { capabilityState, review } = capabilities;
 const needsAsk = capabilities.needsAsk;
-const sources = [official, personal].map((id) => ({ id, name: id, pluginCount: 1, source: {} }));
+// 来源开关状态放在 sessionStorage：同一页面内的导航（含 ?overview=fail 等重载）
+// 保留已提交的开关，才能验证「切换后重读仍是同一事实」。
+const sourceStateKey = "picode-fixture-source-states";
+function readSourceStates(): Record<string, boolean> {
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem(sourceStateKey) ?? "{}");
+    return typeof parsed === "object" && parsed !== null ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+let sourceStates: Record<string, boolean> = readSourceStates();
+const sourceEnabled = (id: string): boolean => sourceStates[id] !== false;
+function assertInstallSourceEnabled(marketplace: string): void {
+  if (!sourceEnabled(marketplace)) {
+    throw new Error("Marketplace source is disabled: " + marketplace);
+  }
+}
+// lastUpdated 默认新鲜：自动刷新被节流挡住，历史断言只留下用户显式动作。
+// ?staleSources=1 时给公开来源一个过期时间戳，用来验证关闭来源不参与自动刷新。
+const staleSources = search.get("staleSources") === "1";
+const sourceTimestamp = () =>
+  staleSources ? "2000-01-01T00:00:00.000Z" : new Date().toISOString();
+// 显式新增的来源（add 用例）追加在这里，摘要形状与既有来源一致。
+const extraSourceIds: string[] = [];
+const sources = () =>
+  [official, picodeOfficial, personal, ...extraSourceIds].map((id) => ({
+    id,
+    name: id,
+    pluginCount: 1,
+    source: {},
+    lastUpdated: sourceTimestamp(),
+  }));
 const scenario = {
   calls,
+  // 来源开关提交记录：验证界面走显式写命令而不是靠本地改状态。
+  sourceCalls: [] as Array<{ id: string; enabled: boolean }>,
   pageCalls: [] as string[],
   settingsPageListCalls: 0,
   rejectPageSave: false,
@@ -123,6 +160,10 @@ const scenario = {
   listCalls: [] as Array<{ workspacePath: string; configScope: string }>,
   reviews,
   grantCalls: [] as Array<GrantedCall>,
+  deferSourceToggle: false,
+  releaseSourceToggle: () => {},
+  // 模拟“预览打开后来源被关闭”：确认阶段必须被 Host 拒绝。
+  disableOnPreview: false,
   deferPiCheck: false,
   releasePiCheck: () => {},
   deferPiInstall: false,
@@ -216,25 +257,60 @@ const pluginManagementService = {
     if (overviewFailing) throw new Error("fixture overview unavailable");
     listFallback = false;
     return {
-      marketplaces: sources,
-      availablePlugins: packages.map((item) => ({
-        ...item,
-        installed: installed.some(({ id }) => id === item.id),
-      })),
+      marketplaces: sources(),
+      availablePlugins: packages
+        .filter((item) => sourceEnabled(item.marketplace))
+        .map((item) => ({
+          ...item,
+          installed: installed.some(({ id }) => id === item.id),
+        })),
       installedPlugins: installed,
       restorableBuiltins: restoreAvailable ? [restored] : [],
       diagnostics: [],
       capability: { supported: true },
     };
   },
-  updatePluginMarketplace: async () => {
-    calls.push("update");
+  // 新读方法：只有它存在时界面才显示来源开关。
+  getPluginsOverviewWithSources: async () => {
+    const overview = await pluginManagementService.getPluginsOverview();
+    return {
+      ...overview,
+      marketplaceSources: sources().map(({ id }) => ({
+        enabled: sourceEnabled(id),
+        id,
+      })),
+    };
+  },
+  setMarketplaceSourceEnabled: async ({
+    marketplace,
+    enabled,
+  }: {
+    marketplace: string;
+    enabled: boolean;
+  }) => {
+    scenario.sourceCalls.push({ id: marketplace, enabled });
+    if (!sources().some(({ id }) => id === marketplace)) {
+      throw new Error("Unknown marketplace: " + marketplace);
+    }
+    if (scenario.deferSourceToggle) {
+      // 确定性挂起：验证同一行在开关在途时的忙碌互斥。
+      await new Promise<void>((resolve) => {
+        scenario.releaseSourceToggle = resolve;
+      });
+    }
+    sourceStates = { ...sourceStates, [marketplace]: enabled };
+    sessionStorage.setItem(sourceStateKey, JSON.stringify(sourceStates));
+    return { marketplace: { enabled: sourceEnabled(marketplace), id: marketplace } };
+  },
+  updatePluginMarketplace: async ({ marketplace }: { marketplace?: string } = {}) => {
+    // 带上来源 id：自动刷新是否跳过了关闭来源只能靠这条记录证明。
+    calls.push(marketplace ? "update:" + marketplace : "update");
     return { diagnostics: [] };
   },
   addPluginMarketplace: async ({ source }: { source: string }) => {
     if (source === "invalid") throw new Error("Invalid marketplace fixture");
     calls.push("add");
-    sources.push({ id: "new-source", name: "new-source", pluginCount: 0, source: {} });
+    extraSourceIds.push("new-source");
     return { diagnostics: [] };
   },
   installPlugin: async ({
@@ -249,10 +325,17 @@ const pluginManagementService = {
     protocolVersion?: number;
   }) => {
     const pluginId = `${pluginName}@${marketplace}`;
+    // 与 Host 一致：关闭来源不接受安装；预览期间来源被关闭，确认阶段也必须被拒。
+    assertInstallSourceEnabled(marketplace);
     if (requestedReview === "preview") {
       reviews.push(pluginId);
+      if (scenario.disableOnPreview) {
+        sourceStates = { ...sourceStates, [marketplace]: false };
+        sessionStorage.setItem(sourceStateKey, JSON.stringify(sourceStates));
+      }
       return { diagnostics: [], installedPlugins: [], reviewedPlugins: [review(pluginId)] };
     }
+    assertInstallSourceEnabled(marketplace);
     if (requestedReview?.[0]?.installDigest !== installDigest) throw new Error("Review required");
     calls.push("install");
     const record = {
@@ -421,35 +504,46 @@ const services = {
   ...(pageOrigin ? { nativePluginPageService } : {}),
 };
 const remoteIdentity = "fixture-remote-workspace";
-const routedServices = (host: "A" | "B") => ({
-  ...services,
-  pluginManagementService: {
-    ...pluginManagementService,
-    getPluginsOverview: async (target: {
-      remoteSessionId?: string;
-      workspaceIdentity?: string;
-    }) => {
-      scenario.remoteReads.push({ host, ...target });
-      const overview = await pluginManagementService.getPluginsOverview();
-      return {
-        ...overview,
-        installedPlugins: [],
-        restorableBuiltins: [],
-        availablePlugins: [
-          {
-            id: `plugin-${host}@market-${host}`,
-            name: `Host ${host}`,
-            marketplace: `market-${host}`,
-            installed: false,
-          },
-        ],
-        marketplaces: [
-          { id: `market-${host}`, name: `market-${host}`, source: {}, pluginCount: 1 },
-        ],
-      };
+const routedServices = (host: "A" | "B") => {
+  // 远端 Host 的两种读方法必须返回同一份宿主投影，否则新读方法会串到本地夹具。
+  const readRouted = async (target: {
+    remoteSessionId?: string;
+    workspaceIdentity?: string;
+  }) => {
+    scenario.remoteReads.push({ host, ...target });
+    const overview = await pluginManagementService.getPluginsOverview();
+    return {
+      ...overview,
+      installedPlugins: [],
+      restorableBuiltins: [],
+      availablePlugins: [
+        {
+          id: `plugin-${host}@market-${host}`,
+          name: `Host ${host}`,
+          marketplace: `market-${host}`,
+          installed: false,
+        },
+      ],
+      marketplaces: [
+        { id: `market-${host}`, name: `market-${host}`, source: {}, pluginCount: 1 },
+      ],
+    };
+  };
+  return {
+    ...services,
+    pluginManagementService: {
+      ...pluginManagementService,
+      getPluginsOverview: readRouted,
+      getPluginsOverviewWithSources: async (target: {
+        remoteSessionId?: string;
+        workspaceIdentity?: string;
+      }) => ({
+        ...(await readRouted(target)),
+        marketplaceSources: [{ enabled: true, id: `market-${host}` }],
+      }),
     },
-  },
-});
+  };
+};
 
 function Scenario() {
   const [navigation, navigate] = useState<{ version: number; target?: PluginStoreOpenTarget }>({

@@ -27,6 +27,12 @@ export type {
 } from "./protocol.js";
 export type { WorkspacePurpose } from "./workspacePurpose.js";
 export { DEFAULT_LOCALE } from "./protocol.js";
+export {
+  PROTOCOL_METHOD_NOT_FOUND_CODE,
+  hasMethodNotFoundCode,
+  isMethodNotFoundError,
+  isMethodNotFoundFor,
+} from "./protocol-errors.js";
 export { ZCODE_VERSION, ZCODE_COMMIT, ZCODE_BUILD_TIME } from "./version.js";
 export type { HelloMessage, HelloAckMessage } from "./handshake.js";
 export type { ZCodeEnv, ZCodeProductFlavor } from "./env.js";

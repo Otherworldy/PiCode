@@ -48,23 +48,36 @@ export function assertShapedCapabilityMutationAllowed(input: {
 }
 
 /**
- * 把成形状授权守卫装到插件管理服务上。node.ts（独立 Web / Desktop 远端）与
- * desktop host（手机附件）共用这一份，避免两处内联实现漂移；测试直接验证
- * 包装后的实际管理调用被拒绝，而不是只测纯函数。
+ * 约束非本机桌面附件的成形状授权，也可在同一边界禁止本地路径安装。
+ * 独立 Web、Desktop 远端和手机附件复用此守卫。
  */
 export function guardPluginManagementShapedMutations<
   T extends Pick<IPluginManagementService, "grantPluginCapabilities" | "revokePluginCapabilities">,
->(service: T, options: { localHost: boolean }): T {
+>(service: T, options: { localHost: boolean; denyLocalInstall?: boolean }): T {
   if (options.localHost) return service;
-  return {
-    ...service,
-    async grantPluginCapabilities(params) {
+  const overrides = {
+    async grantPluginCapabilities(params: Parameters<T["grantPluginCapabilities"]>[0]) {
       assertShapedCapabilityMutationAllowed({ localHost: false, params });
       return service.grantPluginCapabilities(params);
     },
-    async revokePluginCapabilities(params) {
+    async revokePluginCapabilities(params: Parameters<T["revokePluginCapabilities"]>[0]) {
       assertShapedCapabilityMutationAllowed({ localHost: false, params });
       return service.revokePluginCapabilities(params);
     },
+    async installLocalPlugin() {
+      throw new Error("Local plugin installation is only available on the local Desktop Host");
+    },
   };
+  // 远端服务通过 ProxyChannel 按属性名动态解析方法，展开对象会丢失目录和开关等转发方法。
+  return new Proxy(service, {
+    get(target, key, receiver) {
+      if (key === "grantPluginCapabilities" || key === "revokePluginCapabilities") {
+        return overrides[key];
+      }
+      if (key === "installLocalPlugin" && options.denyLocalInstall) {
+        return overrides.installLocalPlugin;
+      }
+      return Reflect.get(target, key, receiver);
+    },
+  });
 }

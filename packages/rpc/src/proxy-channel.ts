@@ -91,7 +91,11 @@ export namespace ProxyChannel {
           }
           return result;
         }
-        throw new Error(`Method not found: ${command}`);
+        // 带上 JSON-RPC 的 method-not-found 码：调用方据此区分“对端不支持这个新增方法”
+        // 与超时、断线等真实失败，不用长期依赖文案匹配。
+        const error = new Error(`Method not found: ${command}`) as Error & { code: number };
+        error.code = -32601;
+        throw error;
       },
     };
   }
