@@ -3061,6 +3061,56 @@ export const zcodePluginsOverviewResultSchema = z
   .strict();
 export type ZCodePluginsOverviewResult = z.infer<typeof zcodePluginsOverviewResultSchema>;
 
+/** 单个市场来源的启停状态；缺失整个字段表示 Host 不支持该能力。 */
+export const zcodePluginMarketplaceSourceStateSchema = z
+  .object({
+    id: nonEmptyString,
+    enabled: z.boolean(),
+  })
+  .strict();
+export type ZCodePluginMarketplaceSourceState = z.infer<
+  typeof zcodePluginMarketplaceSourceStateSchema
+>;
+
+// 在既有 overview 字段之上追加来源状态。新方法**必须**返回该数组（缺失即校验失败）：
+// 空数组表示“已登记来源为空”，与“对端不支持”不是同一件事。只有服务层对旧 Host 的
+// 降级会回退到旧方法，此时返回给界面的旧形状里没有这个字段。
+// 旧客户端不会调用这个方法，因此不受新字段影响。
+export const zcodePluginsOverviewWithSourcesResultSchema =
+  zcodePluginsOverviewResultSchema.extend({
+    marketplaceSources: z.array(zcodePluginMarketplaceSourceStateSchema),
+  });
+export type ZCodePluginsOverviewWithSourcesResult = z.infer<
+  typeof zcodePluginsOverviewWithSourcesResultSchema
+>;
+
+export const zcodePluginsMarketplaceSetSourceEnabledParamsSchema = z
+  .object({
+    workspace: zcodeWorkspaceRefSchema,
+    marketplace: nonEmptyString,
+    enabled: z.boolean(),
+    operationId: nonEmptyString.optional(),
+  })
+  .strict();
+export type ZCodePluginsMarketplaceSetSourceEnabledParams = z.infer<
+  typeof zcodePluginsMarketplaceSetSourceEnabledParamsSchema
+>;
+
+/** 最小回执：界面以回执后的重读结果为准，不把它当完整目录。 */
+export const zcodePluginsMarketplaceSetSourceEnabledResultSchema = z
+  .object({
+    marketplace: z
+      .object({
+        id: nonEmptyString,
+        enabled: z.boolean(),
+      })
+      .strict(),
+  })
+  .strict();
+export type ZCodePluginsMarketplaceSetSourceEnabledResult = z.infer<
+  typeof zcodePluginsMarketplaceSetSourceEnabledResultSchema
+>;
+
 export const zcodePluginsMarketplaceAddParamsSchema = z
   .object({
     workspace: zcodeWorkspaceRefSchema,
@@ -3847,8 +3897,11 @@ export const zcodeProtocolMethods = {
   mcpUiResolveAppToolCall: "mcp/uiResolveAppToolCall",
   pluginsList: "plugins/list",
   pluginsOverview: "plugins/overview",
+  // 来源启停新增的读方法：既有 overview 形状保持不变，新字段只在这里出现。
+  pluginsOverviewWithSources: "plugins/overviewWithSources",
   pluginsSetEnabled: "plugins/setEnabled",
   pluginsMarketplaceAdd: "plugins/marketplace/add",
+  pluginsMarketplaceSetSourceEnabled: "plugins/marketplace/setSourceEnabled",
   pluginsMarketplaceRemove: "plugins/marketplace/remove",
   pluginsMarketplaceUpdate: "plugins/marketplace/update",
   pluginsInstall: "plugins/install",

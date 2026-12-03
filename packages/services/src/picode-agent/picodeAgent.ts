@@ -20,6 +20,8 @@ import type {
   ZCodePluginsListResult,
   ZCodePluginsOverviewResult,
   ZCodePluginsMarketplaceMutationResult,
+  ZCodePluginsMarketplaceSetSourceEnabledResult,
+  ZCodePluginsOverviewWithSourcesResult,
   ZCodePluginsInstallResult,
   ZCodePluginsReferenceCatalogResult,
   ZCodeSkillsReferenceCatalogResult,
@@ -144,6 +146,7 @@ import type {
   ZCodeAgentSetAutomationEnabledParams,
   ZCodeAgentUninstallPluginParams,
   ZCodeAgentUpdatePluginMarketplaceParams,
+  ZCodeAgentSetMarketplaceSourceEnabledParams,
   ZCodeAgentUpdatePluginParams,
   ZCodeAgentUpdateAutomationParams,
   ZCodeAgentValidatePluginParams,
@@ -641,6 +644,14 @@ export interface IZCodeAgentService {
     operationId: string,
   ): Event<ZCodePluginOperationProgressNotification>;
   getPluginsOverview(params: ZCodeAgentPluginViewParams): Promise<ZCodePluginsOverviewResult>;
+  /** 与 `getPluginsOverview` 同一次读取，额外返回市场来源开关状态。 */
+  getPluginsOverviewWithSources(
+    params: ZCodeAgentPluginViewParams,
+  ): Promise<
+    ZCodePluginsOverviewResult & {
+      marketplaceSources?: import("@picode/shared").ZCodePluginMarketplaceSourceState[];
+    }
+  >;
   /**
    * 资源管理器：枚举本 Host 内全部本地 Agent 进程（含 plugin / mcp-status 泳道），
    * 并向每个存活 runtime 请求 `process/childProcesses`；单个 runtime 失败只让它的 children 为空。
@@ -657,6 +668,10 @@ export interface IZCodeAgentService {
   updatePluginMarketplace(
     params: ZCodeAgentUpdatePluginMarketplaceParams,
   ): Promise<ZCodePluginsMarketplaceMutationResult>;
+  /** 市场来源启停：提交显式目标值，返回最小回执。 */
+  setMarketplaceSourceEnabled(
+    params: ZCodeAgentSetMarketplaceSourceEnabledParams,
+  ): Promise<ZCodePluginsMarketplaceSetSourceEnabledResult>;
   installPlugin(params: ZCodeAgentInstallPluginParams): Promise<ZCodePluginsInstallResult>;
   /**
    * 从本机 ZIP 或插件目录导入受管快照（`<name>@picode-local`）。

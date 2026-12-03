@@ -197,6 +197,77 @@ describe("MCP App NDJSON admission", () => {
       "plugins/install",
     ]);
   });
+
+
+  it("keeps the source toggle queued behind an in-flight write while the source read passes", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const updateEntered = Promise.withResolvers<void>();
+    const releaseUpdate = Promise.withResolvers<void>();
+    const toggleEntered = Promise.withResolvers<void>();
+    const releaseToggle = Promise.withResolvers<void>();
+    const addEntered = Promise.withResolvers<void>();
+    const readEntered = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const transport = new ZCodeProtocolNdjsonConnection({
+      input,
+      output,
+      async handleMessage(message) {
+        if (!("method" in message) || !("id" in message)) return;
+        order.push(message.method);
+        if (message.method === "plugins/marketplace/update") {
+          updateEntered.resolve();
+          await releaseUpdate.promise;
+        }
+        if (message.method === "plugins/marketplace/setSourceEnabled") {
+          toggleEntered.resolve();
+          await releaseToggle.promise;
+        }
+        if (message.method === "plugins/marketplace/add") addEntered.resolve();
+        if (message.method === "plugins/overviewWithSources") readEntered.resolve();
+        return { id: message.id, result: {} };
+      },
+    });
+    transport.start();
+    try {
+      input.write(
+        [
+          JSON.stringify({ id: 1, method: "plugins/marketplace/update" }),
+          // 只读目录紧跟写命令：它只等前一条请求进入 handler，不等它跑完。
+          JSON.stringify({ id: 2, method: "plugins/overviewWithSources" }),
+          JSON.stringify({ id: 3, method: "plugins/marketplace/setSourceEnabled" }),
+          JSON.stringify({ id: 4, method: "plugins/marketplace/add" }),
+        ].join("\n") + "\n",
+      );
+      await updateEntered.promise;
+      // 只读的目录查询在写命令在途时仍被旁路，否则设置页会被一次市场写卡住。
+      await readEntered.promise;
+      expect(order).toEqual(["plugins/marketplace/update", "plugins/overviewWithSources"]);
+      // 开关是写命令：前一个市场写没结束前不得进入处理器。
+      releaseUpdate.resolve();
+      await toggleEntered.promise;
+      expect(order).toEqual([
+        "plugins/marketplace/update",
+        "plugins/overviewWithSources",
+        "plugins/marketplace/setSourceEnabled",
+      ]);
+      // 后一个写也不能越过正在执行的开关。
+      expect(order).not.toContain("plugins/marketplace/add");
+      releaseToggle.resolve();
+      await addEntered.promise;
+      expect(order).toEqual([
+        "plugins/marketplace/update",
+        "plugins/overviewWithSources",
+        "plugins/marketplace/setSourceEnabled",
+        "plugins/marketplace/add",
+      ]);
+    } finally {
+      releaseUpdate.resolve();
+      releaseToggle.resolve();
+      input.end();
+      await transport.waitForClose();
+    }
+  });
 });
 
 describe("native plugin gui bridge admission", () => {

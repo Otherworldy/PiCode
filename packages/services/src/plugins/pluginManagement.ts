@@ -15,7 +15,9 @@ import type {
   ZCodePluginsDescribeResult,
   ZCodePluginsInstallResult,
   ZCodePluginsListResult,
+  ZCodePluginMarketplaceSourceState,
   ZCodePluginsMarketplaceMutationResult,
+  ZCodePluginsMarketplaceSetSourceEnabledResult,
   ZCodePluginsOverviewResult,
   ZCodePluginsReferenceCatalogResult,
   ZCodePluginsRestoreBuiltinResult,
@@ -43,6 +45,7 @@ import type {
   ZCodeAgentRestoreBuiltinPluginParams,
   ZCodeAgentSetPluginEnabledParams,
   ZCodeAgentUninstallPluginParams,
+  ZCodeAgentSetMarketplaceSourceEnabledParams,
   ZCodeAgentUpdatePluginMarketplaceParams,
   ZCodeAgentUpdatePluginParams,
   ZCodeAgentValidatePluginParams,
@@ -68,6 +71,18 @@ export interface IPluginManagementService {
     operationId: string,
   ): Event<ZCodePluginOperationProgressNotification>;
   getPluginsOverview(params: ZCodeAgentPluginViewParams): Promise<ZCodePluginsOverviewResult>;
+  /**
+   * 与 `getPluginsOverview` 同一份目录构造，额外带来源开关状态。
+   * `marketplaceSources` 缺失 = 对端不支持该能力（旧 agent 或旧 Host），UI 应隐藏开关。
+   */
+  getPluginsOverviewWithSources(
+    params: ZCodeAgentPluginViewParams,
+  ): Promise<
+    ZCodePluginsOverviewResult & { marketplaceSources?: ZCodePluginMarketplaceSourceState[] }
+  >;
+  setMarketplaceSourceEnabled(
+    params: ZCodeAgentSetMarketplaceSourceEnabledParams,
+  ): Promise<ZCodePluginsMarketplaceSetSourceEnabledResult>;
   addPluginMarketplace(
     params: ZCodeAgentAddPluginMarketplaceParams,
   ): Promise<ZCodePluginsMarketplaceMutationResult>;

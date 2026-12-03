@@ -58,6 +58,7 @@ function render(overrides: Partial<Parameters<typeof PluginInventoryView>[0]> = 
         nativeLoading={false}
         catalogKnown
         catalogUnavailable={false}
+        registeredSourceCount={0}
         ready
         error={null}
         onRefresh={() => {}}

@@ -1,5 +1,12 @@
 import type { IPluginManagementService } from "@picode/services";
-import type { ZCodePluginDiagnostic, ZCodePluginScope } from "@picode/shared";
+import {
+  hasMethodNotFoundCode,
+  isMethodNotFoundFor,
+  type ZCodePluginDiagnostic,
+  type ZCodePluginMarketplaceSourceState,
+  type ZCodePluginScope,
+  type ZCodePluginsOverviewResult,
+} from "@picode/shared";
 import { logger } from "@/logger.js";
 import type { PluginManagementState } from "@/store/pluginManagementStore.js";
 
@@ -96,6 +103,33 @@ export function endStoreOperation(
   if (!current.activeOperations.some((entry) => entry.token === token)) return;
   const nextOperations = current.activeOperations.filter((entry) => entry.token !== token);
   set(deriveOperationState(nextOperations));
+}
+
+/**
+ * 先读带来源状态的新方法；只有确认“方法不存在”才回退旧读方法并把来源状态标记为未知。
+ * 其余错误一律上抛，由调用方保留已显示目录。
+ */
+export async function readPluginsOverview(
+  service: IPluginManagementService,
+  params: Parameters<IPluginManagementService["getPluginsOverview"]>[0],
+): Promise<{
+  marketplaceSources: ZCodePluginMarketplaceSourceState[] | null;
+  overview: ZCodePluginsOverviewResult;
+}> {
+  if (typeof service.getPluginsOverviewWithSources !== "function") {
+    return { marketplaceSources: null, overview: await service.getPluginsOverview(params) };
+  }
+  try {
+    const result = await service.getPluginsOverviewWithSources(params);
+    return { marketplaceSources: result.marketplaceSources ?? null, overview: result };
+  } catch (error) {
+    // 只降级“这一层确实没有该方法”：结构化 -32601（本机 agent 服务）或
+    // 旧 RPC 通道针对本方法名的精确文案。其它错误原样上抛。
+    if (!hasMethodNotFoundCode(error) && !isMethodNotFoundFor(error, "getPluginsOverviewWithSources")) {
+      throw error;
+    }
+    return { marketplaceSources: null, overview: await service.getPluginsOverview(params) };
+  }
 }
 
 export async function runWorkspaceOperation(
@@ -231,19 +265,21 @@ async function runLoadInto(
         ...toWorkspaceTarget(params),
         ...(params.configScope ? { configScope: params.configScope } : {}),
       }),
-      params.pluginService.getPluginsOverview({
+      readPluginsOverview(params.pluginService, {
         ...toWorkspaceTarget(params),
         ...(params.configScope ? { configScope: params.configScope } : {}),
       }),
     ]);
-    const diagnostics = [...listResult.diagnostics, ...overviewResult.diagnostics];
+    const overview = overviewResult.overview;
+    const diagnostics = [...listResult.diagnostics, ...overview.diagnostics];
     setIfCurrent({
       plugins: listResult.plugins,
-      marketplaces: overviewResult.marketplaces,
+      marketplaces: overview.marketplaces,
+      marketplaceSources: overviewResult.marketplaceSources,
       marketplaceAvailabilityKnown: true,
-      availablePlugins: overviewResult.availablePlugins,
-      installedPlugins: overviewResult.installedPlugins,
-      restorableBuiltins: overviewResult.restorableBuiltins,
+      availablePlugins: overview.availablePlugins,
+      installedPlugins: overview.installedPlugins,
+      restorableBuiltins: overview.restorableBuiltins,
       diagnostics,
       loading: false,
     });
@@ -261,15 +297,14 @@ async function runLoadInto(
       });
       setIfCurrent({
         plugins: result.plugins,
-        marketplaces: [],
-        // overview 失败时空数组表示“来源状态未知”，而不是“所有来源已删除”。
-        // 保留该边界，避免 list fallback 返回的 official/cache 插件被批量误判为孤立安装。
+        // 瞬时失败不覆盖已显示的目录与开关：完全省略这些字段，连续失败也不会
+        // 把“读取超时”呈现成“所有来源都已删除/全部开启”。
+        // overview 失败仍把来源存在性标记为未知，保留孤立安装判定边界。
         marketplaceAvailabilityKnown: false,
-        availablePlugins: [],
-        installedPlugins: [],
-        restorableBuiltins: [],
         diagnostics: result.diagnostics,
         loading: false,
+        error: toMessage(error),
+        lastFailedPluginId: null,
       });
       return;
     } catch (listError) {
@@ -283,7 +318,8 @@ async function runLoadInto(
         loading: false,
         marketplaceAvailabilityKnown: false,
         lastFailedPluginId: null,
-        error: listError instanceof Error ? listError.message : String(listError),
+        // 呈现首次失败原因：它是这次读取真正的原因，回退失败只是连带的次生错误。
+        error: toMessage(error),
       });
     }
   }

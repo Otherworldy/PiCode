@@ -104,7 +104,9 @@ import {
   zcodePluginsInstallResultSchema,
   zcodePluginsListResultSchema,
   zcodePluginsMarketplaceMutationResultSchema,
+  zcodePluginsMarketplaceSetSourceEnabledResultSchema,
   zcodePluginsOverviewResultSchema,
+  zcodePluginsOverviewWithSourcesResultSchema,
   zcodePluginsRestoreBuiltinResultSchema,
   zcodePluginsSetEnabledResultSchema,
   zcodePluginsUninstallResultSchema,
@@ -224,6 +226,7 @@ import type {
   ZCodeAgentTaskTokenUsageParams,
   ZCodeAgentSetModeParams,
   ZCodeAgentSetModelParams,
+  ZCodeAgentSetMarketplaceSourceEnabledParams,
   ZCodeAgentSetPluginEnabledParams,
   ZCodeAgentSetThoughtLevelParams,
   ZCodeAgentPluginReferenceCatalogParams,
@@ -4654,6 +4657,23 @@ export function createZCodeAgentService(
         params,
         zcodePluginsOverviewResultSchema,
         PLUGIN_MANAGEMENT_READ_REQUEST_OPTIONS,
+      );
+    },
+
+    async getPluginsOverviewWithSources(params: ZCodeAgentPluginViewParams) {
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsOverviewWithSources,
+        params,
+        zcodePluginsOverviewWithSourcesResultSchema,
+        PLUGIN_MANAGEMENT_READ_REQUEST_OPTIONS,
+      );
+    },
+
+    async setMarketplaceSourceEnabled(params: ZCodeAgentSetMarketplaceSourceEnabledParams) {
+      return requestPluginManagement(
+        zcodeProtocolMethods.pluginsMarketplaceSetSourceEnabled,
+        params,
+        zcodePluginsMarketplaceSetSourceEnabledResultSchema,
       );
     },
 

@@ -11,6 +11,7 @@ import {
   zcodePluginsInstallLocalParamsSchema,
   zcodePluginsMarketplaceAddParamsSchema,
   zcodePluginsMarketplaceRemoveParamsSchema,
+  zcodePluginsMarketplaceSetSourceEnabledParamsSchema,
   zcodePluginsMarketplaceUpdateParamsSchema,
   zcodePluginsOverviewParamsSchema,
   zcodePluginsListParamsSchema,
@@ -33,7 +34,9 @@ import {
   type ZCodePluginsInstallResult,
   type ZCodePluginsListResult,
   type ZCodePluginsMarketplaceMutationResult,
+  type ZCodePluginsMarketplaceSetSourceEnabledResult,
   type ZCodePluginsOverviewResult,
+  type ZCodePluginsOverviewWithSourcesResult,
   type ZCodePluginsRestoreBuiltinResult,
   type ZCodePluginCapabilityState,
   type ZCodePluginsCapabilitiesResult,
@@ -49,6 +52,7 @@ import {
   configureZCodePlugin,
   describeZCodePlugin,
   getZCodePluginsOverview,
+  getZCodePluginsOverviewWithSources,
   installZCodeLocalPlugin,
   installZCodeMarketplacePlugin,
   projectZCodePluginSettings,
@@ -56,10 +60,12 @@ import {
   resolveZCodePlugins,
   resetZCodePluginConfig,
   restoreBuiltinPlugin as restoreBuiltinPluginCore,
+  setZCodeMarketplaceSourceEnabled,
   setZCodePluginEnabled,
   uninstallZCodeMarketplacePlugin,
   updateZCodePluginMarketplace,
   validateZCodePlugin,
+  type ZCodePluginsOverviewData,
   type ZCodePluginSettingsProjection,
 } from "../plugins.js";
 import { listInstalledPluginRecords } from "@picode/adapters/plugins";
@@ -360,7 +366,29 @@ export async function getPluginsOverview(
   rawParams: unknown,
 ): Promise<ZCodePluginsOverviewResult> {
   const params = parseParams(zcodePluginsOverviewParamsSchema, rawParams);
-  const overview = getZCodePluginsOverview({
+  return toOverviewResult(
+    getZCodePluginsOverview({
+      configResult: createPluginConfigView(
+        context,
+        params.workspace.workspacePath,
+        params.configScope,
+      ),
+      logger: context.logger,
+      workingDirectory: params.workspace.workspacePath,
+    }),
+  );
+}
+
+/**
+ * 与 `plugins/overview` 共用同一份目录构造（见 bootstrap `buildZCodePluginsOverview`），
+ * 只是额外投影来源开关状态；旧方法形状不变。
+ */
+export async function getPluginsOverviewWithSources(
+  context: ZCodeProtocolAgentServerContext,
+  rawParams: unknown,
+): Promise<ZCodePluginsOverviewWithSourcesResult> {
+  const params = parseParams(zcodePluginsOverviewParamsSchema, rawParams);
+  const result = getZCodePluginsOverviewWithSources({
     configResult: createPluginConfigView(
       context,
       params.workspace.workspacePath,
@@ -370,6 +398,16 @@ export async function getPluginsOverview(
     workingDirectory: params.workspace.workspacePath,
   });
   return {
+    ...toOverviewResult(result.overview),
+    marketplaceSources: result.marketplaceSources.map((source) => ({
+      enabled: source.enabled,
+      id: source.id,
+    })),
+  };
+}
+
+function toOverviewResult(overview: ZCodePluginsOverviewData): ZCodePluginsOverviewResult {
+  return {
     marketplaces: overview.marketplaces.map(toMarketplaceSummary),
     availablePlugins: overview.availablePlugins.map(toAvailablePluginSummary),
     installedPlugins: overview.installedPlugins.map((plugin) => toInstalledPluginSummary(plugin, true)),
@@ -377,6 +415,23 @@ export async function getPluginsOverview(
     diagnostics: overview.diagnostics.map(toPluginDiagnostic),
     capability: { supported: true },
   };
+}
+
+export async function setPluginMarketplaceSourceEnabled(
+  context: ZCodeProtocolAgentServerContext,
+  rawParams: unknown,
+): Promise<ZCodePluginsMarketplaceSetSourceEnabledResult> {
+  const params = parseParams(zcodePluginsMarketplaceSetSourceEnabledParamsSchema, rawParams);
+  const pluginStorageRoot = resolvePluginStorageRoot(params.workspace.workspacePath);
+  // 与既有市场写命令共用串行队列与 storage lock。
+  const result = await withPluginStorageLock(pluginStorageRoot, async () =>
+    setZCodeMarketplaceSourceEnabled({
+      enabled: params.enabled,
+      marketplace: params.marketplace,
+      workingDirectory: params.workspace.workspacePath,
+    }),
+  );
+  return { marketplace: { enabled: result.enabled, id: result.marketplace } };
 }
 
 export async function addPluginMarketplace(

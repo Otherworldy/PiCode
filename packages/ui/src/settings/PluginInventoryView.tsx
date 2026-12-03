@@ -55,6 +55,7 @@ export function PluginInventoryView({
   nativeLoading,
   catalogKnown,
   catalogUnavailable,
+  registeredSourceCount,
   ready,
   search,
   error,
@@ -79,6 +80,8 @@ export function PluginInventoryView({
   catalogKnown: boolean;
   /** overview 读取失败且当前不在加载中：目录状态未知，需要显式重试。 */
   catalogUnavailable: boolean;
+  /** 目标 Host 已登记的来源数：用于区分「全部关闭」与「还没有来源」两种空目录。 */
+  registeredSourceCount: number;
   ready: boolean;
   search?: ReactNode;
   error: string | null;
@@ -110,6 +113,8 @@ export function PluginInventoryView({
           : !item.installed && !item.restorable && sourceIds.has(item.marketplace),
       )
     : [];
+  // 已登记来源全部关闭：空目录是可解释的正常空态，不是「还没有插件来源」。
+  const sourcesAllDisabled = registeredSourceCount > 0 && sources.length === 0;
   const needle = query.trim().toLowerCase();
   const matches = (item: StorePluginItem) => !needle || storeItemMatches(item, needle, locale);
   const matching = current.filter(matches);
@@ -406,7 +411,9 @@ export function PluginInventoryView({
                                   ? needle
                                     ? "settings.plugins.store.searchEmpty"
                                     : "settings.plugins.marketplacePlugins.empty"
-                                  : "settings.plugins.picode.emptySources",
+                                  : sourcesAllDisabled
+                                    ? "settings.plugins.store.sources.allDisabled"
+                                    : "settings.plugins.picode.emptySources",
                               )
                             ) : catalogUnavailable ? (
                               // overview 失败时不能留白，也不能显示「没有来源」：状态未知只给明确重试。

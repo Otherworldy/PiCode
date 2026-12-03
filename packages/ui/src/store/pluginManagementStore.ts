@@ -6,6 +6,7 @@ import type {
   ZCodePluginDiagnostic,
   ZCodePluginInfo,
   ZCodePluginInstallReview,
+  ZCodePluginMarketplaceSourceState,
   ZCodeNativePluginPageTarget,
   ZCodePluginMarketplaceSummary,
   ZCodePluginScope,
@@ -18,6 +19,7 @@ import {
   beginStoreOperation,
   endStoreOperation,
   loadInto,
+  readPluginsOverview,
   runWorkspaceOperation,
   throwForErrorDiagnostic,
   toWorkspaceTarget,
@@ -66,6 +68,8 @@ export interface PluginManagementState {
   readGeneration: number;
   plugins: ZCodePluginInfo[];
   marketplaces: ZCodePluginMarketplaceSummary[];
+  /** 每个来源的启停状态；null 表示对端不支持该能力（旧 Host/旧 CLI），界面隐藏开关。 */
+  marketplaceSources: ZCodePluginMarketplaceSourceState[] | null;
   /** 最近一次 overview 是否成功；false 表示来源存在性未知，不能推导孤立状态。 */
   marketplaceAvailabilityKnown: boolean;
   availablePlugins: ZCodeAvailablePluginSummary[];
@@ -190,6 +194,12 @@ export interface PluginManagementState {
     scope?: ZCodePluginScope,
   ) => Promise<boolean>;
   validateSource: (source: string, pluginService: IPluginManagementService) => Promise<void>;
+  /** 市场来源启停：提交显式目标值，回执后由共用读链路重读。 */
+  setSourceEnabled: (
+    marketplace: string,
+    enabled: boolean,
+    pluginService: IPluginManagementService,
+  ) => Promise<boolean>;
   setEnabled: (
     pluginId: string,
     enabled: boolean,
@@ -221,6 +231,7 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
   readGeneration: 0,
   plugins: [],
   marketplaces: [],
+  marketplaceSources: null,
   marketplaceAvailabilityKnown: false,
   availablePlugins: [],
   installedPlugins: [],
@@ -275,6 +286,7 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
         readGeneration: current.readGeneration + 1,
         plugins: [],
         marketplaces: [],
+        marketplaceSources: null,
         marketplaceAvailabilityKnown: false,
         availablePlugins: [],
         installedPlugins: [],
@@ -354,6 +366,24 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
     );
   },
 
+  async setSourceEnabled(marketplace, enabled, pluginService) {
+    // 与市场写命令共用同一串行队列与目标守卫；成功后 runWorkspaceOperation 会重读，
+    // 界面只以重读结果为准，不用乐观状态冒充事实。
+    return runWorkspaceOperation(
+      set,
+      get,
+      pluginService,
+      `marketplace:source:${marketplace}`,
+      async (workspace) => {
+        await pluginService.setMarketplaceSourceEnabled({
+          ...workspace,
+          enabled,
+          marketplace,
+        });
+      },
+    );
+  },
+
   async updateMarketplace(marketplace, pluginService) {
     let refreshError: string | null = null;
     const succeeded = await runWorkspaceOperation(
@@ -392,6 +422,7 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
     const current = get();
     const { workspacePath, workspaceIdentity, remoteSessionId, configScope, contextGeneration } =
       current;
+    const readGeneration = current.readGeneration;
     if (!workspacePath) return false;
     if (current.pluginService && current.pluginService !== pluginService) return false;
     if (typeof pluginService.updatePluginMarketplace !== "function") return false;
@@ -424,20 +455,24 @@ export const usePluginManagementStore = create<PluginManagementState>((set, get)
           ...target,
           ...(configScope ? { configScope } : {}),
         }),
-        pluginService.getPluginsOverview({
+        readPluginsOverview(pluginService, {
           ...target,
           ...(configScope ? { configScope } : {}),
         }),
       ]);
-      if (!isCurrentContext()) return false;
+      // 静默回填与显式写共用同一份读链路：来源状态一起更新；写入推进读取代次后
+      // 这次静默结果已过期，直接丢弃，避免旧目录覆盖刚提交的开关。
+      if (!isCurrentContext() || get().readGeneration !== readGeneration) return false;
+      const overview = overviewResult.overview;
       set({
         plugins: listResult.plugins,
-        marketplaces: overviewResult.marketplaces,
+        marketplaces: overview.marketplaces,
+        marketplaceSources: overviewResult.marketplaceSources,
         marketplaceAvailabilityKnown: true,
-        availablePlugins: overviewResult.availablePlugins,
-        installedPlugins: overviewResult.installedPlugins,
-        restorableBuiltins: overviewResult.restorableBuiltins,
-        diagnostics: [...listResult.diagnostics, ...overviewResult.diagnostics],
+        availablePlugins: overview.availablePlugins,
+        installedPlugins: overview.installedPlugins,
+        restorableBuiltins: overview.restorableBuiltins,
+        diagnostics: [...listResult.diagnostics, ...overview.diagnostics],
         loading: false,
       });
       return true;

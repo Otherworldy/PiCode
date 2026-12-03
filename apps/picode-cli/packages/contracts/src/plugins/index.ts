@@ -52,6 +52,7 @@ export type PluginDiagnosticCode =
   | "plugin_git_unavailable"
   | "plugin_archive_fetch_failed"
   | "plugin_marketplace_source_unsupported"
+  | "plugin_marketplace_source_disabled"
   | "plugin_validation_deferred"
   | "plugin_variable_missing"
   | "plugin_duplicate_id"

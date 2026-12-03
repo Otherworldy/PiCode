@@ -2254,17 +2254,10 @@ function exposeServicesOnMessagePort(
     // legacy kind 级授权、安装与配置管理保持原语义，不能用“新能力不可用”把整个插件页关掉。
     overrides.set(
       IPluginManagementService.channelName,
-      guardPluginManagementShapedMutations(
-        {
-          ...pluginManagement,
-          async installLocalPlugin() {
-            throw new Error(
-              "Local plugin installation is only available on the local Desktop Host",
-            );
-          },
-        },
-        { localHost: false },
-      ) satisfies typeof pluginManagement,
+      guardPluginManagementShapedMutations(pluginManagement, {
+        localHost: false,
+        denyLocalInstall: true,
+      }),
     );
   }
   if (pluginManagement && nativePluginAttachment) {

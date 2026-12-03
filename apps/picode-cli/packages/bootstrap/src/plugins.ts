@@ -29,6 +29,9 @@ import {
   installLocalPlugin,
   installMarketplacePlugin,
   isLocalPluginSource,
+  assertMarketplaceSourceEnabled,
+  isMarketplaceSourceDisabledError,
+  listDisabledMarketplaceIdsSync,
   listInstalledPluginRecords,
   loadKnownMarketplacesSync,
   loadMarketplaceManifestSync,
@@ -37,10 +40,12 @@ import {
   PICODE_LOCAL_PLUGIN_MARKETPLACE,
   PLUGIN_INSTALL_REVIEW_MISMATCH_CODE,
   previewLocalPluginInstall,
+  previewMarketplaceAdd,
   previewMarketplacePluginInstall,
   readPluginSourceIdentityPin,
   removeMarketplace,
   resolvePluginInstallIdentity,
+  setMarketplaceSourceEnabled as writeMarketplaceSourceEnabled,
   uninstallMarketplacePlugin,
   updateMarketplace,
   validateLocalPluginPath,
@@ -160,6 +165,16 @@ export interface ZCodeInstalledPluginData {
   latestVersion?: string;
   // 已安装插件的商店信息由目录条目按 id join 得到（市场被移除时缺失，UI 走降级）。
   listing?: PluginStoreListing;
+}
+
+export interface ZCodeMarketplaceSourceStateData {
+  enabled: boolean;
+  id: string;
+}
+
+export interface ZCodePluginsOverviewWithSourcesData {
+  marketplaceSources: ZCodeMarketplaceSourceStateData[];
+  overview: ZCodePluginsOverviewData;
 }
 
 export interface ZCodePluginsOverviewData {
@@ -326,6 +341,23 @@ export function resolveZCodePlugins(options: ResolveZCodePluginsOptions = {}): P
 export function getZCodePluginsOverview(
   options: ResolveZCodePluginsOptions = {},
 ): ZCodePluginsOverviewData {
+  return buildZCodePluginsOverview(options).overview;
+}
+
+/**
+ * 来源启停是新增读能力：既有 `plugins/overview` 的字段形状保持不变，旧客户端仍按原 schema
+ * 解析；只有这个方法额外返回来源状态，不往 `.strict()` 的旧 schema 里加字段。
+ */
+export function getZCodePluginsOverviewWithSources(
+  options: ResolveZCodePluginsOptions = {},
+): ZCodePluginsOverviewWithSourcesData {
+  return buildZCodePluginsOverview(options);
+}
+
+/** 同一份目录构造与门禁：overview 与 overviewWithSources 不产生第二份权威状态。 */
+function buildZCodePluginsOverview(
+  options: ResolveZCodePluginsOptions = {},
+): ZCodePluginsOverviewWithSourcesData {
   const { configResult, pluginStorageRoot, workingDirectory } = resolvePluginContext(options);
   ensureDefaultPluginMarketplaces(pluginStorageRoot);
   const outcome = resolveZCodePlugins({
@@ -346,6 +378,7 @@ export function getZCodePluginsOverview(
   });
   const installed = listInstalledPluginRecords(pluginStorageRoot);
   const installedIds = new Set(installed.map((record) => record.id));
+  const disabledIds = new Set(listDisabledMarketplaceIdsSync(pluginStorageRoot));
 
   // 每个市场的 manifest 只读一次：同时取 entries（目录条目）与 featured（策展名单）。
   // zcode-plugins-official 的内置与 CDN 分片已在 adapter 层合并为唯一 canonical manifest。
@@ -357,16 +390,20 @@ export function getZCodePluginsOverview(
     // Marketplace source 只来自 User/Host 配置。只有目标 Host 已经通过显式 refresh/install
     // 物化了同一 source 时，才读取 Host cache；同 id 不同 source 必须 fail closed，避免
     // 不同 Host 或旧配置误用错误的全局 marketplace 快照。
-    const manifest = useCachedManifest
-      ? loadMarketplaceManifestSync(pluginStorageRoot, record.id)
-      : null;
+    // 关闭的来源保留摘要（来源管理仍要渲染这一行），但并不读取其缓存清单：
+    // 条目不进可安装目录，featured/计数/商店信息/刷新失败也不再取自关闭来源。
+    const sourceEnabled = !disabledIds.has(record.id);
+    const manifest =
+      useCachedManifest && sourceEnabled
+        ? loadMarketplaceManifestSync(pluginStorageRoot, record.id)
+        : null;
     catalogs.push({
       summary: toMarketplaceSummaryData(
         record,
         manifest?.featured,
         countVisibleMarketplacePlugins(record.id, manifest?.plugins),
       ),
-      entries: manifest?.plugins ?? [],
+      entries: sourceEnabled ? (manifest?.plugins ?? []) : [],
     });
   }
 
@@ -415,7 +452,7 @@ export function getZCodePluginsOverview(
     };
   });
 
-  return {
+  const overview: ZCodePluginsOverviewData = {
     marketplaces: catalogs.map((catalog) => catalog.summary),
     availablePlugins,
     installedPlugins: installed.map((record) => {
@@ -443,19 +480,29 @@ export function getZCodePluginsOverview(
     diagnostics: [
       ...outcome.diagnostics,
       ...marketplaceDeclarationDiagnostics,
-      ...known.flatMap((record): PluginLoadOutcome["diagnostics"] =>
-        record.lastRefreshFailure
-          ? [
-              {
-                code: record.lastRefreshFailure.code,
-                message: record.lastRefreshFailure.message,
-                pluginId: record.id,
-                severity: "error",
-              },
-            ]
-          : [],
-      ),
+      // 关闭来源的过期刷新失败不再上报：它不是当前配置下的故障。
+      ...known
+        .filter((record) => !disabledIds.has(record.id))
+        .flatMap((record): PluginLoadOutcome["diagnostics"] =>
+          record.lastRefreshFailure
+            ? [
+                {
+                  code: record.lastRefreshFailure.code,
+                  message: record.lastRefreshFailure.message,
+                  pluginId: record.id,
+                  severity: "error",
+                },
+              ]
+            : [],
+        ),
     ],
+  };
+  return {
+    marketplaceSources: effectiveMarketplaces.map(({ record }) => ({
+      enabled: !disabledIds.has(record.id),
+      id: record.id,
+    })),
+    overview,
   };
 }
 
@@ -483,7 +530,10 @@ function loadPluginListingsById(storageRoot: string): Record<string, PluginStore
   }
 
   // 目录条目按完整 `${name}@${marketplace}` 关联；同名插件不会互相覆盖。
+  const disabledIds = new Set(listDisabledMarketplaceIdsSync(storageRoot));
   for (const marketplace of loadKnownMarketplacesSync(storageRoot)) {
+    // 关闭来源不贡献商店信息：不给已安装插件提供来自关闭来源的依据。
+    if (disabledIds.has(marketplace.id)) continue;
     const manifest = loadMarketplaceManifestSync(storageRoot, marketplace.id);
     for (const entry of manifest?.plugins ?? []) {
       if (entry.listing) listings.set(`${entry.name}@${marketplace.id}`, entry.listing);
@@ -531,12 +581,26 @@ export async function setZCodePluginEnabled(
 export async function addZCodePluginMarketplace(
   options: AddZCodeMarketplaceOptions,
 ): Promise<ZCodeMarketplaceSummaryData> {
-  const { pluginStorageRoot } = resolvePluginContext(options);
+  const { configResult, pluginStorageRoot } = resolvePluginContext(options);
+  // 记录添加前的存在性：只有“既不在 known、也不在声明里”的 id 才算真正的新来源。
+  const knownIdsBeforeAdd = new Set(
+    loadKnownMarketplacesSync(pluginStorageRoot).map((record) => record.id),
+  );
+  const declaredIds = new Set(resolveDeclaredMarketplaceSources({ configResult }).keys());
   const source = applySparsePaths(
     await parseMarketplaceSourceInput(options.source),
     options.sparsePaths,
   );
   if (options.dryRun === true) {
+    // dryRun 只解析 manifest 并跑登记的同一份守卫：既受开关约束，又不会为了预览
+    // 去解析每个插件的包来源（那会额外联网/读盘，也会把依赖市场的状态误判成本市场关闭）。
+    await previewMarketplaceAdd({
+      // 只声明未物化的来源也算既有来源；孤儿关闭记录（既不在 known 也不在声明）不参与判定。
+      existingIds: new Set([...knownIdsBeforeAdd, ...declaredIds]),
+      signal: options.abortSignal,
+      source,
+      storageRoot: pluginStorageRoot,
+    });
     return {
       id: "dry-run",
       name: "dry-run",
@@ -546,21 +610,42 @@ export async function addZCodePluginMarketplace(
     };
   }
   const record = await addMarketplace({
+    // 只声明未物化的来源也算既有来源：显式重复登记已关闭来源必须早拒。
+    existingIds: new Set([...knownIdsBeforeAdd, ...declaredIds]),
     signal: options.abortSignal,
     source,
     storageRoot: pluginStorageRoot,
   });
+  // 只清理真正新来源的残留关闭记录（移除时清理失败的兜底）。刷新、默认补齐、
+  // 声明物化与重复添加都不走这里，因此不会重置用户已确认的关闭状态。
+  if (!knownIdsBeforeAdd.has(record.id) && !declaredIds.has(record.id)) {
+    await writeMarketplaceSourceEnabled({
+      enabled: true,
+      marketplace: record.id,
+      storageRoot: pluginStorageRoot,
+    });
+  }
   return toMarketplaceSummaryData(record);
 }
 
 export async function removeZCodePluginMarketplace(
   options: RemoveZCodeMarketplaceOptions,
 ): Promise<void> {
-  const { pluginStorageRoot } = resolvePluginContext(options);
+  const { configResult, pluginStorageRoot } = resolvePluginContext(options);
   await removeMarketplace({
     marketplace: options.marketplace,
     storageRoot: pluginStorageRoot,
   });
+  // “移除”只在来源真正消失时才算删除：声明仍在时它依旧有效存在，关闭状态必须保留。
+  // 两次写入不是事务；清理失败由 addZCodePluginMarketplace 的新来源分支兜底，
+  // 因此重新添加仍会默认开启。
+  if (!resolveDeclaredMarketplaceSources({ configResult }).has(options.marketplace)) {
+    await writeMarketplaceSourceEnabled({
+      enabled: true,
+      marketplace: options.marketplace,
+      storageRoot: pluginStorageRoot,
+    });
+  }
 }
 
 export async function updateZCodePluginMarketplace(
@@ -573,11 +658,22 @@ export async function updateZCodePluginMarketplace(
   });
   const known = loadKnownMarketplacesSync(pluginStorageRoot);
   const knownById = new Map(known.map((record) => [record.id, record]));
-  const targetIds = resolveMarketplaceRefreshTargetIds({
+  const disabledIds = new Set(listDisabledMarketplaceIdsSync(pluginStorageRoot));
+  // 显式单源：关闭即明确拒绝，不静默跳过；全量刷新：跳过关闭来源，其余沿用既有规则。
+  if (options.marketplace && disabledIds.has(options.marketplace)) {
+    return {
+      diagnostics: [createMarketplaceSourceDisabledDiagnostic(options.marketplace)],
+      marketplaces: [],
+    };
+  }
+  const requestedTargetIds = resolveMarketplaceRefreshTargetIds({
     declaredIds: declared.keys(),
     knownIds: knownById.keys(),
     marketplace: options.marketplace,
   });
+  const targetIds = requestedTargetIds.filter(
+    (marketplaceId) => !disabledIds.has(marketplaceId),
+  );
   if (
     options.marketplace &&
     !knownById.has(options.marketplace) &&
@@ -628,7 +724,7 @@ export async function updateZCodePluginMarketplace(
   const records = loadKnownMarketplacesSync(pluginStorageRoot);
   const selectedFailures = records.flatMap((record): PluginLoadOutcome["diagnostics"] => {
     if (options.marketplace && record.id !== options.marketplace) return [];
-    if (!record.lastRefreshFailure) return [];
+    if (disabledIds.has(record.id) || !record.lastRefreshFailure) return [];
     return [
       {
         code: record.lastRefreshFailure.code,
@@ -691,6 +787,12 @@ export async function installZCodeMarketplacePlugin(
 ): Promise<ZCodePluginInstallData> {
   const { configResult, pluginStorageRoot, workingDirectory } = resolvePluginContext(options);
   ensureDefaultPluginMarketplaces(pluginStorageRoot);
+  // 关闭来源不接受任何市场安装路径（含预览、dryRun 与内置恢复式安装）：
+  // 必须在读取缓存清单、物化声明或恢复内置之前判定；专用「恢复」入口不受影响。
+  assertMarketplaceSourceEnabled({
+    marketplace: options.marketplace,
+    storageRoot: pluginStorageRoot,
+  });
   const review = options.review;
   if (review === "preview") {
     return previewZCodeMarketplacePluginInstall({
@@ -1473,6 +1575,11 @@ export async function validateZCodePlugin(
         storageRoot: pluginStorageRoot,
       });
     } catch (error) {
+      // 来源关闭是独立状态，不能被降级成“市场无效”：界面与调用方要能区分
+      // “配置错了”与“这个来源被用户关掉了”。
+      if (isMarketplaceSourceDisabledError(error)) {
+        return [createMarketplaceSourceDisabledDiagnostic(options.marketplace)];
+      }
       return [
         {
           code: "plugin_marketplace_invalid",
@@ -1628,6 +1735,11 @@ async function materializeDeclaredMarketplaceForExplicitAction(input: {
 }): Promise<void> {
   const source = resolveDeclaredMarketplaceSources(input).get(input.marketplaceId);
   if (!source) return;
+  // 关闭的声明来源不因显式动作被拉取（安装/预览/校验的声明物化都走这里）。
+  assertMarketplaceSourceEnabled({
+    marketplace: input.marketplaceId,
+    storageRoot: input.pluginStorageRoot,
+  });
   const known = loadKnownMarketplacesSync(input.pluginStorageRoot).find(
     (record) => record.id === input.marketplaceId,
   );
@@ -1821,6 +1933,40 @@ function resolveMarketplaceRefreshTargetIds(input: {
   return [...new Set(input.knownIds)];
 }
 
+export async function setZCodeMarketplaceSourceEnabled(
+  options: ResolveZCodePluginsOptions & { enabled: boolean; marketplace: string },
+): Promise<{ enabled: boolean; marketplace: string }> {
+  // 状态写入在调用方锁内进行（协议写命令已加 withPluginStorageLock）；这里不再嵌套加锁。
+  const { configResult, pluginStorageRoot, workingDirectory } = resolvePluginContext(options);
+  ensureDefaultPluginMarketplaces(pluginStorageRoot);
+  const known = loadKnownMarketplacesSync(pluginStorageRoot);
+  // 存在性按“有效来源”判定：声明但未物化的来源也要能开关。
+  const effective = resolveEffectiveMarketplaceRecords({
+    configResult,
+    known,
+    workingDirectory,
+  });
+  if (!effective.some(({ record }) => record.id === options.marketplace)) {
+    throw new Error(`Marketplace not found: ${options.marketplace}`);
+  }
+  return writeMarketplaceSourceEnabled({
+    enabled: options.enabled,
+    marketplace: options.marketplace,
+    storageRoot: pluginStorageRoot,
+  });
+}
+
+function createMarketplaceSourceDisabledDiagnostic(
+  marketplaceId: string,
+): PluginLoadOutcome["diagnostics"][number] {
+  return {
+    code: "plugin_marketplace_source_disabled",
+    message: `Marketplace source is disabled: ${marketplaceId}`,
+    pluginId: marketplaceId,
+    severity: "error",
+  };
+}
+
 function createMarketplaceSourceRepointDiagnostic(
   marketplaceId: string,
 ): PluginLoadOutcome["diagnostics"][number] {
@@ -1911,6 +2057,14 @@ function toMarketplaceInstallDiagnostic(
   if (error instanceof MarketplaceSourceRepointError) {
     return toPluginDiagnostic({
       code: "plugin_marketplace_invalid",
+      message,
+      pluginId,
+      severity: "error",
+    });
+  }
+  if (isMarketplaceSourceDisabledError(error)) {
+    return toPluginDiagnostic({
+      code: error.diagnosticCode,
       message,
       pluginId,
       severity: "error",

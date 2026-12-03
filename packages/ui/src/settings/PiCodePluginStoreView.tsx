@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ComponentProps } from "react";
+import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
 import type { RemoteTarget, ZCodePluginScope } from "@picode/shared";
 import type { CreateTaskRequest } from "@/app-shell/types.js";
 import { toast } from "@/components/ui/toast.js";
@@ -13,15 +13,16 @@ import { InstalledPluginDetailConfiguration } from "./InstalledPluginDetailConfi
 import { canEditPluginUserConfig } from "./pluginConfigPatch.js";
 import { PluginDetailDrawer } from "./PluginDetailDrawer.js";
 import { PluginInstallReviewDialog } from "./PluginInstallReviewDialog.js";
+import { PluginInstallReviewPartialNotice } from "./PluginInstallReviewPartialNotice.js";
 import { PluginInventoryView } from "./PluginInventoryView.js";
 import type { PluginStoreActions } from "./PluginStoreCard.js";
 import { PluginStoreSourcesDialog } from "./PluginStoreSourcesDialog.js";
+import { usePluginStoreAutoRefresh } from "./usePluginStoreAutoRefresh.js";
 import { PluginUninstallConfirmDialog } from "./PluginUninstallConfirmDialog.js";
-import { claimMarketplaceAutoRefresh } from "./officialMarketplaceAutoRefresh.js";
 import {
   buildStoreItems,
   canUpdatePluginItem,
-  isPublicStoreMarketplaceId,
+  filterEnabledMarketplaceSources,
   resolvePluginDisplayName,
   resolvePluginStoreDetail,
   type StorePluginItem,
@@ -147,10 +148,17 @@ export function PiCodePluginStoreView({
     availablePlugins,
     installedPlugins,
     marketplaceAvailabilityKnown,
+    marketplaceSources,
     marketplaces,
     plugins,
     restorableBuiltins,
+    setSourceEnabled,
   } = inventory;
+  // 关闭的来源不呈现为筛选 chip、也不参与自动刷新；来源管理弹窗仍显示全部来源。
+  const visibleMarketplaces = useMemo(
+    () => filterEnabledMarketplaceSources(marketplaces, marketplaceSources),
+    [marketplaceSources, marketplaces],
+  );
   const items = useMemo(
     () =>
       buildStoreItems({
@@ -187,18 +195,18 @@ export function PiCodePluginStoreView({
   const autoRefreshScopeKey = localDesktopHost
     ? "local"
     : `remote:${resolution.remoteSessionId ?? workspaceIdentity ?? workspacePath}`;
+  const refreshMarketplaceSource = useCallback(
+    (marketplace: string) => void autoRefreshMarketplace(marketplace, pluginService),
+    [autoRefreshMarketplace, pluginService],
+  );
 
-  useEffect(() => {
-    if (!ready || inventory.loading) return;
-    for (const source of marketplaces) {
-      if (
-        isPublicStoreMarketplaceId(source.id) &&
-        claimMarketplaceAutoRefresh(source.id, source.lastUpdated, autoRefreshScopeKey)
-      ) {
-        void autoRefreshMarketplace(source.id, pluginService);
-      }
-    }
-  }, [autoRefreshMarketplace, autoRefreshScopeKey, inventory.loading, marketplaces, pluginService, ready]);
+  usePluginStoreAutoRefresh({
+    enabled: ready && marketplaceAvailabilityKnown,
+    loading: inventory.loading,
+    marketplaces: visibleMarketplaces,
+    onRefresh: refreshMarketplaceSource,
+    scopeKey: autoRefreshScopeKey,
+  });
 
   useEffect(() => {
     if (!initialTarget || !ready) return;
@@ -261,33 +269,25 @@ export function PiCodePluginStoreView({
   };
   const refresh = (id: string | null) => {
     if (!ready) return;
-    // 没有任何可用来源时，刷新只能是重读 overview：不要对空来源发更新请求。
-    if (id === null && !marketplaces.length) void reloadOverview(pluginService);
+    // 没有任何可用来源时只能重读 overview：不对全部关闭的来源发更新请求。
+    if (id === null && !visibleMarketplaces.length) void reloadOverview(pluginService);
     else void updateMarketplace(id, pluginService);
   };
 
   return (
     <div className="space-y-4" data-testid="picode-plugin-store" data-target-loaded={String(ready)}>
-      {ready && inventory.installReviewGrantFailure ? (
-        <p
-          role="status"
-          data-testid="picode-plugin-install-review-partial"
-          className="rounded-lg bg-warning/10 px-3 py-2 text-ui-sm text-warning"
-        >
-          {intl.formatMessage(
-            { id: "settings.plugins.installReview.partialGrantFailure" },
-            { error: inventory.installReviewGrantFailure },
-          )}
-        </p>
+      {ready ? (
+        <PluginInstallReviewPartialNotice failure={inventory.installReviewGrantFailure} />
       ) : null}
       <PluginInventoryView
         {...viewProps}
         actions={actions}
         items={ready ? items : []}
-        sources={ready ? marketplaces : []}
+        sources={ready ? visibleMarketplaces : []}
         nativeLoading={resolution.rpcReady && (!ready || inventory.loading)}
         catalogKnown={ready && marketplaceAvailabilityKnown}
         catalogUnavailable={ready && !inventory.loading && !marketplaceAvailabilityKnown}
+        registeredSourceCount={ready ? marketplaces.length : 0}
         ready={resolution.rpcReady}
         error={ready && !addSourceOpen ? inventory.error : null}
         onAddSource={ready ? openAddSource : undefined}
@@ -381,6 +381,10 @@ export function PiCodePluginStoreView({
         open={ready && sourcesOpen}
         onOpenChange={setSourcesOpen}
         marketplaces={ready ? marketplaces : []}
+        marketplaceSources={ready ? marketplaceSources : null}
+        onSetSourceEnabled={(id, enabled) => {
+          void setSourceEnabled(id, enabled, pluginService);
+        }}
         onUpdateMarketplace={refresh}
         onRemoveMarketplace={(id) => {
           if (ready) void removeMarketplace(id, pluginService);

@@ -1,6 +1,10 @@
 import { AlertTriangle, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
-import type { ZCodePluginMarketplaceSummary } from "@picode/shared";
+import type {
+  ZCodePluginMarketplaceSourceState,
+  ZCodePluginMarketplaceSummary,
+} from "@picode/shared";
 import { Button } from "@/components/ui/button.js";
+import { Switch } from "@/components/ui/switch.js";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { isPluginOperationActive } from "@/settings/PluginStoreCard.js";
@@ -43,6 +47,8 @@ export function PluginStoreSourcesDialog({
   open,
   onOpenChange,
   marketplaces,
+  marketplaceSources,
+  onSetSourceEnabled,
   onUpdateMarketplace,
   onRemoveMarketplace,
   operationId,
@@ -52,6 +58,9 @@ export function PluginStoreSourcesDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   marketplaces: ZCodePluginMarketplaceSummary[];
+  /** null = 对端不支持来源状态（旧 Host），此时不渲染开关。 */
+  marketplaceSources?: ZCodePluginMarketplaceSourceState[] | null;
+  onSetSourceEnabled?: (marketplace: string, enabled: boolean) => void;
   onUpdateMarketplace: (marketplace: string) => void;
   onRemoveMarketplace: (marketplace: string) => void;
   operationId: string | null;
@@ -86,6 +95,15 @@ export function PluginStoreSourcesDialog({
             {intl.formatMessage({ id: "settings.plugins.picode.addSource" })}
           </Button>
         </div>
+        {marketplaceSources &&
+        sortedMarketplaces.length > 0 &&
+        sortedMarketplaces.every((marketplace) =>
+          marketplaceSources.some((source) => source.id === marketplace.id && !source.enabled),
+        ) ? (
+          <p className="text-ui-sm text-foreground-subtle" data-testid="plugin-store-sources-all-disabled">
+            {intl.formatMessage({ id: "settings.plugins.store.sources.allDisabled" })}
+          </p>
+        ) : null}
         <div className="max-h-[min(420px,60vh)] space-y-1 overflow-y-auto">
           {sortedMarketplaces.length === 0 ? (
             <p className="px-1 py-2 text-ui-base text-foreground-subtle">
@@ -94,6 +112,12 @@ export function PluginStoreSourcesDialog({
           ) : (
             sortedMarketplaces.map((marketplace) => {
               const opView = { operationId, activeOperationIds };
+              const sourceEnabled =
+                marketplaceSources?.find((source) => source.id === marketplace.id)?.enabled ?? true;
+              const toggling = isPluginOperationActive(
+                opView,
+                `marketplace:source:${marketplace.id}`,
+              );
               const updating = isPluginOperationActive(
                 opView,
                 `marketplace:update:${marketplace.id}`,
@@ -102,6 +126,8 @@ export function PluginStoreSourcesDialog({
                 opView,
                 `marketplace:remove:${marketplace.id}`,
               );
+              // 同一行三个操作互斥：刷新、移除与开关不能并发落在同一来源上。
+              const rowBusy = updating || removing || toggling;
               return (
                 <div
                   key={marketplace.id}
@@ -127,10 +153,31 @@ export function PluginStoreSourcesDialog({
                           )}`
                         : ""}
                     </div>
-                    {marketplace.refreshFailure ? (
+                    {sourceEnabled ? null : (
+                      <div className="mt-0.5 min-w-0 text-ui-sm text-foreground-subtle">
+                        {intl.formatMessage({ id: "settings.plugins.store.sources.disabledHint" })}
+                      </div>
+                    )}
+                    {marketplace.refreshFailure && sourceEnabled ? (
                       <PluginStoreSourceRefreshFailure failure={marketplace.refreshFailure} />
                     ) : null}
                   </div>
+                  {marketplaceSources ? (
+                    <Switch
+                      size="sm"
+                      data-testid="plugin-store-source-toggle"
+                      data-marketplace-id={marketplace.id}
+                      aria-label={intl.formatMessage(
+                        { id: "settings.plugins.store.sources.toggle" },
+                        { name: resolveMarketplaceDisplayName(marketplace.id, [marketplace]) },
+                      )}
+                      checked={sourceEnabled}
+                      disabled={rowBusy || !onSetSourceEnabled}
+                      onCheckedChange={(checked: boolean) =>
+                        onSetSourceEnabled?.(marketplace.id, checked)
+                      }
+                    />
+                  ) : null}
                   <Button
                     type="button"
                     data-testid="plugin-store-source-update"
@@ -140,7 +187,7 @@ export function PluginStoreSourcesDialog({
                     aria-label={intl.formatMessage({
                       id: "settings.plugins.store.sources.update",
                     })}
-                    disabled={updating}
+                    disabled={rowBusy || !sourceEnabled}
                     onClick={() => onUpdateMarketplace(marketplace.id)}
                   >
                     <RefreshCw
@@ -159,7 +206,7 @@ export function PluginStoreSourcesDialog({
                       aria-label={intl.formatMessage({
                         id: "settings.plugins.store.sources.remove",
                       })}
-                      disabled={removing}
+                      disabled={rowBusy}
                       onClick={() => onRemoveMarketplace(marketplace.id)}
                     >
                       {removing ? (
