@@ -88,6 +88,7 @@ export function ConversationAgentToolCallRow({
         agentSummaryAction={agentSummaryAction}
         authoritativeAgentType={subagentType}
         summaryInlineAfterKindLabel={
+          context.showRequestDetails !== false &&
           hasVisibleOwnedConversationStepDuration(
             item.row,
             context.assistantResponseDurationOwnerRowIds,

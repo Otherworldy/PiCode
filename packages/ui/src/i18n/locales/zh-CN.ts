@@ -1945,6 +1945,9 @@ const zhCN: Record<string, string> = {
   "settings.messageStreamShowReasoning": "显示思考过程",
   "settings.messageStreamShowReasoningDescription":
     "在消息流中展示完整的模型思考内容；关闭时每轮仍展示第一次思考。",
+  "settings.showRequestDetails": "显示请求情况",
+  "settings.showRequestDetailsDescription": "显示会话中工具调用的首字耗时和总耗时。",
+  "settings.showRequestDetailsSaveFailed": "保存请求展示设置失败，请重试。",
   "settings.toolGroupingExplore": "分组探索工具",
   "settings.toolGroupingExploreDescription": "将连续的读取和搜索工具聚合为 Explore 分组。",
   "settings.toolGroupingTerminal": "分组终端命令",

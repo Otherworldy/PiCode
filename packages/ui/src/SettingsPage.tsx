@@ -968,6 +968,16 @@ export function SettingsPage({
     },
     [updateSharedSettings],
   );
+  const handleShowRequestDetailsChange = useCallback(
+    async (enabled: boolean) => {
+      try {
+        await updateSharedSettings({ showRequestDetails: enabled });
+      } catch {
+        toast(intl.formatMessage({ id: "settings.showRequestDetailsSaveFailed" }));
+      }
+    },
+    [updateSharedSettings, intl],
+  );
   const handleToolGroupingExploreEnabledChange = useCallback(
     async (enabled: boolean) => {
       await updateSharedSettings({ toolGroupingExploreEnabled: enabled });
@@ -1343,6 +1353,7 @@ export function SettingsPage({
                             setNotificationEnabled={setNotificationEnabled}
                             setNotificationSoundEnabled={setNotificationSoundEnabled}
                             messageStreamShowReasoning={messageStreamShowReasoning}
+                            showRequestDetails={sharedSettings?.showRequestDetails ?? true}
                             toolGroupingExploreEnabled={toolGroupingExploreEnabled}
                             toolGroupingTerminalEnabled={toolGroupingTerminalEnabled}
                             toolGroupingChangesEnabled={toolGroupingChangesEnabled}
@@ -1362,6 +1373,7 @@ export function SettingsPage({
                             onMessageStreamShowReasoningChange={
                               handleMessageStreamShowReasoningChange
                             }
+                            onShowRequestDetailsChange={handleShowRequestDetailsChange}
                             onToolGroupingExploreEnabledChange={
                               handleToolGroupingExploreEnabledChange
                             }

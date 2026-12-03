@@ -59,3 +59,20 @@ describe("desktop pet app settings", () => {
     });
   });
 });
+
+describe("showRequestDetails app setting", () => {
+  it("defaults to true for existing settings that omit it", () => {
+    expect(appSettingsSchema.parse({}).showRequestDetails).toBe(true);
+  });
+
+  it("leaves the field absent from unrelated patches", () => {
+    const patch = { toolGroupingExploreEnabled: false };
+    expect(appSettingsPatchSchema.parse(patch)).toEqual(patch);
+  });
+
+  it("preserves an explicit false when reading or patching settings", () => {
+    const patch = { showRequestDetails: false };
+    expect(appSettingsSchema.parse(patch).showRequestDetails).toBe(false);
+    expect(appSettingsPatchSchema.parse(patch)).toEqual(patch);
+  });
+});

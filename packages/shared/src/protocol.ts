@@ -365,6 +365,8 @@ export interface AppSettings {
   // TODO(settings-schema-version): 能证明所有受支持升级路径都已执行本次迁移后，改用统一 settings schema version，并一起删除此 marker、迁移函数和持久化判断。
   /** 显示模型思考过程的默认值是否已执行过一次性迁移；只用于设置迁移，不参与消息渲染判断。 */
   messageStreamShowReasoningMigrationInitialized?: boolean;
+  /** 是否显示工具调用的首字与总耗时，缺省开启。 */
+  showRequestDetails?: boolean;
   /**
    * @deprecated 历史兼容字段（旧 Plannotator 输入框待办抽屉已提取迁出至原生插件 `picode-plan`，UI 不再展示此开关）。
    */

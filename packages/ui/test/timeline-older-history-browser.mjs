@@ -58,9 +58,10 @@ await writeFile(
   join(output, "index.html"),
   '<!doctype html><meta charset="utf-8"><div id="root" style="height:100dvh"></div><script type="module" src="fixture.js"></script>',
 );
+await mkdir(join(output, "profile"));
 await writeFile(
   join(output, "main.cjs"),
-  `const {app,BrowserWindow}=require('electron');app.whenReady().then(()=>{const win=new BrowserWindow({show:false,width:900,height:600,webPreferences:{contextIsolation:true}});win.loadFile(${JSON.stringify(join(output, "index.html"))});});`,
+  `const {app,BrowserWindow}=require('electron');app.setPath('userData',${JSON.stringify(join(output, "profile"))});app.whenReady().then(()=>{const win=new BrowserWindow({show:false,width:900,height:600,webPreferences:{contextIsolation:true}});win.loadFile(${JSON.stringify(join(output, "index.html"))});});`,
 );
 const browserEnv = { ...process.env };
 delete browserEnv.ELECTRON_RUN_AS_NODE;
@@ -75,7 +76,9 @@ try {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
-    if (message.type() === "error") errors.push(`console: ${message.text()}`);
+    if (message.type() === "error") {
+      errors.push(`console: ${message.text()} (${message.location().url})`);
+    }
   });
   const open = async (scenario, locale) => {
     await page.goto(
@@ -135,8 +138,47 @@ try {
     "no older history must not render the fallback control",
   );
   assert.equal(await count("underfilled"), 0, "no older history must not request pages");
+
+  await page.route("**/material-icons/document.svg", (route) =>
+    route.fulfill({ path: join(root, "packages/web/public/material-icons/document.svg") }),
+  );
+  await open("request-details", "zh-CN");
+  const requestDetailsOn = page.getByRole("switch", { name: "显示请求情况", checked: true });
+  const requestDetailsOff = page.getByRole("switch", { name: "显示请求情况", checked: false });
+  const workChunk = page.getByTestId("chat-assistant-history-trigger-turn:1");
+  const group = page.getByTestId("chat-tool-call-block-explore:call-1-0");
+  const groupSummary = group.getByTestId("tool-summary-trigger-explore:call-1-0");
+  const child = group.getByTestId("chat-tool-call-block-call-1-0");
+  const timing = "首 7 秒 · 总 1 秒";
+  await requestDetailsOn.waitFor();
+  await workChunk.click();
+  await groupSummary.getByText(timing, { exact: true }).first().waitFor();
+  await groupSummary.click();
+  await child.getByText(timing, { exact: true }).waitFor();
+  // 先挂起一次捕获了旧值的读取，再提交新值，复现写后读与旧读取重叠。
+  await page.evaluate(() => {
+    globalThis.olderHistoryScenario.holdNextSettingsRead = true;
+    window.dispatchEvent(new Event("fixture-settings-changed"));
+  });
+  await page.waitForFunction(() => Boolean(globalThis.olderHistoryScenario.releaseSettingsRead));
+  await requestDetailsOn.click();
+  await page.waitForFunction(() => globalThis.olderHistoryScenario.settingsWrites === 1);
+  await page.evaluate(() => globalThis.olderHistoryScenario.releaseSettingsRead());
+  await requestDetailsOff.waitFor();
+  await child.getByText("hello.txt", { exact: true }).waitFor();
+  assert.equal(await group.getByText(timing, { exact: true }).count(), 0);
+
+  await page.reload();
+  await requestDetailsOff.waitFor();
+  await workChunk.click();
+  await groupSummary.waitFor();
+  assert.equal(await group.getByText(timing, { exact: true }).count(), 0);
+  await requestDetailsOff.click();
+  await requestDetailsOn.waitFor();
+  await groupSummary.getByText(timing, { exact: true }).first().waitFor();
+
   assert.deepEqual(errors, []);
-  process.stdout.write("PASS timeline older-history browser\n");
+  process.stdout.write("PASS timeline older-history and request-details browser\n");
 } finally {
   await app.close();
 }
