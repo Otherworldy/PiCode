@@ -37,6 +37,45 @@ describe("native plugin ui form values", () => {
     });
   });
 
+  it("resolves late defaults and submits only current options without replacing user edits", () => {
+    const selectFields: NativePluginUiFormField[] = [{
+      id: "model",
+      title: "Model",
+      type: "select",
+      options: { $bind: "$item.models" },
+      defaultValue: { $bind: "defaultModel", fallback: "a" },
+    }];
+    const draft = readInitialFormDraft(selectFields);
+    expect(normalizeFormValues(selectFields, draft)).toEqual({});
+
+    const state = { defaultModel: "b" };
+    const a = { value: "a", label: "Model A" };
+    const b = { value: "b", label: "Model B" };
+    const scope = { state, item: { models: [a, b] } };
+    expect(normalizeFormValues(selectFields, draft, scope)).toEqual({ model: "b" });
+    const edited = setFormDraftValue(draft, "model", "a");
+    expect(normalizeFormValues(selectFields, edited, scope)).toEqual({ model: "a" });
+    expect(normalizeFormValues(selectFields, edited, { state, item: { models: [b] } })).toEqual({});
+    expect(normalizeFormValues(selectFields, draft, { item: { models: [a] } })).toEqual({ model: "a" });
+    expect(normalizeFormValues(selectFields, draft, { state, item: { models: [{ value: "b", label: 1 }] } })).toEqual({});
+  });
+
+  it("resolves dependent selects and clears the edited choice when its source changes", () => {
+    const linked: NativePluginUiFormField[] = [
+      { id: "model", title: "Model", type: "select", options: [{ value: "a", label: "A" }, { value: "b", label: "B" }], defaultValue: "a" },
+      { id: "thought", title: "Thought", type: "select", optionsBy: "model", options: { $bind: "levels" }, defaultValue: "high" },
+    ];
+    const scope = { state: { levels: {
+      a: [{ value: "low", label: "Low" }, { value: "high", label: "High" }],
+      b: [{ value: "low", label: "Low" }],
+    } } };
+    expect(normalizeFormValues(linked, {}, scope)).toEqual({ model: "a", thought: "high" });
+    const edited = { model: "a", thought: "low" };
+    const switched = setFormDraftValue(edited, "model", "b", linked);
+    expect(normalizeFormValues(linked, switched, scope)).toEqual({ model: "b" });
+    expect(normalizeFormValues(linked, { model: "b", thought: "high" }, scope)).toEqual({ model: "b" });
+  });
+
   it("setFormDraftValue 不修改原草稿", () => {
     const draft = readInitialFormDraft(fields);
     const next = setFormDraftValue(draft, "name", "next");

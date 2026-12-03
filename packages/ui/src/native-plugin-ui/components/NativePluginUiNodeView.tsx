@@ -60,10 +60,12 @@ export function NativePluginUiNodeView({
   bindingScope = {},
   node,
   runtime,
+  collapsibleStorageKey,
 }: {
   bindingScope?: PluginUiBindingScope;
   node: NativePluginUiNode;
   runtime: NativePluginUiRuntime;
+  collapsibleStorageKey?: string;
 }) {
   const { locale } = useZCodeIntl();
   if (!evaluateWhen(node.when, bindingScope)) {
@@ -147,6 +149,8 @@ export function NativePluginUiNodeView({
               runtime={runtime}
             />
           }
+          key={collapsibleStorageKey}
+          storageKey={collapsibleStorageKey}
           variant={node.variant}
         />
       );
@@ -298,7 +302,7 @@ export function NativePluginUiNodeView({
       );
     }
     case "form":
-      return <NativePluginUiForm node={node} runtime={runtime} />;
+      return <NativePluginUiForm bindingScope={bindingScope} node={node} runtime={runtime} />;
     case "button": {
       const title = resolveBindableString(node.title, bindingScope, locale);
       const active =

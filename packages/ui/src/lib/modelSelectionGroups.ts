@@ -55,6 +55,7 @@ export function buildRegistryModelSelectGroups(
           key: `registry-provider:${provider.providerId}:${modelId}`,
           value: encodeCustomModelValue(provider.providerId, modelId),
           name: modelId,
+          thoughtLevels: config.optionSpecs.reasoningLevel.values,
           ...(shouldShowModelVisionBadge(
             modelId,
             config.properties?.inputFormat?.supportsImage,

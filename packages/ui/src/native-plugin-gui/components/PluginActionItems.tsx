@@ -8,9 +8,11 @@ import { ControlHintTooltip } from "@/ControlHintTooltip.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { PluginUiIcon } from "@/native-plugin-ui/index.js";
 import type {
+  PluginGuiCallResult,
   PluginGuiContribution,
   PluginGuiFrozenContext,
   PluginGuiMountSlot,
+  PluginGuiOpenSurfaceRequest,
   PluginGuiSurfaceSnapshot,
 } from "../contract.js";
 import { resolvePluginContributionTitle } from "../domain/localizeContribution.js";
@@ -31,12 +33,20 @@ export interface PluginActionItemsProps {
     "data-testid"?: string;
     onSelect?: () => void;
   }>;
-  sessionId?: string;
+  /** null 表示这个入口没有会话。 */
+  sessionId?: string | null;
+  /** 工作区贡献以工作区为执行目标，即使菜单在一个会话里打开。 */
+  respectActionScope?: boolean;
   toolName?: string;
   /** 仅用于展示静态或动态状态，在用户真正点击/选择时连同当前目标一起冻结提交。 */
-  getFrozenContext?: () => PluginGuiFrozenContext;
+  getFrozenContext?: (entry: PluginGuiContribution) => PluginGuiFrozenContext;
   frozenContext?: PluginGuiFrozenContext;
+  isEntryDisabled?: (entry: PluginGuiContribution) => boolean;
   onAfterTrigger?: () => void;
+  onActionDispatch?: (
+    entry: PluginGuiContribution,
+    result?: Promise<PluginGuiCallResult>,
+  ) => PluginGuiOpenSurfaceRequest["confirmation"] | void;
   className?: string;
 }
 
@@ -151,8 +161,11 @@ export function PluginActionItems({
   className,
   frozenContext,
   getFrozenContext,
+  isEntryDisabled,
   mode,
+  onActionDispatch,
   onAfterTrigger,
+  respectActionScope = false,
   sessionId,
   slot,
   toolName,
@@ -165,31 +178,37 @@ export function PluginActionItems({
   if (!dir || entries.length === 0) return null;
 
   const trigger = (entry: PluginGuiContribution, trusted: boolean) => {
-    if (!trusted) return;
+    if (!trusted || isEntryDisabled?.(entry)) return;
+    const actionSessionId = respectActionScope && entry.scope === "workspace"
+      ? undefined
+      : (sessionId ?? undefined);
     const resolvedContext: PluginGuiFrozenContext = {
-      ...(getFrozenContext ? getFrozenContext() : frozenContext),
+      ...(getFrozenContext ? getFrozenContext(entry) : frozenContext),
       slot: entry.slot,
       surfaceId: entry.surfaceId,
     };
     if (entry.targetSurfaceId) {
+      const confirmation = onActionDispatch?.(entry);
       dir.openSurface({
+        ...(confirmation ? { confirmation } : {}),
         pluginId: entry.pluginId,
         surfaceId: entry.targetSurfaceId,
         title: entry.title,
         ...(entry.titleI18n ? { titleI18n: entry.titleI18n } : {}),
         ...(entry.icon ? { icon: entry.icon } : {}),
         slot: entry.slot,
-        sessionId,
+        sessionId: actionSessionId,
         frozenContext: resolvedContext,
       });
     } else {
       const method = entry.actionIds[0] ?? entry.contributionId;
-      void dir.call({
+      const result = dir.call({
         pluginId: entry.pluginId,
         method,
-        sessionId,
+        sessionId: actionSessionId,
         frozenContext: resolvedContext,
       });
+      onActionDispatch?.(entry, result);
     }
     onAfterTrigger?.();
   };
@@ -204,7 +223,7 @@ export function PluginActionItems({
           <PluginDynamicBadge
             contribution={entry}
             key={`${entry.pluginId}:${entry.contributionId}`}
-            sessionId={sessionId}
+            sessionId={sessionId ?? undefined}
           />
         ))}
       </span>
@@ -222,7 +241,7 @@ export function PluginActionItems({
             entry={entry}
             key={`${entry.pluginId}:${entry.contributionId}`}
             onTrigger={trigger}
-            sessionId={sessionId}
+            sessionId={sessionId ?? undefined}
           />
         ))}
       </div>
@@ -234,6 +253,7 @@ export function PluginActionItems({
       <>
         {entries.map((entry) => (
           <DropdownMenuItem
+            disabled={isEntryDisabled?.(entry)}
             data-testid={`plugin-action:${entry.pluginId}/${entry.contributionId}`}
             key={`${entry.pluginId}:${entry.contributionId}`}
             // Radix DropdownMenuItem 的 onSelect 传入内部合成 CustomEvent，其 isTrusted 恒为 false；

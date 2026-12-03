@@ -149,8 +149,12 @@ function normalizeSparseModelSelection(selection: ModelSelection): ModelSelectio
   const candidate =
     selection && typeof selection === "object" && !Array.isArray(selection) ? selection : null;
   const options = candidate?.options;
-  const normalizedOptions =
-    options?.reasoningLevel !== undefined ? { reasoningLevel: options.reasoningLevel } : {};
+  const normalizedOptions = {
+    ...(options?.reasoningLevel !== undefined ? { reasoningLevel: options.reasoningLevel } : {}),
+    ...(options?.pluginConfiguration !== undefined
+      ? { pluginConfiguration: options.pluginConfiguration }
+      : {}),
+  };
   const parsed = modelSelectionSchema.safeParse({
     providerId: candidate?.providerId,
     modelId: candidate?.modelId,

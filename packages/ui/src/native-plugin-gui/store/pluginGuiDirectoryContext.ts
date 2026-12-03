@@ -39,6 +39,9 @@ export interface PluginGuiDirectoryValue {
   toolLabels?: Readonly<Record<string, PluginGuiToolLabel>>;
   loading: boolean;
   loadFailed?: boolean;
+  /** 在目录开始重读时同步变化，防止依赖旧贡献的异步手势结果生效。 */
+  /** 在途刷新期间为 null。异步回执可用它同步检查目录是否失效。 */
+  readonly refreshRevision?: number | null;
   surfaces: Readonly<Record<string, PluginGuiSurfaceSnapshot>>;
   activePageBudget: readonly string[];
   touchPageBudget: (pageKey: string) => void;
@@ -96,7 +99,7 @@ export function usePluginGuiPageBudget(): readonly string[] {
 
 export function usePluginGuiSlot(
   slot: PluginGuiMountSlot,
-  options?: { sessionId?: string; toolName?: string },
+  options?: { sessionId?: string | null; toolName?: string },
 ) {
   const dir = useOptionalPluginGuiDirectory();
   const dirContributions = dir?.contributions;
@@ -105,7 +108,7 @@ export function usePluginGuiSlot(
     if (!dirContributions || dirContributions.length === 0) return EMPTY_GUI_CONTRIBUTIONS;
     const filtered = filterGuiContributions(dirContributions, {
       slot,
-      sessionId: options?.sessionId ?? activeSessionId,
+      sessionId: options?.sessionId === null ? undefined : (options?.sessionId ?? activeSessionId),
       toolName: options?.toolName,
     });
     return filtered.length === 0 ? EMPTY_GUI_CONTRIBUTIONS : filtered;

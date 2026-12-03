@@ -118,6 +118,31 @@ describe("native plugin ui view", () => {
     expect(markup).not.toMatch(/<button[^>]*disabled=""/);
   });
 
+  it("禁用未选择的必填表单，并仅在宿主提供回调时渲染取消按钮", () => {
+    const view: NativePluginUiNode = {
+      type: "form",
+      cancelTitle: { $i18n: { "en-US": "Dismiss form" } },
+      fields: [{
+        id: "model", title: "Model", type: "select", required: true,
+        options: { $bind: "options" }, defaultValue: { $bind: "selected" },
+      }],
+      submitAction: "save",
+      submitTitle: "Save model",
+    };
+    const onCancel = vi.fn();
+    const props = { allowedActions: ["save"], onInvoke: vi.fn(), view };
+    const empty = render(<NativePluginUiView {...props} onCancel={onCancel} />);
+    expect(empty).toMatch(/<button[^>]*disabled=""[^>]*>Save model<\/button>/);
+    expect(empty).toMatch(/<button[^>]*type="button"[^>]*>Dismiss form<\/button>/);
+    expect(onCancel).not.toHaveBeenCalled();
+    const loaded = render(<NativePluginUiView {...props} state={{
+      options: [{ value: "a", label: "Model A" }], selected: "a",
+    }} />);
+    expect(loaded).not.toContain("Dismiss form");
+    expect(loaded).not.toMatch(/<button[^>]*disabled=""[^>]*>Save model<\/button>/);
+    expect(loaded).toContain('role="combobox"');
+  });
+
   it("失败与拒绝回执展示本地化文案和稳定错误码", () => {
     const failed = render(
       <NativePluginUiInteractionStatus

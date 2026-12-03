@@ -160,15 +160,34 @@ export type PluginUiTextTone = "default" | "subtle" | "subtlest" | "mono";
 export type PluginUiTextSize = "sm" | "base";
 export type PluginUiTextWeight = "normal" | "medium";
 export type PluginUiLogPresentation = "card" | "panel";
-export type PluginUiFieldType = "text" | "number" | "boolean";
+export type PluginUiFieldType = "text" | "number" | "boolean" | "select";
 
-export interface PluginUiFormField {
+export interface PluginUiFormSelectOption {
+  value: string;
+  label: string;
+}
+
+export function isPluginUiFormSelectOption(value: unknown): value is PluginUiFormSelectOption {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const option = value as Record<string, unknown>;
+  return typeof option.value === "string" && option.value !== "" && typeof option.label === "string";
+}
+
+export type PluginUiFormField = {
   id: string;
   title: PluginUiLocalizedText;
-  type?: PluginUiFieldType;
   placeholder?: PluginUiLocalizedText;
-  defaultValue?: string | number | boolean;
-}
+} & (
+  | { type?: Exclude<PluginUiFieldType, "select">; defaultValue?: string | number | boolean }
+  | {
+      type: "select";
+      defaultValue?: PluginUiBindable<string>;
+      required?: true;
+    } & (
+      | { optionsBy?: never; options: PluginUiBindable<PluginUiFormSelectOption[]> }
+      | { optionsBy: string; options: PluginUiBindable<Record<string, PluginUiFormSelectOption[]>> }
+    )
+);
 
 export interface PluginUiOpenSurfaceIntent {
   surfaceId: string;
@@ -240,6 +259,8 @@ export type PluginUiNode =
       type: "collapsible";
       variant?: PluginUiCollapsibleVariant;
       defaultOpen?: boolean;
+      /** Stable key for persisting this collapsible's open state in the host UI. */
+      persistKey?: string;
       header: PluginUiNode;
       body: PluginUiNode;
     })
@@ -272,6 +293,7 @@ export type PluginUiNode =
       fields: PluginUiFormField[];
       submitAction: string;
       submitTitle?: PluginUiLocalizedText;
+      cancelTitle?: PluginUiLocalizedText;
       submits?: PluginUiSessionInputSubmit;
       textField?: string;
     })

@@ -38,6 +38,8 @@ Registry drain 与 V4 提升共用 `HostQueue` 的真实 consumer claim，在模
 
 步骤耗时的 TTFT 由 `PiToV4Projector` 复用请求起点，在首个有效文本/思考/工具内容时独立冻结为 `assistantResponseTtftMs` 并传给同 response 的所有步骤行；聚合 `firstTokenAt` 沿用旧判定，不随展示口径改变。live 只有最终内容时以 `message_end` 首次观察内容的时刻冻结。SDK 无 `message.id` 时使用请求边界生成本地 response 关联键，完成缓存不再依赖 SDK ID；关联键不冒充 `entityId`，已有工具不改绑到新 response。空增量不计首字，后创建的工具继承已完成 response 的 TTFT。重试、新 response、无有效输出的中断不借用前一次值。无关联键的历史工具迟到执行也不能截断新 live 请求。无 `message_end` 的终态把行状态收口与计时清理组合成同一批增量，最终行保留 TTFT / duration 且没有活动 response 起点；重复终态不能覆盖这些事实。UI 显示「首 {ttft} · 总 {duration}」，总耗时边界与轮次/会话统计不变。JSONL 缺少首字测量时不回填猜测；桌面 continuous 与手机 replayable 使用同一 Host 行事实，snapshot 与公开分享可保留已测得的数值。
 
+每次 Pi 对话请求完成路由后，Host 读取实际 `providerId`、`modelId` 和 `thinkingLevel` 并更新当前轮的 `TurnHeaderRow.lastRequestModel`。同模型切换思考等级也会更新。标题总结、压缩和其他旁路请求不经过这个对话请求边界。桌面连续增量与手机快照/重连订阅共用这个轮级字段。JSONL 回放从已保存的助手消息恢复最近一次模型和思考等级。历史消息缺少档位时省略 `thinkingLevel`，缺少模型身份时省略整个 `lastRequestModel`。
+
 同一所有者，两套 flush。jsonl 为对话树真相；V4 snapshot 为 UI/远控派生缓存，可从 jsonl 重建。打开时若 publisher 还没有行，订阅前用 jsonl 再画一次；否则会交出空快照，加载结束后只剩输入框。runtime `dispose` 后从注册表摘掉，不删 jsonl；留着已关掉的实例会让下次打开直接复用它，冷恢复不再读文件，画面仍是空的。
 
 冷恢复的模型身份、当前思考档位和支持档位均读取 Pi 会话的实时接口，不能以固定 `medium` 或固定档位表覆盖 Pi 从 jsonl 恢复的值。支持档位直接取 `getAvailableThinkingLevels()`：非推理模型只提供 `off`；推理模型遵循 Pi 对缺省档位和 `thinkingLevelMap` 的处理，不能用宿主通用默认表代替。初始化完成后才允许交出首份配置；已有 Composer 草稿仍保留自己的意图，不因恢复过程被回写。
@@ -98,6 +100,7 @@ sequenceDiagram
   Note over Host: 清理失败记录，重复清除幂等
 ```
 
+- SDK 自动压缩保留真实上下文溢出及截断的恢复路径。普通请求错误不触发阈值压缩；没有有效上下文窗口时也不做阈值判断。虚拟模型路由失败不能因虚拟目录项的零窗口而触发摘要请求。
 - `/compact` 直接调用 Pi `session.compact()`，不进入输入队列。Pi 会先中断当前操作再压缩。空闲时压缩也要打开停止：`canStop` 为真，Stop 中断这次摘要请求。跑着的轮次里发生的自动压缩不抢走该轮的停止权。完成后的摘要写在 compact marker 的 `summary` 上，界面可展开查看。这条分隔线不进「已工作」折叠：轮次收起后仍要看见「正在压缩上下文」和终态。失败原因写在 marker 的 `error` 上，并进入输入框上方的错误横幅。命令被拒绝时也要弹出原因，不能只写日志。重开会话时从 jsonl 的 compaction 条目还原同一条 marker。
 - 输入框模型左侧的圆环，已用量读 Pi `getContextUsage()`。一轮结束、压缩结束或会话模型写入后写入 `usage.contextWindow`。切换模型不改会话，只改下一次提交；圆环总量必须马上跟着 Composer 已选模型的目录 `contextWindow`，不能停在默认模型直到发出下一条消息。点击圆环发送 `/compact`。
 - 打开会话只下发尾部一窗。页面向上滚动再拉更早的一窗，不再在打开时把整段历史灌进时间线。下发的工具参数和输出只留 head+tail；宿主里的原文仍留给文件回滚。投影未到时时间线显示加载，不留白。

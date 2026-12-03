@@ -1,6 +1,7 @@
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { PluginUiCollapsibleVariant } from "@picode/plugin-sdk";
+import { readSafeLocalStorage, writeSafeLocalStorage } from "@/lib/browserEnvironment.js";
 import { cn } from "@/components/lib/utils.js";
 import {
   Collapsible,
@@ -17,20 +18,30 @@ export function NativePluginUiCollapsible({
   body,
   defaultOpen,
   header,
+  storageKey,
   variant = "section",
 }: {
   variant?: PluginUiCollapsibleVariant;
   defaultOpen?: boolean;
+  storageKey?: string;
   header: ReactNode;
   body: ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen ?? variant === "section");
+  const [open, setOpen] = useState(() => {
+    const stored = storageKey ? readSafeLocalStorage(storageKey) : null;
+    return stored === "true" ? true : stored === "false" ? false : (defaultOpen ?? variant === "section");
+  });
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    setOpen(nextOpen);
+    if (storageKey) writeSafeLocalStorage(storageKey, String(nextOpen));
+  };
 
   if (variant === "composerDrawer") {
     return (
       <Collapsible
         open={open}
-        onOpenChange={setOpen}
+        onOpenChange={handleOpenChange}
         data-plugin-ui-collapsible="composerDrawer"
         data-open={open ? "true" : "false"}
         // `--color-surface` 在浅/深色主题里仅约 3% 不透明度，会透出下方消息流导致叠字；
@@ -59,7 +70,7 @@ export function NativePluginUiCollapsible({
   return (
     <Collapsible
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={handleOpenChange}
       data-plugin-ui-collapsible="section"
       data-open={open ? "true" : "false"}
       className="flex min-w-0 flex-col"

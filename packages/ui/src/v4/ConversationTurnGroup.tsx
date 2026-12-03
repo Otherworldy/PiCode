@@ -16,8 +16,10 @@ import type {
   CommandAck,
   ConversationRowTarget,
   ToolCallRow,
+  TurnHeaderRow,
 } from "@picode/shared/picode-protocol-v4";
 import { ChatApiRetryStatus } from "@/chat-input-toolbar/display.js";
+import { thoughtLevelLabelId } from "@/chat-input-toolbar/thoughtLevelOptions.js";
 import { cn } from "@/components/lib/utils.js";
 import { Checkbox } from "@/components/ui/checkbox.js";
 import { MessageActions } from "@/components/ai-elements/message.js";
@@ -156,11 +158,13 @@ function TurnChatLoadingSlot({
   eligible,
   durationMs,
   toolCount = 0,
+  requestModel,
 }: {
   apiRetry: ApiRetryState | null;
   eligible: boolean;
   durationMs?: number;
   toolCount?: number;
+  requestModel?: TurnHeaderRow["lastRequestModel"];
 }) {
   const { intl, locale } = useZCodeIntl();
   const [failuresOpen, setFailuresOpen] = useState(false);
@@ -197,6 +201,11 @@ function TurnChatLoadingSlot({
       </div>
     );
   }
+  const thinkingLevel = requestModel?.thinkingLevel;
+  const thinkingLevelId = thinkingLevel ? thoughtLevelLabelId(thinkingLevel) : undefined;
+  const thinkingLabel = typeof thinkingLevelId === "string"
+    ? intl.formatMessage({ id: thinkingLevelId })
+    : thinkingLevel;
   const durationLabel = formatConversationWorkDuration(durationMs, intl, locale);
   const statsLabel =
     toolCount > 0
@@ -224,7 +233,9 @@ function TurnChatLoadingSlot({
             aria-hidden
             className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
           />
-          <span className="zcode-working-shimmer">{statsLabel}</span>
+          <span className="zcode-working-shimmer">
+            {[requestModel?.modelId, thinkingLabel, statsLabel].filter(Boolean).join(" · ")}
+          </span>
         </span>
       )}
     </div>
@@ -1291,6 +1302,7 @@ function ConversationTurnFlow({
           eligible={showLoading}
           durationMs={unit.workStatus?.durationMs}
           toolCount={countToolCallRows(unit.assistantWorkRows)}
+          requestModel={unit.header?.lastRequestModel}
         />
       </div>
     );
@@ -1361,6 +1373,7 @@ function ConversationTurnFlow({
         eligible={showLoading}
         durationMs={unit.workStatus?.durationMs}
         toolCount={countToolCallRows(unit.assistantWorkRows)}
+        requestModel={unit.header?.lastRequestModel}
       />
     </div>
   );
@@ -1481,6 +1494,7 @@ function ConversationBackgroundResultWork({
         eligible={showLoading}
         durationMs={unit.workStatus?.durationMs}
         toolCount={countToolCallRows(unit.assistantWorkRows)}
+        requestModel={unit.header?.lastRequestModel}
       />
     </div>
   );

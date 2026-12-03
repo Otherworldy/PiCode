@@ -202,6 +202,60 @@ describe("ConversationStatusPanel 统一胶囊插件挂载", () => {
     expect(miniFallbackHtml).not.toContain("plugin-badges:session.capsule.badge");
   });
 
+  it("同项目的计划区块按会话读取计划和开合偏好", () => {
+    const contribution: PluginGuiContribution = {
+      pluginId: "picode-plan",
+      contributionId: "plan-progress",
+      surfaceId: "plan-progress",
+      slot: "session.capsule.section",
+      container: "section",
+      scope: "session",
+      renderer: "native",
+      title: "Plan Progress",
+      actionIds: [],
+      hasBackend: true,
+      viewId: "v1",
+      view: {
+        type: "collapsible",
+        defaultOpen: true,
+        persistKey: "plan-progress",
+        header: { type: "text", text: { $bind: "title" } },
+        body: { type: "text", text: { $bind: "steps" } },
+      },
+    };
+    const surfaces: Record<string, PluginGuiSurfaceSnapshot> = {};
+    for (const id of ["session-a", "session-b"]) {
+      surfaces[guiSurfaceKeyOf(contribution.pluginId, contribution.surfaceId, id)] = {
+        loaded: true,
+        stateRevision: 1,
+        state: { title: `Plan ${id}`, steps: `Steps for ${id}` },
+        streams: {},
+        streamWatermarks: {},
+        pendingInteractions: [],
+      };
+    }
+    const getItem = vi.fn()
+      .mockImplementation((key: string) => key.includes('"session-a"') ? "false" : null);
+    vi.stubGlobal("localStorage", { getItem });
+    try {
+      const renderSession = (parentSessionId: string) => render({
+        parentSessionId, variant: "panel", contributions: [contribution], surfaces,
+      });
+      const sessionA = renderSession("session-a");
+      expect(sessionA).toContain("Plan session-a");
+      expect(sessionA).toContain('data-open="false"');
+      expect(sessionA).not.toContain("Plan session-b");
+      expect(sessionA).not.toContain("Steps for session-a");
+      const sessionB = renderSession("session-b");
+      expect(sessionB).toContain("Steps for session-b");
+      expect(sessionB).toContain('data-open="true"');
+      expect(sessionB).not.toContain("Plan session-a");
+      expect(renderSession("session-a")).toContain('data-open="false"');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("草稿态（无会话）不挂载 session 作用域胶囊插件", () => {
     const html = render({ variant: "mini" });
     expect(html).not.toContain("plugin-badges:session.capsule.badge");

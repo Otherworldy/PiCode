@@ -424,6 +424,20 @@ it("流式正文不显示步骤耗时，轮尾统计保留", () => {
   expect(loadingSlotLabel(renderTurn([runningHeader()], STARTED_AT + 6_000))).toBe("用时 6 秒");
 });
 
+it.each([
+  ["high", " · 高"],
+  ["off", " · 关闭"],
+  [undefined, ""],
+])("轮尾运行行显示实际请求的思考等级 %s", (thinkingLevel, expected) => {
+  const rows = twoChunkRows();
+  rows[0] = runningHeader({
+    lastRequestModel: { providerId: "fixture", modelId: "free/deepseek-v4.1-flash", thinkingLevel },
+  });
+  expect(loadingSlotLabel(renderTurn(rows))).toBe(
+    `free/deepseek-v4.1-flash${expected} · 用时 14 分 6 秒 · 调用 2 次工具`,
+  );
+});
+
 describe("工作块折叠标题的工时口径", () => {
   it("整轮还在跑时，工作块标题报当前动作，工时和次数只报在轮尾", () => {
     const html = renderTurn(twoChunkRows());

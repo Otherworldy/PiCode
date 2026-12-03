@@ -147,6 +147,39 @@ export function parsePluginUiContribution(input: PluginUiParseInput): PluginUiPa
   const badge = parseBadge(raw.badge, state);
   const shortcut = parseShortcut(raw.shortcut, slot.id, state);
   const targetSurfaceId = parseTargetSurfaceId(raw.targetSurfaceId, slot.container, state);
+  const confirmActionId = parseTargetSurfaceId(raw.confirmActionId, slot.container, state);
+  const target = raw.configuredModel;
+  const targetIdentity = isRecord(target) &&
+    typeof target.providerId === "string" && target.providerId.trim() && target.providerId.length <= 200 &&
+    typeof target.modelId === "string" && target.modelId.trim() && target.modelId.length <= 500
+    ? { providerId: target.providerId, modelId: target.modelId }
+    : undefined;
+  const displayName = isRecord(target) && target.displayName !== undefined
+    ? boundedText(target.displayName, PLUGIN_UI_LIMITS.maxTitleChars, "`configuredModel.displayName`", state)
+    : undefined;
+  const displayNameI18n = isRecord(target)
+    ? parseI18nMap(target.displayNameI18n, PLUGIN_UI_LIMITS.maxTitleChars, "configuredModel.displayNameI18n", state)
+    : undefined;
+  const configuredModel = targetIdentity && {
+    ...targetIdentity,
+    ...(displayName ? { displayName } : {}),
+    ...(displayNameI18n ? { displayNameI18n } : {}),
+  };
+  if (raw.confirmActionId !== undefined || target !== undefined) {
+    if (slot.id !== "session.composer.modelMenu" || !targetSurfaceId || !confirmActionId || !configuredModel) {
+      fail(state, "A configured model requires a model menu targetSurfaceId, confirmActionId, and configuredModel pair");
+    }
+  }
+  const initialStateActionId = typeof raw.initialStateActionId === "string" && isContributionId(raw.initialStateActionId)
+    ? raw.initialStateActionId
+    : undefined;
+  if (raw.initialStateActionId !== undefined) {
+    const action = actions.find((item) => item.id === initialStateActionId);
+    if (slot.id !== "app.dialog" || raw.renderer !== "native" || !runner ||
+        !action || action.access !== "read" || action.gesture || action.requires.length > 0) {
+      fail(state, "`initialStateActionId` requires a native app.dialog runner action with read access, no capabilities and no gesture");
+    }
+  }
   const toolNames = parseToolNames(raw.toolNames, slot.id, state);
   const surfaceId = parseSurfaceId(raw.surfaceId, state);
   if (hasErrors(state)) return { contribution: null, issues: state.issues };
@@ -167,6 +200,8 @@ export function parsePluginUiContribution(input: PluginUiParseInput): PluginUiPa
       ...(badge !== undefined ? { badge } : {}),
       ...(shortcut ? { shortcut } : {}),
       ...(targetSurfaceId ? { targetSurfaceId } : {}),
+      ...(confirmActionId && configuredModel ? { confirmActionId, configuredModel } : {}),
+      ...(initialStateActionId ? { initialStateActionId } : {}),
       ...(toolNames ? { toolNames } : {}),
       ...(surfaceId ? { surfaceId } : {}),
       scope,

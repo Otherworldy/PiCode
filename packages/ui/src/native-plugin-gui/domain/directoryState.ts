@@ -125,6 +125,13 @@ export function areGuiContributionsEqual(
       !shallowEqualRecord(left.titleI18n ?? {}, right.titleI18n ?? {}) ||
       left.icon !== right.icon ||
       left.hasBackend !== right.hasBackend ||
+      left.initialStateActionId !== right.initialStateActionId ||
+      left.confirmActionId !== right.confirmActionId ||
+      left.targetSurfaceId !== right.targetSurfaceId ||
+      left.configuredModel?.providerId !== right.configuredModel?.providerId ||
+      left.configuredModel?.modelId !== right.configuredModel?.modelId ||
+      left.configuredModel?.displayName !== right.configuredModel?.displayName ||
+      !shallowEqualRecord(left.configuredModel?.displayNameI18n ?? {}, right.configuredModel?.displayNameI18n ?? {}) ||
       left.viewId !== right.viewId
     ) {
       return false;

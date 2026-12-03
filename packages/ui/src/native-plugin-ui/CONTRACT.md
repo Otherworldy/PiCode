@@ -42,10 +42,15 @@ nothing about consent.
 - **Single flight.** One invocation may be pending for the whole view. While pending, every action is blocked
   (no double submit of a form or a button). A settlement whose `actionId` does not match the pending action is
   stale and is dropped, so a late frame cannot overwrite a newer interaction.
-- **Form state is client-local.** Draft values live in the component, are normalized to declared fields and
+- **Form state is client-local.** A select may declare `optionsBy` referencing an earlier independent select in the same form. Its option map is indexed by the source field's resolved value. An explicit source change clears the dependent draft value. Draft values live in the component, are normalized to declared fields and
   declared field types only, and are dropped on unmount. Empty numeric fields are omitted rather than sent as
   a fabricated `0`. Successful submissions are not written anywhere by this module; the plugin's next
   authorized snapshot is the only way the view changes.
+- **Root collapsible preferences are client-local.** For a session-scoped `session.capsule.section`, a root
+  `collapsible` may opt in with `persistKey`. The GUI host derives a storage key from the workspace,
+  session, plugin, contribution, and declared key. The renderer reads it on mount and writes only when
+  the user toggles the section. Missing or unavailable storage falls back to `defaultOpen`. Plan/progress
+  updates do not write this preference, and it is not synchronized across devices.
 - **Failure is reported, not repaired.** `error` and `rejected` results render a host-localized message plus
   the stable host error code. The renderer does not retry, does not roll back and does not keep an optimistic
   result.

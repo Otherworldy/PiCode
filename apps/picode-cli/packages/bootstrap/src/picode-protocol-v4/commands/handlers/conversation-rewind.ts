@@ -129,6 +129,7 @@ export async function restoreUserQueryToInput(input: {
     type: "editUserQuery",
     disposition: "rewind",
     sessionId: sessionIdOf(record),
+    ...(record.hosted ? { modelSelection: record.hosted.getCurrentModelSelection() ?? null } : {}),
   };
 }
 

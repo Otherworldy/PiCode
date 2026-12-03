@@ -64,6 +64,7 @@ export type PiPromptResult = boolean | "handled" | "queued";
 
 export type PiHostEvent =
   | { type: "agent_start"; at?: number }
+  | { type: "model_request_started"; providerId: string; modelId: string; thinkingLevel?: string }
   | { type: "agent_end"; willRetry?: boolean }
   | {
       type: "auto_retry_start";
@@ -338,7 +339,8 @@ export interface PiSessionPort {
   hasEntry?(id: string): boolean;
   /** 画面行 id 不是树节点时，用用户原文找回 Pi entry。 */
   matchUserEntry?(text: string): string | undefined;
-  setModel?(provider: string, modelId: string, thought?: string): Promise<boolean | void>;
+  readonly pluginModelConfiguration?: string;
+  setModel?(provider: string, modelId: string, thought?: string, pluginConfiguration?: string): Promise<boolean | void>;
   setThinkingLevel?(level: PiThinkingLevel): void;
   setSteeringMode?(mode: "all" | "one-at-a-time"): void;
   setFollowUpMode?(mode: "all" | "one-at-a-time"): void;

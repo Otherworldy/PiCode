@@ -371,6 +371,7 @@ interface ConversationComposerProps {
     provider: string,
     model: string,
     sourceModel: ModelSelectionSource | null,
+    pluginConfiguration?: string,
   ) => void;
   /** 选中思考深度；同时带上用户操作时看到的模型，避免异步回流后把 thought 归到另一模型。 */
   onSelectThought: (thought: string, modelContext: { provider: string; model: string }) => void;
@@ -382,6 +383,7 @@ interface ConversationComposerProps {
   onRecoverCustomModelSelection?: (
     value: string,
     sourceModel: ModelSelectionSource | null,
+    pluginConfiguration?: string,
   ) => Promise<void> | void;
   /** context usage 面板的 /compact 入口（宿主走 v4 compact 命令）。 */
   onSendCompressionCommand?: (command: string) => void;

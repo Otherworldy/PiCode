@@ -1,5 +1,6 @@
 import { isContributionId, isRecord } from "../validation.js";
 import {
+  isPluginUiFormSelectOption,
   isPluginUiI18nText,
   isPluginUiStateBinding,
   PLUGIN_UI_ICON_NAMES,
@@ -9,8 +10,8 @@ import {
   type PluginUiButtonTone,
   type PluginUiCollapsibleVariant,
   type PluginUiFormField,
+  type PluginUiFormSelectOption,
   type PluginUiGapSize,
-  type PluginUiI18nText,
   type PluginUiIconName,
   type PluginUiLayoutAlign,
   type PluginUiLayoutDensity,
@@ -52,7 +53,7 @@ export const LAYOUT_JUSTIFIES: readonly PluginUiLayoutJustify[] = ["start", "bet
 export const LAYOUT_ALIGNS: readonly PluginUiLayoutAlign[] = ["start", "center", "stretch"];
 export const LAYOUT_DENSITIES: readonly PluginUiLayoutDensity[] = ["default", "compact", "header", "item", "toolbar"];
 export const LOG_PRESENTATIONS: readonly PluginUiLogPresentation[] = ["card", "panel"];
-export const FIELD_TYPES = ["text", "number", "boolean"] as const;
+export const FIELD_TYPES = ["text", "number", "boolean", "select"] as const;
 export const COMPOSER_CONTEXT_SLOTS = new Set([
   "session.composer.toolbar",
   "session.composer.actionMenu",
@@ -282,6 +283,28 @@ export function parseOpenSurfaceIntent(
   return { surfaceId, ...(params ? { params } : {}) };
 }
 
+function isFormSelectOptions(raw: unknown): raw is PluginUiFormSelectOption[] {
+  if (!Array.isArray(raw) || raw.length > PLUGIN_UI_LIMITS.maxListItems) return false;
+  const values = new Set<string>();
+  for (const option of raw) {
+    if (!isPluginUiFormSelectOption(option) || values.has(option.value)) return false;
+    values.add(option.value);
+  }
+  return true;
+}
+
+function isFormSelectOptionsByValue(raw: unknown): raw is Record<string, PluginUiFormSelectOption[]> {
+  return isRecord(raw) && Object.entries(raw).every(([key, options]) =>
+    key !== "" && isFormSelectOptions(options),
+  );
+}
+
+function parseFormOptions<T>(raw: unknown, path: string, state: ParseState, isOptions: (value: unknown) => value is T): PluginUiBindable<T> | null | undefined {
+  return isRecord(raw) && Object.hasOwn(raw, "$bind")
+    ? parseBinding<T>(raw, path, state, isOptions)
+    : isOptions(raw) ? raw : undefined;
+}
+
 export function parseFormFields(
   raw: unknown,
   path: string,
@@ -302,22 +325,64 @@ export function parseFormFields(
       fail(state, `\`${path}.fields[${index}].id\` must be a stable id`);
       return null;
     }
-    const title = parseLocalizedText(value.title, PLUGIN_UI_LIMITS.maxTitleChars, `\`${path}.fields[${index}].title\``, state, false);
+    const fieldPath = `${path}.fields[${index}]`;
+    const title = parseLocalizedText(value.title, PLUGIN_UI_LIMITS.maxTitleChars, `${fieldPath}.title`, state, false);
     if (!title) return null;
-    if (value.type !== undefined && !(FIELD_TYPES as readonly unknown[]).includes(value.type)) {
-      fail(state, `\`${path}.fields[${index}].type\` must be one of ${FIELD_TYPES.join(", ")}`);
-      return null;
-    }
+    const type = parseOptionalEnum(value.type, FIELD_TYPES, `${fieldPath}.type`, state);
+    if (type === null) return null;
     const placeholder =
       value.placeholder !== undefined
-        ? parseLocalizedText(value.placeholder, PLUGIN_UI_LIMITS.maxTitleChars, `\`${path}.fields[${index}].placeholder\``, state, false)
+        ? parseLocalizedText(value.placeholder, PLUGIN_UI_LIMITS.maxTitleChars, `${fieldPath}.placeholder`, state, false)
         : undefined;
     if (placeholder === null) return null;
+    if (fields.some((previous) => previous.id === id)) {
+      fail(state, `\`${fieldPath}.id\` must be unique`);
+      return null;
+    }
+    const optionsBy = value.optionsBy;
+    if (optionsBy !== undefined && (type !== "select" || typeof optionsBy !== "string" ||
+      !fields.some((previous) => previous.id === optionsBy && previous.type === "select" && !previous.optionsBy))) {
+      fail(state, `\`${fieldPath}.optionsBy\` must reference an earlier independent select field`);
+      return null;
+    }
+    const field = { id, title, ...(placeholder ? { placeholder } : {}) };
+    if (type === "select") {
+      const rawDefault = value.defaultValue;
+      const defaultValue =
+        typeof rawDefault === "string"
+          ? rawDefault
+          : parseBinding<string>(rawDefault, `${fieldPath}.defaultValue`, state, (v) => typeof v === "string");
+      if (defaultValue === null) return null;
+      if (value.required !== undefined && value.required !== true) {
+        fail(state, `\`${fieldPath}.required\` must be true when present`);
+        return null;
+      }
+      const select = {
+        ...field,
+        type,
+        ...(defaultValue !== undefined ? { defaultValue } : {}),
+        ...(value.required === true ? { required: true as const } : {}),
+      };
+      const optionsPath = `${fieldPath}.options`;
+      if (optionsBy !== undefined) {
+        const options = parseFormOptions(value.options, optionsPath, state, isFormSelectOptionsByValue);
+        if (options) {
+          fields.push({ ...select, optionsBy, options });
+          continue;
+        }
+      } else {
+        const options = parseFormOptions(value.options, optionsPath, state, isFormSelectOptions);
+        if (options) {
+          fields.push({ ...select, options });
+          continue;
+        }
+      }
+      fail(state, `\`${optionsPath}\` must contain valid options`);
+      return null;
+    }
     fields.push({
-      id,
-      title,
-      ...(value.type !== undefined ? { type: value.type as (typeof FIELD_TYPES)[number] } : {}),
-      ...(placeholder ? { placeholder } : {}),
+      ...field,
+      ...(type !== undefined ? { type } : {}),
       ...(value.defaultValue !== undefined && isScalar(value.defaultValue) && value.defaultValue !== null
         ? { defaultValue: value.defaultValue }
         : {}),

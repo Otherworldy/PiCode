@@ -100,6 +100,12 @@ export const turnHeaderRowSchema = z.object({
   // guide 不切 product turn，但每条 accepted guide 都开启独立视觉工作段。
   // 普通 turn 缺省以保持旧 snapshot 兼容；一旦出现 guide，CLI 负责完整投影首段与后续段。
   workSegments: z.array(turnWorkSegmentSchema).optional(),
+  // Pi 最近一次对话请求所用的物理模型。旧记录或尚未路由时缺省。
+  lastRequestModel: z.object({
+    providerId: z.string().min(1),
+    modelId: z.string().min(1),
+    thinkingLevel: z.string().min(1).optional(),
+  }).optional(),
   // 本轮用量。缺省表示这一轮没有发生过模型调用，客户端不画用量卡。
   usage: turnUsageSchema.optional(),
   originMeta: backgroundResultOriginMetaSchema.optional(),

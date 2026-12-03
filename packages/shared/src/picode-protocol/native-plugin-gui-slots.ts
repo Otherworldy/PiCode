@@ -45,6 +45,7 @@ export const NATIVE_PLUGIN_GUI_ACTION_SLOTS = [
   "session.selection.actions",
   "session.composer.toolbar",
   "session.composer.actionMenu",
+  "session.composer.modelMenu",
   "session.composer.footer",
 ] as const;
 
@@ -75,6 +76,25 @@ export const zcodeNativePluginGuiScopeKindSchema = z.enum([
   "resource",
 ]);
 export type ZCodeNativePluginGuiScopeKind = z.infer<typeof zcodeNativePluginGuiScopeKindSchema>;
+
+const modelIdentity = {
+  providerId: z.string().min(1).max(200),
+  modelId: z.string().min(1).max(500),
+};
+export const zcodeNativePluginGuiModelMenuSchema = z.strictObject({
+  selected: z.strictObject({
+    ...modelIdentity,
+    options: z.strictObject({
+      reasoningLevel: z.string().min(1).max(64).optional(),
+      pluginConfiguration: z.string().min(1).max(4096).optional(),
+    }).optional(),
+  }).nullable(),
+  models: z.array(z.strictObject({
+    ...modelIdentity,
+    label: z.string().min(1).max(300),
+    thoughtLevels: z.array(z.string().min(1).max(64)).max(16).optional(),
+  })).max(256),
+});
 
 /** 禁止插件参数与外部载荷伪造宿主持有字段（与旧 panel 保持同口径防冒充）。 */
 export const NATIVE_PLUGIN_GUI_RESERVED_INPUT_KEYS: readonly string[] = Object.freeze([

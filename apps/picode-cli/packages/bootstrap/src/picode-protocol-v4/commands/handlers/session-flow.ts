@@ -165,8 +165,16 @@ export function resolveSubmittedExecutionState(
   },
 ): { modelSelection: ModelSelection; mode: SubmissionMode; planEnabled: boolean } {
   let modelSelection = payload.modelSelection;
+  const runtimeSelection = sessionSelection(record);
+  if (record.hosted && modelSelection && runtimeSelection?.options?.pluginConfiguration !== undefined &&
+      modelSelection.providerId === runtimeSelection.providerId && modelSelection.modelId === runtimeSelection.modelId &&
+      modelSelection.options?.pluginConfiguration === undefined) {
+    modelSelection = {
+      ...modelSelection,
+      options: { ...modelSelection.options, pluginConfiguration: runtimeSelection.options.pluginConfiguration },
+    };
+  }
   if (!modelSelection) {
-    const runtimeSelection = sessionSelection(record);
     const entrySelection = runtimeSelection
       ? undefined
       : parseProviderQualifiedModelSelection(sessionModel(record));

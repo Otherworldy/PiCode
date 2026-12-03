@@ -20,6 +20,7 @@ import type {
   PluginUiStatusTone,
   PluginUiTextBindable,
 } from "./native-ui/wire.js";
+import type { PluginUiModelMenuContext } from "./native-ui/model-menu.js";
 import { validatePluginManifest } from "./manifest.js";
 
 /** 同包加载的 Pi Extension 可通过此 Symbol 或 `pi.gui` 取得当前插件与会话隔离句柄。 */
@@ -34,6 +35,7 @@ export interface PluginGuiFrozenContext {
   messageId?: string;
   toolCallId?: string;
   taskId?: string;
+  modelMenu?: PluginUiModelMenuContext;
 }
 
 export type PluginGuiCallResult<T = unknown> =

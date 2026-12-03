@@ -87,6 +87,31 @@ describe("native plugin gui contribution parsing", () => {
     }
   });
 
+  it("only initializes native dialogs with a declared read-only runner action", () => {
+    const load = { id: "load", title: "Load", access: "read", requires: [] };
+    const dialog = nativeEntry({
+      slot: "app.dialog",
+      scope: "workspace",
+      view: { type: "text", text: { $bind: "$state.model" } },
+      actions: [load],
+      capabilities: [],
+      subscriptions: [],
+      runner: "runner/dialog.mjs",
+      initialStateActionId: "load",
+    });
+    assert.equal(parse(dialog).contribution?.initialStateActionId, "load");
+    for (const overrides of [
+      { initialStateActionId: "unknown" },
+      { runner: undefined },
+      { slot: "workspace.sidePane.tab" },
+      { actions: [{ ...load, access: "write" }] },
+      { actions: [{ ...load, gesture: true }] },
+      { renderer: "page", page: { entry: "dialog.html" } },
+    ]) {
+      assert.equal(parse({ ...dialog, ...overrides }).contribution, null);
+    }
+  });
+
   it("allows page renderer on every panel and section slot", () => {
     for (const [slot, scope] of [
       ["app.mainView", "app"],
@@ -119,6 +144,51 @@ describe("native plugin gui contribution parsing", () => {
     }
   });
 
+  it("accepts custom model menu actions and surface launchers in their own scopes", () => {
+    for (const scope of ["workspace", "session"] as const) {
+      const entry = nativeEntry({
+        scope,
+        slot: "session.composer.modelMenu",
+        capabilities: [],
+        subscriptions: [],
+        actions: [{ id: "refresh", title: "Refresh", access: "read" }],
+      });
+      const action = parse(entry);
+      assert.deepEqual(action.issues, []);
+      assert.equal(action.contribution?.actions[0]?.id, "refresh");
+      const launcher = parse({ ...entry, targetSurfaceId: "model-report" });
+      assert.deepEqual(launcher.issues, []);
+      assert.equal(launcher.contribution?.targetSurfaceId, "model-report");
+    }
+    assert.match(
+      issueMessages(nativeEntry({ slot: "session.composer.modelMenu", scope: "app" }))[0] ?? "",
+      /scope.*not allowed/u,
+    );
+  });
+
+  it("preserves a configured model display name separately from the menu title", () => {
+    const entry = nativeEntry({
+      scope: "workspace",
+      slot: "session.composer.modelMenu",
+      capabilities: [],
+      subscriptions: [],
+      title: "Configure…",
+      actions: [{ id: "refresh", title: "Refresh", access: "read" }],
+      targetSurfaceId: "model-report",
+      confirmActionId: "confirm",
+    });
+    const configuredModel = {
+      providerId: "test",
+      modelId: "configurable",
+      displayName: "Configurable",
+      displayNameI18n: { "zh-CN": "可配置模型" },
+    };
+    const parsed = parse({ ...entry, configuredModel }).contribution;
+    assert.equal(parsed?.title, "Configure…");
+    assert.deepEqual(parsed?.configuredModel, configuredModel);
+    assert.equal(parse({ ...entry, configuredModel: { ...configuredModel, displayName: 42 } }).contribution, null);
+  });
+
   it("rejects page renderer on action and mention slots", () => {
     for (const [slot, scope] of [
       ["app.sidebar.nav", "app"],
@@ -134,6 +204,7 @@ describe("native plugin gui contribution parsing", () => {
       ["session.selection.actions", "session"],
       ["session.composer.toolbar", "session"],
       ["session.composer.actionMenu", "session"],
+      ["session.composer.modelMenu", "workspace"],
       ["session.composer.footer", "session"],
       ["session.composer.contextProvider", "session"],
     ] as const) {

@@ -7,6 +7,7 @@ import type {
   PluginUiActionDeclaration,
   PluginUiBindable,
   PluginUiCapabilityConstraint,
+  PluginUiI18nMap,
   PluginUiRendererDeclaration,
 } from "./native-ui/wire.js";
 
@@ -148,6 +149,16 @@ export interface PluginUiContribution extends PluginContributionBase {
   shortcut?: string;
   /** 动作槽位点击打开的目标面板或区块 ID（同插件内声明）。 */
   targetSurfaceId?: string;
+  /** Model-menu transaction completed by the named action in the target dialog. */
+  confirmActionId?: string;
+  configuredModel?: {
+    providerId: string;
+    modelId: string;
+    displayName?: string;
+    displayNameI18n?: PluginUiI18nMap;
+  };
+  /** Read-only runner action that loads state for each opening of a native dialog. */
+  initialStateActionId?: string;
   /** 匹配的工具名称列表（仅 `session.tool.renderer` 与 `session.tool.actions`）。 */
   toolNames?: string[];
   /** 可选语义状态订阅通道 ID（默认等于贡献 `id`）。 */

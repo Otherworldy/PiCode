@@ -17,7 +17,7 @@
  * 提交时由宿主（SessionPane）把冻结选择随 Submission 一起发送。
  * 三件套不能全部门控在 config!==null 上——草稿态会整体不渲染。
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   BUILTIN_MODEL_PROVIDER_IDS,
   getModelProviderFamilySpec,
@@ -40,6 +40,7 @@ import type {
   SessionUsageState,
 } from "@picode/shared/picode-protocol-v4";
 import { ModelConfigSelect, type ModelSelectGroup } from "@/ModelConfigSelect.js";
+import { useComposerModelMenuItems } from "@/v4/composer/useComposerModelMenuItems.js";
 import { Button } from "@/components/ui/button.js";
 import { ChatContextUsage } from "@/chat-input-toolbar/display.js";
 import { resolveComposerContextCapacity } from "@/v4/composer/contextCapacity.js";
@@ -348,6 +349,7 @@ export interface V4ComposerToolbarProps {
     provider: string,
     model: string,
     sourceModel: ModelSelectionSource | null,
+    pluginConfiguration?: string,
   ) => void;
   /** 选中思考深度；modelContext 固定本次用户操作的目标模型。 */
   onSelectThought: (thought: string, modelContext: { provider: string; model: string }) => void;
@@ -358,6 +360,7 @@ export interface V4ComposerToolbarProps {
   onRecoverCustomModelSelection?: (
     value: string,
     sourceModel: ModelSelectionSource | null,
+    pluginConfiguration?: string,
   ) => Promise<void> | void;
   onSendCompressionCommand?: (command: string) => void;
 }
@@ -369,6 +372,7 @@ function V4ComposerModelControlsImpl({
   modelSelectionView = null,
   modelSelectionState = MODEL_SELECTION_LOADING_STATE,
   modelSelectionReload,
+  sessionId,
   provider,
   isMobileViewport = false,
   draftMode = false,
@@ -756,58 +760,8 @@ function V4ComposerModelControlsImpl({
     id: "chat.toolbar.model.manageModels",
   });
 
-  // 当前投影模型的编码值：provider 命中目录则按自定义模型编码，否则回落裸 model id。
-  const rawModelValue = useMemo(() => {
-    if (!effectiveConfig || !effectiveConfig.model) return "";
-    const providerExists = modelSelectionView?.providers.some(
-      (candidate) => candidate.providerId === effectiveConfig.provider,
-    );
-    if (providerExists) {
-      return encodeCustomModelValue(effectiveConfig.provider, effectiveConfig.model);
-    }
-    return effectiveConfig.model;
-  }, [effectiveConfig, modelSelectionView]);
-
-  // 触发器显示兜底——`<synthetic>`（Claude SDK 恢复合成模型）或当前模型
-  // 不在可选组（失效/下线/退登）→ 回落占位/默认「选择模型」，不直显协议内部占位符或失效
-  // 模型 id。复用存活的 resolveModelSelectTriggerDisplay。
-  const triggerDisplay = useMemo(
-    () =>
-      resolveModelSelectTriggerDisplay(
-        rawModelValue,
-        modelSelectGroups,
-        showManageModelsAction,
-        manageModelsLabel,
-      ),
-    [manageModelsLabel, modelSelectGroups, rawModelValue, showManageModelsAction],
-  );
-  const normalizedModelValue = triggerDisplay.value ?? "";
-
-  const modelTriggerDisplay = useMemo(() => {
-    // 非可选值（未选 / synthetic / 不可用）：占位文案或默认「选择模型」。
-    const fallbackLabel =
-      triggerDisplay.placeholder ?? intl.formatMessage({ id: "chat.toolbar.model.label" });
-    const providerName =
-      modelSelectionView?.providers.find(
-        (candidate) => candidate.providerId === effectiveConfig?.provider,
-      )?.providerName ?? undefined;
-    return resolveV4ModelTriggerDisplay({
-      modelGroups: modelSelectGroups,
-      normalizedValue: normalizedModelValue,
-      fallbackLabel,
-      providerId: effectiveConfig?.provider,
-      providerName,
-    });
-  }, [
-    effectiveConfig?.provider,
-    intl,
-    modelSelectionView,
-    modelSelectGroups,
-    normalizedModelValue,
-    triggerDisplay.placeholder,
-  ]);
   const handleModelValueChange = useCallback(
-    (value: string) => {
+    (value: string, pluginConfiguration?: string) => {
       const decoded = decodeCustomModelValue(value);
       // 草稿的点击时可见模型可能只存在于 catalog，或已经被最新 draft
       // intent 覆盖，不能让 SessionPane 再从迟到的 prewarm projection 反推。
@@ -838,7 +792,7 @@ function V4ComposerModelControlsImpl({
         onRecoverCustomModelSelection
       ) {
         setRecoveryPending(true);
-        void Promise.resolve(onRecoverCustomModelSelection(value, sourceModel))
+        void Promise.resolve(onRecoverCustomModelSelection(value, sourceModel, pluginConfiguration))
           .catch((error) => {
             logger.warn("[v4-toolbar] custom provider recovery failed", {
               error: error instanceof Error ? error.message : String(error),
@@ -851,28 +805,25 @@ function V4ComposerModelControlsImpl({
         return;
       }
       if (decoded) {
-        onSelectModel(decoded.providerId, decoded.modelName ?? "", sourceModel);
+        onSelectModel(decoded.providerId, decoded.modelName ?? "", sourceModel, pluginConfiguration);
         return;
       }
       const slashIndex = value.indexOf("/");
       if (slashIndex > 0) {
-        onSelectModel(value.slice(0, slashIndex), value.slice(slashIndex + 1), sourceModel);
+        onSelectModel(value.slice(0, slashIndex), value.slice(slashIndex + 1), sourceModel, pluginConfiguration);
         return;
       }
       // 裸 model id：provider 沿用当前（宿主从最新投影补齐）。
-      onSelectModel("", value, sourceModel);
+      onSelectModel("", value, sourceModel, pluginConfiguration);
     },
     [
       configOptionsError,
-      displayProvider,
       draftMode,
       effectiveConfig?.model,
       effectiveConfig?.provider,
       onRecoverCustomModelSelection,
       onSelectModel,
       modelSelectionView,
-      workspaceIdentity,
-      workspacePath,
     ],
   );
 
@@ -974,12 +925,82 @@ function V4ComposerModelControlsImpl({
   // 模式循环（Ctrl+Shift+M）由 V4ComposerModeSwitch 单独绑定（modeOption 在彼处）。
   // 模型留空是正常的待选择状态，包括已有会话；不能因为没有已选模型隐藏重选入口。
   // 有可选组时正常显示；无组但有「管理模型」入口时也显示，避免用户零模型入口。
-  const modelMenuVisible = modelSelectGroups.length > 0 || showManageModelsAction;
+  const modelMenuEnabled = !disabled && !recoveryPending && modelSelectionState.status === "ready";
+  const selectedModel = effectiveConfig?.modelSelection ?? null;
+  const rawModelValue = selectedModel
+    ? encodeCustomModelValue(selectedModel.providerId, selectedModel.modelId)
+    : "";
+  const {
+    items: modelMenuItems,
+    selectModel,
+    visibleModelGroups,
+    displayModelGroups,
+    selectedModelLabel,
+  } = useComposerModelMenuItems({
+    workspaceKey: workspaceIdentity?.trim() || workspacePath.trim(),
+    sessionId,
+    modelGroups: modelSelectGroups,
+    modelCatalogReady: modelSelectionView !== null,
+    selectedValue: rawModelValue,
+    selectedModel,
+    enabled: modelMenuEnabled,
+    isItemLocked: isModelOptionLocked,
+    onSelectModel: handleModelValueChange,
+  });
+  // 触发器显示兜底——`<synthetic>`（Claude SDK 恢复合成模型）或当前模型
+  // 不在可选组（失效/下线/退登）→ 回落占位/默认「选择模型」，不直显协议内部占位符或失效
+  // 模型 id。复用存活的 resolveModelSelectTriggerDisplay。
+  const triggerDisplay = useMemo(
+    () =>
+      resolveModelSelectTriggerDisplay(
+        rawModelValue,
+        displayModelGroups,
+        showManageModelsAction,
+        manageModelsLabel,
+      ),
+    [manageModelsLabel, displayModelGroups, rawModelValue, showManageModelsAction],
+  );
+  const normalizedModelValue = selectedModelLabel ? rawModelValue : (triggerDisplay.value ?? "");
+
+  const modelTriggerDisplay = useMemo(() => {
+    if (selectedModelLabel) return { fullLabel: selectedModelLabel, modelLabel: selectedModelLabel, providerPrefix: undefined };
+    // 非可选值（未选 / synthetic / 不可用）：占位文案或默认「选择模型」。
+    const fallbackLabel =
+      triggerDisplay.placeholder ?? intl.formatMessage({ id: "chat.toolbar.model.label" });
+    const providerName =
+      modelSelectionView?.providers.find(
+        (candidate) => candidate.providerId === effectiveConfig?.provider,
+      )?.providerName ?? undefined;
+    return resolveV4ModelTriggerDisplay({
+      modelGroups: displayModelGroups,
+      normalizedValue: normalizedModelValue,
+      fallbackLabel,
+      providerId: effectiveConfig?.provider,
+      providerName,
+    });
+  }, [
+    effectiveConfig?.provider,
+    intl,
+    modelSelectionView,
+    displayModelGroups,
+    normalizedModelValue,
+    selectedModelLabel,
+    triggerDisplay.placeholder,
+  ]);
+  const modelMenuVisible =
+    visibleModelGroups.length > 0 || showManageModelsAction || Boolean(modelMenuItems);
+  const modelPickerAvailable = modelMenuEnabled && modelMenuVisible;
+  useLayoutEffect(() => {
+    // 目录失效时清除受控开关，避免选择器恢复后沿用旧的打开状态。
+    if (!modelPickerAvailable && activeConfigPicker === "model") {
+      handleModelPickerOpenChange(false);
+    }
+  }, [activeConfigPicker, handleModelPickerOpenChange, modelPickerAvailable]);
   const providerSubmenuClassName = undefined;
   useToolbarShortcutBindings({
     hasAnyOption: Boolean(modelOption) || Boolean(thoughtOption),
     toolbarDisabled: disabled || recoveryPending,
-    modelMenuDisabled: disabled || recoveryPending || !modelMenuVisible,
+    modelMenuDisabled: !modelPickerAvailable,
     modelOption,
     thoughtOption: thoughtOption ?? undefined,
     onOpenModelMenu: handleOpenModelMenuShortcut,
@@ -1048,7 +1069,8 @@ function V4ComposerModelControlsImpl({
         </span>
       ) : modelMenuVisible ? (
         <ModelConfigSelect
-          modelGroups={modelSelectGroups}
+          modelGroups={visibleModelGroups}
+          additionalMenuItems={modelMenuItems}
           normalizedValue={normalizedModelValue}
           triggerLabel={modelTriggerDisplay.fullLabel}
           triggerLabelPrefix={modelTriggerDisplay.providerPrefix}
@@ -1061,12 +1083,12 @@ function V4ComposerModelControlsImpl({
             id: "chat.toolbar.modelSwitch.lockedByRunningTask",
           })}
           isItemLocked={isModelOptionLocked}
-          onValueChange={handleModelValueChange}
-          disabled={disabled || recoveryPending || modelSelectionState.status !== "ready"}
+          onValueChange={selectModel}
+          disabled={!modelMenuEnabled}
           tooltipTitle={modelTriggerDisplay.fullLabel}
           shortcutLabel={modelShortcutLabel}
           triggerRef={modelTriggerRef}
-          open={activeConfigPicker === "model"}
+          open={modelPickerAvailable && activeConfigPicker === "model"}
           onOpenChange={handleModelPickerOpenChange}
           openRequestKey={modelMenuOpenRequestKey}
           labelVisibilityClassName="hidden @sm/composer:inline-flex"

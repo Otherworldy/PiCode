@@ -894,8 +894,22 @@ export function App({
     titleI18n?: Record<string, string>;
     sessionId?: string;
   } | null>(null);
-  const [pluginDialogRequest, setPluginDialogRequest] =
-    useState<PluginGuiOpenSurfaceRequest | null>(null);
+  const [pluginDialog, setPluginDialog] = useState<{
+    sequence: number;
+    scope: string;
+    request: PluginGuiOpenSurfaceRequest;
+  } | null>(null);
+  const pluginDialogScope = JSON.stringify([activeTabId, activeTaskId, workspaceKey, workspaceRemoteSessionId]);
+  useEffect(() => {
+    setPluginDialog((current) => current?.scope === pluginDialogScope ? current : null);
+  }, [pluginDialogScope]);
+  const showPluginDialog = useCallback((request: PluginGuiOpenSurfaceRequest) => {
+    setPluginDialog((previous) => ({
+      sequence: (previous?.sequence ?? 0) + 1,
+      scope: pluginDialogScope,
+      request,
+    }));
+  }, [pluginDialogScope]);
   const [requestedBottomPluginTab, setRequestedBottomPluginTab] = useState<{
     pluginId: string;
     surfaceId: string;
@@ -1191,7 +1205,7 @@ export function App({
       }
       if (request.slot === "workspace.bottomPane.tab") {
         if (narrow) {
-          setPluginDialogRequest(request);
+          showPluginDialog(request);
           return;
         }
         setWorkspaceMainView("chat");
@@ -1201,7 +1215,9 @@ export function App({
       }
       if (request.slot === "workspace.sidePane.tab") {
         if (narrow) {
-          setPluginDialogRequest(request);
+          // 窄屏用全局弹层承载右栏，不能把后台会话的审阅页显示到当前会话。
+          if (request.sessionId && request.sessionId !== activeTaskId) return;
+          showPluginDialog(request);
           return;
         }
         // 右侧边栏仅在 chat 主视图展示；若当前停留在其他主视图（如 plugin-main / automations），先切回 chat。
@@ -1217,9 +1233,9 @@ export function App({
         });
         return;
       }
-      setPluginDialogRequest(request);
+      showPluginDialog(request);
     },
-    [handleOpenPluginGuiSidePane, openSettingsTab, setIsTerminalOpen],
+    [activeTaskId, handleOpenPluginGuiSidePane, openSettingsTab, setIsTerminalOpen, showPluginDialog],
   );
 
   const [workspacePluginOpen, setWorkspacePluginOpen] = useState<{
@@ -1286,8 +1302,9 @@ export function App({
         onOpenCodeViewer={handleOpenCodeViewerIfWritable}
       />
       <PluginGlobalDialogHost
-        onClose={() => setPluginDialogRequest(null)}
-        request={pluginDialogRequest}
+        key={pluginDialog?.sequence}
+        onClose={() => setPluginDialog(null)}
+        request={pluginDialog?.scope === pluginDialogScope ? pluginDialog.request : null}
       />
       {/* 反馈是应用级能力，必须固定走本机 base host；SSH session 连接中或断开时，
           workspace-scoped services 会切成断连代理，不能让反馈提交跟随远程 session 失效。 */}

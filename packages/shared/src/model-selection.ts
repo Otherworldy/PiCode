@@ -8,6 +8,7 @@ export const modelSelectionSchema = z
     options: z
       .object({
         reasoningLevel: z.string().trim().min(1).optional(),
+        pluginConfiguration: z.string().min(1).max(4096).optional(),
       })
       .strict()
       .optional(),

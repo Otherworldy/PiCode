@@ -73,6 +73,63 @@ test("rejects over-deep views and invalid or repeated declaration ids", () => {
   assert.equal(parsePluginUiView(text, ["bad id"]), null);
 });
 
+test("parses static and bound select fields with localized cancel labels", () => {
+  const form = {
+    type: "form",
+    fields: [
+      { id: "message", title: "Message", defaultValue: "existing default" },
+      {
+        id: "model",
+        title: "Model",
+        type: "select",
+        options: { $bind: "$item.models", fallback: [{ value: "a", label: "Model A" }] },
+        defaultValue: { $bind: "$state.defaultModel", fallback: "a" },
+        required: true,
+      },
+      {
+        id: "size",
+        title: "Size",
+        type: "select",
+        options: [{ value: "small", label: "Small" }],
+        defaultValue: "small",
+      },
+    ],
+    submitAction: "apply",
+    cancelTitle: { $i18n: { "en-US": "Cancel" } },
+  };
+  assert.deepEqual(parsePluginUiView(form, ["apply"]), form);
+  const routed = { ...form, submits: "session-input", textField: "message" };
+  assert.deepEqual(parsePluginUiView(routed, ["apply"]), routed);
+  assert.equal(parsePluginUiView({ ...routed, textField: "model" }, ["apply"]), null);
+  assert.equal(parsePluginUiView({ ...form, cancelTitle: 1 }, ["apply"]), null);
+});
+
+test("select options can depend on an earlier independent select", () => {
+  const model = { id: "model", title: "Model", type: "select", options: [{ value: "a", label: "A" }] };
+  const thought = { id: "thought", title: "Thought", type: "select", optionsBy: "model", options: { $bind: "$state.thoughtByModel" } };
+  const form = { type: "form", submitAction: "apply", fields: [model, thought] };
+  assert.deepEqual(parsePluginUiView(form, ["apply"]), form);
+  for (const fields of [[thought, model], [model, { ...thought, optionsBy: "thought" }], [model, thought, { ...thought, id: "other", optionsBy: "thought" }]]) {
+    assert.equal(parsePluginUiView({ ...form, fields }, ["apply"]), null);
+  }
+});
+
+test("rejects malformed select declarations and binding fallbacks", () => {
+  const form = (field: Record<string, unknown>) => ({
+    type: "form",
+    submitAction: "apply",
+    fields: [{ id: "mode", title: "Mode", type: "select", ...field }],
+  });
+  const valid = [{ value: "a", label: "A" }];
+  for (const options of [undefined, [{ value: "", label: "A" }], [{ value: "a", label: 1 }], [...valid, ...valid], { $bind: "options", fallback: ["a"] }]) {
+    assert.equal(parsePluginUiView(form({ options }), ["apply"]), null);
+  }
+  for (const defaultValue of [1, { $bind: "default", fallback: true }]) {
+    assert.equal(parsePluginUiView(form({ options: valid, defaultValue }), ["apply"]), null);
+  }
+  assert.equal(parsePluginUiView(form({ options: valid, required: false }), ["apply"]), null);
+});
+
 test("preserves the declared session-input and composer-context routes on buttons and forms", () => {
   const button = { type: "button", title: "Ask agent", action: "ask", submits: "session-input", text: "Summarize this session" };
   assert.deepEqual(parsePluginUiView(button, ["ask"]), button);
@@ -200,6 +257,19 @@ test("supports bindable active state on button nodes and rejects invalid values"
     parsePluginUiView({ type: "button", title: "x", action: "selectProcess", active: "yes" }, ["selectProcess"]),
     null,
   );
+});
+
+test("validates opt-in collapsible persistence keys", () => {
+  const view = {
+    type: "collapsible",
+    header: { type: "text", text: "Progress" },
+    body: { type: "text", text: "Steps" },
+    persistKey: "plan-progress",
+  };
+  assert.deepEqual(parsePluginUiView(view, []), view);
+  for (const persistKey of ["", " ", "x".repeat(129), true, { $bind: "key" }]) {
+    assert.equal(parsePluginUiView({ ...view, persistKey }, []), null);
+  }
 });
 
 test("supports stepGlyph, text.strikethrough, and collapsible (section/composerDrawer)", () => {

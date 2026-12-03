@@ -38,7 +38,7 @@ async function fixture(t: test.TestContext) {
   const requests: Array<{ model: string; messages: unknown[] }> = [];
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  let mode: "ok" | "error" | "hold" = "ok";
+  let mode: "ok" | "error" | "hold" | "overflow" = "ok";
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -46,13 +46,10 @@ async function fixture(t: test.TestContext) {
     entered.resolve();
     if (mode === "hold") await release.promise;
     if (res.destroyed) return;
-    if (mode === "error") {
+    if (mode === "error" || (mode === "overflow" && requests.length === 1)) {
+      const message = mode === "overflow" ? "Your input exceeds the context window of this model" : "compact fixture rejected";
       res.writeHead(400, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify({
-          error: { message: "compact fixture rejected", type: "invalid_request_error" },
-        }),
-      );
+      res.end(JSON.stringify({ error: { message, type: "invalid_request_error" } }));
       return;
     }
     res.writeHead(200, { "content-type": "text/event-stream" });
@@ -74,7 +71,7 @@ async function fixture(t: test.TestContext) {
     for (const session of sessions) session.dispose();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -111,10 +108,10 @@ async function fixture(t: test.TestContext) {
     writeCompactionModelSettings(agentDir, { provider, model }, (p, m) =>
       Boolean(runtime.getModel(p, m)),
     );
-  async function open() {
+  async function open(model = runtime.getModel("local", "session"), compactionEnabled = false) {
     const manager = SessionManager.inMemory(dir);
     const settings = SettingsManager.inMemory({
-      compaction: { enabled: false, reserveTokens: 1024, keepRecentTokens: 600 },
+      compaction: { enabled: compactionEnabled, reserveTokens: 1024, keepRecentTokens: 600 },
       retry: { enabled: false },
       cacheWarming: "off",
     });
@@ -133,7 +130,7 @@ async function fixture(t: test.TestContext) {
       cwd: dir,
       agentDir,
       modelRuntime: runtime,
-      model: runtime.getModel("local", "session"),
+      model,
       thinkingLevel: "low",
       tools: [],
       sessionManager: manager,
@@ -188,6 +185,46 @@ async function fixture(t: test.TestContext) {
     },
   };
 }
+
+for (const contextWindow of [0, 2048]) {
+  test(`real SDK: routing error does not compact with virtual window ${contextWindow}`, { timeout: 20_000 }, async (t) => {
+    const f = await fixture(t);
+    f.runtime.registerVirtualModel({
+      provider: "virtual-fixture",
+      id: "router",
+      name: "Router",
+      contextWindow,
+      route(request) {
+        if (request.reason === "direct") return { model: { provider: "local", id: "session" }, thinkingLevel: "low" };
+        throw new Error("fixture routing failure");
+      },
+    });
+    const model = f.runtime.getModel("virtual-fixture", "router");
+    assert.ok(model);
+    const { session, events, manager } = await f.open(model, true);
+    await session.prompt("Make a routed request");
+    assert.ok(manager.getEntries().some((entry) => entry.type === "message" &&
+      entry.message.role === "assistant" && entry.message.stopReason === "error" &&
+      entry.message.errorMessage?.includes("fixture routing failure")));
+    assert.ok(!events.some((event) => event.type === "compaction_start"));
+    assert.equal(f.requests.length, 0);
+  });
+}
+
+test("real SDK: provider overflow still compacts and retries", { timeout: 20_000 }, async (t) => {
+  const f = await fixture(t);
+  f.setMode("overflow");
+  await f.save();
+  const { session, events, manager } = await f.open(undefined, true);
+  await session.prompt("Exercise overflow recovery");
+  const models = f.requests.map(({ model }) => model);
+  assert.equal(models[0], "session");
+  assert.equal(models.at(-1), "session");
+  assert.equal(models.filter((model) => model === "session").length, 2);
+  assert.ok(models.slice(1, -1).includes("org/compact"));
+  assert.deepEqual(events.flatMap((event) => event.type === "compaction_start" ? [event.reason] : []), ["overflow"]);
+  assert.equal(manager.getEntries().filter((entry) => entry.type === "compaction").length, 1);
+});
 
 async function compact(session: AgentSession, reason: Reason) {
   if (reason === "manual") await session.compact("Keep the decisions");

@@ -24,9 +24,8 @@ let snapshot: PiModelCatalogSnapshot | null = null;
 let revision = 1;
 
 function thoughtsOf(model: PiCatalogModel): string[] {
-  return model.thoughtLevels && model.thoughtLevels.length > 0
-    ? [...model.thoughtLevels]
-    : [...FALLBACK_THOUGHTS];
+  // 宿主明确给出空列表表示该模型没有可选档位，不能回退成四档。
+  return [...(model.thoughtLevels ?? FALLBACK_THOUGHTS)];
 }
 
 export function toPiModelSelectionView(catalog: PiModelCatalogSnapshot): ModelSelectionView {
@@ -55,13 +54,9 @@ export function toPiModelSelectionView(catalog: PiModelCatalogSnapshot): ModelSe
       },
     })),
   }));
-  const preferredModel =
-    catalog.defaultProvider && catalog.defaultModel
-      ? catalog.models.find(
-          (model) =>
-            model.providerId === catalog.defaultProvider && model.modelId === catalog.defaultModel,
-        )
-      : catalog.models[0];
+  const preferredModel = catalog.models.find(
+    (model) => model.providerId === catalog.defaultProvider && model.modelId === catalog.defaultModel,
+  ) ?? catalog.models[0];
   const preferredThoughts = preferredModel ? thoughtsOf(preferredModel) : [...FALLBACK_THOUGHTS];
   const preferredThought =
     catalog.defaultThought && preferredThoughts.includes(catalog.defaultThought)
@@ -77,7 +72,7 @@ export function toPiModelSelectionView(catalog: PiModelCatalogSnapshot): ModelSe
           preferredSelection: {
             providerId: preferredModel.providerId,
             modelId: preferredModel.modelId,
-            options: { reasoningLevel: preferredThought },
+            ...(preferredThought ? { options: { reasoningLevel: preferredThought } } : {}),
           },
         }
       : {}),

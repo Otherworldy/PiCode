@@ -89,6 +89,7 @@ export function PluginGuiDirectoryProvider({
   const lastSequenceRef = useRef<number>(0);
   const workspaceGenerationRef = useRef<number>(0);
   const refreshSeqRef = useRef<number>(0);
+  const settledRefreshSeqRef = useRef(0);
   const prevScopeRef = useRef(scope);
   const prevVisibleRef = useRef<boolean>(isVisible);
   const subscribedKeysRef = useRef<
@@ -108,6 +109,7 @@ export function PluginGuiDirectoryProvider({
   const refreshContributions = useCallback(async () => {
     const seq = ++refreshSeqRef.current;
     if (!guiService || !effectiveWorkspace) {
+      settledRefreshSeqRef.current = seq;
       resetDirectoryState();
       setLoadFailed(false);
       setLoading(false);
@@ -115,35 +117,30 @@ export function PluginGuiDirectoryProvider({
     }
     const gen = workspaceGenerationRef.current;
     setLoading(true);
+    let res;
     try {
-      const res = await guiService.request({
+      res = await guiService.request({
         kind: "listContributions",
         workspace: effectiveWorkspace,
         ...(activeSessionId ? { sessionId: activeSessionId } : {}),
       });
-      // 同时校验工作区世代与单次请求序号，防止冷启动/runtime 上线并发刷新时旧响应覆写新快照。
-      if (gen !== workspaceGenerationRef.current || seq !== refreshSeqRef.current) return;
-      if (res.status === "contributions") {
-        const nextContributions =
-          res.contributions.length === 0 ? EMPTY_GUI_CONTRIBUTIONS : res.contributions;
-        const nextModes = res.modes?.length ? res.modes : EMPTY_GUI_MODES;
-        const nextLabels =
-          res.toolLabels && Object.keys(res.toolLabels).length > 0
-            ? res.toolLabels
-            : EMPTY_GUI_TOOL_LABELS;
-        setContributions((prev) => (areGuiContributionsEqual(prev, nextContributions) ? prev : nextContributions));
-        setModes((prev) => (areGuiModesEqual(prev, nextModes) ? prev : nextModes));
-        setToolLabels((prev) => (areGuiToolLabelsEqual(prev, nextLabels) ? prev : nextLabels));
-        setLoadFailed(res.partial === true);
-      } else {
-        setLoadFailed(true);
-      }
-      setLoading(false);
     } catch {
-      if (gen !== workspaceGenerationRef.current || seq !== refreshSeqRef.current) return;
-      setLoadFailed(true);
-      setLoading(false);
+      // 按目录加载失败处理，保留当前工作区已显示的快照。
     }
+    // 同时校验工作区世代与请求序号，旧响应不能覆写新快照。
+    if (gen !== workspaceGenerationRef.current || seq !== refreshSeqRef.current) return;
+    settledRefreshSeqRef.current = seq;
+    setLoading(false);
+    setLoadFailed(res?.status !== "contributions" || res.partial === true);
+    if (res?.status !== "contributions") return;
+    const nextContributions = res.contributions.length ? res.contributions : EMPTY_GUI_CONTRIBUTIONS;
+    const nextModes = res.modes?.length ? res.modes : EMPTY_GUI_MODES;
+    const nextLabels = res.toolLabels && Object.keys(res.toolLabels).length
+      ? res.toolLabels
+      : EMPTY_GUI_TOOL_LABELS;
+    setContributions((prev) => (areGuiContributionsEqual(prev, nextContributions) ? prev : nextContributions));
+    setModes((prev) => (areGuiModesEqual(prev, nextModes) ? prev : nextModes));
+    setToolLabels((prev) => (areGuiToolLabelsEqual(prev, nextLabels) ? prev : nextLabels));
   }, [activeSessionId, effectiveWorkspace, guiService, resetDirectoryState]);
   const refreshContributionsRef = useRef(refreshContributions);
   refreshContributionsRef.current = refreshContributions;
@@ -369,6 +366,10 @@ export function PluginGuiDirectoryProvider({
       toolLabels: isCurrentDirectory ? toolLabels : EMPTY_GUI_TOOL_LABELS,
       loading: isCurrentDirectory && loading,
       loadFailed: isCurrentDirectory && loadFailed,
+      get refreshRevision() {
+        // React 尚未提交 loading 时，正在刷新的目录也不能接收动作的选模回执。
+        return refreshSeqRef.current === settledRefreshSeqRef.current ? refreshSeqRef.current : null;
+      },
       get surfaces() {
         return surfaceStore.getSurfacesRecord();
       },
@@ -388,7 +389,6 @@ export function PluginGuiDirectoryProvider({
       subscribeSurface, surfaceStore, toolLabels, touchPageBudget, workspaceKey,
     ],
   );
-
   return (
     <PluginGuiSurfaceStoreContext.Provider value={surfaceStore}>
       <PluginGuiDirectoryContext.Provider value={value}>

@@ -12,6 +12,7 @@ import {
 
 export interface LoadedPackagePiExtension {
   pluginId: string;
+  isModelRegistrationCurrent?(): boolean;
   entryPath: string;
   gui: PluginGuiSessionHandle;
   factory: (pi: ExtensionAPI) => Promise<void> | void;
@@ -141,6 +142,7 @@ export async function loadPackagePiExtensionFactory(
 export async function invokePackagePiExtension(
   pi: ExtensionAPI,
   loaded: LoadedPackagePiExtension,
+  trackVirtualModel?: (providerId: string, modelId: string, registered: boolean) => void,
 ): Promise<void> {
   const scopedApi = Object.create(pi) as ExtensionAPI;
   Object.defineProperty(scopedApi, "gui", {
@@ -155,5 +157,15 @@ export async function invokePackagePiExtension(
     configurable: false,
     writable: false,
   });
+  if (trackVirtualModel) {
+    scopedApi.registerVirtualModel = (definition) => {
+      pi.registerVirtualModel(definition);
+      trackVirtualModel(definition.provider, definition.id, true);
+    };
+    scopedApi.unregisterVirtualModel = (providerId, modelId) => {
+      pi.unregisterVirtualModel(providerId, modelId);
+      trackVirtualModel(providerId, modelId, false);
+    };
+  }
   await loaded.factory(scopedApi);
 }

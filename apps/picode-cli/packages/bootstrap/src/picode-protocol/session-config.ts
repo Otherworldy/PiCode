@@ -38,16 +38,20 @@ export async function setSessionMode(record: SessionOwner, mode: CollaborationMo
 }
 export async function setSessionModel(
   record: SessionOwner,
-  selection: string | { providerId: string; modelId: string },
+  selection: string | ModelSelection,
 ) {
-  if (!record.hosted) return record.app.setModel(selection);
+  const configuration = typeof selection === "string" ? undefined : selection.options?.pluginConfiguration;
+  if (!record.hosted) {
+    if (configuration !== undefined) throw new Error("Configured models require a Pi session");
+    return record.app.setModel(selection);
+  }
   const separator = typeof selection === "string" ? selection.indexOf("/") : -1;
   const provider =
     typeof selection === "string" ? selection.slice(0, separator) : selection.providerId;
   const model = typeof selection === "string" ? selection.slice(separator + 1) : selection.modelId;
   if (!provider || !model || (typeof selection === "string" && separator < 1))
     throw new Error("Model must be provider-qualified");
-  await record.hosted.setModel(provider, model);
+  await record.hosted.setModel(provider, model, undefined, configuration);
   return { thoughtLevel: sessionThought(record) };
 }
 export async function setSessionThought(record: SessionOwner, level: string) {

@@ -48,7 +48,9 @@ export async function readWorkspacePresentation(
   rawParams: unknown,
 ) {
   const params = parseParams(zcodeWorkspaceReadPresentationParamsSchema, rawParams);
+  // 配置型虚拟模型通过插件入口选择，不作为普通模型列出。
   const catalog = await listPiCatalog({
+    selectableOnly: true,
     refreshAvailability: true,
     extensionCwd: params.workspace.workspacePath,
   }).catch(() => null);
@@ -90,7 +92,7 @@ export function createPiModelCatalogNotificationBridge(
     try {
       do {
         pending = false;
-        const catalog = await listPiCatalog({ refreshAvailability: false }).catch(() => null);
+        const catalog = await listPiCatalog({ refreshAvailability: false, selectableOnly: true }).catch(() => null);
         if (disposed || !catalog) continue;
         const workspacePath = context.deps.cwd || process.cwd();
         const workspaceIdentity =

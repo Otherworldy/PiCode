@@ -67,6 +67,11 @@ async function createSession(
     try {
       await applyRequestedSessionConfig(host, record, payload.config);
     } catch (error) {
+      // 配置型预热失败必须显式失败，避免后续输入绑定到保留物理默认模型的会话。
+      if (payload.config.modelSelection?.options?.pluginConfiguration !== undefined) {
+        await host.closeSession?.(sessionId);
+        throw error;
+      }
       host.logger?.warn?.("v4 createSession config apply failed; session keeps runtime defaults", {
         error: error instanceof Error ? error.message : String(error),
         sessionId,
