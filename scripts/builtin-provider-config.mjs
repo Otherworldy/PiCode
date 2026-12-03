@@ -7,10 +7,12 @@ import { tsImport } from "tsx/esm/api";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
 
-/** @param {{root?: string, env?: Record<string, string | undefined>}} options */
+/** @param {{root?: string, env?: Record<string, string | undefined>, fallbackEnvironment?: "test" | "production"}} options */
 export async function resolveBuiltinProviderBuildEnvironment({
   root = repositoryRoot,
   env = process.env,
+  // 兜底环境由调用方决定：本地打包默认按正式环境出包，其它构建仍保持共享层“未知按 test”的 fail-safe。
+  fallbackEnvironment = "test",
 } = {}) {
   let value = env.ZCODE_ENV;
   if (!value?.trim()) {
@@ -32,17 +34,25 @@ export async function resolveBuiltinProviderBuildEnvironment({
       if (parsed.ZCODE_ENV !== undefined) value = parsed.ZCODE_ENV;
     }
   }
-  const normalized = value?.trim().toLowerCase() || "test";
+  const normalized = value?.trim().toLowerCase() || fallbackEnvironment;
   if (normalized !== "test" && normalized !== "production") {
     throw new Error(`Invalid ZCODE_ENV for Built-in Provider build: ${normalized}`);
   }
   return normalized;
 }
 
-/** @param {{root?: string, env?: Record<string, string | undefined>}} options */
-export async function loadBuiltinProviderConfig({ root = repositoryRoot, env = process.env } = {}) {
+/** @param {{root?: string, env?: Record<string, string | undefined>, fallbackEnvironment?: "test" | "production"}} options */
+export async function loadBuiltinProviderConfig({
+  root = repositoryRoot,
+  env = process.env,
+  fallbackEnvironment = "test",
+} = {}) {
   env = await loadEndpointEnv({ root, env });
-  const environment = await resolveBuiltinProviderBuildEnvironment({ root, env });
+  const environment = await resolveBuiltinProviderBuildEnvironment({
+    root,
+    env,
+    fallbackEnvironment,
+  });
   const sourcePath = resolve(
     root,
     env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE?.trim() || "config/provider/picode-builtin.json",

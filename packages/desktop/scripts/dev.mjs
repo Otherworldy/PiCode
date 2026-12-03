@@ -5,9 +5,26 @@ import { request } from "node:http";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import {
+  acquireDesktopOutLock,
+  assertDesktopOutNotLocked,
+  DESKTOP_OUT_LOCK_PID_ENV,
+  resolveDesktopOutLockPath,
+} from "./desktop-out-lock.mjs";
 import { prepareDevElectronAppBundle } from "./devElectronAppBundle.mjs";
 
 const root = resolve(import.meta.dirname, "..");
+const outLockPath = resolveDesktopOutLockPath(resolve(root, "../.."));
+// 直接运行 dev:runtime / dev:local-cli（未经过 dev-desktop-env.mjs）时同样需要防止与 bundle:desktop 并发写 out/。
+assertDesktopOutNotLocked({ mode: "dev:desktop", lockPath: outLockPath });
+const ownOutLock = process.env[DESKTOP_OUT_LOCK_PID_ENV]
+  ? null
+  : acquireDesktopOutLock({ mode: "dev:desktop", lockPath: outLockPath });
+if (ownOutLock) {
+  process.on("exit", () => {
+    ownOutLock.release();
+  });
+}
 const mainBundle = resolve(root, "out/main/index.js");
 const buildReadyMarkers = [
   { name: "main", path: resolve(root, "out/.main-build-ready") },

@@ -12,6 +12,13 @@ import process from "node:process";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { collectRuntimeModuleClosureEntries } from "./runtime-dependency-closure.mjs";
+import { verifyAppAsarIntegrity } from "./app-asar-integrity.mjs";
+import {
+  acquireDesktopOutLock,
+  assertDesktopOutNotLocked,
+  DESKTOP_OUT_LOCK_PID_ENV,
+  resolveDesktopOutLockPath,
+} from "./desktop-out-lock.mjs";
 import { resolveDesktopProductIdentity } from "./desktop-product-identity.mjs";
 import {
   findDesktopNativePackageViolations,
@@ -644,6 +651,10 @@ function verifyPackagedRuntimeDependencies(os, arch) {
     throw new Error(`打包产物缺少 app.asar: ${appAsarPath}`);
   }
 
+  // 先对 app.asar 做物理长度、全量 SHA256、package.json 与入口/chunk 一致性校验，
+  // 防止并发覆写或重打包产生“文件路径齐全但内容错位无法启动”的坏包。
+  verifyAppAsarIntegrity(appAsarPath);
+
   // pnpm hoisted 依赖布局下，electron-builder 可能把运行时代码本体装进 app.asar，
   // 却漏掉它真正解析时仍要去根 node_modules 找的子依赖。
   // 之前这里漏过 module-details-from-path，这次又出现了 @fiahfy/icns 缺 pngjs，
@@ -722,35 +733,77 @@ async function main() {
     ...createElectronBuilderBinariesMirrorEnv(resolveElectronBuilderBinariesMirror()),
   };
 
+  // 本地打包默认按正式环境出包：之前 ZCODE_ENV 未显式设置（环境变量与 .env* 都没有）时会回落
+  // 到 test，静默产出 Preview/test 包，安装后覆盖不到已装的 PiCode，用户只能看到“装完还是打不开”。
+  // 显式设置或 .env* 提供的值仍然优先，因此 CI 的 ZCODE_ENV=production 与测试后端的 Preview 包不变。
+  if (!dryRun) {
+    const { loadBuiltinProviderConfig } =
+      await import("../../../scripts/builtin-provider-config.mjs");
+    const { environment } = await loadBuiltinProviderConfig({ fallbackEnvironment: "production" });
+    const identity = resolveDesktopProductIdentity({ ...process.env, ZCODE_ENV: environment });
+    const artifactSuffix = environment === "production" ? "" : "_TEST";
+    buildEnv.ZCODE_ENV = environment;
+    console.log(
+      `[bundle] identity productName=${identity.productName} appId=${identity.appId} flavor=${identity.flavor}`,
+    );
+    console.log(
+      `[bundle] backendEnv=${environment} artifact=${identity.productName}-<version>-${os}-<arch>${artifactSuffix}.<ext>`,
+    );
+    if (environment !== "production") {
+      console.warn(
+        `[bundle] 注意：本次后端环境为 ${environment}，产物是 ${identity.productName} 安装包，不会替换已安装的 PiCode。`,
+      );
+    }
+  }
+
   if (dryRun) {
     console.log(`[bundle] dry-run: ${pnpmCommand} ${buildArgs.join(" ")}`);
     process.exit(0);
   }
 
-  if (!skipPrepare) {
-    run(pnpmCommand, ["prepare:runtime-assets"], buildEnv);
+  const outLockPath = resolveDesktopOutLockPath(workspaceRoot);
+  let outLock = null;
+  if (skipBuild) {
+    // --skip-build 仅读 out/，允许同 checkout 多架构并发打包，但必须阻断 dev:desktop 等写进程并发修改 out/。
+    assertDesktopOutNotLocked({ mode: "bundle:desktop (--skip-build)", lockPath: outLockPath });
+  } else {
+    outLock = acquireDesktopOutLock({ mode: "bundle:desktop", lockPath: outLockPath });
+    process.on("exit", () => {
+      outLock?.release();
+    });
+    buildEnv[DESKTOP_OUT_LOCK_PID_ENV] = String(process.pid);
   }
 
-  if (!skipBuild) {
-    run(pnpmCommand, ["build"], buildEnv);
+  try {
+    if (!skipPrepare) {
+      run(pnpmCommand, ["prepare:runtime-assets"], buildEnv);
+    }
+
+    if (!skipBuild) {
+      run(pnpmCommand, ["build"], buildEnv);
+    }
+
+    await runTimedAsync("bundle:electron-builder", () =>
+      runElectronBuilderWithRetry(buildArgs, buildEnv),
+    );
+
+    runTimedSync("bundle:verify-runtime-dependencies", () =>
+      verifyPackagedRuntimeDependencies(os, arch),
+    );
+
+    const artifactPath = findBuiltArtifact(os, arch);
+    runTimedSync("bundle:audit-bundle-size", () =>
+      run(process.execPath, [
+        resolve(desktopRoot, "scripts", "audit-bundle-size.mjs"),
+        "--artifact-path",
+        artifactPath,
+      ]),
+    );
+    // 直接给出最终安装包路径，避免在 dist 里误装其它历史产物。
+    console.log(`[bundle] artifact: ${artifactPath}`);
+  } finally {
+    outLock?.release();
   }
-
-  await runTimedAsync("bundle:electron-builder", () =>
-    runElectronBuilderWithRetry(buildArgs, buildEnv),
-  );
-
-  runTimedSync("bundle:verify-runtime-dependencies", () =>
-    verifyPackagedRuntimeDependencies(os, arch),
-  );
-
-  const artifactPath = findBuiltArtifact(os, arch);
-  runTimedSync("bundle:audit-bundle-size", () =>
-    run(process.execPath, [
-      resolve(desktopRoot, "scripts", "audit-bundle-size.mjs"),
-      "--artifact-path",
-      artifactPath,
-    ]),
-  );
 }
 
 const entryHref = process.argv[1] ? pathToFileURL(process.argv[1]).href : null;
