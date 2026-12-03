@@ -1,5 +1,49 @@
 # Changelog
 
+## [5.0.0-beta.3](https://github.com/Otherworldy/PiCode/compare/514d0a7c7f1bc11495ae1af7493cc6c8ddee77ed...v5.0.0-beta.3) (2026-12-03)
+
+### 新功能
+
+* **composer** 接入原生插件模型菜单与会话模型配置 ([ce8202f](https://github.com/Otherworldy/PiCode/commit/ce8202ffac5154431f3be1a3b1aba003a4651313))
+
+* **plugins** 支持独立启停插件市场来源 ([eb524d9](https://github.com/Otherworldy/PiCode/commit/eb524d9c1d794878bc4dc0d2f9333778a39cc3ef))
+
+* **settings** 增加显示请求情况开关 ([4c7fa14](https://github.com/Otherworldy/PiCode/commit/4c7fa14053ecb16c77714676af9e0bebb45c19ea))
+
+
+### 问题修复
+
+* **build** 校验桌面打包产物并防止并发写入 ([fdfceac](https://github.com/Otherworldy/PiCode/commit/fdfceacbdfd62d4e164b006fcbc1b9fab50e150e))
+
+* **desktop** 完善应用更新调度与安装流程 ([1537bcc](https://github.com/Otherworldy/PiCode/commit/1537bcc76b9ace70ac7dcacb40a5f7b8ec553321))
+
+* **pi-host** 适配 Pi SDK 1.6.1 的响应与图像行为 ([3cebf4c](https://github.com/Otherworldy/PiCode/commit/3cebf4c7c70bfcfb54e6244bbefe39b63815e232))
+  - request-diagnostics: 1.6 起 after_provider_response 也报告失败尝试与每次重试, 诊断改记最终响应的状态与首包时刻,避免重试成功后仍显示 500
+  - sdk-guide-cancel 测试改用可压缩的 PNG:1.6 在投递前统一 resize, 旧素材被判为压不到内联限制而省略,图像断言随之失效
+  - image-pipeline fixture 直接读取已安装 SDK 的版本,不再硬编码 1.5.0
+
+* **plugins** 修复工作区插件目录冷启动与重连 ([bca7757](https://github.com/Otherworldy/PiCode/commit/bca7757e607140107ce590e36f330ed27dba9ff8))
+
+* **plugins** 支持从未打开的项目直接查看项目记忆 ([286f4d8](https://github.com/Otherworldy/PiCode/commit/286f4d8a444237204612d76ec43508c767efb61a))
+
+
+### 文档
+
+* **remote** 补充手机远控终态页面规约 ([761684d](https://github.com/Otherworldy/PiCode/commit/761684d09a212f29b214baf9a15516599fcc0e28))
+
+
+### 杂项
+
+* **deps** 补齐 Pi SDK 1.6.1 补丁文件 ([2615d7b](https://github.com/Otherworldy/PiCode/commit/2615d7ba6147afbda75003e7c65a5eb86fb6da93))
+  - agent-session: 树导航显式落盘分支选择,失败时回滚内存叶节点
+  - session-manager: 新增 flush(),允许把 setup 与 custom 条目提前写入会话文件
+  - auth-storage: 导出 AuthStorage,delete 增加锁内 guard
+
+* **deps** 内置 Pi SDK 升级到 1.7.0 ([b634851](https://github.com/Otherworldy/PiCode/commit/b6348517648f657e9c4e38d712b6159bb6c5b208))
+  - pi-ai / pi-coding-agent / pi-mcp 由 ^1.6.1 升到 ^1.7.0,连带 pi-agent-core、pi-tui、pi-schema、pi-telemetry、pi-codemode
+  - 本地补丁迁移到 1.7.0,逐行核对变更集与 1.6.1 一致,含 shouldCompact 对错误消息与未知窗口的判定
+  - 1.7.0 移除了安装遥测(getEnableInstallTelemetry / PI_TELEMETRY),仓库无引用
+
 ## [5.0.0-beta.2](https://github.com/Otherworldy/PiCode/compare/v5.0.0-beta.1...v5.0.0-beta.2) (2026-11-27)
 
 ### 问题修复
