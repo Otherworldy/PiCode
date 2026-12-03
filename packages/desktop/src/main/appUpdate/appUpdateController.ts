@@ -1,5 +1,6 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { lstat, readdir, unlink } from "node:fs/promises";
+import { extname, join, resolve } from "node:path";
 import {
   compareAppUpdateVersions,
   githubLatestReleaseUrl,
@@ -11,10 +12,12 @@ import {
   type AppUpdateInstallKind,
   type AppUpdateRuntime,
   type AppUpdateSnapshot,
+  type ReleaseAssetCandidate,
 } from "@picode/shared";
 import { AppUpdateAborted, downloadReleaseAsset } from "./downloadReleaseAsset.js";
 
 const PROGRESS_INTERVAL_MS = 200;
+const CACHE_FILE = /^([vV]?[\w.+-]+)_([\da-f]{64})\.(?:exe|dmg|appimage)(\.[\da-f-]{36}\.part)?$/i;
 
 export interface AppUpdatePreferences {
   includePrereleaseUpdates?: boolean;
@@ -25,7 +28,8 @@ export interface AppUpdateControllerDeps {
   runtime: AppUpdateRuntime;
   isPackaged: boolean;
   repository?: string;
-  tempDir: string;
+  cacheDir: string;
+  runningAppImagePath?: string;
   fetchImpl?: typeof fetch;
   downloadImpl?: typeof downloadReleaseAsset;
   installImpl: (filePath: string) => Promise<AppUpdateInstallKind>;
@@ -41,11 +45,12 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
   let assetSize = 0;
   let filePath: string | undefined;
   let abort: AbortController | undefined;
+  let checkOperation: Promise<AppUpdateSnapshot | undefined> | undefined;
+  let startupCleanup: Promise<void> | undefined;
   let downloadOperation: Promise<AppUpdateSnapshot> | null = null;
+  let installOperation: Promise<AppUpdateSnapshot> | null = null;
   let lastProgressAt = 0;
   let lastIncludePrerelease: boolean | null = null;
-  let readyDownloadChannel: boolean | null = null;
-  const fileExists = deps.fileExists ?? existsSync;
   let snapshot: AppUpdateSnapshot = {
     phase: "idle",
     currentVersion: deps.currentVersion,
@@ -67,74 +72,71 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
     return snapshot;
   };
 
-  const syncChannel = (includePrerelease: boolean): void => {
-    const normalized = Boolean(includePrerelease);
-    // 正在安装时绝不打断，也不提前改写 lastIncludePrerelease，避免安装失败后滞留旧通道快照且无法再次同步。
-    if (snapshot.phase === "installing") {
-      return;
-    }
-    if (lastIncludePrerelease !== null && lastIncludePrerelease === normalized) {
-      return;
-    }
-    lastIncludePrerelease = normalized;
-    generation += 1;
+  const installInProgress = () =>
+    snapshot.phase === "installing" ||
+    snapshot.installKind === "quit-for-installer" ||
+    snapshot.installKind === "relaunch";
+
+  const resetAsset = () => {
     abort?.abort();
     abort = undefined;
-    // 立即解除旧通道下载 Promise 引用，防止旧下载异步退出前吞掉新通道的 downloadAndInstall 点击。
+    // 旧操作未退出时就释放引用，避免吞掉新版本的下载或安装请求。
     downloadOperation = null;
+    installOperation = null;
     assetUrl = undefined;
     assetSize = 0;
     filePath = undefined;
-    readyDownloadChannel = null;
+  };
+
+  const syncChannel = (includePrerelease: boolean): void => {
+    const normalized = Boolean(includePrerelease);
+    if (installInProgress() || lastIncludePrerelease === normalized) return;
+    lastIncludePrerelease = normalized;
+    generation += 1;
+    checkOperation = undefined;
+    resetAsset();
     if (snapshot.phase !== "idle") {
       publish({ phase: "idle", currentVersion: deps.currentVersion });
     }
   };
 
-  const check = async (): Promise<AppUpdateSnapshot> => {
-    generation += 1;
-    const currentGeneration = generation;
+  const checkForBackground = (): Promise<AppUpdateSnapshot | undefined> => {
+    if (checkOperation) return checkOperation;
+    if (installInProgress() || (installOperation && snapshot.phase === "downloaded")) {
+      return Promise.resolve(snapshot);
+    }
+    const operation = runCheck().finally(() => {
+      if (checkOperation === operation) checkOperation = undefined;
+    });
+    checkOperation = operation;
+    return operation;
+  };
+
+  const runCheck = async (): Promise<AppUpdateSnapshot | undefined> => {
+    const currentGeneration = ++generation;
+    const stillChecking = () => currentGeneration === generation && !installInProgress();
+    const startChecking = () => {
+      resetAsset();
+      publish({ phase: "checking", currentVersion: deps.currentVersion });
+    };
+    if (snapshot.phase !== "downloaded") startChecking();
+    if (deps.isPackaged) await (startupCleanup ??= pruneUpdateCache(deps));
     let includePrerelease = false;
     try {
       includePrerelease = Boolean((await deps.readUpdatePreferences?.())?.includePrereleaseUpdates);
     } catch {
       includePrerelease = false;
     }
-    if (currentGeneration !== generation) return snapshot;
-    lastIncludePrerelease = includePrerelease;
-    // 只有同通道的已下载包才允许复用，防止从测试版切回正式版后仍恢复旧测试版安装包。
-    const readyDownload =
-      snapshot.phase === "downloaded" &&
-      filePath &&
-      readyDownloadChannel === includePrerelease &&
-      fileExists(filePath)
-        ? {
-            snapshot: { ...snapshot },
-            filePath,
-            assetUrl,
-            assetSize,
-            channel: readyDownloadChannel,
-          }
+    if (!stillChecking()) return;
+    const readyPath =
+      snapshot.phase === "downloaded" && lastIncludePrerelease === includePrerelease
+        ? filePath
         : undefined;
-    if (!readyDownload) {
-      abort?.abort();
-      abort = undefined;
-      downloadOperation = null;
-      assetUrl = undefined;
-      assetSize = 0;
-      filePath = undefined;
-      readyDownloadChannel = null;
-      publish({ phase: "checking", currentVersion: deps.currentVersion });
-    }
-    const restoreReadyDownload = (): AppUpdateSnapshot | undefined => {
-      if (!readyDownload || currentGeneration !== generation) return undefined;
-      assetUrl = readyDownload.assetUrl;
-      assetSize = readyDownload.assetSize;
-      filePath = readyDownload.filePath;
-      readyDownloadChannel = readyDownload.channel;
-      publish(readyDownload.snapshot);
-      return snapshot;
-    };
+    const readyDownload =
+      readyPath && (await completedFileExists(readyPath, assetSize, deps.fileExists));
+    if (!stillChecking()) return;
+    if (!readyDownload && snapshot.phase !== "checking") startChecking();
+    lastIncludePrerelease = includePrerelease;
     try {
       const requestUrl = includePrerelease
         ? githubReleasesListUrl(deps.repository)
@@ -146,27 +148,29 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
           "X-GitHub-Api-Version": "2022-11-28",
         },
       });
-      if (currentGeneration !== generation) return snapshot;
-      if (response.status === 404) return restoreReadyDownload() ?? fail("no-release");
-      if (!response.ok) return restoreReadyDownload() ?? fail("network");
+      if (!stillChecking()) return;
+      if (response.status === 404) {
+        resetAsset();
+        return fail("no-release");
+      }
+      if (!response.ok) return readyDownload ? snapshot : fail("network");
       const payload: unknown = await response.json();
-      if (currentGeneration !== generation) return snapshot;
+      if (!stillChecking()) return;
       const release = includePrerelease
         ? readGitHubReleases(payload, { includePrerelease: true })
         : readGitHubLatestRelease(payload);
       // 正式版通道双保险：即使上游意外返回 prerelease 也按无正式版跳过。
       if (!release || (!includePrerelease && release.isPrerelease)) {
         // 测试版通道读列表为空（无任何非草稿发布）属于 no-release，而非网络异常。
-        return (
-          restoreReadyDownload() ??
-          fail(
-            (includePrerelease && Array.isArray(payload)) || release?.isPrerelease
-              ? "no-release"
-              : "network",
-          )
-        );
+        if ((includePrerelease && Array.isArray(payload)) || release?.isPrerelease) {
+          resetAsset();
+          return fail("no-release");
+        }
+        return readyDownload ? snapshot : fail("network");
       }
       if (compareAppUpdateVersions(deps.currentVersion, release.version) >= 0) {
+        generation += 1;
+        resetAsset();
         publish({
           phase: "upToDate",
           currentVersion: deps.currentVersion,
@@ -176,7 +180,9 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
         return snapshot;
       }
       const asset = selectReleaseAsset(release.assets, deps.runtime);
-      if (!asset) {
+      if (!asset || !asset.size) {
+        generation += 1;
+        resetAsset();
         publish({
           phase: "error",
           currentVersion: deps.currentVersion,
@@ -187,17 +193,18 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
         });
         return snapshot;
       }
-      if (
-        readyDownload &&
-        readyDownload.snapshot.latestVersion === release.version &&
-        readyDownload.snapshot.assetName === asset.name
-      ) {
-        return restoreReadyDownload() ?? snapshot;
-      }
+      const target = updateCachePath(deps, includePrerelease, release.version, asset);
+      if (readyDownload && target === readyPath) return snapshot;
+      // 重启后没有内存快照，按当前发布选中的资产找回已经原子提交的完整包。
+      const cached = deps.isPackaged && (await completedFileExists(target, asset.size));
+      if (!stillChecking()) return;
+      generation += 1;
+      resetAsset();
+      filePath = target;
       assetUrl = asset.url;
       assetSize = asset.size;
       publish({
-        phase: "available",
+        phase: cached ? "downloaded" : "available",
         currentVersion: deps.currentVersion,
         latestVersion: release.version,
         isPrerelease: release.isPrerelease,
@@ -206,54 +213,63 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
       });
       return snapshot;
     } catch {
-      if (currentGeneration !== generation) return snapshot;
-      return restoreReadyDownload() ?? fail("network");
+      if (!stillChecking()) return;
+      return readyDownload ? snapshot : fail("network");
     }
   };
 
-  const download = (): Promise<AppUpdateSnapshot> => startTransfer(false);
-
-  const downloadAndInstall = (): Promise<AppUpdateSnapshot> => startTransfer(true);
-
-  const startTransfer = (installAfterDownload: boolean): Promise<AppUpdateSnapshot> => {
-    let currentOp: Promise<AppUpdateSnapshot>;
-    if (downloadOperation) {
-      currentOp = downloadOperation;
-    } else {
-      currentOp = runDownloadAndInstall(installAfterDownload).finally(() => {
-        if (downloadOperation === currentOp) {
-          downloadOperation = null;
-        }
-      });
-      downloadOperation = currentOp;
-    }
-    if (!installAfterDownload) return currentOp;
-    return currentOp.then((result) => {
-      if (result.phase !== "downloaded" || !filePath || result.installKind) return result;
-      return installDownloaded(filePath, generation);
+  const download = (): Promise<AppUpdateSnapshot> => {
+    if (installInProgress()) return Promise.resolve(snapshot);
+    if (downloadOperation) return downloadOperation;
+    const operation = runDownload().finally(() => {
+      if (downloadOperation === operation) downloadOperation = null;
     });
+    downloadOperation = operation;
+    return operation;
   };
 
-  const runDownloadAndInstall = async (
-    installAfterDownload: boolean,
-  ): Promise<AppUpdateSnapshot> => {
-    if (!deps.isPackaged) return fail("unpackaged");
-    if (!assetUrl || !snapshot.assetName || !snapshot.latestVersion) return fail("no-asset");
-    if (snapshot.phase === "downloading" || snapshot.phase === "installing") return snapshot;
-    const currentGeneration = generation;
-    if (
-      snapshot.phase === "downloaded" &&
-      filePath &&
-      fileExists(filePath) &&
-      snapshot.installKind !== "quit-for-installer" &&
-      snapshot.installKind !== "relaunch"
-    ) {
-      return installAfterDownload
-        ? installDownloaded(filePath, currentGeneration)
-        : snapshot;
+  const downloadAndInstall = (): Promise<AppUpdateSnapshot> => {
+    if (installInProgress()) return Promise.resolve(snapshot);
+    if (installOperation) return installOperation;
+    if (checkOperation) {
+      const target = filePath;
+      return checkOperation.then((checked) =>
+        checked?.phase === "downloaded" && filePath === target ? downloadAndInstall() : snapshot,
+      );
     }
-    const target = join(deps.tempDir, safeFileName(snapshot.latestVersion, snapshot.assetName));
-    filePath = target;
+    const currentGeneration = generation;
+    const target = filePath;
+    // 安装意图只跟随本轮检查选中的包，旧下载结束时不能接管新版本。
+    const operation = download()
+      .then((result) => {
+        if (
+          currentGeneration !== generation ||
+          result !== snapshot ||
+          result.phase !== "downloaded" ||
+          !target
+        ) {
+          return snapshot;
+        }
+        return installDownloaded(target, currentGeneration);
+      })
+      .finally(() => {
+        if (installOperation === operation) installOperation = null;
+      });
+    installOperation = operation;
+    return operation;
+  };
+
+  const runDownload = async (): Promise<AppUpdateSnapshot> => {
+    if (!deps.isPackaged) return fail("unpackaged");
+    if (snapshot.phase === "checking") return snapshot;
+    if (!assetUrl || !filePath) return fail("no-asset");
+    const currentGeneration = generation;
+    const target = filePath;
+    if (snapshot.phase === "downloaded") {
+      const exists = await completedFileExists(target, assetSize, deps.fileExists);
+      if (currentGeneration !== generation || filePath !== target) return snapshot;
+      if (exists) return snapshot;
+    }
     abort = new AbortController();
     publish({
       ...snapshot,
@@ -288,7 +304,6 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
       return fail("download-failed");
     }
     if (currentGeneration !== generation) return snapshot;
-    readyDownloadChannel = lastIncludePrerelease;
     publish({
       ...snapshot,
       phase: "downloaded",
@@ -296,7 +311,7 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
       totalBytes: undefined,
       errorCode: undefined,
     });
-    return installAfterDownload ? installDownloaded(target, currentGeneration) : snapshot;
+    return snapshot;
   };
 
   const installDownloaded = async (
@@ -317,15 +332,67 @@ export function createAppUpdateController(deps: AppUpdateControllerDeps) {
 
   return {
     snapshot: () => snapshot,
-    check,
+    check: async () => (await checkForBackground()) ?? snapshot,
+    checkForBackground,
     download,
     downloadAndInstall,
     syncChannel,
   };
 }
 
-function safeFileName(version: string, assetName: string): string {
-  const base = assetName.split(/[/\\]/).pop() ?? "update.bin";
-  const cleaned = `${version}-${base}`.replace(/[^A-Za-z0-9._-]+/g, "_");
-  return cleaned.length > 0 ? cleaned : "update.bin";
+function updateCachePath(
+  deps: AppUpdateControllerDeps,
+  includePrerelease: boolean,
+  version: string,
+  asset: ReleaseAssetCandidate,
+): string {
+  const key = createHash("sha256")
+    .update(
+      JSON.stringify([
+        deps.runtime.platform,
+        deps.runtime.arch,
+        includePrerelease,
+        version,
+        asset.id,
+        asset.name,
+        asset.url,
+        asset.size,
+      ]),
+    )
+    .digest("hex");
+  const versionPrefix = /^[vV]?\d[\w.+-]{0,47}$/.test(version) ? version : "unknown";
+  return join(deps.cacheDir, `${versionPrefix}_${key}${extname(asset.name)}`);
+}
+
+async function pruneUpdateCache(deps: AppUpdateControllerDeps): Promise<void> {
+  const entries = await readdir(deps.cacheDir, { withFileTypes: true }).catch(() => []);
+  const runningImage = deps.runningAppImagePath ? resolve(deps.runningAppImagePath) : undefined;
+  await Promise.all(
+    entries.map(async (entry) => {
+      if (!entry.isFile()) return;
+      const match = CACHE_FILE.exec(entry.name);
+      if (!match) return;
+      const path = join(deps.cacheDir, entry.name);
+      if (runningImage === resolve(path)) return;
+      const version = match[1]!;
+      if (
+        match[3] ||
+        (version !== "unknown" && compareAppUpdateVersions(version, deps.currentVersion) <= 0)
+      ) {
+        await unlink(path).catch(() => undefined);
+      }
+    }),
+  );
+}
+
+async function completedFileExists(
+  filePath: string,
+  expectedSize: number,
+  fileExists?: AppUpdateControllerDeps["fileExists"],
+): Promise<boolean> {
+  if (fileExists) return fileExists(filePath);
+  const stats = await lstat(filePath).catch(() => undefined);
+  return Boolean(
+    stats?.isFile() && stats.size > 0 && (!expectedSize || stats.size === expectedSize),
+  );
 }

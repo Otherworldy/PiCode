@@ -1,5 +1,7 @@
-import { chmod, copyFile } from "node:fs/promises";
+import { chmod, copyFile, rename, unlink } from "node:fs/promises";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { dirname, resolve } from "node:path";
 import type { AppUpdateInstallKind } from "@picode/shared";
 
 interface InstallCommand {
@@ -13,6 +15,7 @@ export async function installDownloadedUpdate(options: {
   filePath: string;
   platform: string;
   appImagePath?: string;
+  fallbackAppImagePath?: string;
   /** 静默安装期间独立于安装目录的进度小窗；拉起失败不影响安装。 */
   splash?: () => Promise<void>;
   sleepImpl?: (ms: number) => Promise<void>;
@@ -37,13 +40,42 @@ export async function installDownloadedUpdate(options: {
   }
 
   if (options.platform === "linux") {
-    await (options.chmodImpl ?? chmod)(options.filePath, 0o755);
+    const chmodFile = options.chmodImpl ?? chmod;
+    const copy = options.copyFileImpl ?? copyFile;
+    const runningPath = options.appImagePath ? resolve(options.appImagePath) : undefined;
+    const fallbackPath = options.fallbackAppImagePath;
+    const runningFromCache =
+      runningPath && dirname(runningPath) === dirname(resolve(options.filePath));
+    if (
+      fallbackPath &&
+      (!runningPath || runningFromCache || runningPath === resolve(fallbackPath))
+    ) {
+      // 启动文件不得与缓存共用同一个路径，否则下一次更新会覆盖已下载资产。
+      const target = fallbackPath;
+      const staging = `${target}.${randomUUID()}.part`;
+      try {
+        await copy(options.filePath, staging);
+        await chmodFile(staging, 0o755);
+        await rename(staging, target);
+      } catch (error) {
+        await unlink(staging).catch(() => undefined);
+        throw error;
+      }
+      launch(target, []);
+      if (options.appImagePath) {
+        options.quit();
+        return "relaunch";
+      }
+      return "opened-installer";
+    }
     if (options.appImagePath) {
-      await (options.copyFileImpl ?? copyFile)(options.filePath, options.appImagePath);
+      await copy(options.filePath, options.appImagePath);
+      await chmodFile(options.appImagePath, 0o755);
       launch(options.appImagePath, []);
       options.quit();
       return "relaunch";
     }
+    await chmodFile(options.filePath, 0o755);
     launch(options.filePath, []);
     return "opened-installer";
   }

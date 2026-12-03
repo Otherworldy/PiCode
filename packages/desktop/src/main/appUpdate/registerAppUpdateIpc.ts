@@ -48,6 +48,8 @@ export function registerAppUpdateIpc(options: {
     const settings = (await options.readNetworkSettings?.()) ?? {};
     return createUpdateFetch(settings)(input, init);
   };
+  const cacheDir = join(app.getPath("userData"), "app-update");
+  const appImagePath = process.platform === "linux" ? process.env.APPIMAGE : undefined;
   const controller = createAppUpdateController({
     fetchImpl,
     readUpdatePreferences,
@@ -60,7 +62,8 @@ export function registerAppUpdateIpc(options: {
     }),
     runtime: { platform: process.platform, arch: process.arch },
     isPackaged: app.isPackaged,
-    tempDir: app.getPath("temp"),
+    cacheDir,
+    ...(appImagePath ? { runningAppImagePath: appImagePath } : {}),
     broadcast: (snapshot) => {
       for (const window of BrowserWindow.getAllWindows()) {
         if (!window.isDestroyed()) {
@@ -72,7 +75,10 @@ export function registerAppUpdateIpc(options: {
       installDownloadedUpdate({
         filePath,
         platform: process.platform,
-        ...(process.env.APPIMAGE ? { appImagePath: process.env.APPIMAGE } : {}),
+        ...(appImagePath ? { appImagePath } : {}),
+        ...(process.platform === "linux"
+          ? { fallbackAppImagePath: join(app.getPath("userData"), "PiCode.AppImage") }
+          : {}),
         // 静默安装没有界面，应用又要退出才能替换文件：退出前拉起独立小窗顶住这段空白期。
         splash: async () => {
           const latestVersion = controller.snapshot().latestVersion;
@@ -113,9 +119,10 @@ export function registerAppUpdateIpc(options: {
     if (!app.isPackaged) return;
     if (enabled) {
       if (!stopScheduler) {
-        stopScheduler = startAppUpdateScheduler(controller, {
-          shouldAutoCheck: async () => (await readUpdatePreferences()).autoCheckAppUpdates,
-        });
+        stopScheduler = startAppUpdateScheduler(
+          { ...controller, check: controller.checkForBackground },
+          { shouldAutoCheck: async () => (await readUpdatePreferences()).autoCheckAppUpdates },
+        );
       }
       return;
     }

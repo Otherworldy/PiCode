@@ -5,7 +5,7 @@ export const APP_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 export interface AppUpdatePollTarget {
   snapshot: () => AppUpdateSnapshot;
-  check: () => Promise<AppUpdateSnapshot>;
+  check: () => Promise<AppUpdateSnapshot | undefined>;
   download: () => Promise<AppUpdateSnapshot>;
 }
 
@@ -26,9 +26,10 @@ export async function pollAppUpdate(
   const phase = target.snapshot().phase;
   if (ACTIVE_PHASES.has(phase)) return;
   const checked = await target.check();
-  if (checked.phase === "available") {
+  if (checked?.phase === "available") {
     // 防止在 check 期间用户关闭自动检查开关后仍触发后台自动下载。
     if (options.shouldAutoCheck && !(await options.shouldAutoCheck())) return;
+    if (target.snapshot() !== checked) return;
     await target.download();
   }
 }
@@ -49,8 +50,10 @@ export function startAppUpdateScheduler(
     if (disposed || running) return;
     running = true;
     // 将 disposed 合并进门禁，确保 stopScheduler() 后即使在途 check() 返回 available 也不会触发后台下载。
-    const shouldAutoCheck = async () =>
-      !disposed && (options.shouldAutoCheck ? await options.shouldAutoCheck() : true);
+    const shouldAutoCheck = async () => {
+      const enabled = !options.shouldAutoCheck || (await options.shouldAutoCheck());
+      return !disposed && enabled;
+    };
     void pollAppUpdate(target, { shouldAutoCheck }).finally(() => {
       running = false;
     });

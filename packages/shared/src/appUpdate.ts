@@ -39,6 +39,7 @@ export interface AppUpdateSnapshot {
 }
 
 export interface ReleaseAssetCandidate {
+  id?: number;
   name: string;
   url: string;
   size: number;
@@ -112,8 +113,20 @@ export function readGitHubLatestRelease(payload: unknown): GitHubLatestRelease |
           return [];
         }
         if (!item.browser_download_url.startsWith("https://")) return [];
-        const size = typeof item.size === "number" && item.size > 0 ? item.size : 0;
-        return [{ name: item.name, url: item.browser_download_url, size }];
+        const size =
+          typeof item.size === "number" && Number.isSafeInteger(item.size) && item.size > 0
+            ? item.size
+            : 0;
+        const id =
+          typeof item.id === "number" && Number.isSafeInteger(item.id) ? item.id : undefined;
+        return [
+          {
+            ...(id !== undefined ? { id } : {}),
+            name: item.name,
+            url: item.browser_download_url,
+            size,
+          },
+        ];
       })
     : [];
   return {
