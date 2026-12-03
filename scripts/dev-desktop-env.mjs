@@ -4,6 +4,11 @@ import { dirname, resolve } from "node:path";
 
 import { withPinnedNodePath } from "./mise-toolchain-env.mjs";
 import { quoteArgsForWindowsShell } from "./spawn-command.mjs";
+import {
+  acquireDesktopOutLock,
+  DESKTOP_OUT_LOCK_PID_ENV,
+  resolveDesktopOutLockPath,
+} from "../packages/desktop/scripts/desktop-out-lock.mjs";
 
 const requestedEnv = process.argv[2]?.trim().toLowerCase();
 const agentBytecode = process.argv.slice(3).includes("--agent-bytecode");
@@ -25,6 +30,7 @@ function run(command, args) {
       env: withPinnedNodePath(
         {
           ...process.env,
+          [DESKTOP_OUT_LOCK_PID_ENV]: String(process.pid),
           ZCODE_ENV: requestedEnv,
           ZCODE_DESKTOP_AGENT_BYTECODE: agentBytecode ? "1" : "0",
         },
@@ -52,6 +58,16 @@ function run(command, args) {
   });
 }
 
+// dev:desktop 与 bundle:desktop 共用 packages/desktop/out；在启动前获取构建锁，
+// 避免并发写 out/ 导致 electron-builder 打出偏移错位的坏 app.asar。
+const outLock = acquireDesktopOutLock({
+  mode: "dev:desktop",
+  lockPath: resolveDesktopOutLockPath(repoRoot),
+});
+process.on("exit", () => {
+  outLock.release();
+});
+
 try {
   // The public dev scripts delegate here instead of invoking the package's
   // `dev` lifecycle directly, so pnpm will not run `pre-dev` automatically.
@@ -71,4 +87,6 @@ try {
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exit(1);
+} finally {
+  outLock.release();
 }

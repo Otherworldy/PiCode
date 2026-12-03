@@ -63,6 +63,7 @@ import {
   parseAsarListWithPackState,
 } from "./scripts/desktop-native-package-policy.mjs";
 import { replaceAppAsarFromStaging } from "./scripts/app-asar-repack.mjs";
+import { verifyAppAsarIntegrity } from "./scripts/app-asar-integrity.mjs";
 import {
   patchNsisInstallSectionFile,
   restoreNsisInstallSectionFileSync,
@@ -452,11 +453,7 @@ function assertPackagedNodePtyPrebuild(context) {
 }
 
 function assertPackagedMobileRemoteWeb(context) {
-  const indexPath = join(
-    resolvePackagedResourcesDir(context),
-    "mobile-web",
-    "index.html",
-  );
+  const indexPath = join(resolvePackagedResourcesDir(context), "mobile-web", "index.html");
   if (!existsSync(indexPath)) {
     throw new Error(`手机远程页面缺失: ${indexPath}`);
   }
@@ -559,6 +556,12 @@ export default {
             configuredTargetPlatform: targetPlatform,
           })
         : null;
+    // 在 afterPack 执行任何 asar extract → asar pack 之前先校验原始 app.asar。
+    // 原因：若打包期间 out/ 被并发覆写导致偏移错位，随后的 extract → pack 会按错位内容重算自洽 SHA256，
+    // 提前校验可在第一现场直接阻断损坏产物。
+    runTimedSync("afterPack:verifyInitialAppAsarIntegrity", () =>
+      verifyAppAsarIntegrity(resolveAppAsarPath(context)),
+    );
     await runTimedAsync("afterPack:injectHoistedRuntimeModulesIntoAsar", () =>
       injectHoistedRuntimeModulesIntoAsar(context),
     );

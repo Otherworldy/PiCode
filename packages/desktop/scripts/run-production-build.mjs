@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveSpawnRuntimeOptions } from "../../../scripts/spawn-command.mjs";
+import { assertDesktopOutNotLocked, resolveDesktopOutLockPath } from "./desktop-out-lock.mjs";
 
 export function resolveDesktopBuildCwd() {
   // tsup / vite 配置里的入口路径都是相对 desktop 包根目录声明的。
@@ -16,11 +17,13 @@ export function resolveDesktopProductionCleanPaths(cwd) {
     resolve(cwd, "out/main"),
     resolve(cwd, "out/host"),
     resolve(cwd, "out/preload"),
+    resolve(cwd, "out/scheduler"),
     resolve(cwd, "out/renderer"),
     resolve(cwd, "out/plugin-sandbox"),
     resolve(cwd, "out/.main-build-ready"),
     resolve(cwd, "out/.host-build-ready"),
     resolve(cwd, "out/.preload-build-ready"),
+    resolve(cwd, "out/.scheduler-build-ready"),
   ];
 }
 
@@ -95,6 +98,11 @@ function runCommandAsync(step) {
 }
 
 export async function runDesktopProductionBuild({ cwd = resolveDesktopBuildCwd() } = {}) {
+  // 生产构建会清空并重写 packages/desktop/out；如果 dev:desktop 正在运行，立即拒绝避免并发覆盖坏包。
+  assertDesktopOutNotLocked({
+    mode: "desktop production build",
+    lockPath: resolveDesktopOutLockPath(resolve(cwd, "../..")),
+  });
   await cleanDesktopProductionOutput({ cwd });
   for (const step of createDesktopProductionBuildPlan({ cwd })) {
     if (step.parallel) {
