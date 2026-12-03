@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { installDownloadedUpdate } from "./installDownloadedUpdate.js";
 
@@ -60,6 +63,36 @@ describe("install downloaded update", () => {
     ]);
     expect(deps.splash).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "launches a separate AppImage when running from cache is %s",
+    async (runningFromCache) => {
+      const dir = await mkdtemp(join(tmpdir(), "picode-appimage-"));
+      const cacheDir = await mkdtemp(join(dir, "cache-"));
+      const filePath = join(cacheDir, "update.AppImage");
+      const runningPath = join(cacheDir, "previous.AppImage");
+      const installed = join(dir, "PiCode.AppImage");
+      const deps = installer();
+      try {
+        await writeFile(filePath, "update");
+        await writeFile(runningPath, "previous");
+        const kind = await installDownloadedUpdate({
+          filePath,
+          platform: "linux",
+          ...(runningFromCache ? { appImagePath: runningPath } : {}),
+          fallbackAppImagePath: installed,
+          quit: deps.quit,
+          spawnImpl: deps.spawnImpl,
+        });
+        expect(kind).toBe(runningFromCache ? "relaunch" : "opened-installer");
+        expect(deps.calls[0]).toEqual({ command: installed, args: [] });
+        expect(await readFile(installed, "utf8")).toBe("update");
+        expect(await readFile(runningPath, "utf8")).toBe("previous");
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("waits for the notice, then hands over to the splash before the Windows installer", async () => {
     const deps = installer();

@@ -8,9 +8,10 @@ function snapshot(phase: AppUpdateSnapshot["phase"]): AppUpdateSnapshot {
 
 describe("app update scheduler", () => {
   it("downloads an available update without installing", async () => {
-    const check = vi.fn(async () => snapshot("available"));
+    let current = snapshot("idle");
+    const check = vi.fn(async () => (current = snapshot("available")));
     const download = vi.fn(async () => snapshot("downloaded"));
-    await pollAppUpdate({ snapshot: () => snapshot("idle"), check, download });
+    await pollAppUpdate({ snapshot: () => current, check, download });
     expect(check).toHaveBeenCalledOnce();
     expect(download).toHaveBeenCalledOnce();
   });
@@ -47,6 +48,31 @@ describe("app update scheduler", () => {
       { shouldAutoCheck: () => enabled },
     );
     expect(check).toHaveBeenCalledOnce();
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  it("skips downloading a selection changed while re-reading the auto-check setting", async () => {
+    let current = snapshot("idle");
+    const checkingPermission = Promise.withResolvers<void>();
+    const allowDownload = Promise.withResolvers<boolean>();
+    const check = vi.fn(async () => (current = snapshot("available")));
+    const download = vi.fn(async () => snapshot("downloaded"));
+    const polling = pollAppUpdate(
+      { snapshot: () => current, check, download },
+      {
+        shouldAutoCheck: vi
+          .fn<() => boolean | Promise<boolean>>(() => true)
+          .mockImplementationOnce(() => true)
+          .mockImplementationOnce(() => {
+            checkingPermission.resolve();
+            return allowDownload.promise;
+          }),
+      },
+    );
+    await checkingPermission.promise;
+    current = { ...snapshot("available"), latestVersion: "3.14.8" };
+    allowDownload.resolve(true);
+    await polling;
     expect(download).not.toHaveBeenCalled();
   });
 
