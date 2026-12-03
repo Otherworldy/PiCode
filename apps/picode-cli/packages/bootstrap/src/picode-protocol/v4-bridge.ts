@@ -148,13 +148,17 @@ function modelSelectionWithOptionFallback(
   if (!selection) return fallback && cloneModelSelection(fallback);
   // 兼容旧 fork 消息可能缺少 reasoning；输出预算属于单次请求，不属于 Selection。
   const reasoningLevel = selection.options?.reasoningLevel ?? fallback?.options?.reasoningLevel;
+  const sameModel = selection.providerId === fallback?.providerId && selection.modelId === fallback.modelId;
+  const pluginConfiguration = selection.options?.pluginConfiguration ??
+    (sameModel ? fallback.options?.pluginConfiguration : undefined);
   return {
     providerId: selection.providerId,
     modelId: selection.modelId,
-    ...(reasoningLevel !== undefined
+    ...(reasoningLevel !== undefined || pluginConfiguration !== undefined
       ? {
           options: {
             ...(reasoningLevel !== undefined ? { reasoningLevel } : {}),
+            ...(pluginConfiguration !== undefined ? { pluginConfiguration } : {}),
           },
         }
       : {}),

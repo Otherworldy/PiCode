@@ -121,7 +121,7 @@ All 13 approved node types support `when: { "$bind": string, "fallback"?: boolea
 - `status` / `badge`: `label` (literal / `$i18n` / `$bind`), `tone` (literal or `$bind`: `neutral | info | warning | danger | success`).
 - `icon`: `name` (literal or `$bind` from `terminal | cpu | activity | stop | play | logs | refresh | trash | clock | check | alert | chevronRight | lightbulb | layout | target | listChecks`), `tone`.
 - `stepGlyph`: `status` (literal or `$bind` from `pending | in_progress | inProgress | completed`), rendering PiCode's 14px step indicator (hollow ring / animated running arc / solid green check).
-- `collapsible`: `header` (`PluginUiNode`), `body` (`PluginUiNode`), `variant` (`section | composerDrawer`), `defaultOpen` (boolean).
+- `collapsible`: `header` (`PluginUiNode`), `body` (`PluginUiNode`), `variant` (`section | composerDrawer`), `defaultOpen` (boolean), `persistKey` (optional non-empty string, up to 128 characters; remembers the open state on this client for session-scoped root nodes in `session.capsule.section`).
 - `row` / `column`: `gap` (`none | xs | sm | md`), `justify` (`start | between | end`), `align` (`start | center | stretch`), `density` (`default | compact | header | item | toolbar`), `grow`; `row` also accepts `wrap` and click interactions (`action`, `params`, `openSurface`).
 - `list`: static `items` or dynamic `each` + `template` (`$item` scope), `direction` (`column | row`), `wrap`, `gap` (`none | xs | sm`), `emptyText`.
 - `table`: `columns` (supports `$i18n`), `rows`.
@@ -137,12 +137,59 @@ Plugins can declare host-arbitrated session modes and mode-scoped tightening pol
 - **Dynamic `toolPolicy` (`whenMode` / `readOnly`)**: `whenMode` binds a policy to a `modeId` in the same plugin so it applies only while active; `readOnly: true` allows only built-in read-only tools plus whitelisted plugin `tools`; any active policy automatically blocks nested bypass entries (`codemode`, `node_repl`/`js`, `picode_subagent`).
 - **Pi Extension mode & review-hold API (`pi.gui`)**: `getActiveMode()`, `onModeChange((active, modeId) => ...)`, `requestModeChange(modeId | null)` (scoped to the plugin's own mode), and `beginReviewHold(holdId, { modeId? })` / `settleReviewHold(holdId)` (auto-settled on mode exit, global Stop, or plugin revocation).
 
-## Unified Mount Matrix (4 Containers × 30 Slots)
+## Unified Mount Matrix (4 Containers × 31 Slots)
 
 - **Panel containers (`PluginPaneHost`, `native` & `page`)**: `app.mainView`, `workspace.sidePane.tab`, `workspace.bottomPane.tab`, `app.dialog`, `settings.tab` (`< 768px` viewports adapt side/bottom tabs into full-screen dismissible Sheets).
 - **Section & card containers (`PluginSectionHost`, `native` & `page`)**: `session.capsule.section`, `session.header`, `session.tool.renderer` (keeps PiCode `<ToolLayout>` single-line summary & timing shell; plugin content mounts in the expanded body), `session.inline`, `session.interaction`, `session.composer.above`, `workspace.git.actions`, `workspace.todos.actions`, `workspace.files.actions`, `settings.section`.
-- **Action & badge items (`PluginActionItems`, `native` only)**: `app.sidebar.nav`, `app.commandPalette`, `workspace.header.actions`, `workspace.menu`, `session.menu`, `session.row.badge`, `workspace.files.menu`, `session.capsule.badge`, `session.tool.actions`, `session.message.actions`, `session.selection.actions`, `session.composer.toolbar`, `session.composer.actionMenu`, `session.composer.footer`.
+- **Action & badge items (`PluginActionItems`, `native` only)**: `app.sidebar.nav`, `app.commandPalette`, `workspace.header.actions`, `workspace.menu`, `session.menu`, `session.row.badge`, `workspace.files.menu`, `session.capsule.badge`, `session.tool.actions`, `session.message.actions`, `session.selection.actions`, `session.composer.toolbar`, `session.composer.actionMenu`, `session.composer.modelMenu`, `session.composer.footer`.
 - **Mention source (`PluginMentionHost`, `native` only)**: `session.composer.contextProvider`.
+
+### Composer model menu actions
+
+Each `native` contribution to `session.composer.modelMenu` adds one action to the Composer model menu. The host renders its text and icon from `title`, `titleI18n`, and `icon`. A simple native node satisfies the manifest's required `view` field.
+
+- `scope: "workspace"` is available in new-session drafts and existing sessions. The host always dispatches it to the workspace without a session ID.
+- `scope: "session"` appears only when the Composer has a session and dispatches to that session.
+- Set `targetSurfaceId` to open a `native` or `page` panel or dialog from the same plugin. If you omit it, the host calls `actions[0].id`, falling back to the contribution `id` when no actions are declared. Implement the method in a workspace `runner` or register it with `gui.onCall` in the session extension.
+
+A successful action can return `{ "kind": "selectModel", "providerId": "my-provider", "modelId": "my-model" }`. PiCode checks that the model is still available in the current Composer. It then shows the selected model in the picker and uses that selection for the next message.
+
+This `.picode-plugin/plugin.json` adds an action that opens a workspace dialog.
+
+```json
+{
+  "name": "example-model-notes",
+  "version": "1.0.0",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "open-model-notes",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.composer.modelMenu",
+        "scope": "workspace",
+        "renderer": "native",
+        "title": "Model notes",
+        "titleI18n": { "zh-CN": "模型备注" },
+        "icon": "lightbulb",
+        "targetSurfaceId": "model-notes",
+        "view": { "type": "text", "text": "Model notes" }
+      },
+      {
+        "id": "model-notes",
+        "kind": "ui",
+        "version": 1,
+        "slot": "app.dialog",
+        "scope": "workspace",
+        "renderer": "native",
+        "title": "Model notes",
+        "view": { "type": "text", "text": "Choose a model that fits the task." }
+      }
+    ]
+  }
+}
+```
 
 ## Isolated Pages (`renderer: "page"`), `guiBridge`, and Untrusted HTML Preview
 

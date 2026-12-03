@@ -66,7 +66,8 @@ describe("nativePlugin/gui protocol schemas", () => {
         values: { choice: "A" },
       }),
     ).toBe(true);
-    expect(NATIVE_PLUGIN_GUI_SLOTS.length).toBe(30);
+    expect(NATIVE_PLUGIN_GUI_SLOTS).toHaveLength(31);
+    expect(NATIVE_PLUGIN_GUI_SLOTS).toContain("session.composer.modelMenu");
     expect(ZCODE_NATIVE_PLUGIN_GUI_RESULT_STATUS.call).toBe("called");
   });
 

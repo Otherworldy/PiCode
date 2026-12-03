@@ -312,6 +312,7 @@ export interface PiCapabilityPorts {
 
 export interface NativePluginPiExtensionEntry {
   pluginId: string;
+  isModelRegistrationCurrent?(): boolean;
   entryPath: string;
   gui: import("@picode/contracts").PluginGuiSessionHandle;
 }

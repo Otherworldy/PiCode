@@ -94,6 +94,7 @@ import { bindPiInputIdentity, readPiInputIdentity } from "./pi-input-identity.js
 import {
   asPiEvent,
   type CreatePiSession,
+  type PiHostEvent,
   type PiPersistedMessage,
   type PiSessionPort,
 } from "./types.js";
@@ -111,6 +112,13 @@ import {
   type PiModelConfigView,
   type PiProviderDraft,
 } from "./model-config-file.js";
+import {
+  appendModelConfiguration,
+  configuredModelUnavailable,
+  configuredVirtualModel,
+  getModelConfiguration,
+  validModelConfiguration,
+} from "./model-configuration.js";
 import { bindCompactionModel } from "./compaction-model.js";
 import {
   readCompactionModelSettings,
@@ -317,6 +325,7 @@ function catalogContextWindow(model: { contextWindow?: number }): number | undef
 }
 
 export async function listPiCatalog(options?: {
+  selectableOnly?: boolean;
   refreshAvailability?: boolean;
   extensionCwd?: string;
 }): Promise<{
@@ -336,7 +345,7 @@ export async function listPiCatalog(options?: {
   if (options?.refreshAvailability) await refreshPiModelAvailability(runtime);
   const settings = piCoding().SettingsManager.create(process.cwd(), piCoding().getAgentDir());
   return {
-    models: runtime.getAvailableSnapshot().map((model) => {
+    models: runtime.getAvailableSnapshot().filter((model) => !options?.selectableOnly || model.api !== "pi-virtual").map((model) => {
       const contextWindow = catalogContextWindow(model);
       return {
         providerId: model.provider,
@@ -614,6 +623,13 @@ export function createSdkSessionFactory(
     let mcpRuntime: ReturnType<typeof registerableMcpServers> = [];
     let nativeTools: NativePluginToolBinding[] = [];
     let activePackageExtensions: LoadedPackagePiExtension[] = [];
+    // 共享 ModelRuntime 可以保留别的工作区的注册。配置型选择只认本会话加载的注册。
+    const packageVirtualModels = new Map<string, () => boolean>();
+    const modelKey = (providerId: string, modelId: string) => JSON.stringify([providerId, modelId]);
+    const resolveConfiguredModel = (providerId: string, modelId: string) =>
+      packageVirtualModels.get(modelKey(providerId, modelId))?.()
+        ? configuredVirtualModel(modelRuntime, providerId, modelId)
+        : undefined;
     let disposePackageExtensions: (() => void) | undefined;
     const runNativePluginTool = ssh ? undefined : input.runNativePluginTool;
     // 会话级 tap：宿主在 Pi 已建立的连接上复用同一个 MCP 客户端，不另起服务。
@@ -647,7 +663,13 @@ export function createSdkSessionFactory(
             factory: async (pi: ExtensionAPI) => {
               for (const ext of activePackageExtensions) {
                 try {
-                  await invokePackagePiExtension(pi, ext);
+                  await invokePackagePiExtension(pi, ext, (providerId, modelId, registered) => {
+                    const key = modelKey(providerId, modelId);
+                    if (!registered) packageVirtualModels.delete(key);
+                    else if (ext.isModelRegistrationCurrent) {
+                      packageVirtualModels.set(key, ext.isModelRegistrationCurrent);
+                    }
+                  });
                 } catch (error) {
                   // 单个同包扩展加载失败不阻塞其余插件与内置扩展，但记录警告以免静默丢失工具或钩子。
                   console.warn("pi-host failed to invoke package piExtension", {
@@ -767,6 +789,7 @@ export function createSdkSessionFactory(
         const prevDispose = disposePackageExtensions;
         disposePackageExtensions = undefined;
         activePackageExtensions = [];
+        packageVirtualModels.clear();
         prevDispose?.();
         if (!isolated && input.loadExtensions && !input.omitHostExtensions && !ssh) {
           const plan = await options.capabilities?.nativePluginPiExtensions?.({
@@ -885,6 +908,7 @@ export function createSdkSessionFactory(
           },
         })
       : [];
+    const manager = openOrCreateSession(input);
     const created = await piCoding().createAgentSession({
       cwd: input.cwd,
       agentDir,
@@ -895,11 +919,61 @@ export function createSdkSessionFactory(
       // 插件自带的 subagent 与 PiCode 代理定义冲突，主会话禁用它。
       ...(options.capabilities ? { excludeTools: ["subagent"] } : {}),
       resourceLoader,
-      sessionManager: openOrCreateSession(input),
+      sessionManager: manager,
       settingsManager,
     });
     live = created.session;
     const session = created.session;
+    const initialModel = session.model;
+    const restoreBranchModel = () => {
+      if (isolated) return;
+      const branch = manager.getBranch();
+      const explicit = branch.findLast((entry) => entry.type === "model_change");
+      const context = manager.buildSessionContext();
+      const explicitModel = explicit && modelRuntime.getModel(explicit.provider, explicit.modelId);
+      const config = getModelConfiguration(manager);
+      // 编排请求记的是实际提供响应的模型。虚拟模型选择以分支上的显式记录为准。
+      const model = config
+        ? resolveConfiguredModel(config.providerId, config.modelId)
+        : explicitModel?.api === "pi-virtual"
+          ? explicitModel
+          : context.model
+            ? modelRuntime.getModel(context.model.provider, context.model.modelId) ?? explicitModel
+            : initialModel;
+      if (!model) return;
+      // 恢复档位不能追加记录，否则会改变回退后的叶子。
+      session.agent.state.model = model;
+      const levels = session.getAvailableThinkingLevels();
+      const thought = mapThought(context.thinkingLevel);
+      session.agent.state.thinkingLevel = levels.includes(thought) ? thought : (levels[0] ?? "off");
+    };
+    // 冷恢复时 SDK 已恢复普通选模。插件注册生效后补齐配置型模型。
+    if (getModelConfiguration(manager)) restoreBranchModel();
+    const assertConfiguredModelReady = () => {
+      const selected = !isolated ? getModelConfiguration(manager) : undefined;
+      if (!selected) return;
+      const { providerId, modelId } = selected;
+      if (!resolveConfiguredModel(providerId, modelId) || session.model?.provider !== providerId ||
+          session.model.id !== modelId || session.model.api !== "pi-virtual") {
+        throw configuredModelUnavailable(providerId, modelId);
+      }
+    };
+    const modelRequestListeners = new Set<(event: PiHostEvent) => void>();
+    const prepareRequest = session.agent.prepareRequest;
+    session.agent.prepareRequest = async (request, signal) => {
+      assertConfiguredModelReady();
+      const prepared = await prepareRequest?.(request, signal);
+      // Pi 在 prepareRequest 中完成虚拟模型路由。旁路摘要和压缩不经过此边界。
+      const model = prepared?.model ?? request.model;
+      if (!signal?.aborted && model.api !== "pi-virtual") {
+        const thinkingLevel = prepared?.thinkingLevel ?? request.thinkingLevel;
+        for (const listener of modelRequestListeners) {
+          listener({ type: "model_request_started", providerId: model.provider, modelId: model.id, thinkingLevel });
+        }
+      }
+      return prepared ?? undefined;
+    };
+
     const compactionModel = await bindCompactionModel(session, modelRuntime, agentDir).catch(
       async (error: unknown) => {
         await shutdownPiSession(session);
@@ -938,7 +1012,6 @@ export function createSdkSessionFactory(
     const persistedListeners = new Set<(notice: PiPersistedMessage) => void>();
     // Bug：分叉把 row.entityId 当成树节点。Pi 的节点 id 在 appendMessage 才生成，
     // 而且发生在 message_end 监听者返回之后。不在这里接住，实时会话永远 Entry not found。
-    const manager = session.sessionManager;
     // Pi 的路径在首次写入前就已存在于内存。只有 _persist 成功返回且 flushed 为真才算提交。
     const hasWrittenSessionFile = () =>
       manager.isPersisted() &&
@@ -1031,12 +1104,15 @@ export function createSdkSessionFactory(
     let shuttingDown: Promise<void> | undefined;
     // 模型事实属于 Pi session，必须是活值：设成创建时快照会让 switchModelConfig 之后
     // 的“当前模型”永远停在旧值，进而把后续切换当成同值 noop 吞掉。
-    const readCurrentModel = () =>
-      session.model
+    const readCurrentModel = () => {
+      const selected = !isolated ? getModelConfiguration(manager) : undefined;
+      if (selected) return { providerId: selected.providerId, modelId: selected.modelId };
+      return session.model
         ? { providerId: session.model.provider, modelId: session.model.id }
         : isolated && delegate
           ? { providerId: delegate.model.provider, modelId: delegate.model.id }
           : undefined;
+    };
     const preparePromptText = (text: string) =>
       expandUnloadedPromptTemplate(text, {
         cwd: input.cwd,
@@ -1049,6 +1125,9 @@ export function createSdkSessionFactory(
       sessionFile: session.sessionFile ?? input.sessionFile,
       get currentModel() {
         return readCurrentModel();
+      },
+      get pluginModelConfiguration() {
+        return !isolated ? getModelConfiguration(manager)?.configuration : undefined;
       },
       // 冷恢复时直接读取 Pi 的当前档位，避免投影用固定 medium 覆盖已恢复的值。
       get thinkingLevel() {
@@ -1106,6 +1185,7 @@ export function createSdkSessionFactory(
         new Promise<boolean | "handled" | "queued">((resolve, reject) => {
           assertResourcesReady();
           const extension = registeredExtensionCommandText(text, listSessionSlashCommands(session));
+          if (!extension) assertConfiguredModelReady();
           // 还在跑就不要进 Pi。裸 prompt 会抛 "already processing"，
           // 推迟执行的那次 rejection 接不住，进程会直接退出。
           // 扩展命令是 Pi 在跑的时候也立刻执行的，不走这条拒绝。
@@ -1165,7 +1245,8 @@ export function createSdkSessionFactory(
         inputIdentity.cancelPending();
         return session.abort();
       },
-      continueAfterError: () => {
+      continueAfterError: async () => {
+        assertConfiguredModelReady();
         if (reloadFailure) return Promise.reject(reloadFailure);
         if (session.isStreaming) return Promise.reject(new Error("still running"));
         const prepared = omitFailedAssistantForContinue({
@@ -1229,6 +1310,7 @@ export function createSdkSessionFactory(
         const before = selectedLeafId();
         const entryCount = manager.getEntryCount();
         const result = await session.navigateTree(targetId, options);
+        if (!result.cancelled && selectedLeafId() !== before) restoreBranchModel();
         const leaf = manager.getLeafEntry();
         // SDK 导航可以只挪内存叶子。确认选择记录是本次追加的，不能用旧叶子或投影变化代替。
         const changedSelection =
@@ -1283,18 +1365,28 @@ export function createSdkSessionFactory(
       hasEntry: (id) => session.sessionManager.getEntry(id) != null,
       matchUserEntry: (text) =>
         resolveSessionEntry(session.sessionManager, "", { text, role: "user" }),
-      setModel: async (provider, modelId, thought) => {
+      setModel: async (provider, modelId, thought, pluginConfiguration) => {
         assertResourcesReady();
+        if (pluginConfiguration !== undefined && !validModelConfiguration(pluginConfiguration)) return false;
         if (isolated) {
+          if (pluginConfiguration !== undefined) return false;
           const next = { providerId: provider, modelId, thought };
           selections.set(session.sessionId, next);
           selections.set(input.sessionId, next);
           return true;
         }
-        const model = modelRuntime.getModel(provider, modelId);
+        const model = pluginConfiguration !== undefined
+          ? resolveConfiguredModel(provider, modelId)
+          : modelRuntime.getModel(provider, modelId);
         if (!model) return false;
-        await session.setModel(model);
+        if (pluginConfiguration === undefined || session.model?.provider !== provider ||
+            session.model.id !== modelId || session.model.api !== model.api) {
+          await session.setModel(model);
+        }
         if (thought) session.setThinkingLevel(mapThought(thought));
+        if (pluginConfiguration !== undefined) {
+          appendModelConfiguration(manager, { providerId: provider, modelId, configuration: pluginConfiguration });
+        }
         return true;
       },
       setThinkingLevel: (level) => {
@@ -1327,6 +1419,7 @@ export function createSdkSessionFactory(
         }
       },
       subscribe: (listener) => {
+        modelRequestListeners.add(listener);
         const stopCompaction = compactionModel.subscribe(() =>
           listener({ type: "context_usage_changed" }),
         );
@@ -1337,6 +1430,7 @@ export function createSdkSessionFactory(
           if (mapped) listener(mapped);
         });
         return () => {
+          modelRequestListeners.delete(listener);
           stopCompaction();
           stopSession();
         };

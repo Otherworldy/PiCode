@@ -101,6 +101,11 @@ function parseNode(raw: unknown, context: NodeContext): PluginUiNode | null {
         fail(state, `\`${path}.defaultOpen\` must be a boolean`);
         return null;
       }
+      const persistKey =
+        raw.persistKey !== undefined
+          ? boundedText(raw.persistKey, 128, `${path}.persistKey`, state)
+          : undefined;
+      if (persistKey === null) return null;
       const header = parseNode(raw.header, { ...context, depth: depth + 1, path: `${path}.header` });
       if (!header) return null;
       if (containsInteractiveDescendant(header)) {
@@ -114,6 +119,7 @@ function parseNode(raw: unknown, context: NodeContext): PluginUiNode | null {
         type: "collapsible",
         ...(variant !== undefined ? { variant } : {}),
         ...(typeof raw.defaultOpen === "boolean" ? { defaultOpen: raw.defaultOpen } : {}),
+        ...(persistKey !== undefined ? { persistKey } : {}),
         header,
         body,
       };
@@ -289,6 +295,12 @@ function parseNode(raw: unknown, context: NodeContext): PluginUiNode | null {
           ? parseLocalizedText(raw.submitTitle, PLUGIN_UI_LIMITS.maxTitleChars, `${path}.submitTitle`, state, false)
           : undefined;
       if (submitTitle === null) return null;
+      const cancelTitle =
+        raw.cancelTitle === undefined
+          ? undefined
+          : parseLocalizedText(raw.cancelTitle, PLUGIN_UI_LIMITS.maxTitleChars, `${path}.cancelTitle`, state, false);
+      if (cancelTitle === null) return null;
+      const titles = { ...(submitTitle ? { submitTitle } : {}), ...(cancelTitle ? { cancelTitle } : {}) };
       const submits = parseSessionInputSubmit(raw, path, state);
       if (submits === null) return null;
       if (submits === undefined) {
@@ -296,7 +308,7 @@ function parseNode(raw: unknown, context: NodeContext): PluginUiNode | null {
           fail(state, `\`${path}.textField\` requires \`submits: "session-input"\``);
           return null;
         }
-        return { ...cond, fields, submitAction, ...(submitTitle ? { submitTitle } : {}), type: "form" };
+        return { ...cond, ...titles, fields, submitAction, type: "form" };
       }
       const textFieldId = typeof raw.textField === "string" ? raw.textField.trim() : "";
       const textField = fields.find((field) => field.id === textFieldId);
@@ -304,7 +316,7 @@ function parseNode(raw: unknown, context: NodeContext): PluginUiNode | null {
         fail(state, `\`${path}.textField\` must reference a declared text field`);
         return null;
       }
-      return { ...cond, fields, submitAction, ...(submitTitle ? { submitTitle } : {}), submits, textField: textField.id, type: "form" };
+      return { ...cond, ...titles, fields, submitAction, submits, textField: textField.id, type: "form" };
     }
     case "button": {
       const title = parseBindableText(raw.title, PLUGIN_UI_LIMITS.maxTitleChars, `\`${path}.title\``, state);

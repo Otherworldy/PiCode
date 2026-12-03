@@ -292,7 +292,8 @@ function sameSparseModelSelection(
   return (
     left.providerId === right.providerId &&
     left.modelId === right.modelId &&
-    left.options?.reasoningLevel === right.options?.reasoningLevel
+    left.options?.reasoningLevel === right.options?.reasoningLevel &&
+    left.options?.pluginConfiguration === right.options?.pluginConfiguration
   );
 }
 

@@ -13,6 +13,78 @@ const sample = [
   '{"type":"message","id":"a3","timestamp":"2026-01-02T03:05:03.000Z","message":{"role":"assistant","content":[{"type":"text","text":"empty dir"}]}}',
 ].join("\n");
 
+test("projects the latest physical model per turn live and from saved assistant messages", () => {
+  const live = new PiToV4Projector("s1", "e1");
+  const latest = (projector: PiToV4Projector) =>
+    projector.getSnapshot().rows.window
+      .filter((row) => row.kind === "turnHeader")
+      .map((row) => row.lastRequestModel?.modelId);
+  live.apply({ type: "agent_start" });
+  assert.deepEqual(latest(live), [undefined]);
+  live.apply({ type: "model_request_started", providerId: "provider", modelId: "primary" });
+  assert.deepEqual(latest(live), ["primary"]);
+  live.apply({ type: "model_request_started", providerId: "provider", modelId: "delegate" });
+  assert.deepEqual(latest(live), ["delegate"]);
+  live.apply({ type: "agent_end" });
+  assert.deepEqual(live.apply({ type: "model_request_started", providerId: "provider", modelId: "late" }), []);
+  live.apply({ type: "agent_start" });
+  assert.deepEqual(latest(live), ["delegate", undefined]);
+
+  const ids = new Map([["a1", "primary"], ["a2", "primary"], ["a3", "delegate"]]);
+  const history = sample.split("\n").map((line) => {
+    const entry = JSON.parse(line);
+    const id = ids.get(entry.id);
+    if (id) Object.assign(entry.message, { provider: "provider", model: id });
+    return JSON.stringify(entry);
+  }).join("\n");
+  const replay = new PiToV4Projector("s1", "e1");
+  replay.replay(readPiJsonl(history).events);
+  assert.deepEqual(latest(replay), ["primary", "delegate"]);
+});
+
+test("updates same-model thinking changes and replays recorded levels without guessing", () => {
+  const projector = new PiToV4Projector("s1", "e1");
+  const request = { type: "model_request_started", providerId: "provider", modelId: "model" } as const;
+  const levels = () => projector.getSnapshot().rows.window
+    .filter((row) => row.kind === "turnHeader")
+    .map((row) => row.lastRequestModel?.thinkingLevel);
+
+  projector.apply({ type: "agent_start" });
+  projector.apply({ ...request, thinkingLevel: "high" });
+  assert.deepEqual(levels(), ["high"]);
+  projector.apply({ ...request, thinkingLevel: "off" });
+  assert.deepEqual(levels(), ["off"]);
+  assert.deepEqual(projector.apply({ ...request, thinkingLevel: "off" }), []);
+
+  const history = sample.split("\n").map((line) => {
+    const entry = JSON.parse(line);
+    if (entry.message?.role === "assistant") {
+      Object.assign(entry.message, { provider: "provider", model: "model" });
+      if (entry.id === "a1") entry.message.thinkingLevel = "off";
+      if (entry.id === "a2") entry.message.thinkingLevel = "high";
+    }
+    return JSON.stringify(entry);
+  }).join("\n");
+  projector.replay(readPiJsonl(history).events);
+  assert.deepEqual(levels(), ["off", undefined]);
+});
+
+test("automatic compaction does not split an active turn or its model facts on replay", () => {
+  const content = [
+    '{"type":"session","version":3,"id":"s1","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/work"}',
+    '{"type":"message","id":"u1","timestamp":"2026-01-02T03:04:06.000Z","message":{"role":"user","content":"do work"}}',
+    '{"type":"message","id":"a1","timestamp":"2026-01-02T03:04:07.000Z","message":{"role":"assistant","provider":"p","model":"model-a","content":[{"type":"toolCall","id":"c1","name":"read","arguments":{}}]}}',
+    '{"type":"message","id":"t1","timestamp":"2026-01-02T03:04:08.000Z","message":{"role":"toolResult","toolCallId":"c1","toolName":"read","content":"ok","isError":false}}',
+    '{"type":"compaction","id":"c2","parentId":"t1","timestamp":"2026-01-02T03:04:09.000Z","summary":"compressed context","firstKeptEntryId":"c2","tokensBefore":100}',
+    '{"type":"message","id":"a2","timestamp":"2026-01-02T03:04:10.000Z","message":{"role":"assistant","provider":"p","model":"model-b","content":[{"type":"text","text":"done"}]}}',
+  ].join("\n");
+  const projector = new PiToV4Projector("s1", "e1");
+  projector.replay(readPiJsonl(content).events);
+  const headers = projector.getSnapshot().rows.window.filter((row) => row.kind === "turnHeader");
+  assert.equal(headers.length, 1);
+  assert.equal(headers[0]?.kind === "turnHeader" ? headers[0].lastRequestModel?.modelId : "", "model-b");
+});
+
 test("replay does not publish the first-message title", () => {
   const events = readPiJsonl(sample).events;
   const projector = new PiToV4Projector("s1", "e1");

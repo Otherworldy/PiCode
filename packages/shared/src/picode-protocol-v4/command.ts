@@ -424,6 +424,7 @@ export const commandResultSchema = z.discriminatedUnion("type", [
     // fork 仅保留旧 ACK 解码兼容；新 editUserQuery 不再生成 child session。
     disposition: z.enum(["rewind", "fork", "blocked"]),
     sessionId: z.string().min(1),
+    modelSelection: modelSelectionSchema.nullable().optional(),
     reasonCode: z.string().min(1).optional(),
     preview: v4ConversationFileRewindPreviewResultSchema.optional(),
   }),

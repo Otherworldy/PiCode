@@ -1,5 +1,7 @@
+import type { ModelSelection } from "@picode/contracts";
 import type { AttachmentRef } from "@picode/shared/picode-protocol-v4";
 import type { HostQueue, QueueConsumerClaim } from "./host-queue.js";
+import { configuredModelUnavailable } from "./model-configuration.js";
 import {
   appendFileAttachments,
   loadPromptImages,
@@ -61,10 +63,16 @@ export function piHostBlocksResidency(input: {
 
 function queuedSelection(selection: SubmissionModel | undefined) {
   if (!selection?.providerId || !selection.modelId) return undefined;
+  const options = {
+    ...(selection.thought ? { reasoningLevel: selection.thought } : {}),
+    ...(selection.pluginConfiguration !== undefined
+      ? { pluginConfiguration: selection.pluginConfiguration }
+      : {}),
+  };
   return {
     providerId: selection.providerId,
     modelId: selection.modelId,
-    ...(selection.thought ? { options: { reasoningLevel: selection.thought } } : {}),
+    ...(Object.keys(options).length ? { options } : {}),
   };
 }
 
@@ -72,6 +80,16 @@ export interface SubmissionModel {
   providerId: string;
   modelId: string;
   thought?: string;
+  pluginConfiguration?: string;
+}
+
+function submissionModel(selection: ModelSelection): SubmissionModel {
+  return {
+    providerId: selection.providerId,
+    modelId: selection.modelId,
+    thought: selection.options?.reasoningLevel,
+    pluginConfiguration: selection.options?.pluginConfiguration,
+  };
 }
 
 export interface AdmitSendInput {
@@ -107,6 +125,7 @@ export class CommandBridge {
     private readonly noteAttachments?: (attachments: AttachmentRef[]) => void,
     private readonly extensionCommands?: ExtensionCommandRunner,
     private readonly resolveDeclarativeCommand?: (text: string) => Promise<string | undefined>,
+    private readonly currentModel?: () => ModelSelection | undefined,
   ) {}
 
   cancelGuide(queueItemId: string): boolean {
@@ -122,6 +141,15 @@ export class CommandBridge {
   }
 
   async admitSend(input: AdmitSendInput): Promise<AdmitSendResult> {
+    const current = this.currentModel?.();
+    const configuration = current?.options?.pluginConfiguration;
+    const selected = input.modelSelection;
+    if (current && configuration !== undefined && (!selected || (
+      selected.providerId === current.providerId && selected.modelId === current.modelId &&
+      selected.pluginConfiguration === undefined
+    ))) {
+      input = { ...input, modelSelection: { ...(selected ?? submissionModel(current)), pluginConfiguration: configuration } };
+    }
     if (input.consumer && !this.queue.ownsConsumer(input.consumer)) throw this.consumerBusy();
     const extensionText = registeredExtensionCommandText(
       input.text,
@@ -140,6 +168,12 @@ export class CommandBridge {
       if (input.requireIdle && busy) throw this.consumerBusy();
       if (extensionText) return await this.runExtension(input, extensionText, false);
       if (!input.requireIdle && busy && input.delivery === "guide" && this.session.isStreaming) {
+        const requested = input.modelSelection;
+        // Pi 只在新 run 发 before_agent_start。配置改变时等到下一轮再应用，避免当前轮用旧绑定。
+        if (requested?.pluginConfiguration !== undefined && (
+          requested.providerId !== current?.providerId || requested.modelId !== current.modelId ||
+          requested.pluginConfiguration !== configuration
+        )) return this.enqueue(input);
         // GUIDE 已交付后仍由 HostQueue 持有可见事实；reserved 阻止普通 drain 重复投递。
         const item = this.queue.createItem({
           sourceCommandId: input.commandId,
@@ -239,17 +273,7 @@ export class CommandBridge {
       const selected = item.modelSelection;
       try {
         if (item.kind !== "sendText") throw new Error(`Unsupported queued input: ${item.kind}`);
-        await this.useModel(
-          selected
-            ? {
-                providerId: selected.providerId,
-                modelId: selected.modelId,
-                ...(selected.options?.reasoningLevel
-                  ? { thought: selected.options.reasoningLevel }
-                  : {}),
-              }
-            : undefined,
-        );
+        await this.useModel(selected ? submissionModel(selected) : undefined);
         const text = await this.expandDeclarativeCommand(item.text);
         await this.promptNow("prompt", text, item.attachments, false, undefined, {
           sourceCommandId: item.sourceCommandId,
@@ -308,10 +332,17 @@ export class CommandBridge {
   }
 
   private async useModel(selection: SubmissionModel | undefined): Promise<void> {
-    if (!selection?.providerId || !selection.modelId || !this.applyModel) return;
-    // admission 不因目录抖动阻断发送：失败只告警，下一次提交会重新携带选择。
+    if (!selection) return;
+    if (!selection.providerId || !selection.modelId || !this.applyModel) {
+      if (selection.pluginConfiguration !== undefined)
+        throw configuredModelUnavailable(selection.providerId, selection.modelId);
+      return;
+    }
     const applied = await this.applyModel(selection);
     if (applied === false) {
+      if (selection.pluginConfiguration !== undefined)
+        throw configuredModelUnavailable(selection.providerId, selection.modelId);
+      // 普通选模沿用目录抖动时的 admission 兼容行为。
       console.warn("pi-host submission model not applied", {
         providerId: selection.providerId,
         modelId: selection.modelId,

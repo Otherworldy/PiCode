@@ -42,6 +42,8 @@ export interface PluginGuiOpenSurfaceRequest {
   sessionId?: string;
   params?: Record<string, unknown>;
   frozenContext?: PluginGuiFrozenContext;
+  /** Renderer-only confirmation bound to the originating Composer. */
+  confirmation?: { actionId: string; onResult: (result: PluginGuiCallResult) => boolean };
 }
 
 export interface PluginGuiMentionItem {

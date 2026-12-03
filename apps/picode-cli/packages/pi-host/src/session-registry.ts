@@ -133,14 +133,14 @@ export interface HostedSession {
   branchFrom?(entryId: string): { sessionId: string; sessionFile: string };
   reloadHistory(content: string): void;
   hydrateHistory(content: string): HistoryHydrationTiming;
-  setModel(provider: string, modelId: string, thought?: string): Promise<void>;
+  setModel(provider: string, modelId: string, thought?: string, pluginConfiguration?: string): Promise<void>;
   /**
    * 当前模型选型（Pi session 事实 + 投影 thought）。
    * 投影 config 只是派生展示，不能当作“当前模型”的判据。
    */
   getCurrentModelSelection():
     | ({ providerId: string; modelId: string } & {
-        options?: { reasoningLevel: string };
+        options?: { reasoningLevel?: string; pluginConfiguration?: string };
       })
     | undefined;
   setThinkingLevel(level: string): void;
@@ -1373,6 +1373,28 @@ export class HostSessionRegistry {
     };
     // 入队、删除、改写都走 replaceQueue。不推出去，界面看不到，也取消不了。
     projector.bindQueuePublish(emit);
+    const getCurrentModelSelection: HostedSession["getCurrentModelSelection"] = () => {
+      const current = pi.currentModel;
+      if (!current) return undefined;
+      const thought = pi.thinkingLevel ?? projector.getSnapshot().config.thought;
+      const configuration = pi.pluginModelConfiguration;
+      return {
+        ...current,
+        ...(thought || configuration !== undefined
+          ? { options: { ...(thought ? { reasoningLevel: thought } : {}), ...(configuration !== undefined ? { pluginConfiguration: configuration } : {}) } }
+          : {}),
+      };
+    };
+    const configuredSelectionPatch = (thought: string) => {
+      const selection = getCurrentModelSelection();
+      const pluginConfiguration = selection?.options?.pluginConfiguration;
+      if (selection && pluginConfiguration !== undefined) {
+        return { modelSelection: { ...selection, options: { pluginConfiguration, ...(thought ? { reasoningLevel: thought } : {}) } } };
+      }
+      return projector.getSnapshot().config.modelSelection?.options?.pluginConfiguration !== undefined
+        ? { modelSelection: undefined }
+        : {};
+    };
     const applyModel = async (selection: SubmissionModel): Promise<boolean> => {
       const provider = selection.providerId.trim();
       const modelId = selection.modelId.trim();
@@ -1386,15 +1408,15 @@ export class HostSessionRegistry {
         ? current.providerId === provider && current.modelId === modelId
         : projector.getSnapshot().config.provider === provider &&
           projector.getSnapshot().config.model === modelId;
-      if (sameModel) {
+      if (sameModel && selection.pluginConfiguration === undefined) {
         if (thought && thought !== projector.getSnapshot().config.thought) {
           pi.setThinkingLevel?.(mapThought(thought));
-          emit(projector.setConfig({ thought }));
+          emit(projector.setConfig({ thought, ...configuredSelectionPatch(thought) }));
         }
         return true;
       }
       if (!pi.setModel) return false;
-      const applied = await pi.setModel(provider, modelId, thought);
+      const applied = await pi.setModel(provider, modelId, thought, selection.pluginConfiguration);
       if (applied === false) {
         // 目标模型不在 Pi ModelRuntime：过去这里静默沿用旧模型，界面却显示已切换。
         // 失败交给调用方上行（switchModelConfig）或 warn 降级（admission）。
@@ -1404,11 +1426,13 @@ export class HostSessionRegistry {
         });
         return false;
       }
+      const effectiveThought = selection.pluginConfiguration !== undefined ? (pi.thinkingLevel ?? thought) : thought;
       emit(
         projector.setConfig({
           provider,
           model: modelId,
-          ...(thought ? { thought } : {}),
+          ...(effectiveThought ? { thought: effectiveThought } : {}),
+          ...configuredSelectionPatch(effectiveThought ?? ""),
         }),
       );
       return true;
@@ -1476,6 +1500,7 @@ export class HostSessionRegistry {
         },
       },
       (text) => this.options.resolveDeclarativeCommand?.(meta.cwd, text) ?? Promise.resolve(undefined),
+      getCurrentModelSelection,
     );
     const publishContext = () => {
       emit(projector.setCompactionModel(pi.compactionModel?.()));
@@ -1937,6 +1962,7 @@ export class HostSessionRegistry {
         model: pi.currentModel.modelId,
         ...(live ? { thought: live } : {}),
         ...(levels.length > 0 ? { thoughtLevels: levels } : {}),
+        ...configuredSelectionPatch(live ?? ""),
       });
     }
     publishContext();
@@ -2072,9 +2098,9 @@ export class HostSessionRegistry {
           meta.subagentOwner,
         ),
       compact: () => pi.compact(),
-      setModel: async (provider, modelId, thought) => {
+      setModel: async (provider, modelId, thought, pluginConfiguration) => {
         // 切换失败必须上行：静默成功会让 UI 停在“已切换”而 runtime 仍是旧模型。
-        const applied = await applyModel({ providerId: provider, modelId, thought });
+        const applied = await applyModel({ providerId: provider, modelId, thought, pluginConfiguration });
         publishContext();
         if (!applied) {
           throw Object.assign(new Error(`model not available in runtime: ${provider}/${modelId}`), {
@@ -2082,21 +2108,11 @@ export class HostSessionRegistry {
           });
         }
       },
-      // switchModelConfig 的 noop 判定与结果校验都必须看 Pi 事实，不能看投影。
-      getCurrentModelSelection: () => {
-        const current = pi.currentModel;
-        if (!current) return undefined;
-        const thought = projector.getSnapshot().config.thought;
-        return {
-          providerId: current.providerId,
-          modelId: current.modelId,
-          ...(thought ? { options: { reasoningLevel: thought } } : {}),
-        };
-      },
+      getCurrentModelSelection,
       setThinkingLevel: (level) => {
         pi.setThinkingLevel?.(mapThought(level));
         // 协议层不再伪造 Core 选模事件，真实 setter 必须把档位变化发布给所有订阅者。
-        emit(projector.setConfig({ thought: level }));
+        emit(projector.setConfig({ thought: level, ...configuredSelectionPatch(level) }));
       },
       setSessionName: (name) => {
         pi.setSessionName?.(name);
@@ -2242,6 +2258,15 @@ export class HostSessionRegistry {
           // 被回退掉的那条分支的数字。
           if (pi.contextEvents) emit(projector.reload(pi.contextEvents()));
           else emit(projector.truncateFrom(targetId));
+          // Row replay 只重建历史。会话配置直接读取导航完成后的 SDK 事实。
+          const model = getCurrentModelSelection();
+          emit(projector.setConfig({
+            provider: model?.providerId ?? "",
+            model: model?.modelId ?? "",
+            thought: model?.options?.reasoningLevel ?? "",
+            thoughtLevels: pi.thoughtLevels?.() ?? [],
+            modelSelection: model,
+          }));
           // 先收起「正在总结」，再补正文。反过来会把刚补上的摘要一起裁掉。
           if (summarize) emit(projector.noteBranchSummary(false));
           const summaryText = result?.summaryEntry?.summary?.trim() ?? "";

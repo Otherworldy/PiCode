@@ -77,6 +77,10 @@ nodes:
         symbol: V4ComposerModelControlsImpl
       - file: packages/ui/src/v4/SessionPane.tsx
         symbol: handleSelectModel
+      - file: packages/ui/src/v4/composer/useComposerModelMenuItems.tsx
+        symbol: useComposerModelMenuItems
+    invariants:
+      - "Composer model menu plugin actions are scoped to the Composer target and use the native plugin GUI action path."
   - id: surface.automation-edit
     kind: ui-surface
     label: Automation edit model control

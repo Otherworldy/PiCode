@@ -49,7 +49,7 @@ const UNIFIED_SLOT_IDS = [
   "workspace.todos.actions",
   "workspace.files.actions",
   "settings.section",
-  // Action (14)
+  // Action (15)
   "app.sidebar.nav",
   "app.commandPalette",
   "workspace.header.actions",
@@ -63,6 +63,7 @@ const UNIFIED_SLOT_IDS = [
   "session.selection.actions",
   "session.composer.toolbar",
   "session.composer.actionMenu",
+  "session.composer.modelMenu",
   "session.composer.footer",
   // Mention (1)
   "session.composer.contextProvider",

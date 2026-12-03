@@ -53,6 +53,7 @@ export interface ModelSelectGroupItem {
   name: string;
   badgeLabel?: string;
   supportsVisionInput?: boolean;
+  thoughtLevels?: readonly string[];
 }
 
 export interface ModelSelectConnectionOption {
@@ -168,6 +169,8 @@ interface ModelConfigSelectProps {
   showProviderLevel?: boolean;
   /** 覆盖 provider 二级模型菜单样式；缺省按内容扩展并保留最小宽度。 */
   providerSubmenuClassName?: string;
+  /** 附加在模型单选组与固定页脚之间的普通菜单动作。 */
+  additionalMenuItems?: ReactNode;
   footerActions?: readonly ModelSelectFooterAction[];
   manageModelsLabel?: string;
   onManageModels?: () => void;
@@ -216,6 +219,7 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
   formatTriggerLabel,
   showProviderLevel,
   providerSubmenuClassName,
+  additionalMenuItems,
   footerActions = EMPTY_MODEL_SELECT_FOOTER_ACTIONS,
   manageModelsLabel,
   onManageModels,
@@ -636,9 +640,15 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
             : hasSelectableModel
               ? renderModelItems(modelGroups[0]?.items ?? [])
               : null}
+          {additionalMenuItems ? (
+            <>
+              {hasSelectableModel || leadingItems?.length ? <DropdownMenuSeparator /> : null}
+              {additionalMenuItems}
+            </>
+          ) : null}
           {renderedFooterActions.length > 0 ? (
             <div className="sticky bottom-0 z-10 bg-menu after:absolute after:left-0 after:top-full after:h-1 after:w-full after:bg-menu after:content-['']">
-              {hasSelectableModel ? <DropdownMenuSeparator /> : null}
+              {hasSelectableModel || additionalMenuItems ? <DropdownMenuSeparator /> : null}
               {renderedFooterActions.map((action) => (
                 <DropdownMenuItem
                   key={action.key}

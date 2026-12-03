@@ -10,6 +10,7 @@ export interface NativePluginUiRuntime {
    * `trusted` 来自节点的真实点击/提交事件，渲染器不批量、不重放、不伪造手势。
    */
   invoke(actionId: string, gesture: NativePluginUiGesture): void;
+  onCancel?(): void;
   openSurface?(surfaceId: string, params?: Record<string, PluginUiScalar>): void;
   streams?: Readonly<Record<string, string>>;
 }

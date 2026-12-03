@@ -211,7 +211,7 @@ PiCode 原生插件通过 **PiCode 统一 GUI Bridge（`nativePlugin/gui`）** �
 | `icon` | `name`（支持 `$bind`，枚举：`terminal \| cpu \| activity \| stop \| play \| logs \| refresh \| trash \| clock \| check \| alert \| chevronRight \| lightbulb \| layout \| target \| listChecks`）、`tone`（`default \| subtle \| subtlest \| neutral \| info \| warning \| danger \| success`） |
 | `stepGlyph` | `status`（支持 `$bind`，枚举：`pending \| in_progress \| inProgress \| completed`，复用宿主 14px 步骤圆点图形：空心环 / 旋转弧 / 实心绿勾） |
 | `row` / `column` | `gap`（`none \| xs \| sm \| md`）、`justify`（`start \| between \| end`）、`align`（`start \| center \| stretch`）、`density`（`default \| compact \| header \| item \| toolbar`）、`grow`；`row` 额外支持 `wrap` 与整行可点击交互（`action`、`params`、`openSurface`） |
-| `collapsible` | `header`（`PluginUiNode`）、`body`（`PluginUiNode`）、`variant`（`section \| composerDrawer`，分别对齐状态胶囊折叠分区与输入框上方圆角贴合抽屉）、`defaultOpen`（布尔） |
+| `collapsible` | `header`（`PluginUiNode`）、`body`（`PluginUiNode`）、`variant`（`section \| composerDrawer`，分别对齐状态胶囊折叠分区与输入框上方圆角贴合抽屉）、`defaultOpen`（布尔）、`persistKey`（可选非空字符串，最长 128 字符；仅在 `session.capsule.section` 的会话级根节点记住本客户端的开合状态） |
 | `list` | 静态 `items` 或动态 `each` + `template`（迭代作用域通过 `$item` 读取），支持 `direction`（`column \| row`）、`wrap`、`gap`（`none \| xs \| sm`）、`emptyText` |
 | `table` | `columns`（静态或 `$i18n` 表头）、`rows`（二维字符串数组或 `$bind`） |
 | `log` | `streamId`（流通道 ID 或 `$bind`）或静态 `lines`、`maxLines`（1..5000）、`presentation`（`card \| panel`，`panel` 用于侧栏/底栏无外框满高流式终端）、`running`（布尔或 `$bind`，展示运行中指示器） |
@@ -282,7 +282,7 @@ export default function registerExtension(pi: unknown) {
   - `gui.getActiveMode()` / `gui.onModeChange((active, modeId) => ...)` / `await gui.requestModeChange(modeId | null)`（插件只能请求切换自身模式或退出自身激活模式，禁止越权抢占他人模式）；
   - `gui.beginReviewHold(holdId, { modeId? })` / `gui.settleReviewHold(holdId)`：打开审阅面板期间保持当前回合为运行中，退出模式、点击全局 Stop 或撤销插件时宿主自动结算并恢复输入路由。
 
-## 统一挂载点矩阵（4 类容器 × 30 个挂载点）
+## 统一挂载点矩阵（4 类容器 × 31 个挂载点）
 
 客户端使用 4 个通用容器承载全部标准挂载点；`< 768px` 窄屏与配对手机视口自动将侧栏与底栏面板映射为全屏可关闭抽屉 Sheet。
 
@@ -290,8 +290,55 @@ export default function registerExtension(pi: unknown) {
 | --- | --- | --- |
 | 面板容器（`PluginPaneHost`） | `native` / `page` | `app.mainView`、`workspace.sidePane.tab`、`workspace.bottomPane.tab`、`app.dialog`、`settings.tab` |
 | 区块与卡片容器（`PluginSectionHost`） | `native` / `page` | `session.capsule.section`、`session.header`、`session.tool.renderer`（固定保留 `<ToolLayout>` 折叠摘要外壳，自定义视图只挂展开区）、`session.inline`、`session.interaction`、`session.composer.above`、`workspace.git.actions`、`workspace.todos.actions`、`workspace.files.actions`、`settings.section` |
-| 轻量触发项与徽章（`PluginActionItems`） | 仅 `native` | `app.sidebar.nav`、`app.commandPalette`、`workspace.header.actions`、`workspace.menu`、`session.menu`、`session.row.badge`、`workspace.files.menu`、`session.capsule.badge`、`session.tool.actions`、`session.message.actions`、`session.selection.actions`、`session.composer.toolbar`、`session.composer.actionMenu`、`session.composer.footer` |
+| 轻量触发项与徽章（`PluginActionItems`） | 仅 `native` | `app.sidebar.nav`、`app.commandPalette`、`workspace.header.actions`、`workspace.menu`、`session.menu`、`session.row.badge`、`workspace.files.menu`、`session.capsule.badge`、`session.tool.actions`、`session.message.actions`、`session.selection.actions`、`session.composer.toolbar`、`session.composer.actionMenu`、`session.composer.modelMenu`、`session.composer.footer` |
 | 输入上下文源（`PluginMentionHost`） | 仅 `native` | `session.composer.contextProvider` |
+
+### Composer 模型菜单动作
+
+`session.composer.modelMenu` 的每条 `native` 贡献对应模型菜单中的一条动作。宿主用 `title`、`titleI18n` 和 `icon` 渲染文字和图标。为必填的 `view` 提供一个简单的原生节点即可。
+
+- `scope: "workspace"` 可用于新建会话草稿和已有会话，始终按工作区派发，不传会话 ID。
+- `scope: "session"` 仅在 Composer 已有会话时显示，派发给该会话。
+- 设置 `targetSurfaceId` 可打开同一插件的 `native` 或 `page` 面板或对话框。省略该字段时，宿主调用 `actions[0].id`，没有声明动作时使用贡献 `id`。自定义逻辑由工作区 `runner` 或会话扩展通过 `gui.onCall` 注册的同名处理器实现。
+
+动作成功时可返回 `{ "kind": "selectModel", "providerId": "my-provider", "modelId": "my-model" }`。PiCode 核对目标是否仍在当前输入框的可选模型目录中，再应用这次选择。输入框会显示新模型，下次发送使用该选择。其他返回数据仍由插件自用。
+
+以下 `.picode-plugin/plugin.json` 在模型菜单中添加一个打开工作区对话框的动作。
+
+```json
+{
+  "name": "example-model-notes",
+  "version": "1.0.0",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "open-model-notes",
+        "kind": "ui",
+        "version": 1,
+        "slot": "session.composer.modelMenu",
+        "scope": "workspace",
+        "renderer": "native",
+        "title": "Model notes",
+        "titleI18n": { "zh-CN": "模型备注" },
+        "icon": "lightbulb",
+        "targetSurfaceId": "model-notes",
+        "view": { "type": "text", "text": "Model notes" }
+      },
+      {
+        "id": "model-notes",
+        "kind": "ui",
+        "version": 1,
+        "slot": "app.dialog",
+        "scope": "workspace",
+        "renderer": "native",
+        "title": "Model notes",
+        "view": { "type": "text", "text": "Choose a model that fits the task." }
+      }
+    ]
+  }
+}
+```
 
 ## 隔离页面（`renderer: "page"`）与 GUI Bridge
 

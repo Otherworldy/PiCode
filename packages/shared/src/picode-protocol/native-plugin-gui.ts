@@ -11,6 +11,7 @@ import {
   NATIVE_PLUGIN_GUI_MAX_SELECTED_TEXT_CHARS,
   NATIVE_PLUGIN_GUI_MAX_STREAM_BYTES,
   zcodeNativePluginGuiContainerSchema,
+  zcodeNativePluginGuiModelMenuSchema,
   zcodeNativePluginGuiParamsObjectSchema,
   zcodeNativePluginGuiScopeKindSchema,
   zcodeNativePluginGuiSlotSchema,
@@ -77,6 +78,7 @@ export const zcodeNativePluginGuiFrozenContextSchema = z.strictObject({
   installedPluginId: id.optional(),
   surfaceId: contributionId.optional(),
   slot: zcodeNativePluginGuiSlotSchema.optional(),
+  modelMenu: zcodeNativePluginGuiModelMenuSchema.optional(),
 });
 export type ZCodeNativePluginGuiFrozenContext = z.infer<
   typeof zcodeNativePluginGuiFrozenContextSchema
@@ -228,6 +230,14 @@ export const zcodeNativePluginGuiContributionDescriptorSchema = z.strictObject({
   badge: z.union([z.string(), z.strictObject({ $bind: z.string(), fallback: z.string().optional() })]).optional(),
   shortcut: z.string().min(1).max(32).optional(),
   targetSurfaceId: contributionId.optional(),
+  confirmActionId: contributionId.optional(),
+  initialStateActionId: contributionId.optional(),
+  configuredModel: z.strictObject({
+    providerId: z.string().min(1).max(200),
+    modelId: z.string().min(1).max(500),
+    displayName: z.string().min(1).max(200).optional(),
+    displayNameI18n: localizedMapSchema.optional(),
+  }).optional(),
   toolNames: z.array(z.string().min(1).max(128)).max(32).optional(),
   view: z.json().optional(),
   pageEntry: z.string().min(1).max(512).optional(),

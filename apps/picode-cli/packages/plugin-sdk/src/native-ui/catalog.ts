@@ -149,6 +149,7 @@ const SLOT_SOURCES: readonly SlotSource[] = [
   { id: "session.selection.actions", container: "action", renderers: NATIVE_ONLY, scopes: ["session", "resource"], supported: true },
   { id: "session.composer.toolbar", container: "action", renderers: NATIVE_ONLY, scopes: ["session"], supported: true },
   { id: "session.composer.actionMenu", container: "action", renderers: NATIVE_ONLY, scopes: ["session"], supported: true },
+  { id: "session.composer.modelMenu", container: "action", renderers: NATIVE_ONLY, scopes: ["workspace", "session"], supported: true },
   { id: "session.composer.footer", container: "action", renderers: NATIVE_ONLY, scopes: ["session"], supported: true },
 
   // 4. 输入上下文源（PluginMentionHost：仅限 native）

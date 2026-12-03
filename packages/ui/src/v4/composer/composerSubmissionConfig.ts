@@ -16,6 +16,7 @@ export function createComposerSubmissionConfig(
     | null
     | undefined,
   view: ModelSelectionView | null,
+  configuredModels: readonly Pick<ModelSelection, "providerId" | "modelId">[] = [],
 ): ComposerSubmissionConfig | null {
   // 只读子会话和未挂载 Composer 的 SessionPane 不提供草稿；这类场景没有可提交配置，
   // 不能因为渲染提交门禁而读取 undefined 并让整个会话区域崩溃。
@@ -25,6 +26,15 @@ export function createComposerSubmissionConfig(
   const selection = composer.modelSelection;
   const mode = submissionModeSchema.safeParse(composer.mode ?? "build");
   if (!mode.success) return null;
+  if (selection?.options?.pluginConfiguration && configuredModels.some((model) =>
+    model.providerId === selection.providerId && model.modelId === selection.modelId,
+  )) {
+    return Object.freeze({
+      mode: mode.data === "plan" ? "build" : mode.data,
+      planEnabled: false,
+      modelSelection: Object.freeze({ ...selection, options: Object.freeze({ ...selection.options }) }),
+    });
+  }
   const catalogHasProviders = (view?.providers.length ?? 0) > 0;
   const model =
     selection &&

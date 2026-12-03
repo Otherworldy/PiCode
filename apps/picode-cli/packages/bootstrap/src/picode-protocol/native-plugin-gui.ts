@@ -220,6 +220,12 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
                 ...(entry.badge !== undefined ? { badge: entry.badge } : {}),
                 ...(entry.shortcut ? { shortcut: entry.shortcut } : {}),
                 ...(entry.targetSurfaceId ? { targetSurfaceId: entry.targetSurfaceId } : {}),
+                ...(resolution.declaration.renderer === "native" && entry.initialStateActionId
+                  ? { initialStateActionId: entry.initialStateActionId }
+                  : {}),
+                ...(entry.confirmActionId && entry.configuredModel
+                  ? { confirmActionId: entry.confirmActionId, configuredModel: entry.configuredModel }
+                  : {}),
                 ...(entry.toolNames ? { toolNames: entry.toolNames } : {}),
                 ...(resolution.declaration.renderer === "native"
                   ? { view: resolution.declaration.view as never }

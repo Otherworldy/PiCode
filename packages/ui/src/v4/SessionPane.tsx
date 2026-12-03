@@ -75,8 +75,7 @@ import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 import { buildGenUiModelContext } from "@picode/shared/gen-ui";
 import { useWorkspaceHomePath } from "@/hooks/useWorkspaceHomePath.js";
 import { prepareWorkspaceWithZCodeSessionService } from "@/hooks/useWorkspacePrepare.js";
-import { decodeCustomModelValue, encodeCustomModelValue } from "@/lib/picodeCustomModelValue.js";
-import { parseModelPickerValue } from "@/lib/picodeSessionProjection.js";
+import { decodeCustomModelValue } from "@/lib/picodeCustomModelValue.js";
 import { captureComposerRecentSubmission } from "@/lib/composerRecent.js";
 import { resolveProviderLabel } from "@/lib/registryProviderView.js";
 import {
@@ -84,6 +83,7 @@ import {
   useDraftConfigControl,
 } from "@/v4/composer/useDraftConfigControl.js";
 import type { ModelSelectionSource } from "@/v4/composer/V4ComposerToolbar.js";
+import { useConfiguredComposerModels } from "@/v4/composer/useComposerModelMenuItems.js";
 import { formatModelChangeLabel } from "@/v4/composer/modelTriggerDisplay.js";
 import { collaborationModeMismatch } from "@/v4/composer/collaborationModeSync.js";
 import { resolveAppFollowupMode } from "@/v4/composer/followupModeSettings.js";
@@ -1149,6 +1149,8 @@ export function SessionPane({
     modelSelectionService,
   });
 
+  const configuredModels = useConfiguredComposerModels(workspaceKey, sessionId);
+
   // Composer 保存下一次 Submission 的 renderer intent；prewarm session 仅承载草稿预热。
   const {
     composerDraft,
@@ -1161,6 +1163,7 @@ export function SessionPane({
     handleDraftSwitchMode,
     promoteComposerDraft,
     captureAcceptedModelSelection,
+    prepareRewindModelSelection,
     replaceComposerDraft,
     updateComposerContent,
   } = useDraftConfigControl({
@@ -1171,6 +1174,7 @@ export function SessionPane({
     sessionConfig: snapshot?.sessionId === sessionId ? snapshot.config : null,
     agentStartupAllowed: draftAgentStartupAllowed,
     modelSelectionService,
+    configuredModels,
   });
   const modelSelectionView =
     modelSelectionRead.state.status === "ready" ? modelSelectionRead.state.view : null;
@@ -1199,12 +1203,12 @@ export function SessionPane({
   }, [draftConfigRef, modelSelectionView?.revision, sessionId, workspaceIdentity, workspacePath]);
   const recommendStartPlan = useStartPlanRecommendation(modelSelectionView);
   const createSubmissionFromComposer = useCallback(
-    () => createComposerSubmissionConfig(draftConfigRef.current, modelSelectionView),
-    [draftConfigRef, modelSelectionView],
+    () => createComposerSubmissionConfig(draftConfigRef.current, modelSelectionView, configuredModels),
+    [configuredModels, draftConfigRef, modelSelectionView],
   );
   const composerSubmissionReady = useMemo(
-    () => createComposerSubmissionConfig(draftConfig, modelSelectionView) !== null,
-    [draftConfig, modelSelectionView],
+    () => createComposerSubmissionConfig(draftConfig, modelSelectionView, configuredModels) !== null,
+    [configuredModels, draftConfig, modelSelectionView],
   );
   const codingPlanUpgradeDialog = useOptionalCodingPlanUpgradeDialog();
   const openSettingsTab = useOptionalTabStore((state) => state.openSettingsTab);
@@ -1892,6 +1896,7 @@ export function SessionPane({
       if (rewindDraftBlocked()) return false;
       const current = snapshotRef.current;
       if (!sessionId || current === null) return false;
+      const applyRewoundSelection = prepareRewindModelSelection();
       const attachmentPreviewUrls = await readRewindAttachmentPreviewUrls(
         { rowId: input.rowId, entityId: input.entityId },
         input.attachments ?? [],
@@ -1938,6 +1943,10 @@ export function SessionPane({
           releaseAttachmentPreviewUrls(attachmentPreviewUrls);
           return false;
         }
+        if (ack.result?.type === "editUserQuery" && ack.result.disposition === "rewind" &&
+            ack.result.modelSelection !== undefined) {
+          applyRewoundSelection(ack.result.modelSelection);
+        }
         setComposerRestoreRequest({
           requestId: nextComposerRestoreRequestIdRef.current++,
           sessionId,
@@ -1966,6 +1975,7 @@ export function SessionPane({
     [
       dispatchCommand,
       intl,
+      prepareRewindModelSelection,
       readRewindAttachmentPreviewUrls,
       rewindDraftBlocked,
       sessionId,
@@ -2801,7 +2811,7 @@ export function SessionPane({
         return false;
       }
       const draftSelection = draftConfigRef.current.modelSelection;
-      const submission = createComposerSubmissionConfig(draftConfigRef.current, modelSelectionView);
+      const submission = createComposerSubmissionConfig(draftConfigRef.current, modelSelectionView, configuredModels);
       const ack = await dispatchCommand(
         "editUserQuery",
         {
@@ -2836,7 +2846,7 @@ export function SessionPane({
       // fork ACK 只做旧协议解码兼容；新 edit 永不导航 child。blocked 由行内冲突弹窗处理。
       return ack;
     },
-    [dispatchCommand, draftConfigRef, modelSelectionView, sessionId],
+    [configuredModels, dispatchCommand, draftConfigRef, modelSelectionView, sessionId],
   );
 
   const dispatchRetryTurn = useCallback(
@@ -3239,6 +3249,8 @@ export function SessionPane({
     if (snapshot.control.phase !== "running") return;
     const config = draftConfigRef.current;
     if (!config.provider || !config.model) return;
+    // 插件配置随下一次 Submission 冻结。当前 switchModelConfig 仅传模型身份与档位。
+    if (config.modelSelection?.options?.pluginConfiguration !== undefined) return;
     const provider = config.provider;
     const modelId = config.model;
     const thought = config.thought ?? "";
@@ -3257,7 +3269,7 @@ export function SessionPane({
   }, [configCommandBarrier, dispatchConfigCas, draftConfigRef, intl, sessionId]);
 
   const handleSelectModel = useCallback(
-    (modelProvider: string, model: string, sourceModel: ModelSelectionSource | null) => {
+    (modelProvider: string, model: string, sourceModel: ModelSelectionSource | null, pluginConfiguration?: string) => {
       const resolvedProvider =
         modelProvider || draftConfigRef.current.provider || sourceModel?.provider || "";
       logger.debug("[v4-pane] onSelectModel", {
@@ -3265,7 +3277,7 @@ export function SessionPane({
         model,
         branch: "composer-submission-intent",
       });
-      handleDraftSelectModel(resolvedProvider, model);
+      handleDraftSelectModel(resolvedProvider, model, pluginConfiguration);
       void applyRunningModelSelection();
     },
     [applyRunningModelSelection, draftConfigRef, handleDraftSelectModel],
@@ -3280,28 +3292,25 @@ export function SessionPane({
   );
 
   const handleRecoverCustomModelSelection = useCallback(
-    async (value: string, sourceModel: ModelSelectionSource | null) => {
+    async (value: string, sourceModel: ModelSelectionSource | null, pluginConfiguration?: string) => {
       const decoded = decodeCustomModelValue(value);
       if (!decoded?.providerId) {
         return;
       }
       const displayProvider = provider ?? ZCODE_AGENT_PROVIDER;
-      let modelValue = value;
-      if (!decoded.modelName) {
-        const fallbackModel =
-          modelSelectionView?.providers.find(
-            (candidate) => candidate.providerId === decoded.providerId,
-          )?.models[0]?.modelId ?? (modelSelectionView ? null : undefined);
-        if (!fallbackModel) {
-          logger.warn("[v4-pane] custom provider 恢复跳过：provider 没有可用模型", {
-            customProviderId: decoded.providerId,
-            workspacePath,
-          });
-          return;
-        }
-        modelValue = encodeCustomModelValue(decoded.providerId, fallbackModel);
+      // 使用解码后的独立 ID，保留模型 ID 内的 `/` 和 `$`。
+      const modelId = decoded.modelName ??
+        modelSelectionView?.providers.find(
+          (candidate) => candidate.providerId === decoded.providerId,
+        )?.models[0]?.modelId;
+      if (!modelId) {
+        logger.warn("[v4-pane] custom provider 恢复跳过：provider 没有可用模型", {
+          customProviderId: decoded.providerId,
+          workspacePath,
+        });
+        return;
       }
-      const modelSelection = parseModelPickerValue(modelValue);
+      const modelSelection = { providerId: decoded.providerId, modelId };
       // Bug 原因：configOptions error 的 custom provider 选择绕过普通 onSelectModel；
       // 已绑定任务仍复用同一提示入口，草稿态由入口统一静默。
       showModelChangeNotice(sourceModel, {
@@ -3340,7 +3349,7 @@ export function SessionPane({
           provider: displayProvider,
           zcodeSessionService,
         });
-        handleDraftSelectModel(modelSelection.providerId, modelSelection.modelId);
+        handleDraftSelectModel(modelSelection.providerId, modelSelection.modelId, pluginConfiguration);
         store.setConfigOptions(workspacePath, prepareResult.configOptions ?? [], workspaceIdentity);
         store.setConfigOptionsStatus(workspacePath, "ready", workspaceIdentity);
         store.setSlashCommands(workspacePath, prepareResult.slashCommands ?? [], workspaceIdentity);
@@ -3364,6 +3373,7 @@ export function SessionPane({
     [
       provider,
       handleDraftSelectModel,
+      modelSelectionView,
       sessionId,
       showModelChangeNotice,
       workspaceIdentity,

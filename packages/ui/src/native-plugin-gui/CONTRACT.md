@@ -7,3 +7,4 @@
 2. `<PluginPaneHost />`（`components/`）：承载 `panel` 挂载点（主视图、弹窗、左右底栏标签、设置页标签），支持 `native` 与隔离 `page`，并在 `< 768px` 窄屏将侧/底栏标签自动映射为全屏可关闭 Sheet。
 3. `<PluginSectionHost />`（`components/`）：承载 `section` 挂载点（胶囊、页头、消息流内联、交互、自定义工具卡、输入区上下栏、Git/Todo/设置区块），支持 `native` 与隔离 `page`，零贡献时返回 `null`。
 4. `<PluginActionItems />` 与 `<PluginMentionHost />`（`components/`）：承载 `action` 与 `mention` 挂载点，仅接受 `native` 元数据，在真实手势时刻冻结上下文（`frozenContext`），零贡献时返回 `null`。
+   `session.composer.modelMenu` 展示工作区级和会话级动作，使用当前 Composer 的工作区身份和显式会话 ID。草稿使用显式 `null`，避免继承目录的活跃会话。详见 [模型菜单挂载点](../../../../docs/specs/picode-native-plugin-composer-model-menu.md)。

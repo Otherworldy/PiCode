@@ -268,13 +268,14 @@ export async function applyRequestedSessionConfig(
       Boolean(targetThought) &&
       targetThought !==
         (requestedSelection ? previousSelection?.options?.reasoningLevel : previousThought);
-    if (targetProvider && targetModel && (modelIdentityChanged || thoughtChanged)) {
+    const configuration = requestedSelection?.options?.pluginConfiguration;
+    if (targetProvider && targetModel && (modelIdentityChanged || thoughtChanged || configuration !== undefined)) {
       // 首发 Provider 不在 Registry 时抛 provider.notInRegistry，createSession 处捕获降级为
       // warn（会话保持 runtime 缺省，不连坐创建），语义与既有 config 应用失败一致。
-      await ensureProviderClientReady(host, sessionIdOf(record), targetProvider);
+      if (configuration === undefined) await ensureProviderClientReady(host, sessionIdOf(record), targetProvider);
       let actualThought = previousThought;
-      if (modelIdentityChanged) {
-        const result = await setSessionModel(record, `${targetProvider}/${targetModel}`);
+      if (modelIdentityChanged || configuration !== undefined) {
+        const result = await setSessionModel(record, requestedSelection ?? `${targetProvider}/${targetModel}`);
         actualThought = result.thoughtLevel ?? readActualThought(record);
       }
       if (targetThought && sessionThoughtLevels(record).includes(targetThought)) {

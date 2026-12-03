@@ -5,7 +5,7 @@ import { cn } from "@/components/lib/utils.js";
 import { Button } from "@/components/ui/button.js";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
-import type { PluginGuiFrozenContext } from "../contract.js";
+import type { PluginGuiFrozenContext, PluginGuiOpenSurfaceRequest } from "../contract.js";
 import {
   isNarrowPluginViewport,
   PLUGIN_GUI_NARROW_BREAKPOINT_PX,
@@ -19,8 +19,9 @@ export interface PluginPaneHostProps {
   surfaceId: string;
   sessionId?: string;
   frozenContext?: PluginGuiFrozenContext;
-  /** `auto` 在 `<768px` 窄屏将侧/底栏标签自动映射为全屏可关闭 Sheet 抽屉。 */
-  presentation?: "embedded" | "sheet" | "auto";
+  confirmation?: PluginGuiOpenSurfaceRequest["confirmation"];
+  /** `dialog` 使用宿主居中弹窗；`auto` 在窄屏将侧/底栏标签映射为 Sheet。 */
+  presentation?: "embedded" | "sheet" | "dialog" | "auto";
   title?: string;
   titleI18n?: Record<string, string>;
   onClose?: () => void;
@@ -43,6 +44,7 @@ function isPanelLogView(view: unknown): boolean {
  */
 export function PluginPaneHost({
   className,
+  confirmation,
   frozenContext,
   onClose,
   pluginId,
@@ -77,6 +79,7 @@ export function PluginPaneHost({
   const heading =
     resolveLocalizedText(locale, title, titleI18n) ??
     resolvePluginContributionTitle(contribution, locale);
+  const useDialog = presentation === "dialog";
   const useSheet = presentation === "sheet" || (presentation === "auto" && narrow);
   const effectiveSessionId =
     contribution.scope === "session" ? (sessionId ?? dir?.activeSessionId) : sessionId;
@@ -84,6 +87,7 @@ export function PluginPaneHost({
 
   const body = (
     <PluginSurfaceBody
+      confirmation={contribution.slot === "app.dialog" ? confirmation : undefined}
       contribution={contribution}
       frozenContext={frozenContext}
       onClose={onClose}
@@ -91,6 +95,46 @@ export function PluginPaneHost({
       sessionId={effectiveSessionId}
     />
   );
+
+  if (useDialog) {
+    return (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open) onClose?.();
+        }}
+      >
+        <DialogContent
+          aria-describedby={undefined}
+          className={cn(
+            "flex max-h-[min(680px,calc(100vh-2rem))] w-[min(520px,calc(100%-2rem))] flex-col gap-0 overflow-hidden p-0",
+            className,
+          )}
+          data-testid="plugin-pane-dialog"
+          showCloseButton={false}
+        >
+          <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-3">
+            <DialogTitle className="min-w-0 truncate text-ui-base font-medium text-foreground">
+              {heading}
+            </DialogTitle>
+            {onClose ? (
+              <Button
+                aria-label={intl.formatMessage({ id: "pluginUi.gui.closePanel" })}
+                data-testid="plugin-pane-dialog-close"
+                onClick={onClose}
+                size="icon-sm"
+                type="button"
+                variant="ghost"
+              >
+                <X className="size-4" />
+              </Button>
+            ) : null}
+          </header>
+          <div className="min-h-0 flex-1 overflow-auto bg-popover p-4">{body}</div>
+        </DialogContent>
+      </Dialog>
+    );
+  }
 
   if (useSheet) {
     return (

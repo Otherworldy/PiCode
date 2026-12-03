@@ -85,6 +85,18 @@ test("nativePlugin/gui routes self-contained state, streams, calls, interactions
             view: { type: "log", streamId: "main" },
           },
           {
+            id: "model-menu-action",
+            kind: "ui",
+            version: 1,
+            slot: "session.composer.modelMenu",
+            scope: "workspace",
+            renderer: "native",
+            title: "Refresh model notes",
+            runner: "runner.mjs",
+            actions: [{ id: "refreshModelNotes", title: "Refresh", access: "read" }],
+            view: { type: "text", text: "Refresh model notes" },
+          },
+          {
             id: "git-runner",
             kind: "ui",
             version: 1,
@@ -121,6 +133,10 @@ test("nativePlugin/gui routes self-contained state, streams, calls, interactions
         const frame = JSON.parse(line);
         if (frame.type === "shutdown") return;
         if (frame.type === "call") {
+          if (frame.action === "refreshModelNotes") {
+            send({ type: "result", id: frame.id, output: frame.input.frozenContext });
+            continue;
+          }
           send({ type: "hostRead", id: frame.id, sequence: 1, capability: "workspace.git.read", input: { view: "status" } });
         }
         if (frame.type === "hostReadResult") {
@@ -190,8 +206,27 @@ test("nativePlugin/gui routes self-contained state, streams, calls, interactions
     if (listed.status !== "ok" || listed.result.status !== "contributions") throw new Error("expected contributions");
     assert.deepEqual(
       listed.result.contributions.map((c) => c.contributionId),
-      ["bottom-logs", "git-runner"],
+      ["bottom-logs", "model-menu-action", "git-runner"],
     );
+    const modelMenu = await callGui({ kind: "listContributions", slot: "session.composer.modelMenu" });
+    assert.equal(modelMenu.status, "ok");
+    if (modelMenu.result.status !== "contributions") throw new Error("expected model menu contributions");
+    assert.deepEqual(modelMenu.result.contributions.map((c) => c.actionIds), [["refreshModelNotes"]]);
+    const frozenContext = { slot: "session.composer.modelMenu", surfaceId: "model-menu-action" };
+    const modelAction = await callGui({
+      kind: "call",
+      commandId: "refresh-model-notes-1",
+      pluginId,
+      method: "refreshModelNotes",
+      frozenContext,
+    });
+    assert.equal(modelAction.status, "ok");
+    assert.deepEqual(modelAction.result, {
+      status: "called",
+      outcome: "ok",
+      commandId: "refresh-model-notes-1",
+      data: { workspacePath, ...frozenContext },
+    });
 
     const brokenId = "broken-gui@fixture-market";
     const brokenPath = join(root, "installs", "broken-gui");
@@ -226,7 +261,7 @@ test("nativePlugin/gui routes self-contained state, streams, calls, interactions
     assert.equal(partial.status, "ok");
     if (partial.result.status !== "contributions") throw new Error("expected contributions");
     assert.equal(partial.result.partial, true);
-    assert.deepEqual(partial.result.contributions.map((c) => c.contributionId), ["bottom-logs", "git-runner"]);
+    assert.deepEqual(partial.result.contributions.map((c) => c.contributionId), ["bottom-logs", "model-menu-action", "git-runner"]);
     await rm(linkedDirectory);
     const recovered = await callGui({ kind: "listContributions" });
     assert.equal(recovered.status, "ok");
@@ -238,7 +273,7 @@ test("nativePlugin/gui routes self-contained state, streams, calls, interactions
     assert.equal(undiscovered.status, "ok");
     if (undiscovered.result.status !== "contributions") throw new Error("expected contributions");
     assert.equal(undiscovered.result.partial, true);
-    assert.deepEqual(undiscovered.result.contributions.map((c) => c.contributionId), ["bottom-logs", "git-runner"]);
+    assert.deepEqual(undiscovered.result.contributions.map((c) => c.contributionId), ["bottom-logs", "model-menu-action", "git-runner"]);
 
     // 2. 会话内 Pi Extension handle：publishState + pushStream + onCall + requestInteraction
     const minted = hub.mintSessionHandle({ pluginId, workspaceKey: workspacePath, sessionId: "s-1" });

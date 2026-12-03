@@ -21,6 +21,8 @@ const installPath = join(plugins, "cache", "fixture", "workspace-panel", "1.0.0"
 const manifest = join(installPath, ".picode-plugin");
 const workspaceConfig = join(workspaceB, ".PiCode");
 const pluginId = "workspace-panel@fixture";
+const providerId = "fixture/provider";
+const targetModel = "lab/model$beta";
 const contribution = (id, slot, title, text) => ({
   id,
   slot,
@@ -46,6 +48,41 @@ try {
       })),
       lastActiveTabIndex: 0,
     }),
+    writeJson(join(settings, "provider_config.json"), {
+      schemaVersion: 1,
+      config: {
+        providerConfigRules: {
+          providerRules: [
+            {
+              providerId,
+              providerName: "Fixture Provider",
+              enabled: true,
+              config: {
+                group: "standard-personal",
+                api: { type: "anthropic-messages", baseUrl: "https://fixture.invalid" },
+                access: { type: "api-key", apiKey: "fixture-key" },
+                personalModelIds: ["lab/initial", targetModel],
+              },
+            },
+          ],
+        },
+        modelConfigRules: { providerModelRules: [], manualProviderModelRules: [] },
+        defaultModelSelection: { providerId, modelId: "lab/initial" },
+      },
+    }),
+    writeFile(
+      join(installPath, "runner.mjs"),
+      `
+      import { createInterface } from "node:readline";
+      const send = (frame) => process.stdout.write(JSON.stringify({ version: 1, ...frame }) + "\\n");
+      send({ type: "ready" });
+      for await (const line of createInterface({ input: process.stdin })) {
+        const frame = JSON.parse(line);
+        if (frame.type === "shutdown") break;
+        if (frame.type === "call") send({ type: "result", id: frame.id, output: ${JSON.stringify({ kind: "selectModel", providerId, modelId: targetModel })} });
+      }
+    `,
+    ),
     writeJson(join(workspaceConfig, "config.json"), {
       plugins: { enabledPlugins: { [pluginId]: true } },
     }),
@@ -79,6 +116,26 @@ try {
           {
             ...contribution("menu", "workspace.menu", "Open project scope panel", "Panel"),
             targetSurfaceId: "panel",
+          },
+          {
+            ...contribution(
+              "model-tools",
+              "session.composer.modelMenu",
+              "Open model tools",
+              "Tools",
+            ),
+            targetSurfaceId: "model-dialog",
+          },
+          contribution("model-dialog", "app.dialog", "Model tools", "Bravo model tools content"),
+          {
+            ...contribution(
+              "select-model",
+              "session.composer.modelMenu",
+              "Select fixture model",
+              "Select model",
+            ),
+            runner: "runner.mjs",
+            actions: [{ id: "selectModel", title: "Select model", access: "read" }],
           },
         ],
       },
@@ -160,6 +217,34 @@ try {
   await menuItem.click();
   await projectPicker.filter({ hasText: "project-bravo" }).waitFor();
   await panel.waitFor();
+  const modelTrigger = page.getByTestId("chat-model-select-trigger");
+  const selectedModel = await modelTrigger.getAttribute("data-model-current-value");
+  await modelTrigger.click();
+  await page.getByRole("menuitem", { name: "Open model tools" }).click();
+  const modelDialog = page.getByRole("dialog", { name: "Model tools" });
+  await modelDialog.getByText("Bravo model tools content", { exact: true }).waitFor();
+  assert.equal(await modelTrigger.getAttribute("data-model-current-value"), selectedModel);
+  console.log("PASS composer model menu opens an installed plugin dialog without a session");
+  await page.keyboard.press("Escape");
+  await modelDialog.waitFor({ state: "hidden" });
+  await modelTrigger.click();
+  await page.getByRole("menuitem", { name: "Fixture Provider" }).hover();
+  await page.getByRole("menuitemradio", { name: targetModel }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("menuitem", { name: "Select fixture model" }).waitFor({ state: "hidden" });
+  await modelTrigger.click();
+  await page.getByRole("menuitem", { name: "Select fixture model" }).click();
+  await page
+    .getByTestId("v4-model-config")
+    .and(page.locator(`[data-model="${targetModel}"]`))
+    .waitFor({ state: "attached" });
+  await modelTrigger.click();
+  await page.getByRole("menuitem", { name: "Fixture Provider" }).hover();
+  await page.getByRole("menuitemradio", { name: targetModel, checked: true }).waitFor();
+  await page.keyboard.press("Escape");
+  console.log(
+    "PASS installed plugin selects a real Composer model with slash and dollar in its ID",
+  );
   console.log(
     "PASS cold and switched-away project menus open their own plugin panel without a session",
   );

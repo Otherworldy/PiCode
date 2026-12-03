@@ -16,6 +16,10 @@ import type { NativePluginUiGesture, NativePluginUiRuntime } from "./nativePlugi
 export interface NativePluginUiViewProps {
   /** 宿主为本快照签发的可触发动作集；渲染器不会据此之外的动作发起调用。 */
   allowedActions: readonly string[];
+  /** Optional host-owned storage key for a root collapsible. */
+  collapsibleStorageKey?: string;
+  /** 取消表单的宿主回调（仅表单声明 cancelTitle 时显示按钮）。 */
+  onCancel?: () => void;
   /** 显式类型化调用回调；只在真实用户手势后调用一次。 */
   onInvoke: NativePluginUiInvokeHandler;
   /** 打开目标 Surface 的宿主回调（如按钮声明 openSurface）。 */
@@ -44,6 +48,8 @@ function hasPanelLogDescendant(node: NativePluginUiNode): boolean {
  */
 export function NativePluginUiView({
   allowedActions,
+  collapsibleStorageKey,
+  onCancel,
   onInvoke,
   onOpenSurface,
   pluginLabel,
@@ -83,11 +89,12 @@ export function NativePluginUiView({
   const runtime = useMemo<NativePluginUiRuntime>(
     () => ({
       invoke,
+      onCancel,
       openSurface: onOpenSurface,
       resolve: (actionId) => resolveActionAvailability({ actionId, allowedActions, interaction }),
       streams,
     }),
-    [allowedActions, interaction, invoke, onOpenSurface, streams],
+    [allowedActions, interaction, invoke, onCancel, onOpenSurface, streams],
   );
 
   const label = pluginLabel
@@ -105,7 +112,12 @@ export function NativePluginUiView({
       data-testid="native-plugin-ui-view"
     >
       <NativePluginUiInteractionStatus interaction={interaction} />
-      <NativePluginUiNodeView bindingScope={{ state }} node={view} runtime={runtime} />
+      <NativePluginUiNodeView
+        bindingScope={{ state }}
+        collapsibleStorageKey={collapsibleStorageKey}
+        node={view}
+        runtime={runtime}
+      />
     </section>
   );
 }

@@ -98,7 +98,8 @@ interface DraftConfigControl {
     selection: ModelSelection,
     expectedSelection?: ModelSelection,
   ) => () => void;
-  handleDraftSelectModel: (modelProvider: string, model: string) => void;
+  prepareRewindModelSelection: () => (selection: ModelSelection | null) => void;
+  handleDraftSelectModel: (modelProvider: string, model: string, pluginConfiguration?: string) => void;
   handleDraftSelectThought: (thought: string) => void;
   handleDraftSwitchMode: (mode: string) => void;
 }
@@ -114,6 +115,7 @@ export function useDraftConfigControl(params: {
   /** provider registry 已通过 renderer readiness 门禁后才允许拉起 Agent。 */
   agentStartupAllowed?: boolean;
   modelSelectionService: IModelSelectionService | null;
+  configuredModels?: readonly Pick<ModelSelection, "providerId" | "modelId">[];
 }): DraftConfigControl {
   const {
     workspacePath,
@@ -123,6 +125,7 @@ export function useDraftConfigControl(params: {
     sessionConfig,
     agentStartupAllowed = true,
     modelSelectionService,
+    configuredModels,
   } = params;
   const workspaceKey = workspaceIdentity?.trim() || workspacePath;
   const displayProvider = provider ?? ZCODE_AGENT_PROVIDER;
@@ -174,7 +177,12 @@ export function useDraftConfigControl(params: {
   // 记住的模型（会话草稿 / 会话真值 / 项目上次提交）可能在目录里改名或下线。Host 解析不到
   // 时只派生一个回退值供展示与提交，**不回写草稿**：草稿继续持有用户记住的原意，目录恢复
   // （或切换到 Pi 目录）后它自动重新生效。规则见 docs/specs/composer-model-selection-restore.md。
-  const derivedFallback = deriveDraftModelFallback({
+  const draftSelection = draft.modelSelection;
+  const pluginConfiguration = draftSelection?.options?.pluginConfiguration;
+  const configuredSelection = pluginConfiguration && configuredModels?.some(
+    (model) => model.providerId === draftSelection.providerId && model.modelId === draftSelection.modelId,
+  ) ? draftSelection : undefined;
+  const derivedFallback = configuredSelection ? null : deriveDraftModelFallback({
     view: modelSelectionView,
     current: draft.modelSelection,
     draftInitialized: draft.mode !== undefined,
@@ -211,9 +219,16 @@ export function useDraftConfigControl(params: {
   stateRef.current = currentState;
   // 原因：按 revision 清草稿会把短暂不可用永久写成空选择。这里只派生当前结果，
   // 正文/模式自动保存继续保存 draft 中的原意图；读取未就绪时保留展示，提交由 View 门禁阻断。
-  const effectiveSelection = modelSelectionView
-    ? (modelSelectionView.effectiveSelection ?? derivedFallback ?? undefined)
-    : draft.modelSelection;
+  const hostSelection = modelSelectionView?.effectiveSelection;
+  const effectiveSelection = useMemo(() => {
+    if (configuredSelection) return configuredSelection;
+    // Host 的物理目录解析可能重建 options。保留同一模型的 Composer 配置。
+    if (hostSelection && pluginConfiguration && hostSelection.providerId === draftSelection.providerId &&
+      hostSelection.modelId === draftSelection.modelId) {
+      return { ...hostSelection, options: { ...hostSelection.options, pluginConfiguration } };
+    }
+    return modelSelectionView ? (hostSelection ?? derivedFallback ?? undefined) : draftSelection;
+  }, [configuredSelection, derivedFallback, draftSelection, hostSelection, modelSelectionView, pluginConfiguration]);
   const draftConfig = useMemo<ComposerDraftConfig>(
     () => ({
       mode: draft.mode,
@@ -289,7 +304,8 @@ export function useDraftConfigControl(params: {
       if (
         effective?.providerId !== expectedSelection.providerId ||
         effective.modelId !== expectedSelection.modelId ||
-        effective.options?.reasoningLevel !== expectedSelection.options?.reasoningLevel
+        effective.options?.reasoningLevel !== expectedSelection.options?.reasoningLevel ||
+        effective.options?.pluginConfiguration !== expectedSelection.options?.pluginConfiguration
       )
         return () => {};
       return () => {
@@ -304,6 +320,14 @@ export function useDraftConfigControl(params: {
     },
     [scopeKey, updateComposerDraft],
   );
+  const prepareRewindModelSelection = useCallback(() => {
+    const original = stateRef.current.draft.modelSelection;
+    return (selection: ModelSelection | null) => {
+      if (stateRef.current.scopeKey !== scopeKey || stateRef.current.draft.modelSelection !== original) return;
+      // 回退回执是当前分支的选型。旧草稿继续提交会覆盖刚恢复的模型及插件配置。
+      updateComposerDraft((current) => ({ ...current, modelSelection: selection ?? undefined }));
+    };
+  }, [scopeKey, updateComposerDraft]);
   const resolveInitialDraftConfig = useCallback((): Partial<SessionConfigState> | undefined => {
     if (!draftConfigRef.current.mode) return undefined;
     const config = { ...draftConfigRef.current };
@@ -443,23 +467,34 @@ export function useDraftConfigControl(params: {
   ]);
 
   const handleDraftSelectModel = useCallback(
-    (modelProvider: string, model: string) => {
-      const modelId = modelProvider ? `${modelProvider}/${model}` : model;
-      const parsedSelection = parseModelPickerValue(modelId);
+    (modelProvider: string, model: string, pluginConfiguration?: string) => {
+      // 目录把 provider 和模型作为独立 ID 交付，旧展示字符串会误拆 ID 内的 `/` 或 `$`。
+      const parsedSelection = modelProvider
+        ? { providerId: modelProvider, modelId: model }
+        : parseModelPickerValue(model);
       // 用户点击模型只确定模型身份；Reasoning 没有默认值，保持为空并等待用户选择。
-      const modelSelection = modelSelectionView
+      const completed = modelSelectionView
         ? (completeNewModelSelection(modelSelectionView, parsedSelection) ?? parsedSelection)
         : parsedSelection;
       logger.debug("[v4-draft-config] select model", {
         modelProvider,
         model,
-        modelId,
-        modelSelectionProviderId: modelSelection.providerId,
-        modelSelectionModelId: modelSelection.modelId,
+        modelSelectionProviderId: completed.providerId,
+        modelSelectionModelId: completed.modelId,
         workspacePath,
         workspaceIdentity: workspaceIdentity ?? null,
       });
-      updateDraftConfig((current) => applyDraftModelSelection(current, modelSelection));
+      updateDraftConfig((current) => {
+        if (pluginConfiguration === undefined) return applyDraftModelSelection(current, completed);
+        const previous = current.modelSelection;
+        const options = previous?.providerId === completed.providerId && previous.modelId === completed.modelId
+          ? previous.options
+          : completed.options;
+        return applyDraftModelSelection(current, {
+          ...completed,
+          options: { ...options, pluginConfiguration },
+        });
+      });
     },
     [modelSelectionView, updateDraftConfig, workspaceIdentity, workspacePath],
   );
@@ -526,6 +561,7 @@ export function useDraftConfigControl(params: {
     replaceComposerDraft,
     promoteComposerDraft,
     captureAcceptedModelSelection,
+    prepareRewindModelSelection,
     handleDraftSelectModel,
     handleDraftSelectThought,
     handleDraftSwitchMode,

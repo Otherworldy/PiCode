@@ -707,6 +707,20 @@ export class PiToV4Projector {
     switch (event.type) {
       case "agent_start":
         return this.startTurn(event.at);
+      case "model_request_started": {
+        const row = this.snapshot.rows.window.find(
+          (candidate) => candidate.kind === "turnHeader" && candidate.turnId === this.turnId,
+        );
+        if (row?.kind !== "turnHeader" || row.state !== "running") return [];
+        const { providerId, modelId, thinkingLevel } = event;
+        const previous = row.lastRequestModel;
+        if (previous?.providerId === providerId && previous.modelId === modelId &&
+          previous.thinkingLevel === thinkingLevel) {
+          return [];
+        }
+        const lastRequestModel = { providerId, modelId, ...(thinkingLevel ? { thinkingLevel } : {}) };
+        return [{ op: "row.upserted", row: { ...row, lastRequestModel } }];
+      }
       case "agent_end": {
         // 在结算后的同一行版本上收口计时，避免旧 snapshot 把活动起点覆盖回来。
         const stopped = this.stopActiveAssistantResponse(

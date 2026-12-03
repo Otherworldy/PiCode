@@ -587,7 +587,15 @@ export function createPiCapabilityPorts(
               void view.release().catch(() => undefined);
             });
             for (const entryPath of resolvedPaths) {
-              entries.push({ pluginId, entryPath, gui: minted.handle });
+              entries.push({
+                pluginId,
+                entryPath,
+                gui: minted.handle,
+                isModelRegistrationCurrent: () => {
+                  const generation = runtime.generationSnapshot(pluginId, workspaceKey);
+                  return generation?.viewId === viewId && generation.copyId === copyId;
+                },
+              });
             }
             kept = true;
           } finally {

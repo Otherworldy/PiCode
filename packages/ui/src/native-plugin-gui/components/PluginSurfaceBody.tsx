@@ -1,4 +1,4 @@
-import type { PluginUiNode, PluginUiScalar } from "@picode/plugin-sdk";
+import { isPluginUiModelMenuSelection, type PluginUiNode, type PluginUiScalar } from "@picode/plugin-sdk";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/components/lib/utils.js";
 import { useServices } from "@/hooks/useServices.js";
@@ -9,7 +9,7 @@ import {
   type NativePluginUiInvocation,
   type NativePluginUiNode,
 } from "@/native-plugin-ui/index.js";
-import type { PluginGuiContribution, PluginGuiFrozenContext } from "../contract.js";
+import type { PluginGuiContribution, PluginGuiFrozenContext, PluginGuiOpenSurfaceRequest } from "../contract.js";
 import { PLUGIN_GUI_MAX_ACTIVE_PAGES } from "../domain/filterContributions.js";
 import { resolvePluginContributionTitle } from "../domain/localizeContribution.js";
 import {
@@ -18,10 +18,20 @@ import {
   usePluginGuiSurface,
 } from "../store/PluginGuiDirectoryStore.js";
 
+const dialogActionContext = (
+  contribution: PluginGuiContribution,
+  frozenContext?: PluginGuiFrozenContext,
+): PluginGuiFrozenContext => ({
+  ...frozenContext,
+  surfaceId: contribution.surfaceId,
+  slot: contribution.slot,
+});
+
 export interface PluginSurfaceBodyProps {
   contribution: PluginGuiContribution;
   sessionId?: string;
   frozenContext?: PluginGuiFrozenContext;
+  confirmation?: PluginGuiOpenSurfaceRequest["confirmation"];
   /** section 容器启用离屏挂起以遵守每窗口 iframe 预算；panel 由显式打开/切换控制。 */
   suspendWhenOffscreen?: boolean;
   pageClassName?: string;
@@ -32,6 +42,7 @@ export interface PluginSurfaceBodyProps {
  * 通用表面正文承载：同一组件内统一承接 `native` 动态树与隔离 `page` `iframe`（含 MessagePort GUI Bridge）。
  */
 export function PluginSurfaceBody({
+  confirmation,
   contribution,
   frozenContext,
   onClose,
@@ -56,6 +67,35 @@ export function PluginSurfaceBody({
     () => (frozenContextKey ? (JSON.parse(frozenContextKey) as PluginGuiFrozenContext) : undefined),
     [frozenContextKey],
   );
+
+  const call = dir?.call;
+  const { contributionId, initialStateActionId, pluginId, slot, surfaceId, viewId } = contribution;
+  const [initialState, setInitialState] = useState<{ state?: Record<string, unknown>; error?: string }>();
+  const loadKey = useMemo(() => ({}), [call, contributionId, initialStateActionId, isPage, pluginId, sessionId, slot, stableFrozenContext, surfaceId, viewId]);
+  const [loadedKey, setLoadedKey] = useState<object>();
+  useEffect(() => {
+    if (isPage || !call || !initialStateActionId) return;
+    let current = true;
+    const finish = (result: NonNullable<typeof initialState>) => {
+      if (!current) return;
+      setInitialState(result);
+      setLoadedKey(loadKey);
+    };
+    void call({
+      pluginId,
+      method: initialStateActionId,
+      sessionId,
+      frozenContext: { ...stableFrozenContext, surfaceId, slot },
+    }).then((result) => {
+      const data = result.data;
+      if (result.outcome === "ok" && data && typeof data === "object" && !Array.isArray(data)) {
+        finish({ state: data });
+      } else {
+        finish({ error: result.message || intl.formatMessage({ id: "pluginUi.native.failed" }) });
+      }
+    }).catch(() => finish({ error: intl.formatMessage({ id: "pluginUi.native.failed" }) }));
+    return () => { current = false; };
+  }, [call, initialStateActionId, intl, isPage, loadKey, pluginId, sessionId, slot, stableFrozenContext, surfaceId]);
 
   const { snapshot } = usePluginGuiSurface({
     pluginId: contribution.pluginId,
@@ -135,6 +175,7 @@ export function PluginSurfaceBody({
       >
         {shouldMountFrame ? (
           <NativePluginEmbeddedPage
+            key={pageKey}
             className="min-h-36 flex-1 w-full"
             contributionId={contribution.contributionId}
             guiBridge={guiBridge}
@@ -154,6 +195,13 @@ export function PluginSurfaceBody({
     );
   }
 
+  if (initialStateActionId && loadedKey !== loadKey) {
+    return <p role="status" className="text-ui-base text-foreground-subtler">{intl.formatMessage({ id: "common.loading" })}</p>;
+  }
+  if (initialStateActionId && initialState?.error) {
+    return <p role="alert" className="text-ui-base text-destructive">{initialState.error}</p>;
+  }
+
   const viewNode = (contribution.view ?? { type: "text", text: "" }) as unknown as PluginUiNode;
   const invoke = async (invocation: NativePluginUiInvocation) => {
     const res = await dir.call({
@@ -161,12 +209,14 @@ export function PluginSurfaceBody({
       method: invocation.actionId,
       sessionId,
       params: invocation.input as Record<string, unknown> | undefined,
-      frozenContext: {
-        ...frozenContext,
-        surfaceId: contribution.surfaceId,
-        slot: contribution.slot,
-      },
+      frozenContext: dialogActionContext(contribution, stableFrozenContext),
     });
+    if (confirmation?.actionId === invocation.actionId && res.outcome === "ok") {
+      if (!isPluginUiModelMenuSelection(res.data) || !confirmation.onResult(res)) {
+        return { status: "rejected" as const, code: "model_selection_expired" };
+      }
+      onClose?.();
+    }
     return {
       status: res.outcome,
       ...(res.code ? { code: res.code } : {}),
@@ -187,15 +237,23 @@ export function PluginSurfaceBody({
   };
 
   const pendingInteractions = snapshot.pendingInteractions;
+  // 胶囊收起会卸载列表；只为显式声明的会话折叠区保存开合偏好。
+  const collapsibleStorageKey =
+    slot === "session.capsule.section" && contribution.scope === "session" && sessionId &&
+    viewNode.type === "collapsible" && viewNode.persistKey
+      ? `picode:plugin-collapsible:v1:${JSON.stringify([dir.workspaceKey, sessionId, pluginId, contributionId, viewNode.persistKey])}`
+      : undefined;
 
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <NativePluginUiView
         allowedActions={contribution.actionIds}
+        collapsibleStorageKey={collapsibleStorageKey}
+        onCancel={onClose}
         onInvoke={invoke}
         onOpenSurface={handleOpenSurface}
         pluginLabel={contribution.pluginId}
-        state={snapshot.state}
+        state={initialStateActionId ? { ...snapshot.state, ...initialState?.state } : snapshot.state}
         streams={snapshot.streams}
         view={viewNode as NativePluginUiNode}
       />

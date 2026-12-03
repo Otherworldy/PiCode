@@ -427,6 +427,16 @@ export function readPiJsonl(
     if (isAssistantRole(role)) {
       beginTurn(timestamp);
       noteAt(timestamp);
+      if (message.api !== "pi-virtual" && typeof message.provider === "string" && message.provider &&
+          typeof message.model === "string" && message.model) {
+        const thinkingLevel = typeof message.thinkingLevel === "string" ? message.thinkingLevel.trim() : "";
+        events.push({
+          type: "model_request_started",
+          providerId: message.provider,
+          modelId: message.model,
+          ...(thinkingLevel ? { thinkingLevel } : {}),
+        });
+      }
       const id = typeof entry.id === "string" ? entry.id : undefined;
       events.push({
         type: "message_start",
