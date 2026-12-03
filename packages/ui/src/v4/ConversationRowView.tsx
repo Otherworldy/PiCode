@@ -2492,11 +2492,13 @@ const ToolCallRowView = memo(function ToolCallRowView({
   });
   const hasToolDetail =
     Boolean(context.sessionId && row.toolCallId) && toolActionEntries.length > 0;
-  const hasStepDuration = hasVisibleOwnedConversationStepDuration(
-    row,
-    context.assistantResponseDurationOwnerRowIds,
-    context.stepDurationNowMs,
-  );
+  const hasStepDuration =
+    context.showRequestDetails !== false &&
+    hasVisibleOwnedConversationStepDuration(
+      row,
+      context.assistantResponseDurationOwnerRowIds,
+      context.stepDurationNowMs,
+    );
   // 工具行去掉纵向内边距（对齐 z-code-2 无 per-tool padding）；连续工具间距由
   // ConversationAssistantWorkItems 的 gap-4 组容器统一给。
   return (

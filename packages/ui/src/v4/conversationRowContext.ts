@@ -52,6 +52,7 @@ export interface ConversationRowRenderContext {
   chatLoadingBlockedByInteraction?: boolean;
   /** 常规设置：是否在对话消息流中渲染 reasoning / thought 行。 */
   messageStreamShowReasoning?: boolean;
+  showRequestDetails?: boolean;
   /** 当前 assistant 轮次的第一条 reasoning row；关闭完整思考时仍需展示。 */
   messageStreamFirstReasoningRowId?: number;
   /** 当前 live-tail 行计时使用的秒级时钟；历史行不设置。 */

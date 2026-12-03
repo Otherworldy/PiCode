@@ -50,6 +50,7 @@ export function GeneralSectionContent({
   setNotificationEnabled,
   setNotificationSoundEnabled,
   messageStreamShowReasoning,
+  showRequestDetails,
   toolGroupingExploreEnabled,
   toolGroupingTerminalEnabled,
   toolGroupingChangesEnabled,
@@ -63,6 +64,7 @@ export function GeneralSectionContent({
   onKeepAwakeWhileRunningChange = async () => {},
   onDesktopChromiumHardwareAccelerationChange = async () => {},
   onMessageStreamShowReasoningChange,
+  onShowRequestDetailsChange,
   onToolGroupingExploreEnabledChange,
   onToolGroupingTerminalEnabledChange,
   onToolGroupingChangesEnabledChange,
@@ -86,6 +88,7 @@ export function GeneralSectionContent({
   setNotificationEnabled: (enabled: boolean) => void;
   setNotificationSoundEnabled: (enabled: boolean) => void;
   messageStreamShowReasoning: boolean;
+  showRequestDetails: boolean;
   toolGroupingExploreEnabled: boolean;
   toolGroupingTerminalEnabled: boolean;
   toolGroupingChangesEnabled: boolean;
@@ -99,6 +102,7 @@ export function GeneralSectionContent({
   onKeepAwakeWhileRunningChange?: (enabled: boolean) => Promise<void>;
   onDesktopChromiumHardwareAccelerationChange?: (enabled: boolean) => Promise<void>;
   onMessageStreamShowReasoningChange: (enabled: boolean) => Promise<void>;
+  onShowRequestDetailsChange: (enabled: boolean) => Promise<void>;
   onToolGroupingExploreEnabledChange: (enabled: boolean) => Promise<void>;
   onToolGroupingTerminalEnabledChange: (enabled: boolean) => Promise<void>;
   onToolGroupingChangesEnabledChange: (enabled: boolean) => Promise<void>;
@@ -486,6 +490,19 @@ export function GeneralSectionContent({
               checked={messageStreamShowReasoning}
               onCheckedChange={(checked) => {
                 void onMessageStreamShowReasoningChange(checked);
+              }}
+            />
+          }
+        />
+        <SettingsRow
+          label={intl.formatMessage({ id: "settings.showRequestDetails" })}
+          description={intl.formatMessage({ id: "settings.showRequestDetailsDescription" })}
+          control={
+            <Switch
+              aria-label={intl.formatMessage({ id: "settings.showRequestDetails" })}
+              checked={showRequestDetails}
+              onCheckedChange={(checked) => {
+                void onShowRequestDetailsChange(checked);
               }}
             />
           }

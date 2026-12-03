@@ -237,10 +237,12 @@ function toolResumeMenu(
   toolId: string,
   nowMs?: number,
   ownerRowIds?: ReadonlySet<number>,
+  showRequestDetails?: boolean,
 ) {
   const row = rows.find((candidate) => candidate.toolCallId === toolId);
   if (!row) return null;
-  const hasStepDuration = hasVisibleOwnedConversationStepDuration(row, ownerRowIds, nowMs);
+  const hasStepDuration =
+    showRequestDetails !== false && hasVisibleOwnedConversationStepDuration(row, ownerRowIds, nowMs);
   if (!onResumeHere && !hasStepDuration) return null;
   return (
     <span className="inline-flex items-center gap-2">
@@ -281,11 +283,13 @@ function ConversationExploreGroupRow({
         toolId,
         context.stepDurationNowMs,
         context.assistantResponseDurationOwnerRowIds,
+        context.showRequestDetails,
       ),
     [
       context.onResumeHere,
       context.stepDurationNowMs,
       context.assistantResponseDurationOwnerRowIds,
+      context.showRequestDetails,
       item.rows,
     ],
   );
@@ -301,11 +305,13 @@ function ConversationExploreGroupRow({
         toolCallNode={item.node}
         resumeMenuForToolId={resumeMenuForToolId}
         summaryInlineAfterKindLabel={
-          <ConversationGroupedToolDurations
-            rows={item.rows}
-            nowMs={context.stepDurationNowMs}
-            durationOwnerRowIds={context.assistantResponseDurationOwnerRowIds}
-          />
+          context.showRequestDetails !== false ? (
+            <ConversationGroupedToolDurations
+              rows={item.rows}
+              nowMs={context.stepDurationNowMs}
+              durationOwnerRowIds={context.assistantResponseDurationOwnerRowIds}
+            />
+          ) : undefined
         }
         workspacePath={context.workspacePath}
         theme={context.theme}
@@ -365,11 +371,13 @@ function ConversationToolGroupRow({
         toolId,
         context.stepDurationNowMs,
         context.assistantResponseDurationOwnerRowIds,
+        context.showRequestDetails,
       ),
     [
       context.onResumeHere,
       context.stepDurationNowMs,
       context.assistantResponseDurationOwnerRowIds,
+      context.showRequestDetails,
       item,
     ],
   );
@@ -383,11 +391,13 @@ function ConversationToolGroupRow({
         toolCallNode={item.node}
         resumeMenuForToolId={resumeMenuForToolId}
         summaryInlineAfterKindLabel={
-          <ConversationGroupedToolDurations
-            rows={item.rows}
-            nowMs={context.stepDurationNowMs}
-            durationOwnerRowIds={context.assistantResponseDurationOwnerRowIds}
-          />
+          context.showRequestDetails !== false ? (
+            <ConversationGroupedToolDurations
+              rows={item.rows}
+              nowMs={context.stepDurationNowMs}
+              durationOwnerRowIds={context.assistantResponseDurationOwnerRowIds}
+            />
+          ) : undefined
         }
         workspacePath={context.workspacePath}
         theme={context.theme}
@@ -446,11 +456,13 @@ function ConversationCuaGroupRow({
         toolId,
         context.stepDurationNowMs,
         context.assistantResponseDurationOwnerRowIds,
+        context.showRequestDetails,
       ),
     [
       context.onResumeHere,
       context.stepDurationNowMs,
       context.assistantResponseDurationOwnerRowIds,
+      context.showRequestDetails,
       item.rows,
     ],
   );
@@ -464,11 +476,13 @@ function ConversationCuaGroupRow({
         toolCallNode={item.node}
         resumeMenuForToolId={resumeMenuForToolId}
         summaryInlineAfterKindLabel={
-          <ConversationGroupedToolDurations
-            rows={item.rows}
-            nowMs={context.stepDurationNowMs}
-            durationOwnerRowIds={context.assistantResponseDurationOwnerRowIds}
-          />
+          context.showRequestDetails !== false ? (
+            <ConversationGroupedToolDurations
+              rows={item.rows}
+              nowMs={context.stepDurationNowMs}
+              durationOwnerRowIds={context.assistantResponseDurationOwnerRowIds}
+            />
+          ) : undefined
         }
         workspacePath={context.workspacePath}
         theme={context.theme}

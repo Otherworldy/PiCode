@@ -2074,6 +2074,10 @@ const enUS: Record<string, string> = {
   "settings.messageStreamShowReasoning": "Show reasoning",
   "settings.messageStreamShowReasoningDescription":
     "Show full reasoning inside the message stream. When off, the first reasoning item in each turn remains visible.",
+  "settings.showRequestDetails": "Show request details",
+  "settings.showRequestDetailsDescription":
+    "Show time to first token and total duration for tool calls in conversations.",
+  "settings.showRequestDetailsSaveFailed": "Couldn't save the request details setting. Try again.",
   "settings.toolGroupingExplore": "Group exploration tools",
   "settings.toolGroupingExploreDescription":
     "Group consecutive reads and searches into an Explore section.",

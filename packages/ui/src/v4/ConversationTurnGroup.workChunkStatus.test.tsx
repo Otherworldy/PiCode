@@ -111,6 +111,7 @@ function renderTurn(
   rows: readonly ConversationRow[],
   nowMs = STARTED_AT + TURN_ACTIVE_MS,
   apiRetry: ApiRetryState | null = null,
+  contextOverrides: Partial<ConversationRowRenderContext> = {},
 ): string {
   const baseUnit = buildConversationTurnRenderUnits(rows, { nowMs, sessionPhase: "running" })[0];
   if (!baseUnit) throw new Error("missing render unit");
@@ -119,6 +120,7 @@ function renderTurn(
     workspacePath: "D:/Study/Code/Github/ZCode",
     theme: "dark",
     codePreviewSettings: DEFAULT_CODE_PREVIEW_SETTINGS,
+    ...contextOverrides,
   };
   return renderToStaticMarkup(
     <ZCodeIntlProvider initialLocale="zh-CN">
@@ -304,6 +306,13 @@ it.each(["running", "success"] as const)(
     expect(html).toContain("首 2 秒 · 总 54 秒");
     expect(html).toContain('data-testid="conversation-row-duration-3"');
     expect(html).toContain("首 2 秒 · 总 1 秒");
+
+    const detailsHidden = renderTurn(rows, STARTED_AT + 55_000, null, {
+      showRequestDetails: false,
+    });
+    expect(detailsHidden).toContain('data-testid="conversation-row-duration-2"');
+    expect(detailsHidden).toContain('data-row-id="3"');
+    expect(detailsHidden).not.toContain('data-testid="conversation-row-duration-3"');
   },
 );
 

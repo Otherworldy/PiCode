@@ -848,25 +848,24 @@ function syncImmediateAppSettings(patch: Partial<AppSettings>) {
   }
 
   if (patch.shortcutBindings !== undefined) {
-    // 快捷键改绑：
-    // 落盘已完成（useSettings.update 先 await settingService.update 再走本通道），
-    // 这里重建应用菜单 accelerator，并通知所有窗口刷新设置快照。
     rebuildMenu();
-    for (const win of getApplicationWindowsExcludingCuaIndicator()) {
-      if (!win.isDestroyed()) {
-        win.webContents.send(PlatformChannels.SettingsChanged);
-      }
-    }
   }
 
-  if (
+  const updatePreferencesChanged =
     typeof patch.autoCheckAppUpdates === "boolean" ||
-    typeof patch.includePrereleaseUpdates === "boolean"
-  ) {
+    typeof patch.includePrereleaseUpdates === "boolean";
+  if (updatePreferencesChanged) {
     appUpdateIpcHandle?.syncPreferences({
       autoCheckAppUpdates: patch.autoCheckAppUpdates,
       includePrereleaseUpdates: patch.includePrereleaseUpdates,
     });
+  }
+  if (
+    patch.shortcutBindings !== undefined ||
+    updatePreferencesChanged ||
+    typeof patch.showRequestDetails === "boolean"
+  ) {
+    // useSettings.update 先落盘再发 IPC，其他窗口收到通知后重新读取同一份设置。
     for (const win of getApplicationWindowsExcludingCuaIndicator()) {
       if (!win.isDestroyed()) {
         win.webContents.send(PlatformChannels.SettingsChanged);

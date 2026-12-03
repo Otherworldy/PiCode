@@ -63,10 +63,17 @@ function emitSettingsSnapshot(store: SettingsStore) {
   }
 }
 
-async function refreshSettingsStore(settingService: ISettingService | undefined) {
+async function refreshSettingsStore(
+  settingService: ISettingService | undefined,
+  afterPendingRead = false,
+) {
   const store = getSettingsStore(settingService);
   if (!settingService) {
     return;
+  }
+  if (afterPendingRead) {
+    // 变更已经落盘，但在途读取可能拿到了旧值。等它结束后再读，避免把旧值当作写后快照。
+    await store.inflightRefresh;
   }
   if (store.inflightRefresh) {
     return store.inflightRefresh;
@@ -132,16 +139,16 @@ export function useSettings() {
   useEffect(() => {
     return (
       platform.onSettingsChanged?.(() => {
-        void refresh();
+        void refreshSettingsStore(settingService, true);
       }) ?? (() => {})
     );
-  }, [platform, refresh]);
+  }, [platform, settingService]);
 
   const update = useCallback(
     async (patch: Partial<AppSettings>) => {
       await settingService.update(patch);
       platform.syncAppSettings?.(patch);
-      await refresh();
+      await refreshSettingsStore(settingService, true);
       if (typeof patch.modelIoFullRetentionEnabled === "boolean") {
         const preferences = {
           modelIoFullRetentionEnabled: patch.modelIoFullRetentionEnabled,
@@ -161,7 +168,7 @@ export function useSettings() {
         }
       }
     },
-    [broadcastService, settingService, settingsStore, zcodeAgentService, platform, refresh],
+    [broadcastService, settingService, zcodeAgentService, platform],
   );
 
   return {

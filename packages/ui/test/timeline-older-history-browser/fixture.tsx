@@ -1,9 +1,13 @@
 import { createRoot } from "react-dom/client";
 import { ZCodeIntlProvider } from "../../src/i18n/IntlProvider.js";
 import { ServiceProvider } from "../../src/hooks/useServices.js";
+import { PlatformProvider } from "../../src/hooks/usePlatform.js";
+import { useSettings } from "../../src/hooks/useSettingService.js";
+import { GeneralSectionContent } from "../../src/settingsPageHelpers.js";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
 import { DEFAULT_CODE_PREVIEW_SETTINGS } from "../../src/lib/codePreviewSettings.js";
 import { ConversationTimeline } from "../../src/v4/ConversationTimeline.js";
+import { appSettingsPatchSchema, appSettingsSchema, type AppSettings } from "@picode/shared";
 import type { ConversationRow } from "@picode/shared/picode-protocol-v4";
 
 const query = new URLSearchParams(location.search);
@@ -13,6 +17,9 @@ const scenario = query.get("scenario") ?? "underfilled";
 const state = {
   loads: 0,
   underfilled: 0,
+  holdNextSettingsRead: false,
+  releaseSettingsRead: null as (() => void) | null,
+  settingsWrites: 0,
 };
 (window as any).olderHistoryScenario = state;
 
@@ -53,7 +60,11 @@ function turn(sequence: number, options: { tools: number; reply: string }): Conv
       toolCallId: `call-${sequence}-${index}`,
       toolName: "Read",
       status: "success",
-      inputText: '{"file_path":"hello.txt"}',
+      inputText:
+        scenario === "request-details" ? '{"path":"hello.txt"}' : '{"file_path":"hello.txt"}',
+      ...(scenario === "request-details"
+        ? { assistantResponseTtftMs: 7_000, executionStartedAt: rowId, endedAt: rowId + 1_000 }
+        : {}),
     });
   }
   rows.push({
@@ -75,8 +86,8 @@ const rows =
     ? Array.from({ length: 14 }, (_, index) =>
         turn(index + 1, { tools: 1, reply: `answer ${index + 1}` }),
       ).flat()
-    : turn(1, { tools: 1, reply: "done" });
-const canLoadOlder = scenario !== "no-older";
+    : turn(1, { tools: scenario === "request-details" ? 2 : 1, reply: "done" });
+const canLoadOlder = scenario !== "no-older" && scenario !== "request-details";
 
 // 这个 fixture 不加载 Tailwind，flex/overflow 类名不产生任何布局。被测事实正是
 // 「内容相对视口的高度」，所以直接给滚动容器一个确定的视口高度，等价于真实
@@ -86,32 +97,106 @@ style.textContent =
   'html,body{margin:0;height:100%}[data-v4-timeline-scroll="true"]{height:320px;overflow-y:auto}';
 document.head.append(style);
 
-const services: any = {};
+const settingsKey = "fixture-app-settings";
+const readSettings = () => JSON.parse(localStorage.getItem(settingsKey) ?? "{}");
+const services: any = {
+  settingService: {
+    get: async () => {
+      const settings = appSettingsSchema.parse(readSettings());
+      if (state.holdNextSettingsRead) {
+        state.holdNextSettingsRead = false;
+        await new Promise<void>((resolve) => {
+          state.releaseSettingsRead = resolve;
+        });
+      }
+      return settings;
+    },
+    update: async (patch: Partial<AppSettings>) => {
+      localStorage.setItem(
+        settingsKey,
+        JSON.stringify({ ...readSettings(), ...appSettingsPatchSchema.parse(patch) }),
+      );
+      state.settingsWrites += 1;
+    },
+  },
+};
+const platform = {
+  onSettingsChanged(callback: () => void) {
+    window.addEventListener("fixture-settings-changed", callback);
+    return () => window.removeEventListener("fixture-settings-changed", callback);
+  },
+} as React.ComponentProps<typeof PlatformProvider>["platform"];
+const noop = () => {};
+const noopAsync = async () => {};
+
+function FixtureGeneralSettings() {
+  const { settings, update } = useSettings();
+  if (!settings) return null;
+  return (
+    <GeneralSectionContent
+      localePreference="system"
+      notificationEnabled={false}
+      notificationSoundEnabled={false}
+      closeToTrayOnWindows={false}
+      terminalInheritSystemProfile
+      terminalFontFamily=""
+      messageStreamShowReasoning
+      showRequestDetails={settings.showRequestDetails ?? true}
+      toolGroupingExploreEnabled
+      toolGroupingTerminalEnabled
+      toolGroupingChangesEnabled={false}
+      zcodeInteractionBehavior="queue"
+      setLocalePreference={noop}
+      setNotificationEnabled={noop}
+      setNotificationSoundEnabled={noop}
+      onTerminalInheritSystemProfileChange={noopAsync}
+      onTerminalFontFamilyChange={noopAsync}
+      onCloseToTrayOnWindowsChange={noopAsync}
+      onMessageStreamShowReasoningChange={noopAsync}
+      onShowRequestDetailsChange={(showRequestDetails) => update({ showRequestDetails })}
+      onToolGroupingExploreEnabledChange={noopAsync}
+      onToolGroupingTerminalEnabledChange={noopAsync}
+      onToolGroupingChangesEnabledChange={noopAsync}
+      onZCodeInteractionBehaviorChange={noopAsync}
+    />
+  );
+}
+
+function FixtureTimeline() {
+  const { settings } = useSettings();
+  return (
+    <div style={{ height: 320 }}>
+      <ConversationTimeline
+        rows={rows}
+        totalCount={rows.length + 120}
+        sessionKey="older-history"
+        rowContext={{
+          workspacePath: "/workspace",
+          theme: "light",
+          codePreviewSettings: DEFAULT_CODE_PREVIEW_SETTINGS,
+          showRequestDetails: settings?.showRequestDetails ?? true,
+        }}
+        canLoadOlder={canLoadOlder}
+        onLoadOlder={() => {
+          state.loads += 1;
+        }}
+        onViewportUnderfilled={() => {
+          state.underfilled += 1;
+        }}
+      />
+    </div>
+  );
+}
 
 createRoot(document.getElementById("root")!).render(
   <ServiceProvider services={services}>
-    <ZCodeIntlProvider>
-      <TooltipProvider>
-        <div style={{ height: 320 }}>
-          <ConversationTimeline
-            rows={rows}
-            totalCount={rows.length + 120}
-            sessionKey="older-history"
-            rowContext={{
-              workspacePath: "/workspace",
-              theme: "light",
-              codePreviewSettings: DEFAULT_CODE_PREVIEW_SETTINGS,
-            }}
-            canLoadOlder={canLoadOlder}
-            onLoadOlder={() => {
-              state.loads += 1;
-            }}
-            onViewportUnderfilled={() => {
-              state.underfilled += 1;
-            }}
-          />
-        </div>
-      </TooltipProvider>
-    </ZCodeIntlProvider>
+    <PlatformProvider platform={platform}>
+      <ZCodeIntlProvider>
+        <TooltipProvider>
+          <FixtureTimeline />
+          {scenario === "request-details" ? <FixtureGeneralSettings /> : null}
+        </TooltipProvider>
+      </ZCodeIntlProvider>
+    </PlatformProvider>
   </ServiceProvider>,
 );
