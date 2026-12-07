@@ -88,6 +88,34 @@ async function harness(): Promise<Harness> {
   return { registry, createSessionCalls: () => calls, root, sessionsRoot };
 }
 
+test("session file path lookup is identity-scoped and does not resume a session", async (t) => {
+  const h = await harness();
+  const workspace = join(h.root, "workspace");
+  const other = join(h.root, "other");
+  const sessionId = "session-path";
+  t.after(async () => {
+    await rm(h.root, { recursive: true, force: true });
+  });
+
+  const ownFile = join(hostedSessionDir(h.root, workspace), `${sessionId}.jsonl`);
+  const foreignFile = join(hostedSessionDir(h.root, other), `${sessionId}.jsonl`);
+  await mkdir(hostedSessionDir(h.root, workspace), { recursive: true });
+  await mkdir(hostedSessionDir(h.root, other), { recursive: true });
+  await writeFile(
+    ownFile,
+    sessionJsonl({ id: sessionId, cwd: workspace, messages: [{ id: "u-own", role: "user", text: "own" }] }),
+  );
+  await writeFile(
+    foreignFile,
+    sessionJsonl({ id: sessionId, cwd: other, messages: [{ id: "u-other", role: "user", text: "other" }] }),
+  );
+
+  assert.equal(await h.registry.getSessionFilePath({ sessionId, identity: workspace }), ownFile);
+  assert.equal(await h.registry.getSessionFilePath({ sessionId, identity: join(h.root, "missing") }), null);
+  assert.equal(h.createSessionCalls(), 0);
+  assert.equal(h.registry.get(sessionId), undefined);
+});
+
 test("the scoped lookup reads the workspace's own jsonl without starting a runtime", async (t) => {
   const h = await harness();
   const workspace = join(h.root, "workspace");
@@ -212,14 +240,13 @@ test("a remote identity is never served from local jsonl", async (t) => {
   });
 
   await mkdir(hostedSessionDir(h.root, remote), { recursive: true });
-  await writeFile(
-    join(hostedSessionDir(h.root, remote), `${sessionId}.jsonl`),
-    sessionJsonl({ id: sessionId, cwd: "/srv/app" }),
-  );
+  const file = join(hostedSessionDir(h.root, remote), `${sessionId}.jsonl`);
+  await writeFile(file, sessionJsonl({ id: sessionId, cwd: "/srv/app", messages: [{ id: "u", role: "user", text: "remote" }] }));
 
   assert.deepEqual(await h.registry.readScopedSessionHistory({ sessionId, identity: remote }), {
     status: "missing",
   });
+  assert.equal(await h.registry.getSessionFilePath({ sessionId, identity: remote }), file);
   assert.equal(h.createSessionCalls(), 0);
 });
 

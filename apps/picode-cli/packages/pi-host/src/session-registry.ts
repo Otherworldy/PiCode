@@ -460,6 +460,37 @@ export class HostSessionRegistry {
     return this.sessions.get(sessionId);
   }
 
+  /** 按工作区身份限定返回 Pi 会话 JSONL 路径；不创建或恢复会话。 */
+  async getSessionFilePath(input: { sessionId: string; identity: string }): Promise<string | null> {
+    const identity = input.identity.trim();
+    if (!identity || !input.sessionId) return null;
+
+    const resident = this.sessions.get(input.sessionId);
+    if (resident?.identity === identity) {
+      try {
+        return (await lstat(resident.sessionFile)).isFile() ? resident.sessionFile : null;
+      } catch {
+        return null;
+      }
+    }
+
+    if (isRemoteWorkspaceIdentity(identity)) {
+      const stored = (await this.list(identity)).find((session) => session.sessionId === input.sessionId);
+      if (!stored) return null;
+      try {
+        return (await lstat(stored.sessionFile)).isFile() ? stored.sessionFile : null;
+      } catch {
+        return null;
+      }
+    }
+
+    const stored = await this.readScopedSessionHistory({
+      sessionId: input.sessionId,
+      identity,
+    });
+    return stored.status === "found" ? stored.sessionFile : null;
+  }
+
   async create(input: {
     workspaceIdentity?: string | null;
     workspacePath: string;

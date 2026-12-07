@@ -2863,10 +2863,11 @@ export function createZCodeTaskServiceAdapter(
     },
 
     async getTaskSessionFilePath(params) {
-      return {
-        path: `${params.workspacePath}/${params.taskId}.zcode-session`,
-        exists: false,
-      };
+      return options.zcodeAgentService.getTaskSessionFilePath({
+        sessionId: params.taskId,
+        workspacePath: params.workspacePath,
+        workspaceIdentity: params.workspaceIdentity,
+      });
     },
 
     async restartWorkspaceProcess(params): Promise<void> {

@@ -507,13 +507,13 @@ export interface IZCodeTaskService {
     workspaceIdentity?: string;
   }): Promise<ZCodeTaskTokenUsageResult>;
 
-  /** 获取 task 持久化快照文件路径（统一为 {taskId}.json，软删除例外为 .deleted.json） */
+  /** 获取 Pi Host 当前记录的 task 会话 JSONL 文件路径；无法定位时返回 null。 */
   getTaskSessionFilePath(params: {
     taskId: string;
     workspacePath: string;
     workspaceIdentity?: string;
   }): Promise<{
-    path: string;
+    path: string | null;
     exists: boolean;
   }>;
 
