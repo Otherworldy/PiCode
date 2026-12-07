@@ -22,16 +22,6 @@ def contribution(domain, title, read_title):
         "subscriptions": [f"workspace.{domain}.changed"],
         "actions": [action(domain, read_title, read)], "view": button,
     }
-    if domain == "todos":
-        complete = "workspace.todos.complete"
-        entry["capabilities"].append(complete)
-        entry["actions"].append(action("complete", "完成测试待办", complete))
-        entry["view"] = {
-            "type": "list", "items": [button, {
-                "type": "form", "submitAction": "complete",
-                "fields": [{"id": "todoId", "title": "测试待办引用", "type": "text"}],
-            }],
-        }
     # Each section gets a separate runner entry. This labels event receipts without emitting instance IDs.
     entry["runner"] = f"ui/{domain}.mjs"
     return entry
@@ -43,7 +33,6 @@ def build(directory):
     receipts = directory / "native-task-events-receipts.jsonl"
     source = Path(__file__).with_name("runner.mjs").read_text(encoding="utf-8")
     entries = [
-        contribution("todos", "待办动作和事件验收", "检查待办事件"),
         contribution("automations", "自动化事件验收", "检查自动化事件"),
     ]
     manifest = {

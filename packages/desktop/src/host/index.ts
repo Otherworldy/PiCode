@@ -395,8 +395,8 @@ const logger = {
 };
 
 /**
- * desktop-local 的领域 hub：Host 是跨进程私有帧的所有者。待办源注入服务集合的 TodoRepo，
- * 自动化源同时注入 Host cron 台账与 agent 服务的 AutomationRepo；两个领域各一条源。
+ * desktop-local 的领域 hub：Host 是跨进程私有帧的所有者。
+ * 自动化源同时注入 Host cron 台账与 agent 服务的 AutomationRepo。
  * publish 直接把窄帧发给 main；main 未注册或已退出时发送失败也只影响这一次失效。
  */
 const workspaceTaskChangeBridge = createWorkspaceTaskChangeHostBridge({ parentPort, logger });

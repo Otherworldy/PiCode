@@ -1,4 +1,5 @@
 import {
+  NATIVE_PLUGIN_TASK_SERVICE_LIMITS,
   PLUGIN_AUTOMATION_DISPATCH_STATUSES,
   PLUGIN_AUTOMATION_LIFECYCLE_STATUSES,
   PLUGIN_AUTOMATION_RUN_DISPATCH_STATUSES,
@@ -15,7 +16,6 @@ import type {
   ZCodeAutomationRunOutcome,
   ZCodeAutomationTrigger,
 } from "@picode/shared";
-import { parsePluginTaskId } from "#src/todos/nativePluginTodoProjection.js";
 
 /**
  * 原生插件自动化领域投影（OpenSpec `add-native-plugin-platform` 4.4）。
@@ -168,8 +168,18 @@ export function parsePluginAutomationRequest(raw: unknown): ParsedPluginAutomati
     if (!allowed.includes(key)) return null;
   }
   if (view === "list") return { view: "list" };
-  const automationId = parsePluginTaskId(raw.automationId);
-  return automationId === null ? null : { view: "runs", automationId };
+  const { automationId } = raw;
+  // id 只用于查台账。拒绝路径、ref、命令及含连续点的值。
+  if (
+    typeof automationId !== "string" ||
+    automationId.length > NATIVE_PLUGIN_TASK_SERVICE_LIMITS.maxTaskIdChars ||
+    automationId.trim() !== automationId ||
+    !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(automationId) ||
+    automationId.includes("..")
+  ) {
+    return null;
+  }
+  return { view: "runs", automationId };
 }
 
 function isCounter(value: unknown): value is number {
@@ -284,7 +294,7 @@ export function createPluginAutomationProjection(
     if (!scoped.some((row) => row.automationId === request.automationId)) {
       return { ok: false, error: failure("out_of_scope", "automation is not in this workspace") };
     }
-    // 与待办一致：读取运行台账前再复核一次授权（撤权、换代、切换工作区）。
+    // 读取运行台账前再复核一次授权（撤权、换代、切换工作区）。
     call.authorize();
     let runs: ZCodeAutomationRun[];
     try {

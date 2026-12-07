@@ -126,7 +126,6 @@ describe("native plugin gui contribution parsing", () => {
       ["session.interaction", "session"],
       ["session.composer.above", "session"],
       ["workspace.git.actions", "workspace"],
-      ["workspace.todos.actions", "workspace"],
       ["workspace.files.actions", "workspace"],
       ["settings.section", "workspace"],
     ] as const) {

@@ -77,8 +77,6 @@ export const PLUGIN_UI_WORKSPACE_SECTION_VIEW_CAPABILITY = "workspace.section.vi
 export const PLUGIN_UI_WORKSPACE_SECTION_RUN_CAPABILITY = "workspace.section.run";
 export const PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY = "workspace.files.read";
 export const PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY = "workspace.files.write";
-export const PLUGIN_UI_WORKSPACE_TODOS_READ_CAPABILITY = "workspace.todos.read";
-export const PLUGIN_UI_WORKSPACE_TODOS_COMPLETE_CAPABILITY = "workspace.todos.complete";
 export const PLUGIN_UI_WORKSPACE_AUTOMATIONS_READ_CAPABILITY = "workspace.automations.read";
 export const PLUGIN_UI_PLATFORM_SELECT_FILE_CAPABILITY = "platform.select-file";
 export const PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY = "platform.open-workspace-file";
@@ -131,7 +129,6 @@ const SLOT_SOURCES: readonly SlotSource[] = [
   { id: "session.interaction", container: "section", renderers: SECTION_RENDERERS, scopes: ["session"], supported: true },
   { id: "session.composer.above", container: "section", renderers: SECTION_RENDERERS, scopes: ["session"], supported: true },
   { id: "workspace.git.actions", container: "section", renderers: SECTION_RENDERERS, scopes: ["workspace"], supported: true },
-  { id: "workspace.todos.actions", container: "section", renderers: SECTION_RENDERERS, scopes: ["workspace"], supported: true },
   { id: "workspace.files.actions", container: "section", renderers: SECTION_RENDERERS, scopes: ["workspace", "resource"], supported: true },
   { id: "settings.section", container: "section", renderers: SECTION_RENDERERS, scopes: ["app", "workspace"], supported: true },
 
@@ -173,8 +170,6 @@ const CAPABILITY_SOURCES: readonly CapabilitySource[] = [
   { access: "read", id: PLUGIN_UI_PROJECTS_LIST_CAPABILITY, scope: "workspace", supported: true },
   { access: "read", id: PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY, scope: "workspace", supported: true },
   { access: "write", id: PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY, scope: "workspace", supported: true },
-  { access: "read", id: PLUGIN_UI_WORKSPACE_TODOS_READ_CAPABILITY, scope: "workspace", supported: true },
-  { access: "write", id: PLUGIN_UI_WORKSPACE_TODOS_COMPLETE_CAPABILITY, scope: "workspace", supported: true },
   { access: "read", id: PLUGIN_UI_WORKSPACE_AUTOMATIONS_READ_CAPABILITY, scope: "workspace", supported: true },
   { access: "read", id: PLUGIN_UI_WORKSPACE_SECTION_VIEW_CAPABILITY, scope: "workspace", supported: true },
   { access: "write", id: PLUGIN_UI_WORKSPACE_SECTION_RUN_CAPABILITY, scope: "workspace", supported: true },
@@ -218,7 +213,6 @@ const EVENT_SOURCES: readonly (Pick<PluginUiEventDescriptor, "id" | "scope"> & {
   { id: PLUGIN_UI_SESSION_HISTORY_CHANGED_EVENT, scope: "session", supported: true },
   { id: "workspace.changed", scope: "workspace", supported: true },
   { id: "workspace.files.changed", scope: "workspace" },
-  { id: "workspace.todos.changed", scope: "workspace", supported: true },
   { id: "workspace.automations.changed", scope: "workspace", supported: true },
   { id: "projects.changed", scope: "workspace", supported: true },
   { id: "plugin.settings.changed", scope: "workspace", supported: true },

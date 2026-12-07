@@ -112,7 +112,7 @@ export interface GitChangeSummary {
   removed: number;
 }
 
-export type WorkspaceMainView = "chat" | "automations" | "plugin-store" | "todos" | "plugin-main";
+export type WorkspaceMainView = "chat" | "automations" | "plugin-store" | "plugin-main";
 
 export interface ActivePluginMainViewTarget {
   pluginId: string;

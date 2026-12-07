@@ -47,7 +47,7 @@ export const manifest = definePluginManifest({
 
 ## 挂载点与容器规则（4 类容器 × 31 个槽位）
 
-- **面板容器**（`app.mainView`、`workspace.sidePane.tab`、`workspace.bottomPane.tab`、`app.dialog`、`settings.tab`）与**区块/卡片容器**（`session.capsule.section`、`session.header`、`session.tool.renderer`、`session.inline`、`session.interaction`、`session.composer.above`、`workspace.git.actions`、`workspace.todos.actions`、`workspace.files.actions`、`settings.section`）：同时支持动态 `native` 视图（含 `$bind` 数据绑定与流式 `log` 原语）与包内隔离 `page`（`renderer: "page"`）。
+- **面板容器**（`app.mainView`、`workspace.sidePane.tab`、`workspace.bottomPane.tab`、`app.dialog`、`settings.tab`）与**区块/卡片容器**（`session.capsule.section`、`session.header`、`session.tool.renderer`、`session.inline`、`session.interaction`、`session.composer.above`、`workspace.git.actions`、`workspace.files.actions`、`settings.section`）：同时支持动态 `native` 视图（含 `$bind` 数据绑定与流式 `log` 原语）与包内隔离 `page`（`renderer: "page"`）。
 - **轻量触发项 / 徽章**（`app.sidebar.nav`、`app.commandPalette`、`workspace.header.actions`、`workspace.menu`、`session.menu`、`session.row.badge`、`workspace.files.menu`、`session.capsule.badge`、`session.tool.actions`、`session.message.actions`、`session.selection.actions`、`session.composer.toolbar`、`session.composer.actionMenu`、`session.composer.modelMenu`、`session.composer.footer`）与 **@ 上下文源**（`session.composer.contextProvider`）：仅允许 `native` 渲染器。
 - 已移除 `backgroundProcessSnapshot`、`local-ipc-v1`、`process.stop`、`process.output`。
 

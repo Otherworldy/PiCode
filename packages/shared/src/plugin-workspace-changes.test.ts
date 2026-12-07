@@ -71,10 +71,9 @@ describe("nativePlugin/workspaceChanges frame", () => {
   });
 
   it("carries one typed event id and keeps the legacy default", () => {
-    // 事件 ID 是闭合枚举：只有这四个工作区级失效，不接任意字符串。
+    // 事件 ID 是闭合枚举。
     expect(ZCODE_NATIVE_PLUGIN_WORKSPACE_CHANGE_EVENTS).toEqual([
       "workspace.changed",
-      "workspace.todos.changed",
       "workspace.automations.changed",
       "projects.changed",
     ]);
@@ -96,7 +95,7 @@ describe("nativePlugin/workspaceChanges frame", () => {
 
     const rejected: unknown[] = [
       { step: "subscribe", workspace, event: "workspace.files.changed" },
-      { step: "subscribe", workspace, event: "todos.changed" },
+      { step: "subscribe", workspace, event: "workspace.todos.changed" },
       // 目录事件没有无前缀别名：ID 只在闭合枚举里。
       { step: "subscribe", workspace, event: "project.changed" },
       { step: "subscribe", workspace, event: "" },

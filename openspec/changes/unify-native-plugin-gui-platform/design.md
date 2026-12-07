@@ -64,7 +64,7 @@
 
 - **决策**：前端删除按扩展点硬写组件的模式，统一由 `packages/ui/src/native-plugin-gui/` 提供 4 个容器原语：
   1. **`<PluginPaneHost />`**（完整面板容器）：承载 `app.mainView`、`workspace.sidePane.tab`、`workspace.bottomPane.tab`、`app.dialog`、`settings.tab`。支持动态 `native` 视图（含复用终端渲染底座的有界 `<PluginLogStreamView />`）与隔离 origin `page` `iframe`。在 `< 768px` 窄屏视口下，`workspace.sidePane.tab` 与 `workspace.bottomPane.tab` 自动由该容器切换为全屏 Sheet 抽屉承载。
-  2. **`<PluginSectionHost />`**（嵌入式区块与卡片容器）：承载 `session.capsule.section`、`session.header`、`session.tool.renderer`、`session.inline`、`session.interaction`、`session.composer.above`、`workspace.git.actions`、`workspace.todos.actions`、`workspace.files.actions`、`settings.section`。同样同时支持动态 `native` 视图与受高度预算约束的隔离 `page` `iframe`（通过既有 `resize` 消息自适应高度并加上限）。
+  2. **`<PluginSectionHost />`**（嵌入式区块与卡片容器）：承载 `session.capsule.section`、`session.header`、`session.tool.renderer`、`session.inline`、`session.interaction`、`session.composer.above`、`workspace.git.actions`、`workspace.files.actions`、`settings.section`。同样同时支持动态 `native` 视图与受高度预算约束的隔离 `page` `iframe`（通过既有 `resize` 消息自适应高度并加上限）。
   3. **`<PluginActionItems />`**（轻量触发与徽章原语，仅限 `native` 元数据描述，禁止 `iframe`）：承载 `app.sidebar.nav`、`app.commandPalette`、`workspace.header.actions`、`workspace.menu`、`session.menu`、`session.row.badge`、`workspace.files.menu`、`session.capsule.badge`、`session.tool.actions`、`session.message.actions`、`session.selection.actions`、`session.composer.toolbar`、`session.composer.actionMenu`、`session.composer.footer`。点击动作可配置直接 `call` 后端方法，或声明式打开指定 `Pane` / `Popover`。
   4. **`<PluginMentionHost />`**（输入上下文源，仅限 `native` 条目查询）：接入 `MentionPlugin.tsx` 与 `ConversationComposer` 顶部 Context Chip，承载 `session.composer.contextProvider`，选中时调插件 `resolveContext` 并在发送消息时作为结构化附件/上下文块提交。
 

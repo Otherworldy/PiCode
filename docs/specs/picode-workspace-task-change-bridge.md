@@ -2,8 +2,7 @@
 
 ## 目的
 
-`workspaceTaskChange.ts` 中的提交总线只覆盖**单个所有者实例**：待办与自动化各自在自己的进程/实例里
-提交，别的窗口 Host、desktop main 与常驻 scheduler 都看不到。本切面提供 desktop-local 的跨进程
+`workspaceTaskChange.ts` 中的提交总线只覆盖**单个所有者实例**：自动化仓库在它所在的进程实例中提交，别的窗口 Host、desktop main 与常驻 scheduler 都看不到。本切面提供 desktop-local 的跨进程
 失效转发，让同一台机器上的本地窗口 Host 与 scheduler 能观察到彼此提交的「这个工作区变过」，同时
 保持 4.4 已确定的窄载荷、无状态与不可回放边界。
 
@@ -14,13 +13,12 @@
 - 只覆盖 **desktop-local**：由 desktop main 拉起的窗口 Host 与 cron scheduler。
 - 不覆盖独立 server（`@picode/server`）、独立 CLI、SSH/远程 workspace、手机 replayable 链路。
 - 不覆盖不经过 hub 的写入方；这些写入方仍只在各自进程内可见（见「未覆盖的写入方」）。
-- 不改公开插件事件目录，也不把 `workspace.todos.changed` / `workspace.automations.changed` 登记为
-  已支持事件；观察层接线仍按独立切面验收。
+- 观察层接线见 [自动化事件接线](picode-native-plugin-task-services.md#cli-runner-接线)。
 
 ## 信号形状
 
 ```ts
-type WorkspaceTaskChangeDomain = "todos" | "automations";
+type WorkspaceTaskChangeDomain = "automations";
 
 interface WorkspaceTaskChangeFrame {
   domain: WorkspaceTaskChangeDomain;
@@ -31,18 +29,16 @@ interface WorkspaceTaskChangeFrame {
 - 载荷只有 `domain` 与 `workspaceKey`。没有 revision、行 id、状态、标题、路径、会话、提示词、错误、
   附件、运行台账或工作区 identity 字段。
 - `workspaceKey` 必须在 Host 侧规范化：去首尾空白、非空、长度有界。空键不发布，也不投递。
-- 领域标签由接线方按事件分区：待办走 `todos`，自动化走 `automations`。一个 hub 只对应一个领域，
-  不允许把两个领域混进同一条源。
-- 两个领域各建一个 `createWorkspaceTaskChangeHub()`。hub 结构兼容
+- 自动化用一个 `createWorkspaceTaskChangeHub()`。hub 结构兼容
   `WorkspaceChangeFeed`（`onDidChange(workspaceKey, listener)`），供观察层按事件键订阅。
 
 ## 拓扑与事件顺序
 
 ```text
-TodoRepo / AutomationRepo 提交
+AutomationRepo 提交
         │ emit(workspaceKey)
         ▼
-   BridgeHub (domain=todos|automations)
+   BridgeHub (domain=automations)
         │ onDidCommit 等价语义（桥的 emit 包装）
         ▼
 Host bridge ── workspace-task-change-publish ──▶ main BroadcastHub
@@ -109,14 +105,12 @@ createWorkspaceTaskChangeHub(): WorkspaceTaskChangeHub
 
 以及仓库/服务构造函数的末位可选 hub 参数：
 
-- `TodoRepo(databasePath?, hub?)`
 - `AutomationRepo(databasePath?, startupBusyTimeoutMs?, hub?)`
 - `AutomationService` 不再自带信号源，`onDidChange` 委托 `AutomationRepo`。
 
 接线点：
 
-- `packages/services/src/node.ts`：接受 Host 注入的两个 hub，或自建（没有跨进程发布）；注入
-  `TodoRepo`，并把 automation hub 传给 agent 服务装配。自建的 hub 由服务集合回收。
+- `packages/services/src/node.ts`：接受 Host 注入的自动化 hub，或自建（没有跨进程发布），再传给 agent 服务装配。自建的 hub 由服务集合回收。
 - `packages/services/src/picode-agent/picodeAgentService.ts`：把注入的 automation hub 传给
   `AutomationRepo`；不新建第二份信号源。
 - `packages/desktop/src/host/workspaceTaskChangeBridge.ts`：本地 `emit` 发 publish；收到 deliver
@@ -130,11 +124,10 @@ Hub 尚未落地或未注入时，桥保持 **fail-closed**：不创建替代源
 ## 观察层事件键分区
 
 `createWorkspaceChangeObservation` 已按事件键区分 `workspace.changed`、
-`workspace.todos.changed` 与 `workspace.automations.changed`。接线时：
+`workspace.automations.changed` 与 `projects.changed`。接线时：
 
 - `feeds()` 只在对应 hub 存在时返回该事件；缺少 automation hub 时
   `workspace.automations.changed` 仍回答 `unavailable`，不退化去轮询 `automations` 表。
-- 两个 hub 不共享实例：一个领域的提交不会投递给另一个领域的订阅。
 - 文件 watcher 事件与领域提交事件仍各占一个订阅槽，互不冒充。
 - 单帧处理失败只释放该事件的订阅槽。同一连接上的其他事件继续观察，连接关闭时统一释放。
 
@@ -143,7 +136,7 @@ Hub 尚未落地或未注入时，桥保持 **fail-closed**：不创建替代源
 - **独立 server / 独立 CLI**：不经过 desktop main 的 Host/scheduler 私有帧，本桥不覆盖。
 - **scheduler 直接写 `AutomationRepo` 的运行台账**：只有 scheduler 自己注入 hub 时才可能产生
   publish；本切面没有为 scheduler 创建 hub 时保持静默，不能据此宣告运行状态订阅已可用。
-- **未经过注入 hub 的其它 `TodoRepo` / `AutomationRepo` 实例**（例如未被本桥装配的独立进程）仍只在
+- **未经过注入 hub 的其它 `AutomationRepo` 实例**（例如未被本桥装配的独立进程）仍只在
   实例内可见。
 - **手机 `web-remote-replayable` 链路**：仍需要快照 + 缺口修复，本桥不提供回放或水位。
 
@@ -154,7 +147,7 @@ Hub 尚未落地或未注入时，桥保持 **fail-closed**：不创建替代源
 - scheduler 转发：合法 publish 转给全部 Host，不回 scheduler；非法帧与断开 Host 不产生投递。
 - Host 桥：本地 emit 只发一条 publish；收到的 deliver 只回灌对应 hub，不再 publish；释放后
   不再发送或接收，也没有补发。
-- 注入：两个 hub 分别为 todos/automations；缺少 hub 时不发布、不接收、不建立观察订阅。
+- 注入：自动化 hub 缺席时不发布、不接收、不建立观察订阅。
 
 ```bash
 node_modules/.bin/vitest run \

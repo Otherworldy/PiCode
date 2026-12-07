@@ -19,7 +19,7 @@
 #### Scenario: 会话内计划进度待办清单（从主仓提取至 `picode-plan`）
 - **WHEN** 模型调用 `plan_progress` 上报步骤完成状态
 - **THEN** `picode-plan` 使用通用原生插件 UI 原语（`collapsible` + `stepGlyph` + `text.strikethrough`）在 `session.capsule.section` 渲染可折叠胶囊计划进度，并在存在未完成步骤时于 `session.composer.above` 渲染输入框上方可折叠进度抽屉；无计划步骤或全部完成后抽屉静默隐藏
-- **AND** PiCode 主仓不再承载会话内旧待办清单 UI（`ComposerTodoDrawer`、`messageStreamTodoModel`、`ConversationStatusPanel` 的 `PlanStatusSection`），保留独立的工作区待办看板（`TodoListPane`）与旧历史会话只读不崩溃兼容
+- **AND** 会话内计划由插件展示，旧历史会话支持只读兼容。工作区待办看板的退役范围见 [工作区 Todos 退役](../../../../../docs/specs/remove-workspace-todos.md)。
 
 ### Requirement: 清除主仓内置 Plan 与 Plannotator Plan 特判
 PiCode 主仓 SHALL 移除内置 Plan 开关、Plannotator Plan 专用补丁与 `PlanDetailSidePane`，且禁止宿主代码硬编码引用 `picode-plan` 的插件 ID、工具名或表面 ID。

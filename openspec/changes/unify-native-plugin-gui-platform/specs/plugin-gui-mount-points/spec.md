@@ -11,14 +11,14 @@
 
 #### Scenario: 从左侧栏一级入口切换至插件主视图并保留侧栏
 - **WHEN** 已启用插件贡献了 `app.sidebar.nav` 与关联的 `app.mainView`，用户点击左侧栏顶部该导航项
-- **THEN** 主工作区切换渲染该插件主视图并保留左侧导航栏可随时切回聊天、待办或自动化视图
+- **THEN** 主工作区切换渲染该插件主视图并保留左侧导航栏可随时切回聊天或自动化视图
 
 #### Scenario: 在右侧栏加号菜单与底部终端栏打开插件标签
 - **WHEN** 已启用插件贡献了 `workspace.sidePane.tab` 与 `workspace.bottomPane.tab`
 - **THEN** 右侧栏 `+` 新建标签菜单及启动页列出该插件面板并支持拖拽排序，底部面板标签栏与内置终端并列展示该插件标签
 
 ### Requirement: 开放侧栏树菜单、内置面板与设置页挂载点
-系统 SHALL 开放 `workspace.menu`、`session.menu`、`session.row.badge`、`workspace.files.actions`、`workspace.files.menu`、`workspace.git.actions`、`workspace.todos.actions`、`settings.tab` 与 `settings.section` 挂载点，支持对项目、任务、工作区文件、Git/待办面板及设置页进行扩展。
+系统 SHALL 开放 `workspace.menu`、`session.menu`、`session.row.badge`、`workspace.files.actions`、`workspace.files.menu`、`workspace.git.actions`、`settings.tab` 与 `settings.section` 挂载点，支持对项目、任务、工作区文件、Git 面板及设置页进行扩展。
 
 #### Scenario: 右键工作区文件触发插件菜单并打开预览面板
 - **WHEN** 用户在左侧文件树右键某个文件并点击插件贡献的 `workspace.files.menu` 动作

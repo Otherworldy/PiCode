@@ -52,7 +52,7 @@
 | 会话状态与附页 | `session.capsule.entry`、`session.capsule.body`、`session.capsule.section`、`session.panel` | 胶囊入口、选中的有状态展开体、展开后自动显示的独立区块（与 Git／智能体并列）、详情面板 |
 | 项目与会话目录 | `project.row`、`project.menu`、`session.row`、`session.menu` | 摘要、徽标、菜单动作 |
 | 会话工作区 | `session.header`、`session.composer.toolbar`、`session.message.actions`、`session.tool.detail` | 动作、轻量状态、经归属验证的工具附页 |
-| 工作区工具页 | `workspace.files.actions`、`workspace.git.actions`、`workspace.todos.actions`、`workspace.automations.actions` | 页面或选中项动作 |
+| 工作区工具页 | `workspace.files.actions`、`workspace.git.actions`、`workspace.automations.actions` | 页面或选中项动作 |
 | 设置与插件管理 | `settings.section`、`settings.page`、`plugins.detail` | 插件设置区块、设置页、该插件的诊断与动作 |
 
 胶囊正文与展开区块支持宿主组件列表和动作，面板、独立页、插件设置页可加载两种渲染器。高密度行与内置菜单使用宿主组件和条目，避免为每一行启动页面。使用受限列表、表格、日志、文本、状态、表单及动作节点，按稳定数据引用读写。插件可以组合动作与导航，宿主负责解释公开路由、控制顺序和焦点、处理多插件布局，并在手机上提供等效可到达的操作。渲染预算、主题、国际化与无障碍按 `DESIGN.md` 检验。

@@ -14,11 +14,11 @@ type Workspace = WorkspaceChangesRequest["workspace"];
 type Listener = (revision: number) => boolean | void;
 
 /**
- * CLI 侧的工作区变更订阅（4.3 文件失效 + 4.4 领域提交）。
+ * CLI 侧订阅文件失效、自动化提交与项目目录变更。
  *
  * 一个「事件 + 工作区身份键」只有一份 Host 订阅与一个在途 `next`，挂在这份观察上的每个接收端
- * 各自收交付。事件键显式且互不共享：`workspace.changed`、`workspace.todos.changed` 与
- * `workspace.automations.changed` 是彼此独立的订阅，一个事件的失效不会投递给另一个事件的接收端。
+ * 各自收交付。事件键 `workspace.changed`、`workspace.automations.changed` 与 `projects.changed`
+ * 彼此独立，一个事件的失效不会投递给另一个事件的接收端。
  * 这里不缓存历史、不重放已交付的序号：新接收端从下一代 revision 开始。
  */
 

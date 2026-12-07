@@ -142,18 +142,16 @@ type Result =
 
 ```text
 文件系统 → 窗口 Host 的单槽失效 ─┐
-待办领域提交 → Host hub ──────────┤
 自动化领域提交 → Host hub ────────┼─→ CLI 订阅（一个事件 × 一个身份键一份）
 项目目录提交 → 目录所有者 onChanged ─┘        ├─ Electron 区块租约 → runner
                                            └─ 配对 Web 区块租约 → runner
 ```
 
 - **按事件键隔离**：订阅表的键是「事件 + 工作区身份键」，身份键仍是
-  `workspaceIdentity?.trim() || workspacePath`。`workspace.changed`、`workspace.todos.changed`、
-  `workspace.automations.changed` 与 `projects.changed` 各一份订阅、各自一个在途 `next` 与各自的序号：
+  `workspaceIdentity?.trim() || workspacePath`。`workspace.changed`、`workspace.automations.changed` 与 `projects.changed` 各一份订阅、各自一个在途 `next` 与各自的序号：
   一个事件的失效不会投递给另一个事件的接收端，两份订阅也不共享编号或序号。
 - **只做已接线的事件**：CLI 只为接线的槽位保留对应事件（见
-  [待办与自动化事件接线](picode-native-plugin-task-services.md#cli-runner-接线)）；Host 对没有提交源
+  [自动化事件接线](picode-native-plugin-task-services.md#cli-runner-接线)）；Host 对没有提交源
   的事件回答 `unavailable`，CLI 不会退化成轮询领域表，也不建立空订阅。
 - **只按规范身份键归组**：订阅表的键只含事件与身份键，不把路径拼进键里。同一路径不同身份是
   两份订阅，互不共享。
@@ -176,10 +174,7 @@ type Result =
 
 Git 与文件区块可以声明 `workspace.changed`。第一次接纳已授权的 runner 动作时，Host 为支持变更帧的 runner 建立监听。仅拥有展示授权或只打开区块时不会启动 runner 或监听。Git 区块使用 `workspace.git.read` 绑定，文件区块使用 `workspace.files.read` 绑定。
 
-待办与自动化区块走同一条私有帧，但事件键与读取绑定精确配对（`workspace.todos.changed` ↔
-`workspace.todos.read`、`workspace.automations.changed` ↔ `workspace.automations.read`），槽位与
-事件一一对应，见 [待办与自动化事件接线](picode-native-plugin-task-services.md#cli-runner-接线)。
-两个事件已在 Electron 和配对 Web 验收，目录标为可用。订阅只观察当前窗口 Host 的提交源。
+自动化区块通过同一条私有帧订阅 `workspace.automations.changed`（配对 `workspace.automations.read`）。订阅观察当前窗口 Host 的提交源。见 [自动化事件接线](picode-native-plugin-task-services.md#cli-runner-接线)。
 
 项目目录行区块用同一个帧订阅 `projects.changed`（配对 `projects.read`），提交源是同一个窗口 Host 的
 目录所有者 `onChanged`。该代交源不按工作区键过滤：目录是窗口级的，一次提交对每一行都成立，
@@ -211,7 +206,7 @@ npx tsc -b packages/shared packages/services
   （回答 `unavailable` 并释放），也不出现工作区路径或异常文本；断开后不再有该实例的 watcher。
 - CLI 订阅：同一个「事件 + 身份键」共享一份订阅并只发一个在途 `next`；同一路径不同身份各一份；
   身份键相同但路径漂移的租约按已关闭结算，不订阅、不打扰既有观察，也收不到别人的序号。
-- CLI 事件隔离：同一工作区的 `workspace.todos.changed` 与 `workspace.automations.changed` 是两份
+- CLI 事件隔离：同一工作区的 `workspace.changed` 与 `workspace.automations.changed` 是两份
   订阅，各有自己的 `subscribe`/`next`/`release` 与序号；一个事件的交付与释放不影响另一个，帧里的
   `event` 与调用方保留的事件完全相同。
 - CLI 收尾：传输失败、Host 结束订阅、序号回退、订阅被拒绝与 `dispose()` 都让每个仍在集合里的

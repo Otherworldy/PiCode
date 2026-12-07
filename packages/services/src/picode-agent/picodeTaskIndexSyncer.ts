@@ -176,22 +176,11 @@ export interface ZCodeTaskIndexSyncer {
 interface CreateZCodeTaskIndexSyncerOptions {
   agentService: IZCodeAgentService;
   taskIndexRepo: TaskIndexRepo;
-  /** 会话是否还在跑。To-Dos 据此对齐进行中或待审；没有对应行时由接收方空操作。 */
-  onTodoSessions?: (sessions: readonly { sessionId: string; running: boolean }[]) => void;
-  /** sessions-index 的 session.removed。侧栏删除也会再调一次，接收方要能重复调用。 */
-  onSessionRemoved?: (sessionId: string) => void;
 }
 
 /** phase 终态集合（sessions-index 的 conflated 最新态里判定迁移用）。 */
 function isTerminalPhase(phase: SessionPhase): boolean {
   return phase === "completedSuccess" || phase === "completedInterrupted" || phase === "error";
-}
-
-/** draft 还不是一轮会话。running/prewarming 在跑，终态算结束。 */
-function todoSessionRunning(phase: SessionPhase): boolean | null {
-  if (phase === "running" || phase === "prewarming") return true;
-  if (isTerminalPhase(phase)) return false;
-  return null;
 }
 
 function resolveTerminalUnreadSignal(
@@ -687,11 +676,6 @@ export function createZCodeTaskIndexSyncer(
     if (next.phase === "draft") {
       return;
     }
-    const running = todoSessionRunning(next.phase);
-    const previousRunning = previous ? todoSessionRunning(previous.phase) : null;
-    if (running !== null && running !== previousRunning) {
-      options.onTodoSessions?.([{ sessionId: next.sessionId, running }]);
-    }
     const target = sessionTargetFrom(state.target, next.sessionId);
     const becameVisibleTask = previous === undefined || previous.phase === "draft";
     // 终态迁移 = 基线里真实观察到非终态 → 终态。无基线的会话（冷恢复 hydration、
@@ -1100,11 +1084,6 @@ export function createZCodeTaskIndexSyncer(
         // 防止远端/新安装的空 sqlite 因纯 V4 路径永远没有存量。
         state.summaries = nextSummaries;
         state.seeded = true;
-        const todoSessions = [...nextSummaries.values()].flatMap((summary) => {
-          const running = todoSessionRunning(summary.phase);
-          return running === null ? [] : [{ sessionId: summary.sessionId, running }];
-        });
-        if (todoSessions.length > 0) options.onTodoSessions?.(todoSessions);
         void seedMissingRowsFromInitialSnapshot(state, nextSummaries.values());
         void replaceSlashCommandTitles(state, nextSummaries);
         const generation = state.indexSubscriptionGeneration;
@@ -1164,8 +1143,7 @@ export function createZCodeTaskIndexSyncer(
         continue;
       }
       // session.removed：会话删除的 sqlite 收口走 task 删除操作（adapter deleteTask /
-      // v4 deleteSession 命令的 host 侧收尾），这里只维护基线。To-Do 另记一笔，不删行。
-      options.onSessionRemoved?.(delta.sessionId);
+      // v4 deleteSession 命令的 host 侧收尾），这里只维护基线。
       state.summaries.delete(delta.sessionId);
     }
     state.indexSeq = frame.toSeq;

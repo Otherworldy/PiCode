@@ -4424,12 +4424,6 @@ const enUS: Record<string, string> = {
   "settings.plugins.uiCapability.workspace.git.read": "Read workspace Git status and patches",
   "settings.plugins.uiCapability.workspace.git.read.description":
     "Read bounded Git status and single-file patches for this workspace.",
-  "settings.plugins.uiCapability.workspace.todos.read": "Read workspace to-dos",
-  "settings.plugins.uiCapability.workspace.todos.read.description":
-    "Read the public to-do list for this workspace.",
-  "settings.plugins.uiCapability.workspace.todos.complete": "Complete a workspace to-do",
-  "settings.plugins.uiCapability.workspace.todos.complete.description":
-    "Submit one explicit to-do id from your own click or form submit through the host's to-do service; no other field is accepted.",
   "settings.plugins.uiCapability.workspace.automations.read": "Read workspace automation status",
   "settings.plugins.uiCapability.workspace.automations.read.description":
     "Read public automation and run status for this workspace.",

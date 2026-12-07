@@ -34,7 +34,7 @@ Host → runner  hostWorkspaceChangesEvent {type, version:1, id, sequence, paylo
 ```
 
 - **固定事件含义**：该帧只表示**这个租约的事件**。事件在租约创建时由接线方用精确的事件 + 读取
-  授权配对选定（`workspace.changed` / `workspace.todos.changed` / `workspace.automations.changed`），
+  授权配对选定（`workspace.changed` / `workspace.automations.changed` / `projects.changed`），
   帧层不设事件选择字段，因此同一租约上的每一帧都属于同一事件。
 - `id` 是 **Host 租约 id**（Host 生成，形如 `changes:<uuid>`），与既有帧 id 同一字符集
   `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`。runner 只能回填，不能自报或改写。
@@ -72,8 +72,8 @@ runner → Host  hostWorkspaceChangesEventAck {type, version:1, id, sequence}
 
 ```ts
 type ReadCapability = "workspace.git.read" | "workspace.files.read"
-  | "workspace.todos.read" | "workspace.automations.read" | "projects.read";
-type Event = "workspace.changed" | "workspace.todos.changed" | "workspace.automations.changed"
+  | "workspace.automations.read" | "projects.read";
+type Event = "workspace.changed" | "workspace.automations.changed"
   | "projects.changed";
 
 watchHostWorkspaceChanges(
@@ -101,11 +101,10 @@ Host 装配的 runner 绑定（workspace 作用域，已签发读取绑定）
 | 事件                            | 唯一接受的读取授权                            |
 | ------------------------------- | --------------------------------------------- |
 | `workspace.changed`             | `workspace.git.read` / `workspace.files.read` |
-| `workspace.todos.changed`       | `workspace.todos.read`                        |
 | `workspace.automations.changed` | `workspace.automations.read`                  |
 | `projects.changed`              | `projects.read`                               |
 
-- **事件与读取授权精确配对**：上表之外的组合（例如用 `workspace.todos.read` 订阅
+- **事件与读取授权精确配对**：上表之外的组合（例如用 `workspace.automations.read` 订阅
   `workspace.changed`，或用 `workspace.section.run` 换取任何租约）一律按未授权拒绝，不启动子进程。
   执行授权与写授权都不接受。
 - **必须是 workspace 作用域**：`scope.kind !== "workspace"` 时拒绝，不启动子进程。
@@ -117,7 +116,7 @@ Host 装配的 runner 绑定（workspace 作用域，已签发读取绑定）
 - **帧形状不变**：`hostWorkspaceChangesEvent` 仍只有 `{ revision }`，没有事件选择字段。事件在租约
   创建时固定、且由该 runner 所在区块的槽位决定，所以同一租约上的每一帧都属于同一事件；插件按自己
   所在槽位声明的订阅解释它。
-- **反向订阅不接受**：runner 的 `subscribe("workspace.changed")`、`subscribe("workspace.todos.changed")`、
+- **反向订阅不接受**：runner 的 `subscribe("workspace.changed")`、
   `subscribe("workspace.automations.changed")` 都是宿主事件，按「事件来源于 Host」拒绝，不会因此
   产生第二路交付，也不改动既有订阅表。
 - **一个在途帧 + 一份最新待发**：已发未 ACK 期间到达的 revision 只保留最新一格；旧值被新值覆盖，
@@ -135,7 +134,7 @@ Host 装配的 runner 绑定（workspace 作用域，已签发读取绑定）
 `workspace.changed` 的作用域为 `workspace`，`contractVersion` 为当前 UI 契约版本，`supported` 为
 `true`：Electron 本地工作区和其配对 Web 的 Git、文件区块支持该事件。
 
-`workspace.todos.changed` 与 `workspace.automations.changed` 的作用域同为 `workspace`。这两个事件经 Electron 和配对 Web 完成实机验收，订阅使用当前窗口 Host 的提交源。见[待办与自动化事件接线](picode-native-plugin-task-services.md#cli-runner-接线)。
+`workspace.automations.changed` 的作用域为 `workspace`，订阅使用当前窗口 Host 的提交源。见[自动化事件接线](picode-native-plugin-task-services.md#cli-runner-接线)。
 
 `projects.changed` 的作用域同为 `workspace`，只配 `project.row` 槽位与 `projects.read` 读取授权，
 提交源是同一个窗口 Host 的项目目录所有者 `onChanged`。帧载荷不变（仍只有一格子序号），
@@ -148,7 +147,7 @@ CLI 侧所有者与扇出由 bootstrap 装配：窗口 Host 的 `nativePlugin/wo
 （`subscribe` / `next` / `release`）与按事件键的 CLI 订阅已交付；区块槽位→事件→读取授权的对应、
 租约接上与复核同一条读取绑定后 `offer({ revision })`，均在这一侧。本切面只交付帧、进程分派与
 runner 租约，不改 `packages/shared` 的私有帧契约；切面口径见
-[待办与自动化事件接线](picode-native-plugin-task-services.md#cli-runner-接线)。
+[自动化事件接线](picode-native-plugin-task-services.md#cli-runner-接线)。
 
 接线约定（验收口径在 CLI 侧）：
 
@@ -166,9 +165,7 @@ runner 租约，不改 `packages/shared` 的私有帧契约；切面口径见
   租约创建时固定事件。
 - 既有订阅表、动作调用、`hostRead`、设置事件租约与空闲回收不变：新租约只是多一个「算作仍在用」
   的持有者。
-- 能力目录的其它条目、安装与授权界面、i18n 文案不变：不因为帧存在就把 `workspace.git.read` /
-  `workspace.files.read` 标成可用，**也不因此把 `workspace.todos.changed` /
-  `workspace.automations.changed` 置为 `supported`**。
+- 能力目录的其它条目、安装与授权界面、i18n 文案不变：该帧只描述通知传输。
 
 ## 验收
 
@@ -196,7 +193,6 @@ npx tsx --test apps/picode-cli/packages/plugin-sdk/src/native-ui/catalog.test.ts
   得到 `undefined`；缺执行读取绑定、非 workspace 作用域、未声明读取能力都不启动子进程；第二个租约被
   拒绝；`release()` 后 `closed` 且不再写帧；撤权后 `offer` 返回 `false` 并关闭；runner 反向订阅
   `workspace.changed` 被拒。
-- 事件配对：事件与读取授权必须精确配对（`workspace.todos.changed` ↔ `workspace.todos.read` 等），
+- 事件配对：事件与读取授权必须精确配对（`workspace.automations.changed` ↔ `workspace.automations.read` 等），
   交叉组合与未知事件都按未授权拒绝；事件未在贡献里声明时同样不启动子进程。
-- 目录：`workspace.changed` 作用域为 `workspace`，`supported` 为 `true`；两个任务事件仍为
-  `false`。
+- 目录：`workspace.changed` 作用域为 `workspace`，`supported` 为 `true`。

@@ -42,6 +42,42 @@ describe("ui contribution wiring", () => {
     assert.deepEqual(contributionKinds(parsed.contributions), ["skill", "toolPolicy", "ui"]);
   });
 
+  it("diagnoses retired workspace Todos entries while preserving other UI, skills and Pi extensions", () => {
+    const workspaceEntry = {
+      ...UI_ENTRY,
+      capabilities: ["workspace.automations.read"],
+      scope: "workspace",
+      slot: "workspace.sidePane.tab",
+      subscriptions: ["workspace.automations.changed"],
+    };
+    const parsed = validatePluginManifest({
+      contributions: {
+        schemaVersion: 1,
+        entries: [
+          { ...workspaceEntry, id: "old-slot", slot: "workspace.todos.actions" },
+          { ...workspaceEntry, id: "old-read", capabilities: ["workspace.todos.read"] },
+          { ...workspaceEntry, id: "old-complete", capabilities: ["workspace.todos.complete"] },
+          { ...workspaceEntry, id: "old-event", subscriptions: ["workspace.todos.changed"] },
+          { ...workspaceEntry, id: "automations" },
+          { id: "skill", kind: "skill", path: "skills/demo" },
+        ],
+      },
+      piExtensions: ["extensions/demo.mjs"],
+    });
+
+    assert.deepEqual(
+      parsed.issues.map(({ code, message }) => [code, message]),
+      [
+        ["plugin_contribution_invalid", '[0] "old-slot": unknown `slot` "workspace.todos.actions"'],
+        ["plugin_contribution_invalid", '[1] "old-read": unknown capability "workspace.todos.read"'],
+        ["plugin_contribution_invalid", '[2] "old-complete": unknown capability "workspace.todos.complete"'],
+        ["plugin_contribution_invalid", '[3] "old-event": unknown event "workspace.todos.changed"'],
+      ],
+    );
+    assert.deepEqual(parsed.contributions.map(({ id }) => id), ["automations", "skill"]);
+    assert.deepEqual(parsed.piExtensions, ["extensions/demo.mjs"]);
+  });
+
   it("validates targetSurfaceId and button openSurface references within the same manifest", () => {
     const parsed = parsePluginContributions({
       raw: {

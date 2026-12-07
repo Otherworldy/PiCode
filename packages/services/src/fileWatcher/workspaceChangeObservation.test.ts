@@ -266,11 +266,11 @@ function createFakeFeed() {
 describe("createWorkspaceChangeObservation domain feeds", () => {
   it("delivers a domain commit as a revision-only invalidation", async () => {
     const workspacePath = await makeWorkspace();
-    const todos = createFakeFeed();
+    const automations = createFakeFeed();
     const watcher = createFileWatcherService();
     const observation = createWorkspaceChangeObservation({
       watcher,
-      feeds: () => ({ "workspace.todos.changed": todos }),
+      feeds: () => ({ "workspace.automations.changed": automations }),
     });
     opened.push({ observation, watcher });
     const instance = {};
@@ -278,14 +278,14 @@ describe("createWorkspaceChangeObservation domain feeds", () => {
     const subscription = await observation.subscribe({
       workspacePath,
       instance,
-      event: "workspace.todos.changed",
+      event: "workspace.automations.changed",
     });
     expect(subscription).toBeDefined();
     if (!subscription) throw new Error("expected a subscription");
     expect(subscription.workspaceKey).toBe(workspacePath);
-    expect(todos.count(workspacePath)).toBe(1);
+    expect(automations.count(workspacePath)).toBe(1);
 
-    todos.emit(workspacePath);
+    automations.emit(workspacePath);
     const received = await subscription.receive(50);
     expect(received.kind).toBe("changed");
     if (received.kind !== "changed") throw new Error("expected a change");
@@ -294,84 +294,96 @@ describe("createWorkspaceChangeObservation domain feeds", () => {
     expect(received.revision).toBe(1);
 
     // 别的键的提交不投递：订阅按工作区键绑定。
-    todos.emit("/projects/other");
+    automations.emit("/projects/other");
     expect(await subscription.receive(20)).toEqual({ kind: "idle" });
   });
 
-  it("keeps the file watcher event and a domain event independent", async () => {
+  it("keeps file watcher, automation and project catalog events independent", async () => {
     const workspacePath = await makeWorkspace();
-    const todos = createFakeFeed();
+    const automations = createFakeFeed();
+    const projects = createFakeFeed();
     const watcher = createFileWatcherService();
     const observation = createWorkspaceChangeObservation({
       watcher,
-      feeds: () => ({ "workspace.todos.changed": todos }),
+      feeds: () => ({
+        "workspace.automations.changed": automations,
+        "projects.changed": projects,
+      }),
     });
     opened.push({ observation, watcher });
     const instance = {};
 
     const files = await observation.subscribe({ workspacePath, instance });
-    const todoChanges = await observation.subscribe({
+    const automationChanges = await observation.subscribe({
       workspacePath,
       instance,
-      event: "workspace.todos.changed",
+      event: "workspace.automations.changed",
     });
-    if (!files || !todoChanges) throw new Error("expected subscriptions");
+    const projectChanges = await observation.subscribe({
+      workspacePath,
+      instance,
+      event: "projects.changed",
+    });
+    if (!files || !automationChanges || !projectChanges) throw new Error("expected subscriptions");
     expect(observation.current(instance)).toBe(files);
-    expect(observation.current(instance, "workspace.todos.changed")).toBe(todoChanges);
+    expect(observation.current(instance, "workspace.automations.changed")).toBe(automationChanges);
+    expect(observation.current(instance, "projects.changed")).toBe(projectChanges);
 
-    // 文件写入不会冒充待办提交，待办提交也不会冒充文件失效。
     const pendingFiles = receiveChanged(files, 10_000);
     await write(join(workspacePath, "notes.md"), "one");
     expect((await pendingFiles).kind).toBe("changed");
-    expect(await todoChanges.receive(10)).toEqual({ kind: "idle" });
+    expect(await automationChanges.receive(0)).toEqual({ kind: "idle" });
+    expect(await projectChanges.receive(0)).toEqual({ kind: "idle" });
 
-    todos.emit(workspacePath);
-    expect(await files.receive(10)).toEqual({ kind: "idle" });
-    expect((await todoChanges.receive(10)).kind).toBe("changed");
+    automations.emit(workspacePath);
+    expect(await files.receive(0)).toEqual({ kind: "idle" });
+    expect(await automationChanges.receive(0)).toEqual({ kind: "changed", revision: 1 });
+    expect(await projectChanges.receive(0)).toEqual({ kind: "idle" });
+
+    projects.emit(workspacePath);
+    expect(await files.receive(0)).toEqual({ kind: "idle" });
+    expect(await automationChanges.receive(0)).toEqual({ kind: "idle" });
+    expect(await projectChanges.receive(0)).toEqual({ kind: "changed", revision: 1 });
   });
 
   it("fails closed for an event without a feed", async () => {
     const workspacePath = await makeWorkspace();
-    const todos = createFakeFeed();
+    const automations = createFakeFeed();
     const watcher = createFileWatcherService();
     const observation = createWorkspaceChangeObservation({
       watcher,
-      feeds: () => ({ "workspace.todos.changed": todos }),
+      feeds: () => ({ "workspace.automations.changed": automations }),
     });
     opened.push({ observation, watcher });
     const instance = {};
 
     expect(observation.supports("workspace.changed")).toBe(true);
-    expect(observation.supports("workspace.todos.changed")).toBe(true);
-    // 自动化没有覆盖运行台账的提交源：不建立订阅，也不伪造空订阅。
-    expect(observation.supports("workspace.automations.changed")).toBe(false);
+    expect(observation.supports("workspace.automations.changed")).toBe(true);
+    // 没有注入项目目录的提交源：不建立订阅，也不伪造空订阅。
+    expect(observation.supports("projects.changed")).toBe(false);
     expect(
       await observation.subscribe({
         workspacePath,
         instance,
-        event: "workspace.automations.changed",
+        event: "projects.changed",
       }),
     ).toBeUndefined();
-    expect(observation.current(instance, "workspace.automations.changed")).toBeUndefined();
-    expect(todos.count(workspacePath)).toBe(0);
+    expect(observation.current(instance, "projects.changed")).toBeUndefined();
+    expect(automations.count(workspacePath)).toBe(0);
 
-    // 声明 feed 之后同一事件才可用（装配点按真实所有者注入）。
-    const observationWithAutomations = createWorkspaceChangeObservation({
-      watcher,
-      feeds: () => ({}),
-    });
-    opened.push({ observation: observationWithAutomations, watcher });
-    expect(observationWithAutomations.supports("workspace.automations.changed")).toBe(false);
+    const observationWithoutFeeds = createWorkspaceChangeObservation({ watcher });
+    opened.push({ observation: observationWithoutFeeds, watcher });
+    expect(observationWithoutFeeds.supports("workspace.automations.changed")).toBe(false);
   });
 
   it("unsubscribes the feed listener on release and workspace switch", async () => {
     const workspacePath = await makeWorkspace();
     const otherPath = await makeWorkspace("plugin-workspace-changes-other-");
-    const todos = createFakeFeed();
+    const automations = createFakeFeed();
     const watcher = createFileWatcherService();
     const observation = createWorkspaceChangeObservation({
       watcher,
-      feeds: () => ({ "workspace.todos.changed": todos }),
+      feeds: () => ({ "workspace.automations.changed": automations }),
     });
     opened.push({ observation, watcher });
     const instance = {};
@@ -379,22 +391,22 @@ describe("createWorkspaceChangeObservation domain feeds", () => {
     const first = await observation.subscribe({
       workspacePath,
       instance,
-      event: "workspace.todos.changed",
+      event: "workspace.automations.changed",
     });
     if (!first) throw new Error("expected a subscription");
     // 同一实例换工作区：旧订阅结束，旧键上的 feed 监听必须回收。
     const switched = await observation.subscribe({
       workspacePath: otherPath,
       instance,
-      event: "workspace.todos.changed",
+      event: "workspace.automations.changed",
     });
     expect(switched).not.toBe(first);
-    expect(todos.count(workspacePath)).toBe(0);
-    expect(todos.count(otherPath)).toBe(1);
+    expect(automations.count(workspacePath)).toBe(0);
+    expect(automations.count(otherPath)).toBe(1);
     expect(await first.receive(10)).toEqual({ kind: "released" });
 
     observation.release(instance);
-    expect(todos.count(otherPath)).toBe(0);
+    expect(automations.count(otherPath)).toBe(0);
     expect(await switched?.receive(10)).toEqual({ kind: "released" });
   });
 });

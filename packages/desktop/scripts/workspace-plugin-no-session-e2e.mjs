@@ -167,6 +167,15 @@ try {
   const menuItem = page.getByRole("menuitem", { name: "Open project scope panel" });
   const addTab = page.getByRole("button", { name: /^(新增标签|Add tab)$/i });
   await projectPicker.filter({ hasText: "project-alpha" }).waitFor();
+  const automations = page.getByTestId("sidebar-automations");
+  await automations.waitFor();
+  assert.equal(await page.getByRole("button", { name: "To-Dos", exact: true }).count(), 0);
+  await automations.click();
+  const automationsView = page.locator("#automations-main-toast-anchor");
+  await automationsView.waitFor();
+  await page.getByTestId("task-new-button").click();
+  await automationsView.waitFor({ state: "hidden" });
+  await projectPicker.filter({ hasText: "project-alpha" }).waitFor();
   assert.equal(await bravo.getAttribute("aria-expanded"), "true");
   const openProjectMenu = async (row) => {
     await row.hover();

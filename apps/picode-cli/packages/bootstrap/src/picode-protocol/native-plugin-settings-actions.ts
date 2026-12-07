@@ -8,8 +8,6 @@ import {
   PLUGIN_UI_WORKSPACE_AUTOMATIONS_READ_CAPABILITY,
   PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY,
   PLUGIN_UI_WORKSPACE_SECTION_RUN_CAPABILITY,
-  PLUGIN_UI_WORKSPACE_TODOS_COMPLETE_CAPABILITY,
-  PLUGIN_UI_WORKSPACE_TODOS_READ_CAPABILITY,
   type PluginUiActionDeclaration,
   type PluginUiNode,
 } from "@picode/contracts";
@@ -22,8 +20,6 @@ import {
 
 export const SETTINGS_WRITE = "app.settings.write";
 export const SETTINGS_READ = "app.settings.read";
-/** 直接写动作的目标：不经 runner，也不经 hostRead。 */
-export const SECTION_TODOS_COMPLETE_TARGET = "todosComplete";
 /** 直接写帧：会话行操作使用冻结目标，工作区创建不带会话目标。 */
 export const SECTION_SESSION_METADATA_TARGET = "sessionMetadata";
 export const SECTION_SESSION_CREATE_TARGET = "sessionCreate";
@@ -44,8 +40,6 @@ export type SessionMetadataWriteCapability =
   | typeof SESSION_PIN_CAPABILITY
   | typeof SESSION_ARCHIVE_CAPABILITY
   | typeof SESSION_DELETE_ARCHIVED_CAPABILITY;
-/** 完成动作只接受这一个显式字段，没有位置语义，也没有执行控制字段。 */
-const TODO_ID_FIELD = "todoId";
 /** 会话行写动作的字段名：与载荷白名单一一对应，没有会话/工作区目标。 */
 const TITLE_FIELD = "title";
 const UNREAD_FIELD = "unread";
@@ -64,7 +58,6 @@ const readCapabilityBySlot = {
   // 项目菜单只读同一份已提交目录：没有目录写授权，也没有成员级事件订阅。
   "project.menu": ["projects.read"],
   "session.row": ["session.list"],
-  "workspace.todos.actions": [PLUGIN_UI_WORKSPACE_TODOS_READ_CAPABILITY],
   "workspace.automations.actions": [PLUGIN_UI_WORKSPACE_AUTOMATIONS_READ_CAPABILITY],
 } as const;
 
@@ -108,7 +101,6 @@ export function sectionActionTarget(action: PluginUiActionDeclaration, slot: str
     if (action.requires.includes(PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY)) return PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY;
     if (slot === "workspace.git.actions" && action.requires.includes(PLUGIN_GIT_READ_CAPABILITY)) return "gitRunner";
     if (slot === "workspace.files.actions" && action.requires.includes(PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY)) return "filesRunner";
-    if (slot === "workspace.todos.actions" && action.requires.includes(PLUGIN_UI_WORKSPACE_TODOS_COMPLETE_CAPABILITY)) return SECTION_TODOS_COMPLETE_TARGET;
     // 读取目标按动作自己的 `requires` 选定：同一槽位可以有两条独立读授权（项目行即快照 + 分页）。
     const readCapability = workspaceSectionReadCapabilities(slot).find((id) => action.requires.includes(id));
     if (readCapability) return readCapability;
@@ -267,17 +259,4 @@ export function parseSectionPatch(view: PluginUiNode, actionId: string, raw: unk
   const patch = pluginHostPreferencesPatchSchema.safeParse(raw);
   if (!patch.success) return undefined;
   return hasSubmitFields(view, actionId, Object.keys(patch.data)) ? patch.data : undefined;
-}
-
-/**
- * 待办完成的直接写载荷：正好一个显式 `todoId`，且必须是本次提交动作所在表单声明的字段。
- * id 的完整形态仍由 Host 投影的 `parsePluginTaskId` 裁决，这里不复制第二套正则。
- */
-export function parseSectionTodoId(view: PluginUiNode, actionId: string, raw: unknown): string | undefined {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
-  const keys = Object.keys(raw);
-  if (keys.length !== 1 || keys[0] !== TODO_ID_FIELD) return undefined;
-  const todoId: unknown = Reflect.get(raw, TODO_ID_FIELD);
-  if (typeof todoId !== "string" || todoId.length === 0) return undefined;
-  return hasSubmitFields(view, actionId, [TODO_ID_FIELD]) ? todoId : undefined;
 }

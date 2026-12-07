@@ -14,47 +14,39 @@ import { workspaceTaskChangeFrameSchema } from "./workspace-task-change.js";
  * 这类帧是 Host/scheduler 私有通道，不是通用广播的 payload。
  */
 describe("workspace task change frames", () => {
-  it("accepts the two opaque domains with a normalized workspace key", () => {
-    expect(
-      workspaceTaskChangeFrameSchema.parse({ domain: "todos", workspaceKey: "/projects/alpha" }),
-    ).toEqual({ domain: "todos", workspaceKey: "/projects/alpha" });
-    expect(
-      workspaceTaskChangeFrameSchema.parse({
-        domain: "automations",
-        workspaceKey: "identity-alpha",
-      }),
-    ).toEqual({ domain: "automations", workspaceKey: "identity-alpha" });
-  });
-
   it("trims the workspace key and rejects an empty key", () => {
     expect(
       workspaceTaskChangeFrameSchema.parse({
-        domain: "todos",
+        domain: "automations",
         workspaceKey: "  /projects/alpha  ",
       }),
-    ).toEqual({ domain: "todos", workspaceKey: "/projects/alpha" });
+    ).toEqual({ domain: "automations", workspaceKey: "/projects/alpha" });
     expect(() =>
-      workspaceTaskChangeFrameSchema.parse({ domain: "todos", workspaceKey: "   " }),
+      workspaceTaskChangeFrameSchema.parse({ domain: "automations", workspaceKey: "   " }),
     ).toThrow();
     expect(() =>
-      workspaceTaskChangeFrameSchema.parse({ domain: "todos", workspaceKey: "" }),
+      workspaceTaskChangeFrameSchema.parse({ domain: "automations", workspaceKey: "" }),
     ).toThrow();
   });
 
-  it("rejects unknown domains, extra fields and overlong keys", () => {
+  it("rejects the retired Todo domain, unknown domains, extra fields and overlong keys", () => {
+    expect(
+      workspaceTaskChangeFrameSchema.safeParse({ domain: "todos", workspaceKey: "identity-alpha" })
+        .success,
+    ).toBe(false);
     expect(() =>
       workspaceTaskChangeFrameSchema.parse({ domain: "sessions", workspaceKey: "/projects/alpha" }),
     ).toThrow();
     expect(() =>
       workspaceTaskChangeFrameSchema.parse({
-        domain: "todos",
+        domain: "automations",
         workspaceKey: "/projects/alpha",
         title: "leak",
       }),
     ).toThrow();
     expect(() =>
       workspaceTaskChangeFrameSchema.parse({
-        domain: "todos",
+        domain: "automations",
         workspaceKey: "x".repeat(4_097),
       }),
     ).toThrow();
@@ -64,12 +56,12 @@ describe("workspace task change frames", () => {
     expect(
       hostWorkspaceTaskChangePublishMessageSchema.parse({
         type: "workspace-task-change-publish",
-        domain: "todos",
+        domain: "automations",
         workspaceKey: "/projects/alpha",
       }),
     ).toEqual({
       type: "workspace-task-change-publish",
-      domain: "todos",
+      domain: "automations",
       workspaceKey: "/projects/alpha",
     });
     expect(
@@ -108,20 +100,20 @@ describe("workspace task change frames", () => {
     expect(
       schedulerWorkspaceTaskChangeDeliverMessageSchema.parse({
         type: "workspace-task-change-deliver",
-        domain: "todos",
+        domain: "automations",
         workspaceKey: "/projects/alpha",
       }),
     ).toEqual({
       type: "workspace-task-change-deliver",
-      domain: "todos",
+      domain: "automations",
       workspaceKey: "/projects/alpha",
     });
     expect(() =>
       schedulerWorkspaceTaskChangePublishMessageSchema.parse({
         type: "workspace-task-change-publish",
-        domain: "todos",
+        domain: "automations",
         workspaceKey: "/projects/alpha",
-        row: { id: "todo-1" },
+        row: { id: "auto-1" },
       }),
     ).toThrow();
   });
@@ -130,7 +122,7 @@ describe("workspace task change frames", () => {
     expect(
       hostIncomingMessageSchema.safeParse({
         type: "workspace-task-change-deliver",
-        domain: "todos",
+        domain: "automations",
         workspaceKey: "/projects/alpha",
       }).success,
     ).toBe(true);

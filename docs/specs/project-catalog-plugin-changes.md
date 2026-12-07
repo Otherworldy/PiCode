@@ -34,7 +34,7 @@ OpenSpec `add-native-plugin-platform` 3.1 要求项目目录「接入查询、�
 - 只有 `project.row` 槽位接这个事件：槽位决定事件，贡献的 `subscriptions` 只决定「这个贡献要不要订阅」。
   别的槽位声明它拿不到租约，声明别的事件的 `project.row` 也拿不到。
 - 事件与读取授权**精确配对**：`projects.changed` 只接受 `projects.read`。交叉组合（例如
-  `workspace.todos.read` + `projects.changed`，或 `projects.read` + `workspace.changed`）一律按未授权拒绝，
+  `workspace.automations.read` + `projects.changed`，或 `projects.read` + `workspace.changed`）一律按未授权拒绝，
   不启动子进程。
 - 读取能力必须在本 runner 已签发绑定里（清单声明之外还要真实授权），并且贡献必须声明正在订阅的那一个事件。
 - runner 未通告 `hostWorkspaceChangesEvents` 时不建租约、不写帧；`ready` 与

@@ -223,7 +223,6 @@ export type { ZCodeTaskCreateResult } from "./picode-task-types.js";
 export * from "./picode-task-types.js";
 export * from "./automation-types.js";
 export * from "./off-peak-types.js";
-export * from "./todo-types.js";
 export * from "./background-task-control-merge.js";
 export * from "./background-task-controls.js";
 export * from "./background-task-notifications.js";

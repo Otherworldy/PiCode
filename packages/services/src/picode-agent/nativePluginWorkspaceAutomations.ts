@@ -15,7 +15,7 @@ import type { ZCodeProtocolClient } from "./picodeProtocolClient.js";
 /**
  * 私有 stdio `nativePlugin/readWorkspaceAutomations` 的 Host 侧应答（OpenSpec 4.4 的自动化只读接线）。
  *
- * 与待办同一套托管复核：只有本窗口托管的**主** stdio 客户端、非远端工作区、且帧里的 identity/path
+ * 托管复核：只有本窗口托管的**主** stdio 客户端、非远端工作区、且帧里的 identity/path
  * 与 Host 已连接的工作区完全一致时才读取。读取目标是 Host 侧托管工作区，帧里的路径只用于比对。
  *
  * 链路是本模块 -> 自动化投影 -> `AutomationService.list` / `listRuns`：只有两个只读视图，端口类型
