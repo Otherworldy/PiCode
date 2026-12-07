@@ -192,24 +192,22 @@ export interface NativePluginUiRunnerSubscribeOptions {
 }
 
 /**
- * 工作区变更通知只跟随这五种读取能力：每种事件各自一份读取授权，事件与授权必须精确配对。
+ * 工作区变更通知只跟随以下读取能力，事件与授权必须精确配对。
  * 执行授权（如 `workspace.section.run`）在装配阶段决定 runner 是否启动，不属于这里。
  */
 export type NativePluginUiRunnerWorkspaceReadCapability =
   | "workspace.git.read"
   | "workspace.files.read"
-  | "workspace.todos.read"
   | "workspace.automations.read"
   | "projects.read";
 
 /**
  * 租约创建时就固定的事件：同一租约上的每一帧都属于这一个事件。
- * `workspace.changed` 是文件失效（4.3），两个领域事件是待办/自动化的提交（4.4），
- * `projects.changed` 是窗口项目目录的提交（3.1）。
+ * `workspace.changed` 对应文件失效，`workspace.automations.changed` 对应自动化提交，
+ * `projects.changed` 对应窗口项目目录提交。
  */
 export type NativePluginUiRunnerWorkspaceChangeEvent =
   | "workspace.changed"
-  | "workspace.todos.changed"
   | "workspace.automations.changed"
   | "projects.changed";
 

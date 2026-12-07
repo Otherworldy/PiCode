@@ -475,7 +475,6 @@ describe("native plugin UI runner: Host workspace changes", () => {
     t.after(() => host.runner.dispose());
     for (const event of [
       "workspace.changed",
-      "workspace.todos.changed",
       "workspace.automations.changed",
       "projects.changed",
     ]) {
@@ -516,31 +515,31 @@ describe("native plugin UI runner: Host workspace changes", () => {
   it("pairs a domain event with its own read grant and keeps the frame shape", async (t) => {
     const host = createTestHost({
       contribution: nativeContribution({
-        capabilities: ["workspace.section.run", "workspace.todos.read", "workspace.automations.read"],
+        capabilities: ["workspace.section.run", "workspace.automations.read", "workspace.git.read"],
         scope: "workspace",
-        slot: "workspace.todos.actions",
-        subscriptions: ["workspace.todos.changed", "workspace.automations.changed"],
+        slot: "workspace.sidePane.tab",
+        subscriptions: ["workspace.automations.changed", "workspace.changed"],
       }),
-      granted: ["workspace.section.run", "workspace.todos.read", "workspace.automations.read"],
+      granted: ["workspace.section.run", "workspace.automations.read", "workspace.git.read"],
       hostWorkspaceChangesEvents: true,
     });
     t.after(() => host.runner.dispose());
     const lease = await host.runner.watchHostWorkspaceChanges(
-      "workspace.todos.read",
-      "workspace.todos.changed",
+      "workspace.automations.read",
+      "workspace.automations.changed",
     );
     assert.ok(lease);
     // 租约创建时就固定事件：调用方不能拿它接另一个事件。
-    assert.equal(lease.eventId, "workspace.todos.changed");
+    assert.equal(lease.eventId, "workspace.automations.changed");
     assert.equal(lease.offer({ revision: 1 }), true);
     await waitFor(() =>
       host.frames().some((line) => line.startsWith("hostWorkspaceChangesEvent:")),
     );
     // 帧仍只有一格序号：事件不进入帧字段。
-    assert.equal(host.frames().some((line) => line.includes("workspace.todos.changed")), false);
+    assert.equal(host.frames().some((line) => line.includes("workspace.automations.changed")), false);
     // 一个 runner 仍只一份租约：换事件也要先释放。
     await expectCode(
-      host.runner.watchHostWorkspaceChanges("workspace.automations.read", "workspace.automations.changed"),
+      host.runner.watchHostWorkspaceChanges("workspace.git.read", "workspace.changed"),
       "plugin_runner_limits_exceeded",
     );
   });
@@ -548,12 +547,12 @@ describe("native plugin UI runner: Host workspace changes", () => {
   it("pairs the project catalog event with the projects read grant only", async (t) => {
     const projectContribution = (subscriptions: string[]) =>
       nativeContribution({
-        capabilities: ["workspace.section.run", "projects.read", "workspace.todos.read"],
+        capabilities: ["workspace.section.run", "projects.read", "workspace.automations.read"],
         scope: "workspace",
         slot: "project.row",
         subscriptions,
       });
-    const granted = ["workspace.section.run", "projects.read", "workspace.todos.read"];
+    const granted = ["workspace.section.run", "projects.read", "workspace.automations.read"];
 
     const host = createTestHost({
       contribution: projectContribution(["projects.changed"]),
@@ -575,22 +574,22 @@ describe("native plugin UI runner: Host workspace changes", () => {
   it("rejects crossing the project catalog event with another read", async (t) => {
     const host = createTestHost({
       contribution: nativeContribution({
-        capabilities: ["workspace.section.run", "projects.read", "workspace.todos.read"],
+        capabilities: ["workspace.section.run", "projects.read", "workspace.automations.read"],
         scope: "workspace",
         slot: "project.row",
-        subscriptions: ["projects.changed", "workspace.todos.changed"],
+        subscriptions: ["projects.changed", "workspace.automations.changed"],
       }),
-      granted: ["workspace.section.run", "projects.read", "workspace.todos.read"],
+      granted: ["workspace.section.run", "projects.read", "workspace.automations.read"],
       hostWorkspaceChangesEvents: true,
     });
     t.after(() => host.runner.dispose());
-    // 目录失效只能配目录读取，待办读取只能接待办事件。
+    // 目录失效只能配目录读取，自动化读取只能接自动化事件。
     await expectCode(
-      host.runner.watchHostWorkspaceChanges("workspace.todos.read", "projects.changed"),
+      host.runner.watchHostWorkspaceChanges("workspace.automations.read", "projects.changed"),
       "plugin_runner_capability_not_granted",
     );
     await expectCode(
-      host.runner.watchHostWorkspaceChanges("projects.read", "workspace.todos.changed"),
+      host.runner.watchHostWorkspaceChanges("projects.read", "workspace.automations.changed"),
       "plugin_runner_capability_not_granted",
     );
     assert.equal(host.acquireCount(), 0);
@@ -600,22 +599,22 @@ describe("native plugin UI runner: Host workspace changes", () => {
   it("rejects a crossing event and read capability without starting the child", async (t) => {
     const host = createTestHost({
       contribution: nativeContribution({
-        capabilities: ["workspace.section.run", "workspace.todos.read", "workspace.git.read"],
+        capabilities: ["workspace.section.run", "workspace.automations.read", "workspace.git.read"],
         scope: "workspace",
-        slot: "workspace.todos.actions",
-        subscriptions: ["workspace.todos.changed", "workspace.changed"],
+        slot: "workspace.sidePane.tab",
+        subscriptions: ["workspace.automations.changed", "workspace.changed"],
       }),
-      granted: ["workspace.section.run", "workspace.todos.read", "workspace.git.read"],
+      granted: ["workspace.section.run", "workspace.automations.read", "workspace.git.read"],
       hostWorkspaceChangesEvents: true,
     });
     t.after(() => host.runner.dispose());
-    // 待办读取只能接待办事件，文件失效只能接 Git／文件读取。
+    // 自动化读取只能接自动化事件，文件失效只能接 Git／文件读取。
     await expectCode(
-      host.runner.watchHostWorkspaceChanges("workspace.todos.read", "workspace.changed"),
+      host.runner.watchHostWorkspaceChanges("workspace.automations.read", "workspace.changed"),
       "plugin_runner_capability_not_granted",
     );
     await expectCode(
-      host.runner.watchHostWorkspaceChanges("workspace.git.read", "workspace.todos.changed"),
+      host.runner.watchHostWorkspaceChanges("workspace.git.read", "workspace.automations.changed"),
       "plugin_runner_capability_not_granted",
     );
     assert.equal(host.acquireCount(), 0);
@@ -625,17 +624,17 @@ describe("native plugin UI runner: Host workspace changes", () => {
   it("rejects a domain event the contribution did not declare", async (t) => {
     const host = createTestHost({
       contribution: nativeContribution({
-        capabilities: ["workspace.section.run", "workspace.todos.read"],
+        capabilities: ["workspace.section.run", "workspace.automations.read"],
         scope: "workspace",
-        slot: "workspace.todos.actions",
+        slot: "workspace.sidePane.tab",
         subscriptions: ["workspace.changed"],
       }),
-      granted: ["workspace.section.run", "workspace.todos.read"],
+      granted: ["workspace.section.run", "workspace.automations.read"],
       hostWorkspaceChangesEvents: true,
     });
     t.after(() => host.runner.dispose());
     await expectCode(
-      host.runner.watchHostWorkspaceChanges("workspace.todos.read", "workspace.todos.changed"),
+      host.runner.watchHostWorkspaceChanges("workspace.automations.read", "workspace.automations.changed"),
       "plugin_runner_undeclared_subscription",
     );
     assert.equal(host.acquireCount(), 0);

@@ -3837,11 +3837,8 @@ export const zcodeProtocolMethods = {
   nativePluginReadWorkspaceGit: "nativePlugin/readWorkspaceGit",
   // 同一套私有读帧：`workspace.files.read` 的有界列举/搜索/范围，读取目标是 Host 托管工作区。
   nativePluginReadWorkspaceFiles: "nativePlugin/readWorkspaceFiles",
-  // 待办与自动化的只读帧（task 4.4）：目标仍是 Host 托管工作区，写视图不在这两条帧上。
-  nativePluginReadWorkspaceTodos: "nativePlugin/readWorkspaceTodos",
+  // 自动化只读帧（task 4.4）：目标仍是 Host 托管工作区。
   nativePluginReadWorkspaceAutomations: "nativePlugin/readWorkspaceAutomations",
-  // 待办完成写帧（task 4.4）：独立 write 授权，只带工作区绑定与唯一 todo id；commandId 归 CLI。
-  nativePluginCompleteWorkspaceTodo: "nativePlugin/completeWorkspaceTodo",
   // 项目目录只读帧（task 3.1）：空参数，目标由 Host 从受信附件推导，投影不含任何路径。
   nativePluginReadProjects: "nativePlugin/readProjects",
   // 会话列表只读帧（task 3.2）：目标仍是 Host 托管工作区，只交付有界页与分页位置。

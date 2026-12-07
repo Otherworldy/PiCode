@@ -6,8 +6,8 @@ import {
 } from "./workspaceTaskChange.js";
 
 /**
- * 待办/自动化提交信号的最小契约：只按工作区键分发 revision，没有行内容，也不跨键泄漏。
- * 这里只验收信号源本身；两个领域所有者各自的提交时机由 todoRepo / automationService 的测试覆盖。
+ * 自动化提交信号的最小契约：只按工作区键分发 revision，没有行内容，也不跨键泄漏。
+ * 这里只验收信号源本身；提交时机由 automationService 的测试覆盖。
  */
 describe("workspace task change source", () => {
   it("delivers a revision-only signal only to the matching workspace key", () => {
@@ -82,7 +82,7 @@ describe("workspace task change source", () => {
 
 /**
  * Hub 契约：与 source 同形的投递，加上不重放已消费提交的停等接收（无声）、单槽 busy 与 dispose。
- * 这里只验收 hub 本身；所有者向 hub 转发（含运行台账与租约心跳排除）由两个领域测试覆盖。
+ * 这里只验收 hub 本身；所有者向 hub 转发（含运行台账与租约心跳排除）由自动化测试覆盖。
  */
 describe("workspace task change hub", () => {
   it("delivers committed revisions to onDidCommit and onDidChange by workspace key", () => {

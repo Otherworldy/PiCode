@@ -19,15 +19,9 @@ describe("workspace task change host bridge", () => {
     const parentPort = createParentPort();
     const bridge = createWorkspaceTaskChangeHostBridge({ parentPort });
 
-    bridge.domains.todoSource.emit(ALPHA);
     bridge.domains.automationSource.emit(`  ${ALPHA}  `);
 
     expect(parentPort.messages).toEqual([
-      {
-        type: HostResponseTypes.WorkspaceTaskChangePublish,
-        domain: "todos",
-        workspaceKey: ALPHA,
-      },
       {
         type: HostResponseTypes.WorkspaceTaskChangePublish,
         domain: "automations",
@@ -39,15 +33,12 @@ describe("workspace task change host bridge", () => {
   it("delivers a remote frame into the matching hub without publishing it back", () => {
     const parentPort = createParentPort();
     const bridge = createWorkspaceTaskChangeHostBridge({ parentPort });
-    const todos: number[] = [];
     const automations: number[] = [];
-    bridge.domains.todos.onDidChange(ALPHA, (change) => todos.push(change.revision));
     bridge.domains.automations.onDidChange(ALPHA, (change) => automations.push(change.revision));
 
-    expect(bridge.deliver({ domain: "todos", workspaceKey: ALPHA })).toBe(true);
+    expect(bridge.deliver({ domain: "automations", workspaceKey: ALPHA })).toBe(true);
 
-    expect(todos).toEqual([1]);
-    expect(automations).toEqual([]);
+    expect(automations).toEqual([1]);
     expect(parentPort.messages).toEqual([]);
   });
 
@@ -55,13 +46,13 @@ describe("workspace task change host bridge", () => {
     const parentPort = createParentPort();
     const bridge = createWorkspaceTaskChangeHostBridge({ parentPort });
     const changes: number[] = [];
-    bridge.domains.todos.onDidChange(ALPHA, (change) => changes.push(change.revision));
+    bridge.domains.automations.onDidChange(ALPHA, (change) => changes.push(change.revision));
 
     bridge.dispose();
     bridge.dispose();
-    bridge.domains.todoSource.emit(ALPHA);
+    bridge.domains.automationSource.emit(ALPHA);
 
-    expect(bridge.deliver({ domain: "todos", workspaceKey: ALPHA })).toBe(false);
+    expect(bridge.deliver({ domain: "automations", workspaceKey: ALPHA })).toBe(false);
     expect(parentPort.messages).toEqual([]);
     expect(changes).toEqual([]);
   });
@@ -77,9 +68,9 @@ describe("workspace task change host bridge", () => {
       logger: { warn },
     });
     const changes: number[] = [];
-    bridge.domains.todoSource.onDidChange(ALPHA, (change) => changes.push(change.revision));
+    bridge.domains.automationSource.onDidChange(ALPHA, (change) => changes.push(change.revision));
 
-    expect(() => bridge.domains.todoSource.emit(ALPHA)).not.toThrow();
+    expect(() => bridge.domains.automationSource.emit(ALPHA)).not.toThrow();
     expect(changes).toEqual([1]);
     expect(warn).toHaveBeenCalledTimes(1);
   });

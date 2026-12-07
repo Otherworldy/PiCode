@@ -3,7 +3,7 @@ import { createGenUiService } from "./gen-ui/node.js";
 /* eslint-disable max-lines -- host process 服务注册和启动装配需要集中维护，拆散后会更难追踪依赖注入顺序 */
 // Node.js service implementations — NOT safe to import in browser code
 import { ensureAppDataDir } from "@picode/shared/node";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -283,8 +283,6 @@ export { OffPeakTaskRepo, OFF_PEAK_CLAIM_STALE_MS } from "./session/offPeakTaskR
 export { buildTaskChangeSummary } from "./session/taskChangeSummary.js";
 export { OffPeakTaskService } from "./session/offPeakTaskService.js";
 export { IOffPeakTaskService } from "./session/offPeakTask.js";
-export { TodoService } from "./todos/todoService.js";
-export { ITodoService } from "./todos/todo.js";
 export { createOffPeakServerClient, OffPeakServerError } from "./session/offPeakServerClient.js";
 export { isOffPeakMockEnabled, startOffPeakMockGateway } from "./session/offPeakMockGateway.js";
 export {
@@ -377,10 +375,6 @@ import { guardReservedBroadcastChannels } from "./broadcast/reservedBroadcastCha
 export { guardHostSharedPreferencesInitialization } from "./setting/hostSharedPreferencesInitialization.js";
 import { createZCodeAgentService } from "./picode-agent/picodeAgentService.js";
 import { createPluginWorkspaceFilesReader } from "./picode-agent/nativePluginWorkspaceFiles.js";
-import {
-  createPluginTodoCompleteWriter,
-  createPluginTodoReadReader,
-} from "./picode-agent/nativePluginWorkspaceTodos.js";
 import { createPluginProjectsReadReader } from "./picode-agent/nativePluginProjects.js";
 import { createPluginSessionListReadReader } from "./picode-agent/nativePluginSessionList.js";
 import { createNativePluginSessionMetadataWriteDispatcher } from "./picode-agent/nativePluginSessionMetadataWrite.js";
@@ -506,12 +500,8 @@ import {
   type MountProjectCatalogOptions,
 } from "./project-catalog/node.js";
 
-const todoAlignLogger = createServiceLogger("todo-align");
 import { IOffPeakTaskService } from "./session/offPeakTask.js";
 import { OffPeakTaskService } from "./session/offPeakTaskService.js";
-import { ITodoService } from "./todos/todo.js";
-import { TodoRepo } from "./todos/todoRepo.js";
-import { TodoService } from "./todos/todoService.js";
 import { OffPeakTaskRepo } from "./session/offPeakTaskRepo.js";
 import { createOffPeakServerClient } from "./session/offPeakServerClient.js";
 import {
@@ -1473,7 +1463,7 @@ export function createLocalServices(options: {
   /** Windows desktop-local Host 的 CUA turn 状态投影；其它 authority 会在装配层拒绝。 */
   cuaOperationStateReporter?: CuaOperationStateReporter;
   /**
-   * desktop Host 注入的待办/自动化 hub 装配：Host 负责跨进程发布与接收，服务集合只注入
+   * desktop Host 注入的自动化 hub 装配：Host 负责跨进程发布与接收，服务集合只注入
    * 对应提交源。不传时本进程自建（没有跨进程发布），保持实例内信号与 fail-closed。
    */
   workspaceTaskChangeDomains?: WorkspaceTaskChangeDomainHubs;
@@ -2220,11 +2210,6 @@ export function createLocalServices(options: {
   // OffPeakTaskService 单例在下方 DI register IIFE 中创建（晚于 agent service）；
   // 用前向引用 holder 惰性绑定——offPeak/create 协议请求只会发生在服务集合装配完成后。
   let offPeakTaskServiceForAgent: OffPeakTaskService | undefined;
-  // 待办服务同样晚于 agent service 创建（它依赖 tasks-index 仓储）；私有只读帧
-  // `nativePlugin/readWorkspaceTodos` 与写帧 `nativePlugin/completeWorkspaceTodo` 在装配完成前
-  // 回答不可用，不伪造空列表。读端口只持有 `list`，写端口另外绑定 `complete`。
-  let pluginTodoReadPort: Pick<ITodoService, "list"> | undefined;
-  let pluginTodoWritePort: Pick<ITodoService, "list" | "complete"> | undefined;
   // 自动化定义与运行台账的唯一所有者是 agent service 内的 AutomationService，这里只把它的
   // 公开读取方法接成投影端口，不新建第二份状态。
   let pluginAutomationReadPort: PluginAutomationProjectionPort | undefined;
@@ -2266,13 +2251,12 @@ export function createLocalServices(options: {
           // 同一个窗口 Host 托管面：适配器按授权实例持有，游标不跨附件延续。
           readPluginWorkspaceFiles: createPluginWorkspaceFilesReader(),
           // 有界变更监听（4.3/4.4）：`workspace.changed` 复用本窗口的 IFileWatcherService；
-          // 两个领域事件分别接同一份 hub，远端失效经 Host 桥回灌后与本地提交走同一个扇出。
+          // 自动化远端失效经 Host 桥回灌后与本地提交共用同一份 hub。
           // 没有注入 hub 的其它装配不会创建观察端口，保持 fail-closed。
           subscribePluginWorkspaceChanges: createPluginWorkspaceChangesPort(
             createWorkspaceChangeObservation({
               watcher: fileWatcherService,
               feeds: () => ({
-                "workspace.todos.changed": workspaceTaskChangeDomains.todos,
                 "workspace.automations.changed": workspaceTaskChangeDomains.automations,
                 // 项目目录提交（3.1）：同一个窗口目录所有者的 `onChanged`，不另建提交源。
                 ...(pluginProjectCatalogReadPort
@@ -2281,10 +2265,6 @@ export function createLocalServices(options: {
               }),
             }),
           ),
-          // 只读帧（4.4）：目标只取 Host 侧托管工作区，读帧不放行写视图。
-          readPluginWorkspaceTodos: createPluginTodoReadReader(() => pluginTodoReadPort),
-          // 完成是独立 write 帧（4.4）：同一个待办服务，经包装保留方法接收者。
-          completePluginWorkspaceTodo: createPluginTodoCompleteWriter(() => pluginTodoWritePort),
           readPluginWorkspaceAutomations: createPluginAutomationReadReader(
             () => pluginAutomationReadPort,
           ),
@@ -2474,18 +2454,6 @@ export function createLocalServices(options: {
   // 在 services 层装配一个共享的 taskIndexRepo + syncer，session 任意入口都会唤醒
   // shadow 订阅，把 runtime 终态收敛进 sqlite。
   const taskIndexRepo = new TaskIndexRepo();
-  const pendingRemovedSessionIds: string[] = [];
-  let noteTodoSessionRemoved: ((sessionId: string) => Promise<void>) | undefined;
-  const rememberTodoSessionRemoved = (sessionId: string): Promise<void> => {
-    if (!noteTodoSessionRemoved) {
-      pendingRemovedSessionIds.push(sessionId);
-      return Promise.resolve();
-    }
-    return noteTodoSessionRemoved(sessionId);
-  };
-  type TodoSessionFact = { sessionId: string; running: boolean };
-  let alignTodos: ((sessions: readonly TodoSessionFact[]) => void) | undefined;
-  const pendingTodoSessions: TodoSessionFact[] = [];
   // 自动化读取端口：定义与运行台账的唯一所有者是 agent service 内的 AutomationService，这里只把
   // 它的公开读取方法接成投影端口（私有帧 `nativePlugin/readWorkspaceAutomations`）。
   pluginAutomationReadPort = {
@@ -2496,16 +2464,6 @@ export function createLocalServices(options: {
   const zcodeTaskIndexSyncer = createZCodeTaskIndexSyncer({
     agentService: zcodeAgentService,
     taskIndexRepo,
-    onTodoSessions: (sessions) => {
-      if (!alignTodos) {
-        pendingTodoSessions.push(...sessions);
-        return;
-      }
-      alignTodos(sessions);
-    },
-    onSessionRemoved: (sessionId) => {
-      void rememberTodoSessionRemoved(sessionId);
-    },
   });
   // The plugin can be toggled at runtime. Do not let a previously created resolver continue
   // health-checking/restarting Helper after disable, and create it lazily after enable.
@@ -2563,7 +2521,6 @@ export function createLocalServices(options: {
     taskIndexSyncer: zcodeTaskIndexSyncer,
     settingService,
     cuaProductMcpServerResolver,
-    onSessionDeleted: rememberTodoSessionRemoved,
   });
   // 会话列表只读帧的目标工作区、分页与投影都取同一个领域所有者，不复制列表状态。
   pluginSessionListTaskPort = zcodeTaskService;
@@ -2917,78 +2874,6 @@ export function createLocalServices(options: {
 
   // 见 sharedSqliteRepos 声明处注释：登记全部 tasks-index sqlite 句柄，dispose 链统一关闭
   sqliteReposToClose.push(taskIndexRepo);
-  const todoRepo = new TodoRepo(undefined, workspaceTaskChangeDomains.todoSource);
-  sqliteReposToClose.push(todoRepo);
-  // 提交后发布、按工作区键绑定、只有 revision：私有帧 `workspace.todos.changed` 用同一个 hub。
-  const todoService = new TodoService(todoRepo, gitService, {
-    async create(input) {
-      const ack = await zcodeAgentService.sendConversationCommandV4({
-        workspacePath: input.workspacePath,
-        ...(input.workspaceIdentity ? { workspaceIdentity: input.workspaceIdentity } : {}),
-        clientMode: "desktop-continuous",
-        envelope: {
-          commandId: randomUUID(),
-          clientId: "todos",
-          sessionId: null,
-          type: "createSession",
-          issuedAt: Date.now(),
-          payload: {
-            workspaceId: input.workspaceIdentity?.trim() || input.workspacePath,
-            workingDirectory: input.workingDirectory,
-            config: { mode: "yolo", modelSelection: input.modelSelection },
-            firstInput: {
-              text: input.text,
-              mode: "yolo",
-              modelSelection: input.modelSelection,
-              ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-            },
-          },
-        },
-      });
-      if (ack.status !== "accepted" || ack.result?.type !== "createSession") {
-        throw new Error(ack.message || ack.reasonCode || ack.status);
-      }
-      return { sessionId: ack.result.sessionId };
-    },
-    async continue(input) {
-      const ack = await zcodeAgentService.sendConversationCommandV4({
-        workspacePath: input.workspacePath,
-        ...(input.workspaceIdentity ? { workspaceIdentity: input.workspaceIdentity } : {}),
-        clientMode: "desktop-continuous",
-        envelope: {
-          commandId: randomUUID(),
-          clientId: "todos",
-          sessionId: input.sessionId,
-          type: "sendText",
-          issuedAt: Date.now(),
-          payload: { text: input.text, mode: "yolo", modelSelection: input.modelSelection },
-        },
-      });
-      if (ack.status !== "accepted" && ack.status !== "duplicate") {
-        throw new Error(ack.message || ack.reasonCode || ack.status);
-      }
-    },
-  });
-  alignTodos = (sessions) => {
-    // 后台对齐不能杀死 Host：todos 库是旧 schema、被外部改坏或磁盘满时，未捕获的
-    // rejection 会让 Node 直接退出（实测：no such column → server exit 1，前端报
-    // 「Web 启动失败」）。这里只记一条 warn，让下一次对齐自然重试。
-    void todoService.alignSessions(sessions).catch((error: unknown) => {
-      todoAlignLogger.warn("todos 会话对齐失败，已忽略", {
-        error: error instanceof Error ? error.message : String(error),
-        sessionCount: sessions.length,
-      });
-    });
-  };
-  if (pendingTodoSessions.length > 0) alignTodos(pendingTodoSessions.splice(0));
-  noteTodoSessionRemoved = (sessionId) =>
-    todoService.noteSessionRemoved(sessionId).then(() => undefined);
-  for (const sessionId of pendingRemovedSessionIds.splice(0))
-    void noteTodoSessionRemoved(sessionId);
-  services.register(ITodoService, todoService);
-  // 同一份待办服务就是私有帧的读写方：没有第二份缓存或影子行。
-  pluginTodoReadPort = todoService;
-  pluginTodoWritePort = todoService;
   sharedSqliteRepos.set(services, sqliteReposToClose);
   if (ownsWorkspaceTaskChangeDomains) {
     ownedWorkspaceTaskChangeDomains.set(services, workspaceTaskChangeDomains);

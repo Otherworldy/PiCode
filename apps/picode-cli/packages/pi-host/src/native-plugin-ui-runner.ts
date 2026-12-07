@@ -93,7 +93,6 @@ const HOST_ORIGIN_EVENTS: readonly string[] = [
   PLUGIN_SETTINGS_CHANGED_EVENT,
   SESSION_HISTORY_EVENT,
   "workspace.changed",
-  "workspace.todos.changed",
   "workspace.automations.changed",
   "projects.changed",
 ];
@@ -106,7 +105,6 @@ const WORKSPACE_CHANGES_READ_CAPABILITIES: Readonly<
 > = {
   "workspace.automations.changed": ["workspace.automations.read"],
   "workspace.changed": [PLUGIN_GIT_READ_CAPABILITY, PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY],
-  "workspace.todos.changed": ["workspace.todos.read"],
   "projects.changed": ["projects.read"],
 };
 
@@ -449,7 +447,7 @@ export class NativePluginUiRunner {
   }
 
   /**
-   * 订阅工作区变更（默认 `workspace.changed`，也可以是两个领域事件）：一个授权 runner 最多一份租约，
+   * 订阅文件失效（默认 `workspace.changed`）、自动化提交或项目目录变更：一个授权 runner 最多一份租约，
    * 一个在途帧 + 一份最新待发 revision。变化只回答「这个工作区变过」，没有路径、内容或工作区标识；
    * 插件收到后自行重读有界视图。
    *

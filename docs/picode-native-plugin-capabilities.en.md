@@ -140,7 +140,7 @@ Plugins can declare host-arbitrated session modes and mode-scoped tightening pol
 ## Unified Mount Matrix (4 Containers × 31 Slots)
 
 - **Panel containers (`PluginPaneHost`, `native` & `page`)**: `app.mainView`, `workspace.sidePane.tab`, `workspace.bottomPane.tab`, `app.dialog`, `settings.tab` (`< 768px` viewports adapt side/bottom tabs into full-screen dismissible Sheets).
-- **Section & card containers (`PluginSectionHost`, `native` & `page`)**: `session.capsule.section`, `session.header`, `session.tool.renderer` (keeps PiCode `<ToolLayout>` single-line summary & timing shell; plugin content mounts in the expanded body), `session.inline`, `session.interaction`, `session.composer.above`, `workspace.git.actions`, `workspace.todos.actions`, `workspace.files.actions`, `settings.section`.
+- **Section & card containers (`PluginSectionHost`, `native` & `page`)**: `session.capsule.section`, `session.header`, `session.tool.renderer` (keeps PiCode `<ToolLayout>` single-line summary & timing shell; plugin content mounts in the expanded body), `session.inline`, `session.interaction`, `session.composer.above`, `workspace.git.actions`, `workspace.files.actions`, `settings.section`.
 - **Action & badge items (`PluginActionItems`, `native` only)**: `app.sidebar.nav`, `app.commandPalette`, `workspace.header.actions`, `workspace.menu`, `session.menu`, `session.row.badge`, `workspace.files.menu`, `session.capsule.badge`, `session.tool.actions`, `session.message.actions`, `session.selection.actions`, `session.composer.toolbar`, `session.composer.actionMenu`, `session.composer.modelMenu`, `session.composer.footer`.
 - **Mention source (`PluginMentionHost`, `native` only)**: `session.composer.contextProvider`.
 

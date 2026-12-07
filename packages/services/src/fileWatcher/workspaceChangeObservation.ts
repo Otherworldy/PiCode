@@ -52,7 +52,7 @@ export interface WorkspaceChangeSubscription {
 }
 
 /**
- * 领域提交源：待办与自动化的窄提交信号（`packages/services/src/workspaceTaskChange.ts`）就是
+ * 领域提交源：自动化的窄提交信号（`packages/services/src/workspaceTaskChange.ts`）就是
  * 这个形状。只按工作区键投递一次提交，不交付行内容，也不保存状态。
  */
 export interface WorkspaceChangeFeed {

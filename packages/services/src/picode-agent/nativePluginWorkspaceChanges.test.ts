@@ -349,7 +349,7 @@ describe("nativePlugin/workspaceChanges", () => {
 });
 
 /** 领域提交信号的替身：只记录按工作区键挂了几份监听，并手动派发一次提交。 */
-function createTodoFeed() {
+function createAutomationFeed() {
   const listeners = new Map<string, Set<() => void>>();
   const feed: WorkspaceChangeFeed & {
     emit(workspaceKey: string): void;
@@ -482,10 +482,10 @@ describe("createPluginWorkspaceChangesPort", () => {
   /** 领域提交信号（OpenSpec 4.4）：帧里的 `event` 决定观察哪一份领域失效。 */
   function wireWithFeeds(workspacePath: string, holdMs = 5_000) {
     const watcher = createFileWatcherService();
-    const todos = createTodoFeed();
+    const automations = createAutomationFeed();
     const observation = createWorkspaceChangeObservation({
       watcher,
-      feeds: () => ({ "workspace.todos.changed": todos }),
+      feeds: () => ({ "workspace.automations.changed": automations }),
     });
     cleanups.push(() => {
       observation.dispose();
@@ -496,57 +496,71 @@ describe("createPluginWorkspaceChangesPort", () => {
       port: createPluginWorkspaceChangesPort(observation, { holdMs }),
       workspace: { workspacePath },
     });
-    return { harness, observation, todos, workspace: { workspacePath } };
+    return { harness, observation, automations, workspace: { workspacePath } };
   }
 
   it("routes a typed event to its own feed and keeps events apart", async () => {
-    const { harness, observation, todos, workspace } = wireWithFeeds(await makeWorkspace(), 300);
-    await harness.dispatch({ step: "subscribe", workspace, event: "workspace.todos.changed" });
+    const { harness, observation, automations, workspace } = wireWithFeeds(
+      await makeWorkspace(),
+      300,
+    );
+    await harness.dispatch({
+      step: "subscribe",
+      workspace,
+      event: "workspace.automations.changed",
+    });
     const subscribed = harness.responses[0] as { status: string; subscriptionId: string };
     expect(subscribed.status).toBe("subscribed");
     const subscriptionId = subscribed.subscriptionId;
-    expect(observation.current(harness.client, "workspace.todos.changed")?.subscriptionId).toBe(
-      subscriptionId,
-    );
-    // 事件是各自的订阅：待办订阅不会顺带打开文件监听。
+    expect(
+      observation.current(harness.client, "workspace.automations.changed")?.subscriptionId,
+    ).toBe(subscriptionId);
+    // 事件是各自的订阅：自动化订阅不会顺带打开文件监听。
     expect(observation.current(harness.client, "workspace.changed")).toBeUndefined();
-    expect(todos.count(workspace.workspacePath)).toBe(1);
+    expect(automations.count(workspace.workspacePath)).toBe(1);
 
     const parked = harness.dispatch({
       step: "next",
       workspace,
       subscriptionId,
-      event: "workspace.todos.changed",
+      event: "workspace.automations.changed",
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    todos.emit(workspace.workspacePath);
+    automations.emit(workspace.workspacePath);
     await parked;
 
     const changed = harness.responses[1] as { status: string; revision: number };
     expect(changed).toEqual({ status: "changed", revision: 1 });
 
     // 别的键的提交不投递给这份订阅。
-    todos.emit("/workspace/other");
+    automations.emit("/workspace/other");
     await harness.dispatch({
       step: "next",
       workspace,
       subscriptionId,
-      event: "workspace.todos.changed",
+      event: "workspace.automations.changed",
     });
     expect(harness.responses[2]).toEqual({ status: "idle" });
   });
 
-  it("answers unavailable for an event without a feed, on every step", async () => {
+  it("rejects the retired Todo event on every step without disturbing automation", async () => {
     const { harness, observation, workspace } = wireWithFeeds(await makeWorkspace());
-    await harness.dispatch({ step: "subscribe", workspace, event: "workspace.todos.changed" });
-    const todoSubscription = observation.current(harness.client, "workspace.todos.changed");
-    expect(todoSubscription).toBeDefined();
-    // 自动化没有覆盖运行台账的提交源：订阅、停等与释放都按不可用回答。
+    await harness.dispatch({
+      step: "subscribe",
+      workspace,
+      event: "workspace.automations.changed",
+    });
+    const automationSubscription = observation.current(
+      harness.client,
+      "workspace.automations.changed",
+    );
+    expect(automationSubscription).toBeDefined();
+    // 即使自动化订阅已存在，旧事件也不建立、接收或释放订阅。
     for (const step of ["subscribe", "next", "release"] as const) {
       await harness.dispatch({
         step,
         workspace,
-        event: "workspace.automations.changed",
+        event: "workspace.todos.changed",
         ...(step === "subscribe" ? {} : { subscriptionId: "wc-1" }),
       });
     }
@@ -555,8 +569,9 @@ describe("createPluginWorkspaceChangesPort", () => {
       { status: "unavailable" },
       { status: "unavailable" },
     ]);
-    expect(observation.current(harness.client, "workspace.automations.changed")).toBeUndefined();
-    expect(observation.current(harness.client, "workspace.todos.changed")).toBe(todoSubscription);
+    expect(observation.current(harness.client, "workspace.automations.changed")).toBe(
+      automationSubscription,
+    );
   });
 
   it("stops delivering once the client binding is gone", async () => {

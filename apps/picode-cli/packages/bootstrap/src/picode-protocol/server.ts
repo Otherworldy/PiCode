@@ -6,7 +6,6 @@ import {
   zcodeProtocolMethods,
   zcodeNativePluginDirectoryChangedParamsSchema,
   zcodeNativePluginAutomationReadResultSchema,
-  zcodeNativePluginTodoReadResultSchema,
   zcodeNativePluginWorkspaceChangesParamsSchema,
   zcodeNativePluginWorkspaceChangesResultSchema,
   zcodeNativePluginWorkspaceGitParamsSchema,
@@ -410,22 +409,13 @@ export class ZCodeProtocolAgentServer {
                 : 5_000,
           },
         ),
-      workspaceTaskReaders: {
-        "workspace.todos.read": (workspace, input, signal) =>
-          this.requestClient(
-            zcodeProtocolMethods.nativePluginReadWorkspaceTodos,
-            zcodeNativePluginWorkspaceTaskReadParamsSchema.parse({ workspace, input }),
-            zcodeNativePluginTodoReadResultSchema,
-            { signal, timeoutMs: 5_000 },
-          ),
-        "workspace.automations.read": (workspace, input, signal) =>
-          this.requestClient(
-            zcodeProtocolMethods.nativePluginReadWorkspaceAutomations,
-            zcodeNativePluginWorkspaceTaskReadParamsSchema.parse({ workspace, input }),
-            zcodeNativePluginAutomationReadResultSchema,
-            { signal, timeoutMs: 5_000 },
-          ),
-      },
+      readWorkspaceAutomations: (workspace, input, signal) =>
+        this.requestClient(
+          zcodeProtocolMethods.nativePluginReadWorkspaceAutomations,
+          zcodeNativePluginWorkspaceTaskReadParamsSchema.parse({ workspace, input }),
+          zcodeNativePluginAutomationReadResultSchema,
+          { signal, timeoutMs: 5_000 },
+        ),
       readProjects: createNativePluginProjectsReader({
         requestClient: (...args) => this.requestClient(...args),
       }),

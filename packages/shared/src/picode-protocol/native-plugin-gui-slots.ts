@@ -26,7 +26,6 @@ export const NATIVE_PLUGIN_GUI_SECTION_SLOTS = [
   "session.interaction",
   "session.composer.above",
   "workspace.git.actions",
-  "workspace.todos.actions",
   "workspace.files.actions",
   "settings.section",
 ] as const;

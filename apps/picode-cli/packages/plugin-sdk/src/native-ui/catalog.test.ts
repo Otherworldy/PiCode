@@ -24,8 +24,8 @@ import {
   PLUGIN_UI_SESSION_HISTORY_CHANGED_EVENT,
   PLUGIN_UI_SESSION_PANEL_RUN_CAPABILITY,
   PLUGIN_UI_SLOT_IDS,
+  PLUGIN_UI_WORKSPACE_AUTOMATIONS_READ_CAPABILITY,
   PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY,
-  PLUGIN_UI_WORKSPACE_TODOS_COMPLETE_CAPABILITY,
   getPluginUiCapability,
   getPluginUiEvent,
   getPluginUiSlot,
@@ -38,7 +38,7 @@ const UNIFIED_SLOT_IDS = [
   "workspace.bottomPane.tab",
   "app.dialog",
   "settings.tab",
-  // Section (10)
+  // Section (9)
   "session.capsule.section",
   "session.header",
   "session.tool.renderer",
@@ -46,7 +46,6 @@ const UNIFIED_SLOT_IDS = [
   "session.interaction",
   "session.composer.above",
   "workspace.git.actions",
-  "workspace.todos.actions",
   "workspace.files.actions",
   "settings.section",
   // Action (15)
@@ -109,7 +108,7 @@ describe("native plugin gui catalog", () => {
     assert.deepEqual([...PLUGIN_UI_EVENT_IDS], PLUGIN_UI_CATALOG.events.map((e) => e.id));
 
     assert.equal(getPluginUiCapability(PLUGIN_UI_PROJECTS_LIST_CAPABILITY)?.supported, true);
-    assert.equal(getPluginUiCapability(PLUGIN_UI_WORKSPACE_TODOS_COMPLETE_CAPABILITY)?.access, "write");
+    assert.equal(getPluginUiCapability(PLUGIN_UI_WORKSPACE_AUTOMATIONS_READ_CAPABILITY)?.access, "read");
     assert.equal(getPluginUiCapability(PLUGIN_UI_PLATFORM_COPY_TEXT_CAPABILITY)?.scope, "app");
     assert.equal(getPluginUiCapability(PLUGIN_UI_PLATFORM_SELECT_FILE_CAPABILITY)?.scope, "workspace");
     assert.equal(getPluginUiCapability(PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY)?.scope, "workspace");
@@ -132,6 +131,7 @@ describe("native plugin gui catalog", () => {
     assert.equal(getPluginUiCapability("session.selection.read")?.supported, true);
     assert.equal(getPluginUiEvent(PLUGIN_UI_SESSION_HISTORY_CHANGED_EVENT)?.supported, true);
     assert.equal(getPluginUiEvent("workspace.changed")?.supported, true);
+    assert.equal(getPluginUiEvent("workspace.automations.changed")?.supported, true);
     assert.equal(getPluginUiEvent("projects.changed")?.supported, true);
   });
 

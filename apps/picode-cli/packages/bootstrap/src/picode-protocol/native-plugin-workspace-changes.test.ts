@@ -341,10 +341,10 @@ test("dispose closes every lease once and refuses later retains without frames",
 });
 test("keeps one subscription per event key on the same workspace", async () => {
   const { changes, frames, reads } = eventFixture();
-  const todos: number[] = [];
+  const files: number[] = [];
   const automations: number[] = [];
-  const closeTodos = changes.retain(workspace, "workspace.todos.changed", (revision) => {
-    todos.push(revision);
+  const closeFiles = changes.retain(workspace, "workspace.changed", (revision) => {
+    files.push(revision);
   });
   const closeAutomations = changes.retain(workspace, "workspace.automations.changed", (revision) => {
     automations.push(revision);
@@ -352,36 +352,36 @@ test("keeps one subscription per event key on the same workspace", async () => {
   await flush();
   // 两个事件各一份订阅、各一个在途 next：帧里的事件与调用方保留的事件逐字相同。
   assert.deepEqual(frames.map(({ step, event }) => `${step}:${event}`), [
-    "subscribe:workspace.todos.changed",
+    "subscribe:workspace.changed",
     "subscribe:workspace.automations.changed",
-    "next:workspace.todos.changed",
+    "next:workspace.changed",
     "next:workspace.automations.changed",
   ]);
-  reads.get("wc-workspace.todos.changed")![0]!.resolve({ status: "changed", revision: 1 });
+  reads.get("wc-workspace.changed")![0]!.resolve({ status: "changed", revision: 1 });
   await flush();
   // 一个事件的失效不会投递给另一个事件的接收端。
-  assert.deepEqual(todos, [1]);
+  assert.deepEqual(files, [1]);
   assert.deepEqual(automations, []);
 
-  // 关闭待办只释放它自己的那份订阅，自动化那份仍在停等并继续交付。
-  closeTodos();
+  // 关闭文件变更订阅只释放它自己的那份订阅，自动化那份仍在停等并继续交付。
+  closeFiles();
   await flush();
   assert.deepEqual(frames.filter(({ step }) => step === "release").map(({ event }) => event), [
-    "workspace.todos.changed",
+    "workspace.changed",
   ]);
   reads.get("wc-workspace.automations.changed")![0]!.resolve({ status: "changed", revision: 7 });
   await flush();
-  assert.deepEqual(todos, [1]);
+  assert.deepEqual(files, [1]);
   assert.deepEqual(automations, [7]);
 
   closeAutomations();
   await changes.dispose();
   assert.deepEqual(frames.filter(({ step }) => step === "release").map(({ event }) => event), [
-    "workspace.todos.changed",
+    "workspace.changed",
     "workspace.automations.changed",
   ]);
   assert.deepEqual(frames.filter(({ step }) => step === "subscribe").map(({ event }) => event), [
-    "workspace.todos.changed",
+    "workspace.changed",
     "workspace.automations.changed",
   ]);
 });
@@ -389,54 +389,54 @@ test("keeps one subscription per event key on the same workspace", async () => {
 test("does not let a leaked number or an ended event touch its peer's subscription", async () => {
   const { changes, frames, reads } = eventFixture();
   const closed: string[] = [];
-  const todos: number[] = [];
-  changes.retain(workspace, "workspace.todos.changed", (revision) => { todos.push(revision); }, {
-    onClosed: () => { closed.push("todos"); },
+  const files: number[] = [];
+  changes.retain(workspace, "workspace.changed", (revision) => { files.push(revision); }, {
+    onClosed: () => { closed.push("files"); },
   });
   changes.retain(workspace, "workspace.automations.changed", () => {}, {
     onClosed: () => { closed.push("automations"); },
   });
   await flush();
-  // Host 结束待办事件（released）：只有那一份接收端收到显式 closed。
-  reads.get("wc-workspace.todos.changed")![0]!.resolve({ status: "released" });
+  // Host 结束文件变更事件（released）：只有那一份接收端收到显式 closed。
+  reads.get("wc-workspace.changed")![0]!.resolve({ status: "released" });
   await flush();
-  assert.deepEqual(closed, ["todos"]);
-  assert.deepEqual(todos, []);
+  assert.deepEqual(closed, ["files"]);
+  assert.deepEqual(files, []);
   assert.deepEqual(steps(frames).filter((step) => step === "release"), ["release"]);
-  // 自动化那份既没有被一起结束，也没有拿到待办事件的序号。
+  // 自动化那份既没有被一起结束，也没有拿到文件变更事件的序号。
   reads.get("wc-workspace.automations.changed")![0]!.resolve({ status: "idle" });
   await flush();
   assert.deepEqual(steps(frames), ["subscribe", "subscribe", "next", "next", "release", "next"]);
   await changes.dispose();
-  assert.deepEqual(closed, ["todos", "automations"]);
+  assert.deepEqual(closed, ["files", "automations"]);
 });
 
 test("never replays an event's revision into the next generation of its leases", async () => {
   const { changes, frames, reads } = eventFixture();
   const received: number[] = [];
   const closed: string[] = [];
-  changes.retain(workspace, "workspace.todos.changed", (revision) => { received.push(revision); }, {
+  changes.retain(workspace, "workspace.changed", (revision) => { received.push(revision); }, {
     onClosed: () => { closed.push("first"); },
   });
   await flush();
-  reads.get("wc-workspace.todos.changed")![0]!.resolve({ status: "changed", revision: 4 });
+  reads.get("wc-workspace.changed")![0]!.resolve({ status: "changed", revision: 4 });
   await flush();
   // Host 结束订阅：这一代显式关闭，不猜下一代。
-  reads.get("wc-workspace.todos.changed")![1]!.resolve({ status: "released" });
+  reads.get("wc-workspace.changed")![1]!.resolve({ status: "released" });
   await flush();
   assert.deepEqual(closed, ["first"]);
   assert.deepEqual(received, [4]);
 
-  changes.retain(workspace, "workspace.todos.changed", (revision) => { received.push(revision); });
+  changes.retain(workspace, "workspace.changed", (revision) => { received.push(revision); });
   await flush();
   // 重开建立下一代：已交付的序号 4 不会被重放，只有新的序号到达。
   assert.deepEqual(received, [4]);
-  reads.get("wc-workspace.todos.changed")![2]!.resolve({ status: "changed", revision: 5 });
+  reads.get("wc-workspace.changed")![2]!.resolve({ status: "changed", revision: 5 });
   await flush();
   assert.deepEqual(received, [4, 5]);
   assert.deepEqual(frames.filter(({ step }) => step === "subscribe").map(({ event }) => event), [
-    "workspace.todos.changed",
-    "workspace.todos.changed",
+    "workspace.changed",
+    "workspace.changed",
   ]);
   await changes.dispose();
 });

@@ -19,12 +19,6 @@ import {
   type NativePluginWorkspaceFilesReader,
 } from "./nativePluginWorkspaceFiles.js";
 import {
-  respondToNativePluginWorkspaceTodoCompleteRequest,
-  respondToNativePluginWorkspaceTodosRequest,
-  type NativePluginWorkspaceTodoCompleteWriter,
-  type NativePluginWorkspaceTodosReader,
-} from "./nativePluginWorkspaceTodos.js";
-import {
   respondToNativePluginWorkspaceAutomationsRequest,
   type NativePluginWorkspaceAutomationsReader,
 } from "./nativePluginWorkspaceAutomations.js";
@@ -1004,23 +998,10 @@ interface CreateZCodeAgentServiceOptions extends Omit<
   /** 私有 stdio `nativePlugin/readWorkspaceFiles` 的读取端口；缺省一律不可用。 */
   readPluginWorkspaceFiles?: NativePluginWorkspaceFilesReader;
   /**
-   * 私有 stdio `nativePlugin/readWorkspaceTodos` / `nativePlugin/readWorkspaceAutomations` 的读取端口
-   * （OpenSpec 4.4 的只读接线）：待办与自动化的唯一所有者分别是服务集合的 `ITodoService` 与本服务
-   * 内的 `AutomationService`，装配方只把「本进程是不是窗口 Host 的读方」接上。缺省（独立 CLI、
-   * standalone server、远端/SSH）一律回答不可用。
-   */
-  readPluginWorkspaceTodos?: NativePluginWorkspaceTodosReader;
-  /**
-   * 自动化领域共享提交总线（OpenSpec 4.4 的跨进程接线）。desktop Host 注入与待办分区的
+   * 自动化领域共享提交总线（OpenSpec 4.4 的跨进程接线）。desktop Host 注入
    * automation hub 源；仓库提交后经它转发给 Host 桥。缺省时仅保留实例内信号，不伪造跨进程源。
    */
   workspaceTaskChangeSource?: WorkspaceTaskChangeSource;
-  /**
-   * 私有 stdio `nativePlugin/completeWorkspaceTodo` 的唯一写端口（OpenSpec 4.4 的待办完成动作）：
-   * 完成是独立 write 授权，只有本窗口托管工作区的 `ITodoService` 能提交。缺省（独立 CLI、
-   * standalone server、远端/SSH）一律回答不可用。
-   */
-  completePluginWorkspaceTodo?: NativePluginWorkspaceTodoCompleteWriter;
   readPluginWorkspaceAutomations?: NativePluginWorkspaceAutomationsReader;
   /**
    * 私有 stdio `nativePlugin/readProjects` 的读取端口（OpenSpec 3.1 的插件项目目录读面）：
@@ -2310,40 +2291,6 @@ export function createZCodeAgentService(
             params: request.params,
             workspace,
             ...(write ? { write } : {}),
-          });
-          return;
-        }
-        // 待办与自动化：同一套托管复核；读取目标只取 Host 侧托管工作区，帧里的路径只用于比对。
-        if (request.method === zcodeProtocolMethods.nativePluginReadWorkspaceTodos) {
-          const read = options?.readPluginWorkspaceTodos;
-          void respondToNativePluginWorkspaceTodosRequest({
-            client,
-            requestId: request.id,
-            params: request.params,
-            workspace,
-            ...(read ? { read } : {}),
-            resolveManagedWorkspace() {
-              const active = activeClientsByWorkspaceKey.get(resolveWorkspaceKey(workspace));
-              if (active?.client !== client || client.isDisposed) return undefined;
-              return active.workspace;
-            },
-          });
-          return;
-        }
-        // 待办完成是独立 write 帧：同一套托管复核，窄 id 进投影，提交前再授权一次。
-        if (request.method === zcodeProtocolMethods.nativePluginCompleteWorkspaceTodo) {
-          const write = options?.completePluginWorkspaceTodo;
-          void respondToNativePluginWorkspaceTodoCompleteRequest({
-            client,
-            requestId: request.id,
-            params: request.params,
-            workspace,
-            ...(write ? { write } : {}),
-            resolveManagedWorkspace() {
-              const active = activeClientsByWorkspaceKey.get(resolveWorkspaceKey(workspace));
-              if (active?.client !== client || client.isDisposed) return undefined;
-              return active.workspace;
-            },
           });
           return;
         }

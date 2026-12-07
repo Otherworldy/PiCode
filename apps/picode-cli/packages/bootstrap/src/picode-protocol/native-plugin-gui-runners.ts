@@ -5,7 +5,6 @@ import {
   PLUGIN_UI_CONTRACT_VERSION,
   PLUGIN_UI_PROJECTS_LIST_CAPABILITY,
   PLUGIN_UI_WORKSPACE_AUTOMATIONS_READ_CAPABILITY,
-  PLUGIN_UI_WORKSPACE_TODOS_READ_CAPABILITY,
   type PluginUiContribution,
 } from "@picode/contracts";
 import {
@@ -46,10 +45,7 @@ export interface NativePluginGuiRunnerPorts {
   readWorkspaceGit?(workspace: NativePluginGuiWorkspaceRef, input: unknown, signal: AbortSignal): Promise<unknown>;
   readWorkspaceFiles?(workspace: NativePluginGuiWorkspaceRef, input: unknown, signal: AbortSignal): Promise<ZCodeNativePluginWorkspaceFilesResult>;
   workspaceChanges?: WorkspaceChangesPort;
-  workspaceTaskReaders?: {
-    "workspace.todos.read"?: (workspace: NativePluginGuiWorkspaceRef, input: unknown, signal: AbortSignal) => Promise<unknown>;
-    "workspace.automations.read"?: (workspace: NativePluginGuiWorkspaceRef, input: unknown, signal: AbortSignal) => Promise<unknown>;
-  };
+  readWorkspaceAutomations?(workspace: NativePluginGuiWorkspaceRef, input: unknown, signal: AbortSignal): Promise<unknown>;
   readProjects?(signal: AbortSignal): Promise<unknown>;
   readProjectsPage?(page: ZCodeNativePluginProjectsPageRequest, signal: AbortSignal): Promise<unknown>;
   readSessionList?(workspace: NativePluginGuiWorkspaceRef, input: unknown, signal: AbortSignal): Promise<unknown>;
@@ -143,7 +139,7 @@ export async function ensureGuiWorkspaceRunner(input: {
   const ports = input.runnerPorts;
   if (bindings.length > 0) {
     const sectionReads: Array<{
-      capability: "projects.read" | typeof PLUGIN_UI_PROJECTS_LIST_CAPABILITY | "session.list" | typeof PLUGIN_UI_WORKSPACE_TODOS_READ_CAPABILITY | typeof PLUGIN_UI_WORKSPACE_AUTOMATIONS_READ_CAPABILITY;
+      capability: "projects.read" | typeof PLUGIN_UI_PROJECTS_LIST_CAPABILITY | "session.list" | typeof PLUGIN_UI_WORKSPACE_AUTOMATIONS_READ_CAPABILITY;
       read(raw: unknown, signal: AbortSignal): Promise<unknown>;
     }> = [];
     if (ports?.readProjects) {
@@ -172,18 +168,10 @@ export async function ensureGuiWorkspaceRunner(input: {
         read: (raw, signal) => ports.readSessionList!(input.workspace, raw, signal),
       });
     }
-    const readTodos = ports?.workspaceTaskReaders?.[PLUGIN_UI_WORKSPACE_TODOS_READ_CAPABILITY];
-    if (readTodos) {
-      sectionReads.push({
-        capability: PLUGIN_UI_WORKSPACE_TODOS_READ_CAPABILITY,
-        read: (raw, signal) => readTodos(input.workspace, raw, signal),
-      });
-    }
-    const readAutos = ports?.workspaceTaskReaders?.[PLUGIN_UI_WORKSPACE_AUTOMATIONS_READ_CAPABILITY];
-    if (readAutos) {
+    if (ports?.readWorkspaceAutomations) {
       sectionReads.push({
         capability: PLUGIN_UI_WORKSPACE_AUTOMATIONS_READ_CAPABILITY,
-        read: (raw, signal) => readAutos(input.workspace, raw, signal),
+        read: (raw, signal) => ports.readWorkspaceAutomations!(input.workspace, raw, signal),
       });
     }
 

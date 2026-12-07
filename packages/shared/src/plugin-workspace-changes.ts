@@ -30,7 +30,6 @@ export const NATIVE_PLUGIN_WORKSPACE_CHANGES_LIMITS = {
  * 同一帧上可选择的工作区级失效事件（OpenSpec 4.4 的领域变更订阅）。
  *
  * - `workspace.changed`：工作区文件失效（4.3 的文件/Git 读取）。
- * - `workspace.todos.changed`：待办领域所有者提交了一条写（4.4）。
  * - `workspace.automations.changed`：自动化领域所有者提交了一条写（4.4）。
  * - `projects.changed`：窗口 Host 的项目目录所有者提交了一次目录变更（3.1）。
  *
@@ -39,7 +38,6 @@ export const NATIVE_PLUGIN_WORKSPACE_CHANGES_LIMITS = {
  */
 export const ZCODE_NATIVE_PLUGIN_WORKSPACE_CHANGE_EVENTS = [
   "workspace.changed",
-  "workspace.todos.changed",
   "workspace.automations.changed",
   "projects.changed",
 ] as const;

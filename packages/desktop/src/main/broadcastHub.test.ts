@@ -32,8 +32,12 @@ function createFakeHost(): FakeHost {
   };
 }
 
-function publishFrame(domain: "todos" | "automations", workspaceKey: string) {
-  return { type: HostResponseTypes.WorkspaceTaskChangePublish, domain, workspaceKey };
+function publishFrame(workspaceKey: string) {
+  return {
+    type: HostResponseTypes.WorkspaceTaskChangePublish,
+    domain: "automations",
+    workspaceKey,
+  };
 }
 
 describe("BroadcastHub workspace task change relay", () => {
@@ -48,19 +52,19 @@ describe("BroadcastHub workspace task change relay", () => {
     hub.register(3, late as never);
     hub.setWorkspaceTaskChangeSink(sink);
 
-    source.send(publishFrame("todos", "/projects/alpha"));
+    source.send(publishFrame("/projects/alpha"));
 
     expect(source.messages).toEqual([]);
     expect(peer.messages).toEqual([
       {
         type: HostMessageTypes.WorkspaceTaskChangeDeliver,
-        domain: "todos",
+        domain: "automations",
         workspaceKey: "/projects/alpha",
       },
     ]);
     expect(late.messages).toHaveLength(1);
     expect(sink).toHaveBeenCalledTimes(1);
-    expect(sink).toHaveBeenCalledWith({ domain: "todos", workspaceKey: "/projects/alpha" });
+    expect(sink).toHaveBeenCalledWith({ domain: "automations", workspaceKey: "/projects/alpha" });
   });
 
   it("drops invalid frames and hosts that have been unregistered", () => {
@@ -72,13 +76,13 @@ describe("BroadcastHub workspace task change relay", () => {
     hub.register(2, peer as never);
     hub.setWorkspaceTaskChangeSink(sink);
 
-    source.send({ ...publishFrame("todos", "/projects/alpha"), row: { id: "todo-1" } });
-    source.send({ ...publishFrame("todos", "/projects/alpha"), domain: "sessions" });
+    source.send({ ...publishFrame("/projects/alpha"), row: { id: "auto-1" } });
+    source.send({ ...publishFrame("/projects/alpha"), domain: "todos" });
     expect(peer.messages).toEqual([]);
     expect(sink).not.toHaveBeenCalled();
 
     hub.unregister(2);
-    source.send(publishFrame("todos", "/projects/alpha"));
+    source.send(publishFrame("/projects/alpha"));
     expect(peer.messages).toEqual([]);
     expect(sink).toHaveBeenCalledTimes(1);
   });
@@ -93,7 +97,7 @@ describe("BroadcastHub workspace task change relay", () => {
     hub.setWorkspaceTaskChangeSink(sink);
 
     hub.unregister(1);
-    source.send(publishFrame("todos", "/projects/alpha"));
+    source.send(publishFrame("/projects/alpha"));
 
     expect(peer.messages).toEqual([]);
     expect(sink).not.toHaveBeenCalled();
@@ -134,7 +138,7 @@ describe("BroadcastHub workspace task change relay", () => {
       throw new Error("scheduler unavailable");
     });
 
-    expect(() => source.send(publishFrame("todos", "/projects/alpha"))).not.toThrow();
+    expect(() => source.send(publishFrame("/projects/alpha"))).not.toThrow();
     expect(peer.messages).toHaveLength(1);
   });
 });

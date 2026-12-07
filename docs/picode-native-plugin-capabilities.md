@@ -3,7 +3,7 @@
 PiCode 原生插件通过 **PiCode 统一 GUI Bridge（`nativePlugin/gui`）** 与 **PiCode Host API** 为桌面与配对手机端提供跨端页面与界面扩展，并支持同包声明标准 **Pi Agent 扩展（`piExtensions`）**。`mcpServers` 可以和原生能力出现在同一个插件里，但只声明普通 MCP 工具、资源或 MCP Apps；宿主不会通过 MCP 回退或调用原生 GUI 能力。
 
 - **双层正交分工**：Agent 循环、模型工具、生命周期钩子与斜杠命令由同包 `piExtensions` 经 Pi `ExtensionAPI` 实现；桌面连续流（`desktop-continuous`）与配对手机可恢复流（`web-remote-replayable`）的跨端 GUI 表面与交互由 PiCode 原生插件承担。
-- **插件自通信与宿主权限分离**：插件自身前端表面与自身后端（会话内 Pi Extension 的 `gui` 句柄，或工作区/应用级 `runner`）之间通过 `publishState`、`pushStream`、`call`（带结构化返回值）与 `openSurface` 双向通信，无需申请宿主业务权限；仅当插件读写宿主数据（工作区文件、Git、待办、项目目录、会话内容、平台剪贴板/文件选择）时才逐项校验宿主能力授权与 `ui.epoch`。
+- **插件自通信与宿主权限分离**：插件自身前端表面与自身后端（会话内 Pi Extension 的 `gui` 句柄，或工作区/应用级 `runner`）之间通过 `publishState`、`pushStream`、`call`（带结构化返回值）与 `openSurface` 双向通信，无需申请宿主业务权限；仅当插件读写宿主数据（工作区文件、Git、自动化、项目目录、会话内容、平台剪贴板/文件选择）时才逐项校验宿主能力授权与 `ui.epoch`。
 - **零贡献零界面与动态静默**：任何挂载点在当前作用域下没有有效贡献时不渲染外框或占位；`native` 根节点 `when` 条件求值为假时整体静默（连同胶囊内部分隔线一并省略）；携带动态 `badge` 绑定的轻量按钮（如 `session.composer.toolbar`）在计数/徽章为空时不渲染。
 
 ## 清单声明（`.picode-plugin/plugin.json`）
@@ -289,7 +289,7 @@ export default function registerExtension(pi: unknown) {
 | 容器原语 | 允许渲染器 | 挂载点（`slot`） |
 | --- | --- | --- |
 | 面板容器（`PluginPaneHost`） | `native` / `page` | `app.mainView`、`workspace.sidePane.tab`、`workspace.bottomPane.tab`、`app.dialog`、`settings.tab` |
-| 区块与卡片容器（`PluginSectionHost`） | `native` / `page` | `session.capsule.section`、`session.header`、`session.tool.renderer`（固定保留 `<ToolLayout>` 折叠摘要外壳，自定义视图只挂展开区）、`session.inline`、`session.interaction`、`session.composer.above`、`workspace.git.actions`、`workspace.todos.actions`、`workspace.files.actions`、`settings.section` |
+| 区块与卡片容器（`PluginSectionHost`） | `native` / `page` | `session.capsule.section`、`session.header`、`session.tool.renderer`（固定保留 `<ToolLayout>` 折叠摘要外壳，自定义视图只挂展开区）、`session.inline`、`session.interaction`、`session.composer.above`、`workspace.git.actions`、`workspace.files.actions`、`settings.section` |
 | 轻量触发项与徽章（`PluginActionItems`） | 仅 `native` | `app.sidebar.nav`、`app.commandPalette`、`workspace.header.actions`、`workspace.menu`、`session.menu`、`session.row.badge`、`workspace.files.menu`、`session.capsule.badge`、`session.tool.actions`、`session.message.actions`、`session.selection.actions`、`session.composer.toolbar`、`session.composer.actionMenu`、`session.composer.modelMenu`、`session.composer.footer` |
 | 输入上下文源（`PluginMentionHost`） | 仅 `native` | `session.composer.contextProvider` |
 
@@ -402,6 +402,6 @@ export default function registerExtension(pi: unknown) {
 - [原生插件能力边界与授权规范](specs/picode-native-plugin-capabilities.md)
 - [声明式命令贡献](specs/picode-native-plugin-command-contribution.md)
 - [文件读取契约](specs/picode-native-plugin-workspace-files.md) · [Git 读取契约](specs/picode-native-plugin-git-read.md)
-- [任务与待办契约](specs/picode-native-plugin-task-services.md) · [Host 共享偏好](specs/host-shared-preferences.md)
+- [自动化与会话操作契约](specs/picode-native-plugin-task-services.md) · [Host 共享偏好](specs/host-shared-preferences.md)
 - [隔离页文件选择](specs/picode-native-plugin-page-select-file.md) · [受控打开文件](specs/picode-native-plugin-open-workspace-file.md) · [复制文本](specs/picode-native-plugin-page-copy-text.md)
 - [已废弃：后台进程快照 (`local-ipc-v1`)](specs/picode-native-plugin-background-process-snapshot.md)

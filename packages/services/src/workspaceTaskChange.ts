@@ -1,5 +1,5 @@
 /**
- * 待办与自动化的窄提交信号（OpenSpec 4.4 的变更订阅基础）。
+ * 自动化的窄提交信号（OpenSpec 4.4 的变更订阅基础）。
  *
  * 领域所有者只在自己**提交成功后**调用 `emit`，交付形状是「这个工作区变过」：订阅按
  * `workspaceIdentity?.trim() || workspacePath` 绑定，监听器只会收到本键的单调 `revision`，
@@ -16,7 +16,7 @@ export interface WorkspaceTaskChange {
 export type WorkspaceTaskChangeListener = (change: WorkspaceTaskChange) => void;
 
 /**
- * 所有者实例内的窄提交源：`TodoRepo` / `AutomationRepo` 各持一份。
+ * 所有者实例内的窄提交源：`AutomationRepo` 持有一份。
  * 注入到仓库的共享提交总线（hub）结构兼容这个契约。
  */
 export interface WorkspaceTaskChangeSource {

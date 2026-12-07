@@ -4137,11 +4137,6 @@ const zhCN: Record<string, string> = {
   "settings.plugins.uiCapability.workspace.git.read": "读取工作区 Git 状态和补丁",
   "settings.plugins.uiCapability.workspace.git.read.description":
     "读取此工作区有界的 Git 状态和单文件补丁。",
-  "settings.plugins.uiCapability.workspace.todos.read": "读取工作区待办",
-  "settings.plugins.uiCapability.workspace.todos.read.description": "读取此工作区的公开待办列表。",
-  "settings.plugins.uiCapability.workspace.todos.complete": "完成一条工作区待办",
-  "settings.plugins.uiCapability.workspace.todos.complete.description":
-    "由你的点击或表单提交一条明确的待办 id，经宿主待办服务写入；不接受其它字段。",
   "settings.plugins.uiCapability.workspace.automations.read": "读取工作区自动化状态",
   "settings.plugins.uiCapability.workspace.automations.read.description":
     "读取此工作区的公开自动化和运行状态。",

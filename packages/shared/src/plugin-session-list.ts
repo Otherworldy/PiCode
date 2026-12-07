@@ -98,7 +98,7 @@ export type ZCodeNativePluginSessionListPage = z.infer<
 >;
 
 /**
- * 请求帧：与待办/自动化的工作区读取共用同一形状（CLI 绑定工作区 + 原样载荷）。
+ * 请求帧：与自动化的工作区读取共用同一形状（CLI 绑定工作区 + 原样载荷）。
  * 能力取舍发生在宿主授权与投影，不在帧结构里。
  */
 export const zcodeNativePluginSessionListParamsSchema =

@@ -39,9 +39,8 @@ import { ChatEmptyWorkspacePreviewMenu } from "@/ChatEmptyState.js";
 import { DesktopTopOverlay } from "@/DesktopTopOverlay.js";
 import { DesktopWindowControls } from "@/DesktopWindowControls.js";
 import { DesktopWindowFrame } from "@/DesktopWindowFrame.js";
-import { TodoListPane } from "@/todos/TodoListPane.js";
 import { resolveLocalizedText } from "@picode/shared";
-import { PluginPaneHost, PluginSectionHost } from "@/native-plugin-gui/index.js";
+import { PluginPaneHost } from "@/native-plugin-gui/index.js";
 import { GitBranchSwitcher } from "@/GitBranchSwitcher.js";
 import {
   bindDraftWorktree,
@@ -1399,8 +1398,7 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
   // 手机远控无 active task 时仍不渲染桌面 chrome，继续遵守 replayable overlay 边界。
   const shouldRenderMainViewHeader =
     workspaceMainView !== "automations" &&
-    workspaceMainView !== "plugin-store" &&
-    workspaceMainView !== "todos";
+    workspaceMainView !== "plugin-store";
   const shouldRenderWorkspaceHeader =
     shouldRenderMainViewHeader && (activeTaskId !== null || isDesktop);
   // ErrorBoundary resetKeys 的数组如果每次 render 都重新创建，
@@ -1514,11 +1512,6 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
                     handleOpenAutomations();
                     closeSidebarAfterNavigation();
                   }}
-                  onOpenTodos={() => {
-                    onWorkspaceMainViewChange("todos");
-                    closeSidebarAfterNavigation();
-                  }}
-                  todosActive={workspaceMainView === "todos"}
                   automationsActive={workspaceMainView === "automations"}
                   onOpenPluginStore={handleOpenPluginStore}
                   pluginStoreActive={workspaceMainView === "plugin-store"}
@@ -1678,23 +1671,12 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
                         />
                       </ScopedErrorBoundary>
                     ) : null}
-                    {/* 待办 / 自动化盖在聊天区之上而不是替掉它：三元分支替换会把
+                    {/* 自动化等主视图盖在聊天区之上而不是替掉它：三元分支替换会把
                         V4WorkspaceChatArea 整棵卸载，pane 跟着释放租约，回来就得重新走一次订阅。
                         这里沿用设置页的做法（保留布局盒、只关交互），并且必须把前台遥测判为
                         不可见，否则隐藏着的 pane 会继续挂 foreground，composer 也会提前消费
                         一次性预填。 */}
                     <div className="relative min-h-0 flex-1 overflow-hidden">
-                      {workspaceMainView === "todos" ? (
-                        <main className="absolute inset-0 z-10 flex h-full min-h-0 flex-col overflow-hidden bg-background">
-                          {isDesktop ? (
-                            <div className="flex h-12 shrink-0 items-center justify-end px-1 [app-region:drag]">
-                              {usesInlineWindowControls ? <DesktopWindowControls /> : null}
-                            </div>
-                          ) : null}
-                          <PluginSectionHost slot="workspace.todos.actions" />
-                          <TodoListPane onOpenSession={handleSelectTaskInChat} />
-                        </main>
-                      ) : null}
                       {workspaceMainView === "plugin-main" && activePluginMainView ? (
                         <main className="absolute inset-0 z-10 flex h-full min-h-0 flex-col overflow-hidden bg-background">
                           <div className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4 [app-region:drag]">
@@ -1773,7 +1755,7 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
                         className={cn(
                           // isolate 必须有：覆盖层是这里的兄弟节点，只给这条 main 加 pointer-events-none
                           // 拦不住内部带 z-index 的东西（composer dock、回到底部、状态面板都 ≥z-10），
-                          // 不建层叠上下文的话它们会盖到待办/自动化页上面并且仍然可点。
+                          // 不建层叠上下文的话它们会盖到自动化页上面并且仍然可点。
                           "relative isolate flex h-full min-h-0 flex-1 flex-col overflow-hidden",
                           workspaceMainView === "chat" ? null : "pointer-events-none",
                         )}
@@ -1849,8 +1831,7 @@ export const WorkspaceShellLayout = memo(function WorkspaceShellLayoutComponent(
                 </ResizablePanel>
                 {workspaceMainView !== "automations" &&
                 workspaceMainView !== "plugin-store" &&
-                workspaceMainView !== "plugin-main" &&
-                workspaceMainView !== "todos" ? (
+                workspaceMainView !== "plugin-main" ? (
                   <AnimatedTerminalPanel
                     frameClassName={cn(
                       isSidePaneVisible

@@ -90,7 +90,7 @@ describe("cron scheduler workspace task change IPC", () => {
     child.send({
       type: "workspace-task-change-publish",
       domain: "todos",
-      workspaceKey: "   ",
+      workspaceKey: "identity-alpha",
     });
     expect(onWorkspaceTaskChange).toHaveBeenCalledTimes(1);
   });
@@ -105,12 +105,12 @@ describe("cron scheduler workspace task change IPC", () => {
     });
     child.messages.length = 0;
 
-    handle.publishWorkspaceTaskChange({ domain: "todos", workspaceKey: "/projects/alpha" });
+    handle.publishWorkspaceTaskChange({ domain: "automations", workspaceKey: "/projects/alpha" });
 
     expect(child.messages).toEqual([
       {
         type: "workspace-task-change-deliver",
-        domain: "todos",
+        domain: "automations",
         workspaceKey: "/projects/alpha",
       },
     ]);

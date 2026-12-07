@@ -69,7 +69,7 @@ describe("local install review", () => {
       contributions: {
         entries: [
           {
-            capabilities: ["workspace.todos.read", "session.create"],
+            capabilities: ["workspace.automations.read", "session.create"],
             id: "panel",
             kind: "ui",
             renderer: "native",
@@ -94,7 +94,7 @@ describe("local install review", () => {
       {
         available: true,
         contributionIds: ["panel"],
-        id: "workspace.todos.read",
+        id: "workspace.automations.read",
         required: true,
         scope: "workspace",
         version: 1,
