@@ -5,7 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { SpawnOptions } from "node:child_process";
-import { isRecommendedPiPluginInstalled, normalizePiPluginInstallSource } from "@picode/shared";
+import {
+  isRecommendedPiPluginSource,
+  normalizePiPluginInstallSource,
+  piPluginInstallSourceInstalled,
+} from "@picode/shared";
 import {
   applyZcodePluginPlan,
   installPiPlugin,
@@ -19,45 +23,41 @@ import {
   zcodePluginSourceId,
 } from "./pi-plugins.js";
 
-test("recommended plugins match only the same scope package", () => {
+test("Pi packages use ordinary package source matching", () => {
+  const source = "https://github.com/Otherworldy/pi-processes-bash";
   const plugins = [
     {
-      id: "pkg:project:git:github.com/Otherworldy/pi-ask-me",
-      detail: "git:github.com/Otherworldy/pi-ask-me",
+      id: `pkg:project:${source}`,
+      detail: source,
+      name: "pi-processes",
+      scope: "project",
+      kind: "package",
+    },
+  ];
+  assert.equal(isRecommendedPiPluginSource(source), false);
+  assert.equal(piPluginInstallSourceInstalled(plugins, source, "project"), true);
+  assert.equal(piPluginInstallSourceInstalled(plugins, source, "user"), false);
+});
+
+test("pi-ask-me uses ordinary package source matching", () => {
+  const source = "git:github.com/Otherworldy/pi-ask-me";
+  const plugins = [
+    {
+      id: "pkg:project:npm:pi-ask-me",
+      detail: "npm:pi-ask-me",
       name: "pi-ask-me",
       scope: "project",
       kind: "package",
     },
   ];
+  assert.equal(isRecommendedPiPluginSource(source), false);
+  assert.equal(piPluginInstallSourceInstalled(plugins, source, "project"), false);
+  assert.equal(piPluginInstallSourceInstalled(plugins, "npm:pi-ask-me", "project"), true);
   assert.equal(
-    isRecommendedPiPluginInstalled(plugins, "git:github.com/Otherworldy/pi-ask-me", "project"),
-    true,
-  );
-  assert.equal(
-    isRecommendedPiPluginInstalled(plugins, "git:github.com/Otherworldy/pi-ask-me", "user"),
-    false,
-  );
-  assert.equal(
-    isRecommendedPiPluginInstalled(
-      plugins,
-      "https://github.com/Otherworldy/pi-processes-bash",
-      "user",
-    ),
-    false,
-  );
-  assert.equal(
-    isRecommendedPiPluginInstalled(
-      [
-        {
-          id: "pkg:user:D:\\Study\\Code\\Node\\pi-processes",
-          detail: "D:\\Study\\Code\\Node\\pi-processes",
-          name: "pi-processes",
-          scope: "user",
-          kind: "package",
-        },
-      ],
-      "https://github.com/Otherworldy/pi-processes-bash",
-      "user",
+    piPluginInstallSourceInstalled(
+      [{ ...plugins[0]!, id: `pkg:project:${source}`, detail: source }],
+      source,
+      "project",
     ),
     true,
   );

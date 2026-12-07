@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { applyConversationDeltas } from "@picode/shared/picode-protocol-v4";
+import { ExtensionUiHost } from "./extension-ui-host.js";
 import { replayPiJsonl } from "./jsonl-history.js";
 import { PiToV4Projector } from "./projector.js";
 
@@ -33,6 +34,60 @@ function endTool(projector: PiToV4Projector, id: string, text: string, at: numbe
 }
 
 for (const profile of ["continuous", "replayable"] as const) {
+  test(`${profile}: a correlated ask uses the executing row and preserves its presentation`, () => {
+    const projector = new PiToV4Projector("s1", "e1", { profile });
+    const ui = new ExtensionUiHost();
+    const toolName = "ask_user_question";
+    const rawId = "call|shared";
+    projector.apply({ type: "agent_start" });
+    const startResponse = () => projector.apply({ type: "message_start", message: { role: "assistant" } });
+    const streamCall = () => projector.apply({
+      type: "message_update",
+      assistantMessageEvent: { type: "toolcall_end", contentIndex: 0, toolCall: { id: "shared", name: toolName } },
+    });
+    startResponse();
+    streamCall();
+    projector.apply({ type: "tool_execution_start", toolCallId: rawId, toolName });
+    // 新响应复用了短 ID，但问卷来自前一个仍在执行的工具。
+    startResponse();
+    streamCall();
+    const before = structuredClone(projector.getSnapshot());
+    const ask = (id: string, toolCallId: string) => {
+      ui.handle({
+        type: "extension_ui_request", method: "ask", id, toolCallId,
+        questions: [{ question: "Which?", options: [{ label: "One" }] }],
+      });
+      return projector.replaceInteractions(ui.snapshot().pending);
+    };
+    const deltas = [
+      ...ask("question", "shared"),
+      ...ask("other-question", "another|shared"),
+    ];
+    assert.deepEqual(toolRows(projector).map((row) => [row.toolName, row.status]), [
+      ["AskUserQuestion", "running"],
+      [toolName, "inputStreaming"],
+    ]);
+    deltas.push(...projector.apply({
+      type: "tool_execution_update", toolCallId: rawId, toolName,
+      partialResult: { content: [{ text: "waiting" }] },
+    }));
+    assert.equal(toolRows(projector)[0]?.toolName, "AskUserQuestion");
+    deltas.push(...projector.apply({ type: "tool_execution_end", toolCallId: rawId, toolName }));
+    assert.deepEqual(projector.getSnapshot().pendingInteractions.map((item) => item.interactionId), ["other-question"]);
+    const nextRawId = "another|shared";
+    deltas.push(...projector.apply({ type: "tool_execution_start", toolCallId: nextRawId, toolName }));
+    deltas.push(...projector.replaceInteractions(projector.getSnapshot().pendingInteractions));
+    deltas.push(...projector.apply({ type: "tool_execution_end", toolCallId: nextRawId, toolName }));
+    assert.deepEqual(toolRows(projector).map((row) => [row.toolName, row.status]), [
+      ["AskUserQuestion", "success"],
+      [toolName, "success"],
+    ]);
+    assert.deepEqual(
+      { ...applyConversationDeltas(before, deltas), seq: projector.getSnapshot().seq },
+      projector.getSnapshot(),
+    );
+  });
+
   test(`${profile}: live responses can reuse an exact call ID without sharing a row or owner`, () => {
     const projector = new PiToV4Projector("s1", "e1", { profile });
     projector.apply({ type: "agent_start", at: 1_000 });

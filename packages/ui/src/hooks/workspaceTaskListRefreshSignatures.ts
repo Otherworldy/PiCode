@@ -1,4 +1,6 @@
 import type { ZCodeTaskMeta } from "@picode/shared";
+import { areStabilizedValuesEquivalent } from "@/v4/taskListItemStabilization.js";
+import { getTaskListRowActivity } from "@/v4/taskListRowActivity.js";
 
 type WorkspaceTaskListVersionEntry = readonly [workspaceKey: string, version: number];
 
@@ -42,7 +44,13 @@ export function areTaskListItemsEquivalent(left: ZCodeTaskMeta[], right: ZCodeTa
       leftTask.status === rightTask.status &&
       leftTask.unreadAt === rightTask.unreadAt &&
       leftTask.provider === rightTask.provider &&
-      leftTask.model === rightTask.model,
+      leftTask.model === rightTask.model &&
+      // 问卷登记和结算可能不改变时间或状态，复用旧行会丢掉这两次更新。
+      areStabilizedValuesEquivalent(leftTask.pendingInteraction, rightTask.pendingInteraction) &&
+      areStabilizedValuesEquivalent(
+        getTaskListRowActivity(leftTask)?.pendingInteractions,
+        getTaskListRowActivity(rightTask)?.pendingInteractions,
+      ),
     );
   });
 }

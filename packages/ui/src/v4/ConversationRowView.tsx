@@ -110,7 +110,6 @@ import {
 import { resolveProviderLabel } from "@/lib/registryProviderView.js";
 import type { LexicalChatInputHandle } from "@/LexicalChatInput.js";
 import { ChatPromptEditor } from "@/prompt-editor/ChatPromptEditor.js";
-import { resolveToolCallIdentity } from "@/lib/toolIdentity.js";
 import {
   isConversationReasoningRowVisible,
   type ConversationRowRenderContext,
@@ -2632,13 +2631,6 @@ function ConversationRowViewImpl({
     case "timelineMarker":
       return <TimelineMarkerRowView row={row} context={context} />;
     case "toolCall":
-      // 只在 ToolCallBlock 内返回 null 会留下空 RowShell 和多余间距。
-      // 历史 Todo 工具行始终不进消息流；待办开关改画末尾的 Plannotator 清单卡。
-      if (
-        resolveToolCallIdentity({ toolName: row.toolName, kind: row.toolName }).family === "todo"
-      ) {
-        return null;
-      }
       return <ToolCallRowView row={row} context={context} />;
     case "subagent":
       return <SubagentRowView row={row} />;

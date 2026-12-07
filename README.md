@@ -68,19 +68,17 @@ flowchart TD
   Q -->|"选择、确认、输入、问卷"| R["底栏等人回答"]
   Q -->|"通知"| S["提示"]
   Q -->|"状态、文本挂件"| T["状态面板或输入框旁"]
-  Q -->|"计划、长驻进程、问卷这三个插件"| U["接到已有控件"]
+  Q -->|"计划、长驻进程"| U["接到已有控件"]
   Q -->|"没有专项视图的 custom"| V["降级成文本"]
 ```
 
 ## 深度适配的 Pi 插件
 
-下面这些不是「能加载」而已。宿主按插件自己的命令、事件、工具名或挂件，接到计划开关、问卷和状态面板上。插件要在 Pi 里安装并启用。没装或关掉时，对应入口不出现，或那一份列表是空的。
+下面这些不是「能加载」而已。宿主按插件自己的命令、事件、工具名或挂件，接到计划开关和状态面板上。插件要在 Pi 里安装并启用。没装或关掉时，对应入口不出现，或那一份列表是空的。
 
 | 插件 | 界面上多出来的行为 |
 | --- | --- |
 | [`@plannotator/pi-extension`](https://pi.dev/packages/@plannotator/pi-extension) | 计划模式只认这个插件。启用后输入框才有计划开关；`/plan` 会先进入它的计划模式。进度挂件 `plannotator-progress` 出现在状态面板的待办里，不铺在输入框下面。设置里的「显示待办」打开后，同一份清单以抽屉贴在输入框上方。 |
-| [`pi-processes`](https://github.com/Otherworldy/pi-processes-bash) | 长驻命令的主人。正在跑的进程出现在状态面板的终端列表里，可以看日志、停止，不必打 `/ps`。停止只结束该进程，不中断当前对话。 |
-| [`pi-ask-me`](https://github.com/Otherworldy/pi-ask-me) | 工具名是 `ask_user_question`。调用后打开问卷卡，而不是一张空的工具卡。问题、短标题、选项和示意分开显示。 |
 
 子代理不是对某个 Pi 插件的适配。内置角色（`scout`、`researcher`、`evidence-auditor`、`worker`、`reviewer`、`oracle`、`delegate`）只是沿用了 [pi-subagents](https://github.com/nicobailon/pi-subagents) 的分工。主会话用 PiCode 自己的 `picode_subagent`。
 

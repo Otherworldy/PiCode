@@ -41,12 +41,14 @@ export const WORK_ACTIVITY_VARIANT_COUNT = 3;
 export const WORK_ACTIVITY_ROTATE_MS = 8_000;
 
 function normalizeToolName(toolName: string): string {
-  return toolName
-    .trim()
-    // PascalCase 也归一：展示层叫 `ApplyPatch`，Pi 原生叫 `apply_patch`，两边要认同一个动作。
-    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-    .toLowerCase()
-    .replace(/[\s-]+/g, "_");
+  return (
+    toolName
+      .trim()
+      // PascalCase 也归一：展示层叫 `ApplyPatch`，Pi 原生叫 `apply_patch`，两边要认同一个动作。
+      .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+      .toLowerCase()
+      .replace(/[\s-]+/g, "_")
+  );
 }
 
 const COMMAND_TOOL_NAMES = new Set([
@@ -64,13 +66,7 @@ const COMMAND_TOOL_NAMES = new Set([
 
 const SEARCH_TOOL_NAMES = new Set(["grep", "glob", "search", "find", "list", "ls", "search_files"]);
 
-const PLAN_TOOL_NAMES = new Set(["todo_write", "todowrite", "todo_read", "todoread"]);
-
-const QUESTION_TOOL_NAMES = new Set([
-  "ask_user_question",
-  "askuserquestion",
-  "request_user_input",
-]);
+const PLAN_TOOL_NAMES = new Set(["update_plan"]);
 
 /**
  * 工具名 → 活动类别。大小写和下划线差异（Pi 原生 `read` 与展示层 `Read`）都归一。
@@ -108,7 +104,7 @@ export function workActivityForToolName(toolName: string): WorkActivity {
     return "subagents";
   }
   if (PLAN_TOOL_NAMES.has(name)) return "plan";
-  if (QUESTION_TOOL_NAMES.has(name)) return "questions";
+  if (toolName === "AskUserQuestion" || name === "request_user_input") return "questions";
   if (name === "skill") return "skill";
   return "tools";
 }

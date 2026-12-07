@@ -21,6 +21,7 @@ import {
 } from "@picode/shared/picode-protocol-v4";
 import { summarizeTurnFileChanges } from "./file-rewind.js";
 import {
+  ASK_TOOL_PRESENTATION,
   bashDisplay,
   editDisplay,
   mapPiToolName,
@@ -239,7 +240,7 @@ export class PiToV4Projector {
     this.replaying = true;
     try {
       for (const event of events) {
-        const reduced = this.reduce(event);
+        const reduced = this.reduce(this.replayToolPresentation(event));
         for (const delta of this.commit(reduced)) deltas.push(delta);
         if (event.type === "message_end" && event.message.role === "assistant" && event.message.id) {
           const callIds = toolCallsOf(event.message.content).map((call) => call.id);
@@ -253,6 +254,12 @@ export class PiToV4Projector {
       this.replaying = false;
     }
     return deltas;
+  }
+
+  private replayToolPresentation(event: PiHostEvent): PiHostEvent {
+    if (event.type !== "tool_execution_start" && event.type !== "tool_execution_end") return event;
+    const legacyAsk = event.toolName?.trim().toLowerCase() === "ask_user_question";
+    return legacyAsk ? { ...event, toolName: ASK_TOOL_PRESENTATION } : event;
   }
 
   /**
@@ -427,7 +434,29 @@ export class PiToV4Projector {
   }
 
   replaceInteractions(pendingInteractions: PendingInteraction[]): ConversationDelta[] {
-    return this.applyState({ pendingInteractions });
+    const previousIds = new Set(this.snapshot.pendingInteractions.map((item) => item.interactionId));
+    const deltas: ConversationDelta[] = [];
+    const presented = new Set<number>();
+    for (const { interactionId, payload } of pendingInteractions) {
+      // 重发的待答快照不能把复用调用 ID 的新工具行误标成问卷。
+      if (
+        previousIds.has(interactionId) ||
+        payload.kind !== "userInput" ||
+        payload.toolName !== ASK_TOOL_PRESENTATION ||
+        !payload.toolCallId ||
+        !payload.questions?.length
+      ) continue;
+      const row = this.executingAskToolRow(payload.toolCallId);
+      if (!row || row.status !== "running" || presented.has(row.rowId)) continue;
+      deltas.push({
+        op: "row.upserted",
+        row: { ...row, toolName: ASK_TOOL_PRESENTATION, input: { questions: payload.questions } },
+      });
+      presented.add(row.rowId);
+    }
+    if (deltas.length === 0) return this.applyState({ pendingInteractions });
+    deltas.push({ op: "state.updated", patch: { pendingInteractions } });
+    return this.commit(deltas);
   }
 
   replaceWidgets(
@@ -1482,14 +1511,12 @@ export class PiToV4Projector {
     replace = false,
     executionStartedAt?: number,
   ): ConversationDelta[] {
-    const mapped = mapPiToolName(toolName, this.viaRegistry);
     const ttftMs = this.responseTtftMs;
-    const existing = this.toolRowId.get(toolCallId);
+    const previous = this.findToolRow(this.toolRowId.get(toolCallId));
+    const existing = previous?.rowId;
     const row: ToolCallRow = {
-      ...(existing != null
-        ? (this.snapshot.rows.window.find((item) => item.rowId === existing) as ToolCallRow)
-        : // startedAt 保持工具行初次创建时刻，供既有累计 toolMs 统计；执行起点另存。
-          { ...this.base(), startedAt: this.stamp ?? Date.now() }),
+      // startedAt 保持工具行初次创建时刻，供既有累计 toolMs 统计；执行起点另存。
+      ...(previous ?? { ...this.base(), startedAt: this.stamp ?? Date.now() }),
       ...(executionStartedAt === undefined ? {} : { executionStartedAt }),
       // 已有工具可能晚于下一次模型请求执行，不能重绑当前 response。
       ...(existing == null
@@ -1510,7 +1537,7 @@ export class PiToV4Projector {
         : {}),
       kind: "toolCall",
       toolCallId,
-      toolName: mapped,
+      toolName: this.toolPresentationName(toolName, previous),
       status,
       inputText,
       ...(this.workId ? { workId: this.workId } : {}),
@@ -1537,6 +1564,27 @@ export class PiToV4Projector {
     const index = rowId === undefined ? undefined : this.rowIndexById.get(rowId);
     const row = index === undefined ? undefined : this.snapshot.rows.window[index];
     return row?.kind === "toolCall" ? row : undefined;
+  }
+
+  private toolPresentationName(toolName: string, row?: ToolCallRow): string {
+    return row?.toolName === ASK_TOOL_PRESENTATION
+      ? ASK_TOOL_PRESENTATION
+      : mapPiToolName(toolName, this.viaRegistry);
+  }
+
+  private executingAskToolRow(toolCallId: string): ToolCallRow | undefined {
+    const exact = this.executingToolRowId.get(toolCallId);
+    if (exact !== undefined) return this.findToolRow(exact);
+    // 执行事件的原始 ID 和行上的规范 ID 可能不同，只补找唯一的在途行。
+    // 当前响应的索引可能已有一个复用 ID 的流式行，不能用它推断实际执行归属。
+    let match: ToolCallRow | undefined;
+    for (const rowId of this.executingToolRowId.values()) {
+      const row = this.findToolRow(rowId);
+      if (row?.toolCallId !== toolCallId) continue;
+      if (match && match.rowId !== row.rowId) return undefined;
+      match = row;
+    }
+    return match;
   }
 
   /** 完整 ID 只允许匹配本响应中唯一的短 ID，不能将两个完整 ID 合并。 */
@@ -1635,7 +1683,7 @@ export class PiToV4Projector {
     const id = row?.toolCallId ?? resolvedId;
     const isCurrentResponse = rowId === undefined || this.toolRowId.get(id) === rowId;
     const inputText = (isCurrentResponse ? this.toolArgs.get(id) : undefined) || row?.inputText || "";
-    const settled = this.settledInteractionDeltas(id, event.toolCallId, event.toolName);
+    const settled = this.settledInteractionDeltas(id, event.toolCallId);
     if (rowId == null) {
       return [
         ...this.ensureToolRow(id, event.toolName, event.isError ? "error" : "success", inputText),
@@ -1645,7 +1693,9 @@ export class PiToV4Projector {
     if (!row) return settled;
     const text = toolResultText(event.result);
     const details = event.result?.details;
-    const mapped = mapPiToolName(event.toolName, this.viaRegistry);
+    const mapped = event.askQuestions
+      ? ASK_TOOL_PRESENTATION
+      : this.toolPresentationName(event.toolName, row);
     const display =
       mapped === "Edit" || mapped === "Write"
         ? editDisplay(details, toolInputPath(inputText))
@@ -1655,6 +1705,7 @@ export class PiToV4Projector {
     const next: ToolCallRow = {
       ...row,
       toolName: mapped,
+      ...(event.askQuestions ? { input: { questions: event.askQuestions } } : {}),
       status: this.aborted ? "cancelled" : event.isError ? "error" : "success",
       output: {
         text,
@@ -1684,34 +1735,13 @@ export class PiToV4Projector {
     ];
   }
 
-  /**
-   * 工具已经终态，侧栏不能继续显示「等待确认」。
-   * 问卷经常没有 toolCallId，只靠 AskUserQuestion 身份对上。
-   */
-  private settledInteractionDeltas(
-    toolCallId: string,
-    rawToolCallId: string,
-    toolName: string,
-  ): ConversationDelta[] {
+  /** 工具终态只结算相同调用的交互。无调用 ID 的问卷由 ExtensionUiHost 独立结算。 */
+  private settledInteractionDeltas(toolCallId: string, rawToolCallId: string): ConversationDelta[] {
     if (this.replaying) return [];
-    const mapped = mapPiToolName(toolName, this.viaRegistry);
-    const ask = mapped === "AskUserQuestion";
-    const remaining = this.snapshot.pendingInteractions.filter((item) => {
-      const payload = item.payload;
-      if (payload.kind !== "permission" && payload.kind !== "userInput") return true;
-      if (payload.toolCallId) {
-        return payload.toolCallId !== toolCallId && payload.toolCallId !== rawToolCallId;
-      }
-      if (!ask || payload.kind !== "userInput") return true;
-      const name = payload.toolName?.trim().toLowerCase();
-      if (name === "askuserquestion" || name === "ask_user_question") return false;
-      // 旧问卷没有 toolName，也没有 select 的 options。只清这次询问留下的题目。
-      return Boolean(
-        payload.toolName ||
-        (payload.options?.length ?? 0) > 0 ||
-        !payload.questions?.length,
-      );
-    });
+    const remaining = this.snapshot.pendingInteractions.filter(({ payload }) =>
+      (payload.kind !== "permission" && payload.kind !== "userInput") ||
+      (payload.toolCallId !== toolCallId && payload.toolCallId !== rawToolCallId),
+    );
     if (remaining.length === this.snapshot.pendingInteractions.length) return [];
     return [{ op: "state.updated", patch: { pendingInteractions: remaining } }];
   }

@@ -28,7 +28,6 @@ import { SubagentToolCallBlock } from "@/ToolCallBlocks/renderers/subagent.js";
 import { SwitchModeToolCallBlock } from "@/ToolCallBlocks/renderers/switch-mode.js";
 import { TaskOutputToolCallBlock } from "@/ToolCallBlocks/renderers/task-output.js";
 import { TaskStopToolCallBlock } from "@/ToolCallBlocks/renderers/task-stop.js";
-import { TodoToolCallBlock } from "@/ToolCallBlocks/renderers/todo.js";
 import { AskQuestionToolCallBlock } from "@/ToolCallBlocks/renderers/ask-question.js";
 import { resolveToolCallIdentity } from "@/lib/toolIdentity.js";
 import { isSubagentDispatchToolCall } from "@/lib/subagentToolNames.js";
@@ -67,16 +66,12 @@ export function resolveToolCallRenderer(context: ToolCallBlockRenderContext) {
     return McpToolCallBlock;
   }
 
-  // 当前工具名已经是固定集合。继续用正则扫 kind/title 的话，
-  // 会把 TodoWrite 里的 Write 当成文件写入。这里先解析固定 tool identity，再按 family 分流；
-  // PiCode 历史投影的工具形态由 identity resolver 统一处理。
+  // 固定工具身份优先于启发式类型推断，避免仅凭工具名中的片段误判写文件。
   switch (identity.family) {
     case "plan-guidance":
       return PlanGuidanceToolCallBlock;
     case "agent":
       return AgentToolCallBlock;
-    case "todo":
-      return TodoToolCallBlock;
     case "ask-user-question":
       return AskQuestionToolCallBlock;
     case "message":

@@ -366,7 +366,7 @@ describe("ConversationStepDuration", () => {
     expect([...owners]).toEqual([8]);
   });
 
-  it("does not assign response duration to a hidden Todo tool", () => {
+  it("shows measured duration for a legacy TodoWrite tool row", () => {
     const owners = resolveAssistantResponseDurationOwnerRowIds(
       [
         toolRow(8, {
@@ -382,7 +382,7 @@ describe("ConversationStepDuration", () => {
       ],
       () => true,
     );
-    expect([...owners]).toEqual([]);
+    expect([...owners]).toEqual([8]);
   });
 
   it("preserves measured legacy rows without guessing response identity", () => {

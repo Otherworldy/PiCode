@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { zcodeTaskMetaSchema } from "../validation.js";
-import { pendingInteractionSummarySchema } from "./sessions-index.js";
+import {
+  pendingInteractionSummarySchema,
+  sessionPendingInteractionSummarySchema,
+} from "./sessions-index.js";
 import { sessionPhaseSchema } from "./snapshot.js";
 import { subscribeAckSchema } from "./transport.js";
 
@@ -87,7 +90,10 @@ export type WindowHostControllerTaskActivity = z.infer<
 export const windowHostControllerTaskRowSchema = z
   .object({
     address: windowHostTaskAddressSchema,
-    meta: zcodeTaskMetaSchema,
+    // 任务持久化 schema 不含实时交互，Controller 行需要显式保留该字段。
+    meta: zcodeTaskMetaSchema.extend({
+      pendingInteraction: sessionPendingInteractionSummarySchema.optional(),
+    }),
     membership: z
       .object({
         pinned: z.boolean(),

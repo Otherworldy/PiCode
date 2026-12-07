@@ -59,11 +59,7 @@ import type {
   WorkspaceHookReviewSettledPayload,
   WorkspaceHookReviewSupersededPayload,
 } from "@picode/contracts";
-import {
-  CoreErrorType,
-  SessionEventType,
-  getModelUsageContextTokens,
-} from "@picode/contracts";
+import { CoreErrorType, SessionEventType, getModelUsageContextTokens } from "@picode/contracts";
 import {
   clearSettledOutputPreviews,
   projectToolActivity,
@@ -3121,7 +3117,13 @@ export class ProductProjection {
     const payload = event.payload as ToolCallResultPayload;
     const toolCallId = String(payload.toolCallId);
     const row = this.findToolRow(toolCallId);
-    if (!row) return [];
+    // 待答项可以早于工具行登记。即使行缺失，终态仍要按调用 ID 结算。
+    if (!row) {
+      return [
+        ...this.dropPendingForFinishedTool(toolCallId, this.ms(event)),
+        ...this.syncWaitState(event),
+      ];
+    }
     const success = payload.result.success;
     if (success && readOfficialCuaAction(row.toolName) === "list_apps") {
       // 摘要身份必须来自 Agent 已观察到的成功事实；失败结果不能清空旧快照。
@@ -3157,7 +3159,7 @@ export class ProductProjection {
     return [
       { op: "row.upserted", row: next },
       ...planDeltas,
-      ...this.dropPendingForFinishedTool(toolCallId, row.toolName, this.ms(event)),
+      ...this.dropPendingForFinishedTool(toolCallId, this.ms(event)),
       ...this.syncWaitState(event),
     ];
   }
@@ -3187,8 +3189,14 @@ export class ProductProjection {
   private onToolCallError(event: SessionEvent): ConversationDelta[] {
     if (this.isMirroredSubagentToolEvent(event) || !this.isRunning()) return [];
     const payload = event.payload as ToolCallErrorPayload;
-    const row = this.findToolRow(String(payload.toolCallId));
-    if (!row) return [];
+    const toolCallId = String(payload.toolCallId);
+    const row = this.findToolRow(toolCallId);
+    if (!row) {
+      return [
+        ...this.dropPendingForFinishedTool(toolCallId, this.ms(event)),
+        ...this.syncWaitState(event),
+      ];
+    }
     const cancelled =
       payload.error.type === CoreErrorType.ToolCancelled || payload.error.code === "TOOL_CANCELLED";
     return [
@@ -3206,7 +3214,7 @@ export class ProductProjection {
           endedAt: this.ms(event),
         },
       },
-      ...this.dropPendingForFinishedTool(String(payload.toolCallId), row.toolName, this.ms(event)),
+      ...this.dropPendingForFinishedTool(toolCallId, this.ms(event)),
       ...this.syncWaitState(event),
     ];
   }
@@ -3500,27 +3508,15 @@ export class ProductProjection {
   }
 
   /** 工具已经终态，不能再占着侧栏「等待确认」。permission_resolved 丢失时也要收口。 */
-  private dropPendingForFinishedTool(
-    toolCallId: string,
-    toolName: string,
-    atMs: number,
-  ): ConversationDelta[] {
+  private dropPendingForFinishedTool(toolCallId: string, atMs: number): ConversationDelta[] {
     // 工具到终态就不再有人等审批了。resolved 事件丢掉时必须在这里停表，
     // 否则这段等待会一直开到本轮结束，把整轮工时吃掉。
     endWait(this.waitClock, atMs, `perm:${toolCallId}`);
-    const ask = isAskUserQuestionToolName(toolName);
-    const remaining = this.snapshot.pendingInteractions.filter((item) => {
-      const payload = item.payload;
-      if (payload.kind !== "permission" && payload.kind !== "userInput") return true;
-      if (payload.toolCallId === toolCallId) return false;
-      if (!ask || payload.kind !== "userInput") return true;
-      const name = payload.toolName?.trim().toLowerCase();
-      if (name === "askuserquestion" || name === "ask_user_question") return false;
-      return Boolean(
-        payload.toolCallId ||
-        payload.toolName ||
-        payload.options?.length ||
-        !payload.questions?.length,
+    const remaining = this.snapshot.pendingInteractions.filter(({ payload }) => {
+      // 同名问卷可能正在独立等待，只收口这次调用的交互。
+      return (
+        (payload.kind !== "permission" && payload.kind !== "userInput") ||
+        payload.toolCallId !== toolCallId
       );
     });
     if (remaining.length === this.snapshot.pendingInteractions.length) return [];

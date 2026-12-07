@@ -1,9 +1,7 @@
 import {
   PI_PLUGIN_CATALOG_PAGE_SIZE,
-  isRecommendedPiPluginSource,
   normalizePiPluginInstallSource,
   piPluginSourcesMatch,
-  recommendedPiPluginSourceMatches,
 } from "@picode/shared";
 import { ensureAppDataDir } from "@picode/shared/node";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
@@ -613,12 +611,6 @@ export async function installPiPlugin(
   const packages = await openPackageManager(cwd, agentDir);
   const already = packages.listConfiguredPackages().some((pkg) => {
     if (pkg.scope !== scope) return false;
-    if (
-      isRecommendedPiPluginSource(normalized) &&
-      recommendedPiPluginSourceMatches(pkg.source, normalized)
-    ) {
-      return true;
-    }
     return piPluginSourcesMatch(pkg.source, normalized);
   });
   if (already) return;

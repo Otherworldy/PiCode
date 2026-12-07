@@ -20,6 +20,15 @@
 - 宿主绑定会话、声明、插件 ID 和 epoch，不信任插件自报身份或会话。仅装配受信安装来源且有效授权、摘要一致的启用插件。启停在新会话或已有会话重载时生效，沿用[会话资源重载](session-resource-reload.md)；撤销授权不等重载。调用前异步核验当前安装树；工具重名保留已注册工具。授权不构成 OS 沙箱。
 - 专用 stdin/stdout JSONL 协议 `version: 1`。Host 写 `{type:"invoke",version:1,args}`；子进程最终写 `{type:"result",text}` 或 `{type:"error",message}`。插件导出 `main()`，待整次调用完成后才返回；普通 Node 直接执行入口时也启动同一个 `main()`。stdout 仅写协议帧。
 - `ask` 工具可写一次 `{type:"ask",questions}`，Host 用 `{type:"answer",result}` 回答，其中 `result` 为 `{answers: ...}` 或 `{cancelled:true}`。ExtensionUiHost 先登记再发布待答项，空提交不是取消；用户等待不受非交互阶段超时限制。撤销、取消、停止会话或进程退出会结算待答项，迟到答复不结算其他调用。
+- 实时问卷行按实际 `ask` 及本次工具调用关联投影为 `AskUserQuestion`，展示实际发布的题目。Host 随本次调用记录已发布的题目，冷读恢复相同的展示，包含回答、取消和失败的终态。声明 `ask` 能力但没有发问的调用按普通工具展示。旧 `ask_user_question` 名称仅用于历史卡片读取，宿主实时路径和市场推荐不按旧插件名称适配。没有调用 ID 的通用扩展问卷由各自的答复或取消结算。
+- 侧栏以当前待答项派生 `pendingInteraction` 和计数。仅在对应 `toolCallId` 的行于待答项登记后进入终态时可排除该待答项。旧问卷、同名工具和裁剪窗口内缺失的工具行均不影响新待答项。问卷的出现、回答或取消即使没有标题、会话状态或时间变化，也要让列表行更新。
+
+```text
+ask → ExtensionUiHost 登记 → 会话投影 → sessions-index → 桌面实时行 / 手机恢复快照
+答复或取消 → ExtensionUiHost 结算同一 interactionId → 同一路径发布移除
+```
+
+验收覆盖旧终态行与新问卷共存、同一回合连续问答、回答或取消后立即清除侧栏、同名普通工具、历史问卷，以及待答和已结算两种快照。
 - `status` 工具可写 `{type:"status",key,text}` 或 `{type:"progress",id,label?,current?,total?}`，均为通知，无额外回执。Host 在存量 `ExtensionUiHost` 中投影状态，键按插件及调用隔离，单次调用内重复更新同键；限制频率、键数量及字段大小，调用结束、撤销或失效时清理。仅持有对应绑定的调用可发送该类帧，不能用问答权限写状态或反向借用。
 - Desktop 连续流和手机可恢复流保持现有 V4 投影与恢复所有者；没有为原生插件创建额外会话、回放或写入路径。
 

@@ -950,7 +950,7 @@ export class HostSessionRegistry {
                 }
               }
             },
-            runNativePluginTool: async (binding, args, toolCallId, signal) => {
+            runNativePluginTool: async (binding, args, toolCallId, signal, onAskPublished) => {
               const hosted = owner;
               const isCurrent = () => this.get(input.sessionId) === hosted;
               if (!hosted || !isCurrent()) {
@@ -987,6 +987,7 @@ export class HostSessionRegistry {
                   toolCallId,
                   ui: hosted.ui,
                   publish: hosted.publishUi,
+                  onAskPublished,
                   verify: verifyNativeTool,
                   verifyInstall: verifyNativeInstall,
                   signal: invocationSignal,

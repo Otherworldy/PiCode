@@ -1,4 +1,5 @@
 import type { PendingInteraction } from "@picode/shared/picode-protocol-v4";
+import { ASK_TOOL_PRESENTATION } from "./presentation.js";
 import { EMPTY_PLUGIN_VIEW_REGISTRY, type PluginViewRegistry } from "./plugin-adapters/registry.js";
 import type { PiExtensionUiEvent, PiExtensionUiResponse } from "./types.js";
 
@@ -233,8 +234,8 @@ export class ExtensionUiHost {
         kind: "userInput",
         prompt: questions[0]?.question ?? "",
         freeText: false,
-        // ask 是问卷（含 pi-ask-me），留在对话里。只有 select/input/confirm 进扩展命令弹窗。
-        toolName: "AskUserQuestion",
+        // ask 生成对话内问卷。select/input/confirm 使用扩展命令弹窗。
+        toolName: ASK_TOOL_PRESENTATION,
         ...(event.toolCallId ? { toolCallId: event.toolCallId } : {}),
         ...(questions.length > 0 ? { questions } : {}),
       },

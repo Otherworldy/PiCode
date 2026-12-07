@@ -68,19 +68,17 @@ flowchart TD
   Q -->|"Select, confirm, input, ask"| R["Wait in the composer"]
   Q -->|"Notify"| S["Toast"]
   Q -->|"Status or text widget"| T["Status panel or beside the input"]
-  Q -->|"Plan, processes, or questionnaire"| U["Existing controls"]
+  Q -->|"Plan or processes"| U["Existing controls"]
   Q -->|"custom with no special view"| V["Plain text"]
 ```
 
 ## Deeply adapted Pi plugins
 
-These are not merely loadable. The host connects each plugin's own commands, events, tool names, or widgets to the plan toggle, questionnaire, and status panel. Install and enable the plugin in Pi. If it is missing or disabled, the matching control stays hidden, or that list stays empty.
+These are not merely loadable. The host connects each plugin's own commands, events, tool names, or widgets to the plan toggle and status panel. Install and enable the plugin in Pi. If it is missing or disabled, the matching control stays hidden, or that list stays empty.
 
 | Plugin | What the interface adds |
 | --- | --- |
 | [`@plannotator/pi-extension`](https://pi.dev/packages/@plannotator/pi-extension) | Plan mode recognizes only this plugin. The composer shows the plan toggle after it is enabled, and `/plan` enters its plan mode first. The `plannotator-progress` widget appears as the to-do list in the status panel, not under the input. With Settings → Show todos on, the same list also sits in a drawer above the composer. |
-| [`pi-processes`](https://github.com/Otherworldy/pi-processes-bash) | Owns long-running commands. A running process shows up in the status panel's terminal list, where you can read its log and stop it, without typing `/ps`. Stopping ends that process and does not abort the current turn. |
-| [`pi-ask-me`](https://github.com/Otherworldy/pi-ask-me) | The tool name is `ask_user_question`. A call opens a questionnaire card instead of an empty tool card. The question, short header, options, and preview stay separate. |
 
 Subagents are not an adaptation of a Pi plugin. The built-in roles (`scout`, `researcher`, `evidence-auditor`, `worker`, `reviewer`, `oracle`, `delegate`) only follow the division of work from [pi-subagents](https://github.com/nicobailon/pi-subagents). The main session uses PiCode's own `picode_subagent`.
 
