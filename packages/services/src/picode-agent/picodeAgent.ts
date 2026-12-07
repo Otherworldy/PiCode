@@ -237,6 +237,7 @@ export interface ZCodeAgentAppUsageParams {
 }
 
 export interface ZCodeAgentTaskTokenUsageParams extends ZCodeAgentSessionTarget {}
+export interface ZCodeAgentTaskSessionFilePathParams extends ZCodeAgentSessionTarget {}
 
 export interface ZCodeAgentReadSessionParams extends ZCodeAgentSessionTarget {
   deliveryKind?: ZCodeDeliveryKind;
@@ -543,6 +544,10 @@ export interface IZCodeAgentService {
   ): Promise<ZCodeSessionSubagentsResult>;
   getAppUsageStats(params: ZCodeAgentAppUsageParams): Promise<AppUsageSnapshot>;
   getTaskTokenUsage(params: ZCodeAgentTaskTokenUsageParams): Promise<ZCodeTaskTokenUsageResult>;
+  getTaskSessionFilePath(params: ZCodeAgentTaskSessionFilePathParams): Promise<{
+    path: string | null;
+    exists: boolean;
+  }>;
   readSession(params: ZCodeAgentReadSessionParams): Promise<ZCodeSessionStateSnapshot>;
   readSessionMessages(
     params: ZCodeAgentReadSessionMessagesParams,

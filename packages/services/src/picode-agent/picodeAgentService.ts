@@ -218,6 +218,7 @@ import type {
   ZCodeAgentSessionTarget,
   ZCodeAgentSessionRuntimePreferencesRequest,
   ZCodeAgentTaskTokenUsageParams,
+  ZCodeAgentTaskSessionFilePathParams,
   ZCodeAgentSetModeParams,
   ZCodeAgentSetModelParams,
   ZCodeAgentSetMarketplaceSourceEnabledParams,
@@ -315,6 +316,7 @@ import {
   v4ConversationResyncResultSchema,
   v4ConversationSubscribeResultSchema,
   v4ConversationUsageResultSchema,
+  v4ConversationSessionFilePathResultSchema,
   v4SessionsIndexSubscribeResultSchema,
   v4UsageStatsResultSchema,
   v4WorkspaceConfigSubscribeResultSchema,
@@ -3904,6 +3906,18 @@ export function createZCodeAgentService(
         V4_METHODS.conversationUsage,
         { sessionId: params.sessionId },
         v4ConversationUsageResultSchema,
+      );
+    },
+
+    async getTaskSessionFilePath(params: ZCodeAgentTaskSessionFilePathParams) {
+      const client = await getReadOnlyClient(params);
+      return client.request(
+        V4_METHODS.conversationSessionFilePath,
+        {
+          sessionId: params.sessionId,
+          workspaceIdentity: params.workspaceIdentity?.trim() || params.workspacePath,
+        },
+        v4ConversationSessionFilePathResultSchema,
       );
     },
 

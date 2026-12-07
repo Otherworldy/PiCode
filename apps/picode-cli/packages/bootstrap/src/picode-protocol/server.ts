@@ -36,6 +36,7 @@ import {
   parseConversationTopic,
   parseSessionsIndexTopic,
   parseWorkspaceConfigTopic,
+  v4ConversationSessionFilePathParamsSchema,
 } from "@picode/shared/picode-protocol-v4";
 import type {
   ZCodeProtocolError,
@@ -1086,6 +1087,14 @@ export class ZCodeProtocolAgentServer {
         return await getUsageStats(this.context, request.params);
       case V4_METHODS.conversationUsage:
         return await getTaskTokenUsage(this.context, request.params);
+      case V4_METHODS.conversationSessionFilePath: {
+        const params = v4ConversationSessionFilePathParamsSchema.parse(request.params);
+        const path = await this.context.piHost?.getSessionFilePath({
+          sessionId: params.sessionId,
+          identity: params.workspaceIdentity,
+        });
+        return { path: path ?? null, exists: path !== null && path !== undefined };
+      }
       case V4_METHODS.command:
         return this.requireV4Gateway().handleCommand(request.params);
       case V4_METHODS.commandsQuery:
