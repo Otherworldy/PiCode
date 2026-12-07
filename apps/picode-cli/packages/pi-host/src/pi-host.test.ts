@@ -17,45 +17,24 @@ import { gateTool } from "./permission-gate.js";
 import { HostSessionRegistry } from "./session-registry.js";
 import { contextUsagePublish } from "./types.js";
 
-test("finished ask_user_question clears the waiting interaction", () => {
+test("an unscoped questionnaire settles only through its own response or cancellation", async () => {
   const projector = new PiToV4Projector("s1", "e1");
-  projector.apply({ type: "agent_start" });
-  projector.apply({
-    type: "tool_execution_start",
-    toolCallId: "c1",
-    toolName: "ask_user_question",
-    args: {},
+  const ui = new ExtensionUiHost();
+  const response = ui.wait("q1");
+  ui.handle({
+    id: "q1",
+    type: "extension_ui_request",
+    method: "ask",
+    questions: [{ question: "Which?", options: [{ label: "A" }] }],
   });
-  projector.replaceInteractions([
-    {
-      interactionId: "q1",
-      kind: "userInput",
-      anchorRowId: null,
-      createdAt: 1,
-      payload: {
-        kind: "userInput",
-        prompt: "哪一种？",
-        freeText: false,
-        questions: [
-          {
-            question: "哪一种？",
-            header: "Ask",
-            options: [{ value: "A", label: "A" }],
-          },
-        ],
-      },
-    },
-  ]);
-  assert.equal(projector.getSnapshot().pendingInteractions.length, 1);
-  projector.apply({
-    type: "tool_execution_end",
-    toolCallId: "c1",
-    toolName: "ask_user_question",
-    result: { content: [{ text: "User has answered your questions: \"哪一种？\"=\"A\"" }] },
-  });
-  assert.equal(projector.getSnapshot().pendingInteractions.length, 0);
-  const row = projector.getSnapshot().rows.window.find((item) => item.kind === "toolCall");
-  assert.equal(row?.kind === "toolCall" ? row.status : "", "success");
+  projector.replaceInteractions(ui.snapshot().pending);
+  projector.apply({ type: "tool_execution_start", toolCallId: "c1", toolName: "ask_user_question" });
+  projector.apply({ type: "tool_execution_end", toolCallId: "c1", toolName: "ask_user_question" });
+  assert.equal(projector.getSnapshot().pendingInteractions[0]?.interactionId, "q1");
+  assert.equal(ui.cancel("q1"), true);
+  assert.deepEqual(await response, { id: "q1", cancelled: true });
+  projector.replaceInteractions(ui.snapshot().pending);
+  assert.deepEqual(projector.getSnapshot().pendingInteractions, []);
 });
 
 test("finishing one native ask leaves a concurrent question pending", () => {
@@ -115,6 +94,8 @@ test("replaying an old ask does not clear a live question", () => {
     },
   ]);
   assert.equal(projector.getSnapshot().pendingInteractions[0]?.interactionId, "live");
+  const row = projector.getSnapshot().rows.window.find((item) => item.kind === "toolCall");
+  assert.equal(row?.toolName, "AskUserQuestion");
 });
 
 test("maps builtin pi tool names", () => {
@@ -126,6 +107,7 @@ test("maps builtin pi tool names", () => {
   assert.equal(mapPiToolName("grep"), "Grep");
   assert.equal(mapPiToolName("find"), "Glob");
   assert.equal(mapPiToolName("weird_ext"), "weird_ext");
+  assert.equal(mapPiToolName("ask_user_question"), "ask_user_question");
   assert.equal(mapPiToolName("agent", true), "Agent");
   assert.equal(mapPiToolName("agent", false), "agent");
   assert.equal(mapPiToolName(undefined), "Tool");

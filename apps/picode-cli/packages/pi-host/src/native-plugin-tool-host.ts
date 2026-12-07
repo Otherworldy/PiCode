@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { NativePluginToolBinding } from "@picode/contracts";
+import type { UserInputQuestionPayload } from "@picode/shared/picode-protocol-v4";
 import type { ExtensionUiHost } from "./extension-ui-host.js";
 import { invokeNativePluginTool } from "./native-plugin-tool-process.js";
 import type { HostAskQuestion } from "./types.js";
@@ -53,6 +54,7 @@ export async function runHostNativePluginTool(input: {
   toolCallId?: string;
   ui: Pick<ExtensionUiHost, "wait" | "handle" | "cancel">;
   publish: () => void;
+  onAskPublished?: (questions: UserInputQuestionPayload[]) => void;
   status?: (key: string, text: string) => void;
   verify: (binding: NativePluginToolBinding) => boolean;
   verifyInstall?: (binding: NativePluginToolBinding) => Promise<boolean>;
@@ -125,14 +127,19 @@ export async function runHostNativePluginTool(input: {
         };
         requestSignal.addEventListener("abort", cancel, { once: true });
         try {
-          input.ui.handle({
+          const { pending: interactions } = input.ui.handle({
             id,
             type: "extension_ui_request",
             method: "ask",
             questions,
             ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}),
           });
+          const payload = interactions.find((item) => item.interactionId === id)?.payload;
           input.publish();
+          // 使用 UI 已发布的规范化题目，保留后续取消或失败的问卷。
+          if (payload?.kind === "userInput" && payload.questions?.length) {
+            input.onAskPublished?.(payload.questions);
+          }
           const response = await pending;
           assertAuthorized();
           requestSignal.throwIfAborted();

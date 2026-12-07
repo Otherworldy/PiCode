@@ -18,10 +18,7 @@ import {
 import { resolveToolCallRenderer } from "@/ToolCallBlocks/resolveRenderer.js";
 import { CustomPluginToolCallBlock } from "@/ToolCallBlocks/renderers/custom-plugin.js";
 import * as PluginUi from "@/plugin-ui/index.js";
-import {
-  useOptionalPluginGuiDirectory,
-  usePluginGuiSlot,
-} from "@/native-plugin-gui/index.js";
+import { useOptionalPluginGuiDirectory, usePluginGuiSlot } from "@/native-plugin-gui/index.js";
 import { resolveToolCallIdentity } from "@/lib/toolIdentity.js";
 import {
   readRawToolCallFileSummaries,
@@ -178,13 +175,6 @@ function ToolCallBlockComponent({
       window.clearTimeout(cleanupTimer);
     };
   }, [shouldPlayEntranceAnimation, toolEntranceAnimationKey]);
-  // 注意：下面的 early return 必须放在所有 hook 调用之后。
-  // 之前这里在 useMemo 之前就 `return null`，导致当某个 toolCall 的
-  // family 在 todo 与非 todo 之间切换时，
-  // 本组件这次渲染执行的 hook 数量和上次不一致，React 会抛出
-  // "Rendered fewer hooks than expected" 并导致整个聊天页面白屏崩溃。
-  // 修复方式：把 early return 下移到所有 hook 之后，保证 hook 调用顺序稳定。
-  const identity = resolveToolCallIdentity(toolCall);
   const toolState = mapToolStatus(toolCall.status);
   const displayModel = useMemo(
     () => buildToolDisplayModel(toolCall, workspacePath),
@@ -338,11 +328,6 @@ function ToolCallBlockComponent({
   const hasCustomPluginRenderer = customToolRenderers.some(
     (entry) => entry.container === "section",
   );
-  // early return 必须在所有 hook 之后（见上方注释说明的崩溃原因）
-  // 历史 TodoRead/TodoWrite 不再进消息流。待办开关改画 Plannotator 清单卡。
-  if (identity.family === "todo") {
-    return null;
-  }
   return (
     <ToolSummaryTrailingContext.Provider value={summaryTrailing ?? null}>
       <ToolSummaryInlineAfterKindLabelContext.Provider value={summaryInlineAfterKindLabel ?? null}>

@@ -2448,8 +2448,7 @@ const zhCN: Record<string, string> = {
   "settings.plugins.pi.view.market": "插件市场",
   "settings.plugins.pi.view.installed": "已安装 {count}",
   "settings.plugins.pi.market.featured": "官方推荐",
-  "settings.plugins.pi.market.featuredHint":
-    "这三个已经接到界面上。计划模式给输入框加 /plan，长驻进程出现在状态面板里，问卷会打开一张可选择的卡片。",
+  "settings.plugins.pi.market.featuredHint": "宿主已集成的 Pi 包。",
   "settings.plugins.pi.market.all": "全部包",
   "settings.plugins.pi.market.filter": "按名称或说明筛选",
   "settings.plugins.pi.market.ago": "{time} 前",
@@ -2476,14 +2475,8 @@ const zhCN: Record<string, string> = {
   "settings.plugins.pi.recommended.installed": "已安装",
   "settings.plugins.pi.recommended.installAll": "全部安装",
   "settings.plugins.pi.recommended.installedToast": "已安装，下次新建会话生效。",
-  "settings.plugins.pi.recommended.tag.process": "长驻进程",
-  "settings.plugins.pi.recommended.tag.ask": "问卷",
   "settings.plugins.pi.recommended.origin.npm": "npm",
   "settings.plugins.pi.recommended.origin.git": "GitHub",
-  "settings.plugins.pi.recommended.processes":
-    "正在跑的进程出现在状态面板的终端列表里，可以看日志、停止，不必打 /ps。",
-  "settings.plugins.pi.recommended.ask":
-    "调用 ask_user_question 时打开问卷卡，而不是一张空的工具卡。",
   "settings.modelProviderDescription":
     "列出 Pi 已配置的供应商和模型，来自 ~/.pi/agent/models.json 与 auth.json。",
   "settings.modelProvider.pi.source":
@@ -3874,7 +3867,8 @@ const zhCN: Record<string, string> = {
   "settings.plugins.store.sources.update": "刷新该市场",
   "settings.plugins.store.sources.remove": "移除该市场",
   "settings.plugins.store.sources.toggle": "开启市场来源 {name}",
-  "settings.plugins.store.sources.disabledHint": "已关闭：不再刷新，也不提供安装与更新；已安装插件不受影响",
+  "settings.plugins.store.sources.disabledHint":
+    "已关闭：不再刷新，也不提供安装与更新；已安装插件不受影响",
   "settings.plugins.store.sources.refreshDisabled": "市场来源已关闭，先开启后再刷新",
   "settings.plugins.store.sources.allDisabled": "所有市场来源都已关闭；可在此重新开启任意来源。",
   "settings.plugins.store.section.mcp": "MCP 服务器",
@@ -5052,8 +5046,6 @@ const zhCN: Record<string, string> = {
   "automations.pageTab.automation": "自动化",
   // ── 升级问答工具卡 ──
   // escalate：子代理把阻塞问题升级给主代理，停驻等答案。asking 相可能持续很久，措辞要平静。
-  "chat.toolCall.todo.updating": "正在更新待办",
-  "chat.toolCall.todo.updated": "已更新待办",
   "chat.toolCall.search.find": "查找",
   "chat.toolCall.search.findWithQuery": "查找 {query}",
   "chat.toolCall.search.list": "列出",
@@ -5319,13 +5311,9 @@ const zhCN: Record<string, string> = {
   "mode.description.glm.edit": "自动编辑文件。",
   "mode.description.glm.plan": "编辑前先出计划。",
   "mode.description.glm.yolo": "减少确认次数。",
-  "todo.panel.title": "待办",
-  "todo.panel.currentTask": "当前任务",
-  "todo.panel.completed": "todo 已完成",
   "todo.step.statusCompleted": "已完成",
   "todo.step.statusInProgress": "进行中",
   "todo.step.statusPending": "未开始",
-  "todo.panel.toggle": "切换待办面板",
   "planTool.panel.badge": "计划面板",
   "planTool.panel.planTab": "计划",
   "planTool.panel.rawTab": "原始数据",

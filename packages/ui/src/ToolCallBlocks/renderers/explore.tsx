@@ -1,10 +1,8 @@
 /* eslint-disable max-lines -- Explore 聚合渲染同时维护分类、父级摘要和可复用子工具摘要，拆开会让父子展示规则更难对齐 */
 import { SearchIcon } from "lucide-react";
-import { extractPlanStepsFromToolInput, extractPlanStepsFromToolOutput } from "@picode/shared";
 import { ToolCallBlock } from "@/ToolCallBlocks.js";
 import { ToolSnapshotFieldNotice } from "@/ToolCallBlocks/ToolSnapshotFieldNotice.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
-import { stripTodoStepEmphasis } from "@/components/TodoStepGlyph.js";
 import { getExecuteSecondaryText } from "@/ToolCallBlocks/renderers/execute.js";
 import { buildReadSummary, ReadFileChip } from "@/ToolCallBlocks/renderers/read.js";
 import { getSearchPrimaryText } from "@/ToolCallBlocks/renderers/search.js";
@@ -14,7 +12,6 @@ import { ToolLayout } from "../ToolLayout.js";
 import type { ToolCallBlockRenderContext } from "../shared.js";
 import { useCallback, type ReactNode } from "react";
 import type { TaskChatToolCallTreeNode } from "@/lib/toolCallTree.js";
-import type { ZCodePlanStep } from "@picode/shared";
 
 const EXPLORE_TOOL_ICON = <SearchIcon className="size-4 shrink-0 text-foreground-subtle" />;
 
@@ -228,66 +225,6 @@ function renderChildActionKindPrefix(actionKindLabel: string | null, content: Re
   );
 }
 
-function readTodoPlanFromToolCall(
-  childToolCall: ToolCallBlockRenderContext["toolCallNode"]["toolCall"],
-): ZCodePlanStep[] | null {
-  return (
-    extractPlanStepsFromToolOutput({
-      title: childToolCall.title,
-      kind: childToolCall.kind,
-      output: childToolCall.output,
-    }) ??
-    extractPlanStepsFromToolInput({
-      title: childToolCall.title,
-      kind: childToolCall.kind,
-      input: childToolCall.input,
-    })
-  );
-}
-
-function getTodoChildSummary(
-  intl: IntlLike,
-  childToolCall: ToolCallBlockRenderContext["toolCallNode"]["toolCall"],
-): ExploreChildSummary | null {
-  const plan = readTodoPlanFromToolCall(childToolCall);
-  if (!plan || plan.length === 0) {
-    return {
-      animationKey: `todo:${childToolCall.toolId}:empty`,
-      primaryText: (
-        <span className="min-w-0 truncate">
-          {intl.formatMessage({ id: "chat.toolCall.todo.updating" })}
-        </span>
-      ),
-      title: childToolCall.title,
-    };
-  }
-
-  const completedCount = plan.filter((step) => step.status === "completed").length;
-  const activeStep =
-    plan.find((step) => step.status === "in_progress") ??
-    plan.find((step) => step.status !== "completed") ??
-    plan.at(-1);
-  const isComplete = completedCount === plan.length;
-  const actionLabel = intl.formatMessage({
-    id: isComplete ? "chat.toolCall.todo.updated" : "chat.toolCall.todo.updating",
-  });
-  const progressText = `${completedCount}/${plan.length}`;
-  // 子行里同样只显示纯文字：模型常把整步写成 `**Step 1: …**`。
-  const stepTitle = activeStep?.title ? stripTodoStepEmphasis(activeStep.title) : null;
-  const primaryText = stepTitle ? `${progressText} · ${stepTitle}` : progressText;
-
-  return {
-    animationKey: `todo:${childToolCall.toolId}:${completedCount}:${plan.length}:${activeStep?.id ?? "none"}:${activeStep?.title ?? ""}`,
-    primaryText: (
-      <span className="inline-flex min-w-0 items-center gap-2">
-        <span className="shrink-0 text-foreground-subtle">{actionLabel}</span>
-        <span className="min-w-0 truncate">{primaryText}</span>
-      </span>
-    ),
-    title: stepTitle ?? childToolCall.title,
-  };
-}
-
 function getLatestExploreChildSummary(
   intl: IntlLike,
   childToolCall: ToolCallBlockRenderContext["toolCallNode"]["toolCall"],
@@ -299,10 +236,6 @@ function getLatestExploreChildSummary(
     options.includeChildActionKindLabel === true
       ? getChildActionKindLabel(intl, childIdentity.family)
       : null;
-
-  if (childIdentity.family === "todo") {
-    return getTodoChildSummary(intl, childToolCall);
-  }
 
   if (childIdentity.family === "file-read") {
     const readSummary = buildReadSummary(childToolCall);

@@ -1,5 +1,4 @@
 import type { ConversationRow, ReasoningRow, ToolCallRow } from "@picode/shared/picode-protocol-v4";
-import { resolveToolCallIdentity } from "@/lib/toolIdentity.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { formatConversationWorkDuration } from "@/v4/conversationWorkDuration.js";
 
@@ -88,9 +87,8 @@ export function resolveAssistantResponseDurationOwnerRowIds(
       }
     } else if (row.kind === "toolCall") {
       if (
-        resolveToolCallIdentity({ toolName: row.toolName, kind: row.toolName }).family === "todo" ||
-        (resolveResponseDurationMs(row, nowMs) === undefined &&
-          row.assistantResponseTtftMs === undefined)
+        resolveResponseDurationMs(row, nowMs) === undefined &&
+        row.assistantResponseTtftMs === undefined
       ) {
         continue;
       }

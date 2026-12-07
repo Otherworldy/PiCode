@@ -33,7 +33,7 @@
 - 时长报的是净工作时间：「这个活干了多久」，不是用户等了多久。权限审批、`ask_user_question` 提问和 workspace hook 审核的等待不算工时。等待区间由 CLI 投影按 `permission_requested`/`permission_resolved`、`workspace_hook_review_requested`/`workspace_hook_review_settled` 的事件时间戳累计，客户端不自行判断谁在等。运行中整轮用 `waitedMs` 加当前 `waitingSince` 继续扣，等待期间秒数不走。
 - 后面的块标题同样写出这一块的工具次数和时长，始终有箭头，可以单独收起。
 - 工作已经结束的工具区默认收起。轮次还在跑时，只展开最后一块、且后面还没有 assistant 正文的工具区；正文一出现，前面的工具区就收起。用户仍可手动展开已结束的块。轮次结束后全部默认收起。
-- `ask_user_question` 留在折叠外，收起工作块时问卷还在。
+- Host 投影为 `AskUserQuestion` 的问卷留在折叠外，收起工作块时仍可见。
 - `<process_event>` 通知（Pi process 插件的 `pi.sendMessage` custom message）借 `assistantText` 行承载，但**不是正文**：它不切开折叠、不当最终答复的动作挂点、不进分享/复制的正文拼接，也不把块标题改成「正在回答」。「这是不是正文」只认 `v4/processEventText.ts` 的 `isAssistantBodyTextRow`，不要在别处再写 `kind === "assistantText"`。
 - 通知折进工作块里，当一条状态行：图标列与「思考」「终端」对齐（`ActivityIcon` + 一行 subtle 色文本），只显示 `<summary>`；长了截断，悬停看全文。原始 XML（`command`/`exit_code`/`matched_line`）不上屏。分享页的只读时间线同一口径。
 - 纯 Computer Use response 里的正文仍留在 CUA 分组内，不用它切开分组。
@@ -129,7 +129,7 @@
 
 ## 行为
 
-- 会话内待办抽屉与旧 `plannotator-progress` widget 消费已从 PiCode 主仓提取迁出至独立原生插件（如 `picode-plan` 通过 `session.capsule.section` 与 `session.composer.above` 挂载 `collapsible` / `stepGlyph`）。历史 `TodoRead` / `TodoWrite` 工具行在消息流里始终静默不渲染。
+- 历史 `TodoRead` / `TodoWrite` 调用不再被识别为 todo family 或静默过滤；按普通工具卡回退。当前 plan 和 todo UI 仍消费各自的 V4 状态，不依赖旧工具行。
 - 主仓设置页不再保留旧 `messageStreamShowTodos` 开关（持久化类型保留向后兼容读取不崩溃）。
 
 ## 所有者

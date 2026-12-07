@@ -27,11 +27,6 @@ function isTerminalToolStatus(status: string): boolean {
   return status === "success" || status === "error" || status === "cancelled";
 }
 
-function isAskToolName(value: string | undefined): boolean {
-  const name = value?.trim().toLowerCase();
-  return name === "askuserquestion" || name === "ask_user_question";
-}
-
 /** 工具已经终态时，留下的 pending 不能再点亮侧栏「等待确认」。 */
 function isBlockingSidebarInteraction(
   snapshot: ConversationSnapshot,
@@ -39,30 +34,20 @@ function isBlockingSidebarInteraction(
 ): boolean {
   if (interaction.kind !== "permission" && interaction.kind !== "userInput") return false;
   const payload = interaction.payload;
+  if (!payload) return true;
   if (payload.kind !== "permission" && payload.kind !== "userInput") return false;
-  const rows = snapshot.rows.window;
-  if (payload.toolCallId) {
-    const row = rows.find(
-      (item) => item.kind === "toolCall" && item.toolCallId === payload.toolCallId,
-    );
-    if (row?.kind === "toolCall" && isTerminalToolStatus(row.status)) return false;
-  }
-  const namedAsk = isAskToolName(payload.toolName);
-  // 旧 Ask 没有 toolName，也没有 select 那种 options。问卷答完后行已是 success，
-  // 不能因为 pending 没清掉就继续显示等待确认。select 带 options，不受这条影响。
-  const untaggedAsk =
-    payload.kind === "userInput" &&
-    !payload.toolCallId &&
-    !payload.toolName &&
-    (payload.questions?.length ?? 0) > 0 &&
-    (payload.options?.length ?? 0) === 0;
-  if (!namedAsk && !untaggedAsk) return true;
-  const askRows = rows.filter(
-    (item) => item.kind === "toolCall" && isAskToolName(item.toolName),
+  // 只有本次调用的终态才可过滤待答项。工具行可能晚于待答项到达或已移出窗口，
+  // 用历史问卷的终态作兜底会压掉新提问的徽标。
+  const toolCallId = payload.toolCallId;
+  if (!toolCallId) return true;
+  const row = snapshot.rows.window.findLast(
+    (item) => item.kind === "toolCall" && item.toolCallId === toolCallId,
   );
-  return !(
-    askRows.length > 0 &&
-    askRows.every((item) => item.kind === "toolCall" && isTerminalToolStatus(item.status))
+  return (
+    row?.kind !== "toolCall" ||
+    row.endedAt === undefined ||
+    row.endedAt < interaction.createdAt ||
+    !isTerminalToolStatus(row.status)
   );
 }
 
@@ -94,7 +79,9 @@ function deriveSessionSummary(
     isBlockingSidebarInteraction(snapshot, interaction),
   );
   const pending = blocking[0];
-  const permissionCount = blocking.filter((interaction) => interaction.kind === "permission").length;
+  const permissionCount = blocking.filter(
+    (interaction) => interaction.kind === "permission",
+  ).length;
   const userInputCount = blocking.filter((interaction) => interaction.kind === "userInput").length;
   // 兼容恢复迁移或归约测试构造的裁剪快照：不能因新增轻量 toolName 投影，
   // 在旧 pending interaction 暂缺 payload 时阻断整个任务列表。

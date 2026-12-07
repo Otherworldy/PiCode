@@ -67,6 +67,14 @@ try {
   await pI.click();
   await page.getByText("pi-notes", { exact: true }).waitFor();
   await available.click();
+  await search.fill("");
+  const recommended = page.getByTestId("pi-plugin-recommended-row");
+  assert.equal(await recommended.count(), 0);
+  await search.fill("pi-processes");
+  assert.equal(await recommended.count(), 0);
+  await search.fill("pi-ask-me");
+  assert.equal(await recommended.count(), 0);
+  await search.fill("pi-notes");
   await picode.click();
   assert.equal(await available.getAttribute("aria-selected"), "true");
   assert.equal(await search.inputValue(), "pi-notes");

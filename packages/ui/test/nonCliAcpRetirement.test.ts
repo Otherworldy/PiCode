@@ -64,9 +64,29 @@ test("current question results work while Claude ACP text is no longer interpret
   }
 });
 
+test("V4 asks are selected by the Host presentation, not by the tool's input shape or alias", () => {
+  const input = {
+    questions: [{ question: "Choose", options: [{ label: "One" }, { label: "Two" }] }],
+  };
+  const raw = { v4Status: "running" };
+  assert.equal(
+    resolveToolCallIdentity({ toolName: "ask_user_question", input, raw }).family,
+    "unknown",
+  );
+  assert.equal(
+    resolveToolCallIdentity({ toolName: "AskUserQuestion", input, raw }).family,
+    "ask-user-question",
+  );
+});
+
+test("removed Todo tool names fall back to ordinary tool identity", () => {
+  for (const toolName of ["TodoRead", "TodoWrite"]) {
+    assert.equal(resolveToolCallIdentity({ toolName, kind: toolName }).family, "unknown");
+  }
+});
+
 test("pi ask_user_question text result is the selected answer", () => {
-  const output =
-    'User has answered your questions: "这次改界面还是改协议?"="改界面". You can now continue with the user\'s answers in mind.';
+  const output = `User has answered your questions: "这次改界面还是改协议?"="改界面". You can now continue with the user's answers in mind.`;
   assert.deepEqual(readAskUserQuestionAnswers({ output }), {
     "这次改界面还是改协议?": "改界面",
   });

@@ -1,6 +1,5 @@
 import {
   getZCodeToolFamilyForName,
-  isTodoPlanToolName,
   isZCodeFileContentWriteToolName,
   normalizeZCodeToolName,
   type ZCodeKnownToolName,
@@ -230,21 +229,6 @@ export function resolveToolCallIdentity(toolCall: ToolIdentityLike): ToolCallIde
     return titleIdentity;
   }
 
-  if (
-    [
-      toolCall.toolName,
-      toolCall.kind,
-      toolCall.title,
-      rawNames.direct,
-      rawNames.rawKind,
-      rawNames.rawTitle,
-    ]
-      .filter((value): value is string => typeof value === "string")
-      .some(isTodoPlanToolName)
-  ) {
-    return identityFromLegacyFamily("TodoWrite", "todo", "legacy-title");
-  }
-
   if (normalizedTitle === "enterplanmode") {
     return identityFromLegacyFamily("EnterPlanMode", "plan-guidance", "legacy-title");
   }
@@ -273,11 +257,13 @@ export function resolveToolCallIdentity(toolCall: ToolIdentityLike): ToolCallIde
   }
 
   if (
-    normalizeLegacyToken(toolCall.toolName) === "ask_user_question" ||
-    normalizedKind === "ask_user_question" ||
-    normalizedKind === "ask_question" ||
-    normalizedTitle === "askuserquestion" ||
-    hasAskUserQuestionPayload(toolCall)
+    // V4 的问卷身份来自 Host，旧记录才需要按工具输入推断。
+    (!isRecord(toolCall.raw) || toolCall.raw.v4Status === undefined) &&
+    (normalizeLegacyToken(toolCall.toolName) === "ask_user_question" ||
+      normalizedKind === "ask_user_question" ||
+      normalizedKind === "ask_question" ||
+      normalizedTitle === "askuserquestion" ||
+      hasAskUserQuestionPayload(toolCall))
   ) {
     return identityFromLegacyFamily("AskUserQuestion", "ask-user-question", "legacy-payload");
   }

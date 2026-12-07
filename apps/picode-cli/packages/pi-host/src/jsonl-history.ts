@@ -1,3 +1,8 @@
+import {
+  userInputQuestionPayloadSchema,
+  type UserInputQuestionPayload,
+} from "@picode/shared/picode-protocol-v4";
+import { NATIVE_ASK_ENTRY } from "./presentation.js";
 import type { PiHostEvent, PiMessageUsage } from "./types.js";
 import { readPiInputIdentity } from "./pi-input-identity.js";
 
@@ -229,6 +234,8 @@ export function entriesWithVisibleContextEdits<T extends VisibleEditEntry>(
   });
 }
 
+const nativeAskQuestionsSchema = userInputQuestionPayloadSchema.array().min(1).max(4);
+
 export function readPiJsonl(
   content: string,
   options?: { settle?: boolean; sessionTitle?: string | null },
@@ -256,6 +263,8 @@ export function readPiJsonl(
   let subagentSettlement: PiJsonlSummary["subagentSettlement"];
   let subagentTitle = "";
   const events: PiHostEvent[] = [];
+  // 调用 ID 可跨响应复用。只在当前分支的本次响应内，将已发布题目交给相同工具结果。
+  const toolQuestions = new Map<string, UserInputQuestionPayload[] | undefined>();
   let inTurn = false;
   let turnLastAt = 0;
 
@@ -310,6 +319,14 @@ export function readPiJsonl(
           ...(typeof entry.tokensBefore === "number" ? { tokensBefore: entry.tokensBefore } : {}),
         },
       });
+      continue;
+    }
+    if (type === "custom" && entry.customType === NATIVE_ASK_ENTRY) {
+      const data = asRecord(entry.data);
+      if (typeof data?.toolCallId === "string" && toolQuestions.has(data.toolCallId)) {
+        const questions = nativeAskQuestionsSchema.safeParse(data.questions);
+        if (questions.success) toolQuestions.set(data.toolCallId, questions.data);
+      }
       continue;
     }
     if (type === "custom" && entry.customType === "picode-subagent-settlement") {
@@ -443,7 +460,9 @@ export function readPiJsonl(
         ...(timestamp > 0 ? { at: timestamp } : {}),
         message: { role: "assistant", id },
       });
+      toolQuestions.clear();
       for (const call of toolCallsOf(message.content)) {
+        toolQuestions.set(call.id, undefined);
         events.push({
           type: "tool_execution_start",
           ...(timestamp > 0 ? { at: timestamp } : {}),
@@ -470,6 +489,8 @@ export function readPiJsonl(
       const toolCallId = typeof message.toolCallId === "string" ? message.toolCallId : "";
       const toolName = typeof message.toolName === "string" ? message.toolName : "unknown";
       if (!toolCallId) continue;
+      const askQuestions = toolQuestions.get(toolCallId);
+      toolQuestions.delete(toolCallId);
       noteAt(timestamp);
       events.push({
         type: "tool_execution_end",
@@ -478,6 +499,7 @@ export function readPiJsonl(
         toolName,
         result: { content: [{ type: "text", text: messageText(message.content) }] },
         isError: message.isError === true,
+        ...(askQuestions ? { askQuestions } : {}),
       });
     }
   }

@@ -1,5 +1,9 @@
 import type { BackgroundBashOutputResult } from "@picode/shared";
-import type { SessionUsageState, BackgroundWorkSummary } from "@picode/shared/picode-protocol-v4";
+import type {
+  SessionUsageState,
+  BackgroundWorkSummary,
+  UserInputQuestionPayload,
+} from "@picode/shared/picode-protocol-v4";
 import type { PiContextUsage } from "./context-breakdown.js";
 import type { ToolPermissionCheck } from "./permission-gate.js";
 
@@ -137,6 +141,7 @@ export type PiHostEvent =
       toolName: string;
       result?: PiToolResult;
       isError?: boolean;
+      askQuestions?: UserInputQuestionPayload[];
       workId?: string;
     }
   | { type: "context_usage_changed" }
@@ -373,6 +378,7 @@ export interface CreatePiSessionInput {
     args: unknown,
     toolCallId: string,
     signal?: AbortSignal,
+    onAskPublished?: (questions: UserInputQuestionPayload[]) => void,
   ) => Promise<string>;
   /** 汇报本会话实际由宿主 `picode-native-plugin-tools` 成功注册的原生插件工具绑定（含重载后刷新）。 */
   onNativePluginToolsRegistered?: (

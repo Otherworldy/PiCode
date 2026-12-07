@@ -61,7 +61,7 @@ test("web tool names go into the subagent allowlist", () => {
     ["one_search", "get_search_content", "source_check"],
   );
   // 扩展工具名交给 Pi 按精确名匹配，不能先转小写。
-  assert.deepEqual(piToolNamesForAgent(["TodoWrite"], available), ["TodoWrite"]);
+  assert.deepEqual(piToolNamesForAgent(["custom_plan"], available), ["custom_plan"]);
 });
 
 test("capability tools call PiCode subagents", async () => {

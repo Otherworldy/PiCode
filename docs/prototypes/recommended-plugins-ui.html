@@ -220,53 +220,7 @@
             </div>
           </div>
 
-          <!-- ITEM 2: pi-processes -->
-          <div id="item-processes" class="px-4 py-3 flex items-center justify-between gap-4 hover:bg-zai-surfaceLight dark:hover:bg-zai-surfaceDark transition">
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2 flex-wrap">
-                <span class="text-xs font-semibold font-mono text-zai-fgLight dark:text-zai-fgDark">pi-processes</span>
-                <span class="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-medium">长驻进程</span>
-                <span class="text-[10px] text-zai-fgSubtleLight dark:text-zai-fgSubtleDark font-mono opacity-70">GitHub</span>
-              </div>
-              <div class="text-[11px] text-zai-fgSubtleLight dark:text-zai-fgSubtleDark mt-0.5 leading-relaxed">
-                长驻命令自动归入状态面板终端列表，免敲 <code class="px-1 py-0.2 rounded bg-zinc-200/50 dark:bg-zinc-800 text-[10px] font-mono">/ps</code> 实时看日志与 stdin，支持独立安全停止
-              </div>
-            </div>
 
-            <!-- 右侧操作 -->
-            <div id="action-processes" class="shrink-0">
-              <button
-                onclick="installPlugin('processes', 'pi-processes', 'github:Otherworldy/pi-processes-bash', '长驻进程与终端监控：自动归入状态面板终端列表，支持日志与交互')"
-                class="h-7 px-3 rounded-md border border-zai-borderLight dark:border-zai-borderDark hover:bg-blue-600 hover:text-white hover:border-transparent text-xs font-medium text-zai-fgLight dark:text-zai-fgDark transition flex items-center gap-1"
-              >
-                一键安装
-              </button>
-            </div>
-          </div>
-
-          <!-- ITEM 3: pi-ask-me -->
-          <div id="item-askme" class="px-4 py-3 flex items-center justify-between gap-4 hover:bg-zai-surfaceLight dark:hover:bg-zai-surfaceDark transition">
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2 flex-wrap">
-                <span class="text-xs font-semibold font-mono text-zai-fgLight dark:text-zai-fgDark">pi-ask-me</span>
-                <span class="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 font-medium">结构化问卷</span>
-                <span class="text-[10px] text-zai-fgSubtleLight dark:text-zai-fgSubtleDark font-mono opacity-70">GitHub</span>
-              </div>
-              <div class="text-[11px] text-zai-fgSubtleLight dark:text-zai-fgSubtleDark mt-0.5 leading-relaxed">
-                拦截工具名 <code class="px-1 py-0.2 rounded bg-zinc-200/50 dark:bg-zinc-800 text-[10px] font-mono">ask_user_question</code>，渲染带短标题、单选/多选与独立预览的原生问卷交互卡
-              </div>
-            </div>
-
-            <!-- 右侧操作 -->
-            <div id="action-askme" class="shrink-0">
-              <button
-                onclick="installPlugin('askme', 'pi-ask-me', 'github:Otherworldy/pi-ask-me', '结构化交互问卷卡：拦截 ask_user_question 呈现原生结构化问卷卡片')"
-                class="h-7 px-3 rounded-md border border-zai-borderLight dark:border-zai-borderDark hover:bg-blue-600 hover:text-white hover:border-transparent text-xs font-medium text-zai-fgLight dark:text-zai-fgDark transition flex items-center gap-1"
-              >
-                一键安装
-              </button>
-            </div>
-          </div>
 
         </div>
       </section>
@@ -371,9 +325,7 @@
     }
 
     const pluginState = {
-      plannotator: { installed: false },
-      processes: { installed: false },
-      askme: { installed: false }
+      plannotator: { installed: false }
     };
 
     function installPlugin(key, name, source, desc) {
@@ -439,23 +391,17 @@
       btn.textContent = '安装中...';
       btn.style.pointerEvents = 'none';
 
-      ['plannotator', 'processes', 'askme'].forEach((key, index) => {
+      ['plannotator', 'processes'].forEach((key, index) => {
         setTimeout(() => {
           if (!pluginState[key].installed) {
             const names = {
               plannotator: '@plannotator/pi-extension',
-              processes: 'pi-processes',
-              askme: 'pi-ask-me'
             };
             const sources = {
               plannotator: 'npm:@plannotator/pi-extension',
-              processes: 'github:Otherworldy/pi-processes-bash',
-              askme: 'github:Otherworldy/pi-ask-me'
             };
             const descs = {
               plannotator: '计划模式专属适配：激活输入框计划开关与状态面板进度挂件',
-              processes: '长驻进程与终端监控：自动归入状态面板终端列表，支持日志与交互',
-              askme: '结构化交互问卷卡：拦截 ask_user_question 呈现原生结构化问卷卡片'
             };
             installPlugin(key, names[key], sources[key], descs[key]);
           }
@@ -474,7 +420,7 @@
 
     function handleSearch(query) {
       const q = query.trim().toLowerCase();
-      ['plannotator', 'processes', 'askme'].forEach(key => {
+      ['plannotator', 'processes'].forEach(key => {
         const item = document.getElementById(`item-${key}`);
         if (item) item.style.display = (!q || item.textContent.toLowerCase().includes(q)) ? 'flex' : 'none';
       });

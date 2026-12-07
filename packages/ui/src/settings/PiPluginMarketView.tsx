@@ -18,21 +18,9 @@ import { PiRecommendedRow } from "@/settings/PiRecommendedRow.js";
 import { PiPluginCatalogRow } from "@/settings/PiPluginCatalogRow.js";
 import { pageNumbers } from "@/settings/piPluginMarketFormat.js";
 
-export const recommendedCopy = {
-  "https://github.com/Otherworldy/pi-processes-bash": {
-    name: "pi-processes",
-    tag: "settings.plugins.pi.recommended.tag.process",
-    description: "settings.plugins.pi.recommended.processes",
-  },
-  "git:github.com/Otherworldy/pi-ask-me": {
-    name: "pi-ask-me",
-    tag: "settings.plugins.pi.recommended.tag.ask",
-    description: "settings.plugins.pi.recommended.ask",
-  },
-} as const satisfies Record<
-  RecommendedPiPluginSource,
-  { name: string; tag: string; description: string }
->;
+export const recommendedCopy: Readonly<
+  Record<RecommendedPiPluginSource, { name: string; tag: string; description: string }>
+> = {};
 
 const kinds = ["extension", "skill", "theme", "prompt"] as const;
 type CatalogKind = (typeof kinds)[number];
@@ -135,7 +123,7 @@ export function PiPluginMarketView({
             className="flex flex-col gap-0.5 rounded-xl border border-border bg-card p-1"
           >
             {pinned.map((item) => {
-              const copy = recommendedCopy[item.source];
+              const copy = recommendedCopy[item.source]!;
               return (
                 <PiRecommendedRow
                   key={item.source}

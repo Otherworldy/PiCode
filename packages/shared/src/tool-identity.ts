@@ -9,8 +9,6 @@ export const ZCODE_KNOWN_TOOL_NAMES = [
   "WebFetch",
   "WebSearch",
   "web_search",
-  "TodoRead",
-  "TodoWrite",
   "ReadSessionContext",
   "AskUserQuestion",
   "SendMessage",
@@ -35,7 +33,6 @@ export type ZCodeToolFamily =
   | "file-write"
   | "shell"
   | "search"
-  | "todo"
   | "ask-user-question"
   | "agent"
   | "skill"
@@ -55,8 +52,6 @@ const TOOL_FAMILY_BY_NAME: Record<ZCodeKnownToolName, ZCodeToolFamily> = {
   WebFetch: "search",
   WebSearch: "search",
   web_search: "search",
-  TodoRead: "todo",
-  TodoWrite: "todo",
   ReadSessionContext: "session-context",
   AskUserQuestion: "ask-user-question",
   SendMessage: "message",

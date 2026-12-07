@@ -114,7 +114,7 @@ export function PiPluginMarket({
   const needle = appliedQuery.toLowerCase();
   const pinned = recommendedPiPlugins.filter((item) => {
     if (!needle) return true;
-    const copy = recommendedCopy[item.source];
+    const copy = recommendedCopy[item.source]!;
     return [
       copy.name,
       item.source,

@@ -1,6 +1,6 @@
 /**
  * ask v2 原生插件 Host API 验收：真实 Pi 会话 + 真实 stdio 项目服务 + 外部构建的
- * `picode-ask-me` 0.2.0 ZIP。覆盖 `docs/specs/picode-native-plugin-host-api.md` 的
+ * `picode-ask-me` 发布 ZIP。覆盖 `docs/specs/picode-native-plugin-host-api.md` 的
  * 四条主路径：
  *
  * - 模型请求直接看到 `ask_user_question`，插件不启动 MCP 通道；
@@ -25,14 +25,15 @@ import { pluginMcpServerName } from "@picode/contracts";
 import type { HostedSession } from "@picode/pi-host";
 import { interactionBackgroundHandlers } from "../picode-protocol-v4/commands/handlers/interaction-background.js";
 import type { V4CommandCoreHost } from "../picode-protocol-v4/commands/types.js";
+import { SessionsIndexProjection } from "../picode-protocol-v4/sessions-index-projection.js";
 import { ZCodeProtocolAgentServer } from "./server.js";
 import type { ZCodeProtocolAgentServerContext } from "./server-types.js";
 
 const pluginZip = process.env.PICODE_ASK_ME_PLUGIN_ZIP;
+const pluginVersion = process.env.PICODE_ASK_ME_PLUGIN_VERSION ?? "0.2.0";
 /** 等待时长超过此前 MCP 通道 30s 的请求超时即说明人答阶段没有共用该预算。 */
 const humanWaitMs = Number(process.env.PICODE_ASK_ME_HUMAN_WAIT_MS ?? 2_000);
 const ASK_PROMPT = "请使用原生问答工具展示问卷";
-const CANCEL_PROMPT = "再次提问后我会取消问卷";
 const FOLLOW_UP_PROMPT = "取消之后继续普通对话";
 const REVOKE_PROMPT = "打开问卷后撤销授权";
 
@@ -91,13 +92,12 @@ const cancelQuestions = [
   },
 ];
 
-/** 模型脚本：命中触发词且本轮还没有工具结果时直连调用 `ask_user_question`。 */
+/** 首轮模型先提问，收到答案后再追问一次。 */
 function createModelProvider() {
   const requests: ModelRequest[] = [];
   const emitted = new Set<string>();
   const scripts = new Map([
     [ASK_PROMPT, askQuestions],
-    [CANCEL_PROMPT, cancelQuestions],
     [REVOKE_PROMPT, cancelQuestions],
   ]);
   function chunk(delta: Record<string, unknown>, finishReason: string | null): string {
@@ -127,10 +127,12 @@ function createModelProvider() {
     // 轮次起点是最后一条消息为 user；工具执行后的续写请求最后一条是 tool。
     const atTurnStart = body.messages.at(-1)?.role === "user";
     const hasToolResult = body.messages.some((message) => message.role === "tool");
+    const isFollowUpAsk = trigger === ASK_PROMPT && body.messages.at(-1)?.role === "tool";
+    const requestKey = isFollowUpAsk ? "same-turn-follow-up" : trigger;
     response.writeHead(200, { "content-type": "text/event-stream" });
-    const questions = trigger === undefined ? undefined : scripts.get(trigger);
-    if (trigger !== undefined && questions && atTurnStart && !emitted.has(trigger)) {
-      emitted.add(trigger);
+    const questions = isFollowUpAsk ? cancelQuestions : trigger && scripts.get(trigger);
+    if (requestKey && questions && (atTurnStart || isFollowUpAsk) && !emitted.has(requestKey)) {
+      emitted.add(requestKey);
       response.end(
         chunk(
           {
@@ -213,7 +215,7 @@ test(
       [workspacePath, home, env.PI_CODING_AGENT_DIR].map((dir) => mkdir(dir, { recursive: true })),
     );
 
-    // 外部构建产物就是被验收对象：先确认文件确实是附带的 0.2.0 ZIP。
+    // 外部构建产物就是被验收对象：先确认文件与附带的校验值一致。
     const artifact = await readFile(pluginZip);
     const sha256 = createHash("sha256").update(artifact).digest("hex");
     try {
@@ -283,7 +285,7 @@ test(
         record,
         `ZIP must install as a local plugin: ${JSON.stringify(installed.diagnostics)}`,
       );
-      assert.equal(record.version, "0.2.0");
+      assert.equal(record.version, pluginVersion);
       assert.ok(typeof record.installPath === "string");
       const manifest = JSON.parse(
         await readFile(join(record.installPath as string, ".picode-plugin/plugin.json"), "utf8"),
@@ -331,10 +333,19 @@ test(
         "ask v2 must never connect a plugin MCP server",
       );
 
+      const sidebar = new SessionsIndexProjection(workspacePath, "acceptance");
+      const updateSidebar = () => {
+        sidebar.upsertFromConversation(session.projector.getSnapshot(), {
+          createdAt: 1,
+          lastActivityAt: 2,
+        });
+      };
+      const disposeSidebar = session.onDeltas(updateSidebar);
+      t.after(disposeSidebar);
+      const readSidebar = () => sidebar.getSnapshot().sessions[0];
+
       const toolRows = () =>
-        session.projector
-          .getSnapshot()
-          .rows.window.filter((row) => row.kind === "toolCall");
+        session.projector.getSnapshot().rows.window.filter((row) => row.kind === "toolCall");
       const toolTexts = () =>
         provider.requests
           .flatMap((modelRequest) => modelRequest.messages)
@@ -369,14 +380,18 @@ test(
       const pendingPayload = pending.payload as {
         kind: string;
         toolName?: string;
+        toolCallId?: string;
         questions?: Array<{
           question: string;
           multiSelect?: boolean;
           options: Array<Record<string, unknown>>;
         }>;
       };
+      assert.equal(readSidebar()?.pendingInteraction?.interactionId, pending.interactionId);
+      assert.equal(readSidebar()?.pendingInteractionSummary?.userInputCount, 1);
       assert.equal(pendingPayload.kind, "userInput");
       assert.equal(pendingPayload.toolName, "AskUserQuestion");
+      assert.ok(pendingPayload.toolCallId);
       assert.deepEqual(
         pendingPayload.questions?.map((question) => question.question),
         askQuestions.map((question) => question.question),
@@ -437,7 +452,20 @@ test(
           answer_1: ["Markdown, 表格", "JSON", "也要附注, 保留逗号"],
         },
       });
-      await within(session.waitTurn(), 20_000, "the answered ask must let the turn finish");
+      assert.equal(readSidebar()?.pendingInteraction, undefined);
+      assert.equal(readSidebar()?.pendingInteractionSummary, undefined);
+      // ── 2. 同一轮追问并取消 ─────────────────────────────────────────────
+      const pendingCancel = await waitFor(
+        "the second ask must be projected before it is cancelled",
+        () => session.projector.getSnapshot().pendingInteractions[0],
+      );
+      assert.notEqual(pendingCancel.interactionId, pending.interactionId);
+      assert.equal((pendingCancel.payload as { toolName?: string }).toolName, "AskUserQuestion");
+      assert.equal(readSidebar()?.pendingInteraction?.interactionId, pendingCancel.interactionId);
+      await answer(pendingCancel.interactionId, { action: "cancel" });
+      assert.equal(readSidebar()?.pendingInteraction, undefined);
+      assert.equal(readSidebar()?.pendingInteractionSummary, undefined);
+      await within(session.waitTurn(), 20_000, "a cancelled ask must not hang the session");
       assert.deepEqual(session.projector.getSnapshot().pendingInteractions, []);
       assert.deepEqual(session.ui.snapshot().pending, []);
       const answerText = toolTexts().find((text) => text.includes("选择界面风格"));
@@ -446,40 +474,15 @@ test(
         assert.ok(answerText.includes(value), `${value} missing from the tool result`);
       }
       const askRow = toolRows().find((row) => row.toolName === "AskUserQuestion");
-      assert.ok(askRow, "the questionnaire must be projected as AskUserQuestion, not an MCP row");
-      assert.ok(
-        toolRows().every((row) => !row.toolName.startsWith("mcp__")),
-        "no MCP tool row may be projected for ask v2",
-      );
-
-      // ── 2. 取消 ────────────────────────────────────────────────────────────
-      const cancelledAdmission = await session.bridge.admitSend({
-        text: CANCEL_PROMPT,
-        commandId: "acceptance-cancel",
-        clientId: "acceptance",
-        delivery: "startNow",
-        streaming: false,
-      });
-      assert.equal(cancelledAdmission.kind, "prompt");
-      const pendingCancel = await waitFor(
-        "the second ask must be projected before it is cancelled",
-        () => session.projector.getSnapshot().pendingInteractions[0],
-      );
-      assert.notEqual(pendingCancel.interactionId, pending.interactionId);
-      assert.equal(
-        (pendingCancel.payload as { toolName?: string }).toolName,
-        "AskUserQuestion",
-      );
-      await answer(pendingCancel.interactionId, { action: "cancel" });
-      await within(session.waitTurn(), 20_000, "a cancelled ask must not hang the session");
-      assert.deepEqual(session.projector.getSnapshot().pendingInteractions, []);
-      assert.deepEqual(session.ui.snapshot().pending, []);
+      assert.ok(askRow, "the questionnaire must be projected as AskUserQuestion");
+      assert.equal(askRow.toolCallId, pendingPayload.toolCallId);
       // 取消是明确的终态：模型必须收到取消/拒绝，而不是一个悬而未决的调用。
       const declined = toolTexts().find((text) => /cancel|declined/iu.test(text));
       assert.ok(declined, "the cancellation must be reported to the model as a tool result");
       assert.match(declined, /cancel|declined/iu);
       const cancelledRow = toolRows().at(-1);
       assert.equal(cancelledRow?.toolName, "AskUserQuestion");
+      assert.equal(cancelledRow?.turnId, askRow.turnId);
       assert.ok(
         cancelledRow?.status === "success" || cancelledRow?.status === "error",
         `the cancelled ask must reach a terminal state: ${String(cancelledRow?.status)}`,
@@ -519,7 +522,11 @@ test(
         "the question must be pending when the grant is revoked",
         () => session.projector.getSnapshot().pendingInteractions[0],
       );
-      await rpc("plugins/revokeCapabilities", { pluginId, capabilities: ["ask"], protocolVersion: 1 });
+      await rpc("plugins/revokeCapabilities", {
+        pluginId,
+        capabilities: ["ask"],
+        protocolVersion: 1,
+      });
       assert.deepEqual(session.ui.snapshot().pending, []);
       assert.deepEqual(session.projector.getSnapshot().pendingInteractions, []);
       assert.equal(

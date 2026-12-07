@@ -46,6 +46,7 @@ import { createBackgroundSubagents } from "./subagent-background.js";
 import { createSubagentResultDelivery } from "./subagent-result-delivery.js";
 import { readPiContextUsage } from "./context-breakdown.js";
 import { createPermissionExtension } from "./permission-gate.js";
+import { NATIVE_ASK_ENTRY } from "./presentation.js";
 import { createImageIngestionExtension, type SessionImageDiagnostic } from "./image-ingestion.js";
 import { createSystemPromptCoalesceExtension } from "./system-prompt-coalesce.js";
 import {
@@ -705,7 +706,15 @@ export function createSdkSessionFactory(
                             content: [
                               {
                                 type: "text",
-                                text: await runNativePluginTool(binding, args, callId, signal),
+                                text: await runNativePluginTool(
+                                  binding,
+                                  args,
+                                  callId,
+                                  signal,
+                                  (questions) => {
+                                    pi.appendEntry(NATIVE_ASK_ENTRY, { toolCallId: callId, questions });
+                                  },
+                                ),
                               },
                             ],
                             details: {},

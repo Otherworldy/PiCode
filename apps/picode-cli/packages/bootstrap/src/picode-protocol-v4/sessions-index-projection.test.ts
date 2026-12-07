@@ -68,6 +68,7 @@ test("a finished ask does not keep the waiting badge", () => {
             toolCallId: "c1",
             toolName: "AskUserQuestion",
             status: "success",
+            endedAt: 2,
             inputText: "",
           },
         ],
@@ -83,6 +84,7 @@ test("a finished ask does not keep the waiting badge", () => {
             kind: "userInput",
             prompt: "哪一种？",
             freeText: false,
+            toolCallId: "c1",
             questions: [
               {
                 question: "哪一种？",
@@ -101,6 +103,58 @@ test("a finished ask does not keep the waiting badge", () => {
   assert.equal(deltas[0].session.pendingInteraction, undefined);
   assert.equal(deltas[0].session.pendingInteractionSummary, undefined);
 });
+
+for (const toolCallId of ["new-call", "c1"]) {
+  test(`an older finished ask does not hide a new request with call ID ${toolCallId}`, () => {
+    const snapshot = {
+      sessionId: "s1",
+      meta: { title: "问", titleSource: "generated" },
+      control: { phase: "running", sessionEnded: false },
+      rows: {
+        window: [
+          {
+            kind: "toolCall",
+            rowId: 1,
+            toolCallId: "c1",
+            toolName: "AskUserQuestion",
+            status: "success",
+            endedAt: 1,
+            inputText: "",
+          },
+        ],
+      },
+      backgroundWorks: [],
+      pendingInteractions: [
+        {
+          interactionId: "q1",
+          kind: "userInput",
+          anchorRowId: null,
+          createdAt: 2,
+          payload: {
+            kind: "userInput",
+            prompt: "哪一种？",
+            freeText: false,
+            toolCallId,
+            toolName: "AskUserQuestion",
+            questions: [
+              {
+                question: "哪一种？",
+                header: "Ask",
+                options: [{ value: "A", label: "A" }],
+              },
+            ],
+          },
+        },
+      ],
+    } as unknown as ConversationSnapshot;
+    const projection = new SessionsIndexProjection("ws", "epoch");
+    const deltas = projection.upsertFromConversation(snapshot, extra);
+    assert.equal(deltas[0]?.op, "session.upserted");
+    if (deltas[0]?.op !== "session.upserted") return;
+    assert.equal(deltas[0].session.pendingInteraction?.interactionId, "q1");
+    assert.equal(deltas[0].session.pendingInteractionSummary?.userInputCount, 1);
+  });
+}
 
 test("a running ask still shows the waiting badge", () => {
   const projection = new SessionsIndexProjection("ws", "epoch");

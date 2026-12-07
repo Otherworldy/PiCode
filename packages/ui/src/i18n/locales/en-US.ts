@@ -2623,8 +2623,7 @@ const enUS: Record<string, string> = {
   "settings.plugins.pi.view.market": "Marketplace",
   "settings.plugins.pi.view.installed": "Installed {count}",
   "settings.plugins.pi.market.featured": "Recommended",
-  "settings.plugins.pi.market.featuredHint":
-    "These three are wired into the app: /plan on the input, long-running processes in the status panel, and a chooser card for questions.",
+  "settings.plugins.pi.market.featuredHint": "Packages with host-integrated behavior.",
   "settings.plugins.pi.market.all": "All packages",
   "settings.plugins.pi.market.filter": "Filter by name or description",
   "settings.plugins.pi.market.ago": "{time} ago",
@@ -2651,14 +2650,8 @@ const enUS: Record<string, string> = {
   "settings.plugins.pi.recommended.installed": "Installed",
   "settings.plugins.pi.recommended.installAll": "Install all",
   "settings.plugins.pi.recommended.installedToast": "Installed. Applies to the next new session.",
-  "settings.plugins.pi.recommended.tag.process": "Processes",
-  "settings.plugins.pi.recommended.tag.ask": "Questions",
   "settings.plugins.pi.recommended.origin.npm": "npm",
   "settings.plugins.pi.recommended.origin.git": "GitHub",
-  "settings.plugins.pi.recommended.processes":
-    "Running processes show in the status terminal list. View logs or stop one without typing /ps.",
-  "settings.plugins.pi.recommended.ask":
-    "ask_user_question opens a question card instead of an empty tool card.",
   "settings.modelProviderDescription":
     "Pi providers and models from ~/.pi/agent/models.json and auth.json.",
   "settings.modelProvider.pi.source":
@@ -4417,8 +4410,7 @@ const enUS: Record<string, string> = {
   "settings.plugins.uiCapability.plugin.config.write": "Change workspace plugin configuration",
   "settings.plugins.uiCapability.plugin.config.write.description":
     "Set or clear this plugin's non-sensitive workspace overrides without changing global defaults or credentials.",
-  "settings.plugins.uiCapability.platform.untrusted-html-preview":
-    "Sandboxed offline HTML preview",
+  "settings.plugins.uiCapability.platform.untrusted-html-preview": "Sandboxed offline HTML preview",
   "settings.plugins.uiCapability.platform.untrusted-html-preview.description":
     "Render isolated offline HTML previews inside a dedicated sandboxed origin with no network access.",
   "settings.plugins.uiCapability.workspace.git.read": "Read workspace Git status and patches",
@@ -5386,8 +5378,6 @@ const enUS: Record<string, string> = {
   // escalate：子代理把阻塞问题升级给主代理，停驻等答案。asking 相可能持续很久，措辞要平静。
   "automations.pageTab.ariaLabel": "Automations page",
   "automations.pageTab.automation": "Automations",
-  "chat.toolCall.todo.updating": "Updating todos",
-  "chat.toolCall.todo.updated": "Updated todo",
   "chat.toolCall.search.find": "Find",
   "chat.toolCall.search.findWithQuery": "Find {query}",
   "chat.toolCall.search.list": "List",
@@ -5675,13 +5665,9 @@ const enUS: Record<string, string> = {
   "mode.description.glm.edit": "Edit files automatically.",
   "mode.description.glm.plan": "Plan before editing.",
   "mode.description.glm.yolo": "Run with fewer confirmations.",
-  "todo.panel.title": "Todo",
-  "todo.panel.currentTask": "Current task",
-  "todo.panel.completed": "Todo completed",
   "todo.step.statusCompleted": "Completed",
   "todo.step.statusInProgress": "In progress",
   "todo.step.statusPending": "Not started",
-  "todo.panel.toggle": "Toggle todo panel",
   "planTool.panel.badge": "Plan panel",
   "planTool.panel.planTab": "Plan",
   "planTool.panel.rawTab": "Raw",

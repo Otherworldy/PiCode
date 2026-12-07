@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { IZCodeTaskService } from "@picode/services";
 import type { ZCodeTaskMeta } from "@picode/shared";
-import { windowHostControllerTaskRowSchema } from "@picode/shared/picode-protocol-v4";
+import {
+  CONTROLLER_TASKS_INDEX_TOPIC,
+  type WindowHostControllerTaskFrame,
+  windowHostControllerTaskFrameSchema,
+  windowHostControllerTaskRowSchema,
+} from "@picode/shared/picode-protocol-v4";
 import { createWindowHostControllerRuntime } from "./windowHostControllerService.js";
 import { createWindowHostControllerProjection } from "./windowHostControllerProjection.js";
 
@@ -17,6 +22,69 @@ const original = {
   updatedAt: 10,
   mode: "build" as const,
 };
+
+test("Controller publishes live interaction changes in deltas and recovery snapshots", () => {
+  const projection = createWindowHostControllerProjection({ createId: () => "ask-test" });
+  projection.registerSource({ scope, mutate: () => {} });
+  const pendingInteraction = {
+    interactionId: "question",
+    kind: "userInput" as const,
+    toolName: "AskUserQuestion",
+  };
+  const overlay = {
+    taskId: original.taskId,
+    updatedAt: 10,
+    liveStatus: "waiting" as const,
+    pendingInteraction,
+    activity: {
+      phase: "running" as const,
+      lastActivityAt: 10,
+      hasBackgroundWork: false,
+      pendingInteractions: { permissionCount: 0, userInputCount: 1 },
+    },
+  };
+  const frames: WindowHostControllerTaskFrame[] = [];
+  const subscription = projection.subscribe({
+    topic: CONTROLLER_TASKS_INDEX_TOPIC,
+    onFrame: (frame) =>
+      frames.push(windowHostControllerTaskFrameSchema.parse(JSON.parse(JSON.stringify(frame)))),
+  });
+  projection.replaceSourceSnapshot({
+    scope,
+    taskIndex: [{ meta: original, membership: { pinned: false, archived: false, active: true } }],
+    sessionsIndex: [overlay],
+  });
+  function lastUpsert() {
+    const payload = frames.at(-1)?.payload;
+    assert.equal(payload?.kind, "deltas");
+    const delta = payload?.deltas[0];
+    assert.equal(delta?.op, "task.upserted");
+    return delta.task;
+  }
+  const waiting = lastUpsert();
+  assert.deepEqual(waiting.meta.pendingInteraction, pendingInteraction);
+  assert.equal(waiting.activity?.pendingInteractions?.userInputCount, 1);
+  projection.resync(subscription.subscriptionId);
+  const recovery = frames.at(-1)?.payload;
+  assert.equal(recovery?.kind, "snapshot");
+  assert.deepEqual(recovery.snapshot.tasks[0]?.meta.pendingInteraction, pendingInteraction);
+  projection.replaceSourceSessionOverlays(scope, [
+    {
+      ...overlay,
+      liveStatus: "running",
+      pendingInteraction: undefined,
+      activity: { ...overlay.activity, pendingInteractions: undefined },
+    },
+  ]);
+  const settled = lastUpsert();
+  assert.equal(settled.meta.pendingInteraction, undefined);
+  assert.equal(settled.activity?.pendingInteractions, undefined);
+  projection.resync(subscription.subscriptionId);
+  const settledRecovery = frames.at(-1)?.payload;
+  assert.equal(settledRecovery?.kind, "snapshot");
+  assert.equal(settledRecovery.snapshot.tasks[0]?.meta.pendingInteraction, undefined);
+  subscription.dispose();
+});
 
 test("Controller retains committed titles across continuous overlay and replayed snapshots", () => {
   const projection = createWindowHostControllerProjection({ createId: () => "title-test" });

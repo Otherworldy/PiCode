@@ -1,50 +1,31 @@
-/** 设置页可一键安装的 Pi 包。宿主已经按这些包的命令、事件或工具名接上界面。 */
-export const recommendedPiPlugins = [
-  {
-    source: "https://github.com/Otherworldy/pi-processes-bash",
-    needles: ["otherworldy/pi-processes-bash", "pi-processes-bash", "pi-processes"],
-  },
-  {
-    source: "git:github.com/Otherworldy/pi-ask-me",
-    needles: ["pi-ask-me", "otherworldy/pi-ask-me"],
-  },
-] as const;
+/** 固定推荐入口已移除；Pi 包统一通过目录搜索或用户指定来源发现。 */
+export const recommendedPiPlugins: readonly { source: string; needles: readonly string[] }[] = [];
 
-export type RecommendedPiPluginSource = (typeof recommendedPiPlugins)[number]["source"];
+export type RecommendedPiPluginSource = string;
 
-export const recommendedPiPluginSources: readonly RecommendedPiPluginSource[] =
-  recommendedPiPlugins.map((item) => item.source);
+export const recommendedPiPluginSources: readonly RecommendedPiPluginSource[] = [];
 
-export function isRecommendedPiPluginSource(source: string): source is RecommendedPiPluginSource {
-  return recommendedPiPluginSources.some((item) => item === source);
+export function isRecommendedPiPluginSource(_source: string): _source is RecommendedPiPluginSource {
+  return false;
 }
 
 export function recommendedPiPluginSourceMatches(
-  configuredSource: string,
-  source: RecommendedPiPluginSource,
+  _configuredSource: string,
+  _source: RecommendedPiPluginSource,
 ): boolean {
-  const item = recommendedPiPlugins.find((entry) => entry.source === source);
-  if (!item) return false;
-  const hay = configuredSource.toLowerCase();
-  return item.needles.some((needle) => hay.includes(needle));
+  return false;
 }
 
 export function isRecommendedPiPluginInstalled(
-  plugins: readonly {
+  _plugins: readonly {
     id: string;
     detail: string;
     name: string;
     scope: string;
     kind: string;
   }[],
-  source: RecommendedPiPluginSource,
-  scope: "user" | "project",
+  _source: RecommendedPiPluginSource,
+  _scope: "user" | "project",
 ): boolean {
-  return plugins.some((plugin) => {
-    if (plugin.kind !== "package" || plugin.scope !== scope) return false;
-    return recommendedPiPluginSourceMatches(
-      `${plugin.id}\n${plugin.detail}\n${plugin.name}`,
-      source,
-    );
-  });
+  return false;
 }
