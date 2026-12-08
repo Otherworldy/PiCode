@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Globe,
   LoaderIcon,
+  Minimize,
   MonitorSmartphone,
   MousePointerClick,
   RefreshCw,
@@ -17,6 +18,7 @@ import {
   TID_BROWSER_BACK_BUTTON,
   TID_BROWSER_DEVTOOLS_BUTTON,
   TID_BROWSER_ELEMENT_PICKER_BUTTON,
+  TID_BROWSER_EXIT_FULLSCREEN,
   TID_BROWSER_FORWARD_BUTTON,
   TID_BROWSER_LOAD_ERROR,
   TID_BROWSER_LOAD_ERROR_CERT_HINT,
@@ -45,6 +47,7 @@ export function BrowserToolbar({
   browserState,
   formatMessage,
   onAddressChange,
+  onExitPageFullscreen,
   onGoBack,
   onGoForward,
   onOpenExternal,
@@ -60,6 +63,7 @@ export function BrowserToolbar({
   browserState: BrowserState;
   formatMessage: (descriptor: { id: string }) => string;
   onAddressChange: (value: string) => void;
+  onExitPageFullscreen?: () => void;
   onGoBack: () => void;
   onGoForward: () => void;
   onOpenExternal: () => void;
@@ -130,6 +134,15 @@ export function BrowserToolbar({
         onClick={onPickElement}
         active={isElementPickerActive}
       />
+      {onExitPageFullscreen ? (
+        <BrowserIconButton
+          icon={<Minimize className="h-4 w-4" />}
+          title={formatMessage({ id: "browser.exitPageFullscreen" })}
+          disabled={false}
+          dataTestId={TID_BROWSER_EXIT_FULLSCREEN}
+          onClick={onExitPageFullscreen}
+        />
+      ) : null}
       <BrowserToolbarMoreMenu
         canOpenExternal={
           browserState.isReady && isDefaultBrowserOpenableUrl(browserState.currentUrl)

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { PlatformChannels } from "@picode/shared";
+import { installEmbeddedBrowserFullscreen } from "./embeddedBrowserFullscreen.js";
 import { installEmbeddedBrowserWheelForwarding } from "./embeddedBrowserWheel.js";
 
 const BRIDGE_KEY = "__zcodeEmbeddedBrowserJavaScriptDialog__";
@@ -48,63 +49,70 @@ contextBridge.executeInMainWorld({
     const installedConfirmByWindow = new WeakMap<Window, Window["confirm"]>();
     const observedFrames = new WeakSet<HTMLIFrameElement>();
 
-    const installInWindow = (target: Window): void => {
-      try {
-        if (installedConfirmByWindow.get(target) === target.confirm) return;
-        const nativeAlert = target.alert.bind(target);
-        const nativeConfirm = target.confirm.bind(target);
-        target.alert = (message?: unknown): void => {
-          const text = message === undefined ? "" : String(message);
-          const result = bridge.show("alert", text);
-          if (!result.handled) nativeAlert(text);
-        };
-        const wrappedConfirm = (message?: string): boolean => {
-          const text = message === undefined ? "" : String(message);
-          const result = bridge.show("confirm", text);
-          return result.handled ? result.value === true : nativeConfirm(text);
-        };
-        target.confirm = wrappedConfirm;
-        installedConfirmByWindow.set(target, wrappedConfirm);
-      } catch {
-        // 跨源 frame 不允许宿主读取 Window；它在真实导航时会自行加载同一 preload。
-      }
-    };
-
-    const installFrameTree = (target: Window): void => {
-      installInWindow(target);
-      try {
-        for (const frame of target.document.querySelectorAll("iframe")) {
-          if (!observedFrames.has(frame)) {
-            observedFrames.add(frame);
-            frame.addEventListener(
-              "load",
-              () => {
-                if (frame.contentWindow) installFrameTree(frame.contentWindow);
-              },
-              true,
-            );
-          }
-          if (frame.contentWindow) installFrameTree(frame.contentWindow);
+    // 跨 world 序列化时，对象方法不会引用压缩器的 keepNames 辅助函数。
+    const frames = {
+      installInWindow(target: Window): void {
+        try {
+          if (installedConfirmByWindow.get(target) === target.confirm) return;
+          const nativeAlert = target.alert.bind(target);
+          const nativeConfirm = target.confirm.bind(target);
+          target.alert = (message?: unknown): void => {
+            const text = message === undefined ? "" : String(message);
+            const result = bridge.show("alert", text);
+            if (!result.handled) nativeAlert(text);
+          };
+          const { confirm: wrappedConfirm } = {
+            confirm(message?: string): boolean {
+              const text = message === undefined ? "" : String(message);
+              const result = bridge.show("confirm", text);
+              return result.handled ? result.value === true : nativeConfirm(text);
+            },
+          };
+          target.confirm = wrappedConfirm;
+          installedConfirmByWindow.set(target, wrappedConfirm);
+        } catch {
+          // 跨源 frame 不允许宿主读取 Window；它在真实导航时会自行加载同一 preload。
         }
-      } catch {
-        // 跨源文档的 frame tree 由对应 frame 自己的 preload 处理。
-      }
-    };
+      },
 
-    installFrameTree(window);
-    const observeFrames = (): void => {
-      installFrameTree(window);
-      const root = window.document?.documentElement;
-      if (!root) return;
-      // 无 src 的继承型 about:blank iframe 不发生文档级导航，Electron 不会
-      // 为它单独执行 preload；监听页面插入后，从同源父 frame 安装相同包装。
-      new window.MutationObserver(() => installFrameTree(window)).observe(root, {
-        childList: true,
-        subtree: true,
-      });
+      installFrameTree(target: Window): void {
+        frames.installInWindow(target);
+        try {
+          for (const frame of target.document.querySelectorAll("iframe")) {
+            if (!observedFrames.has(frame)) {
+              observedFrames.add(frame);
+              frame.addEventListener(
+                "load",
+                () => {
+                  if (frame.contentWindow) frames.installFrameTree(frame.contentWindow);
+                },
+                true,
+              );
+            }
+            if (frame.contentWindow) frames.installFrameTree(frame.contentWindow);
+          }
+        } catch {
+          // 跨源文档的 frame tree 由对应 frame 自己的 preload 处理。
+        }
+      },
+
+      observeFrames(): void {
+        frames.installFrameTree(window);
+        const root = window.document?.documentElement;
+        if (!root) return;
+        // 无 src 的继承型 about:blank iframe 不发生文档级导航，Electron 不会
+        // 为它单独执行 preload；监听页面插入后，从同源父 frame 安装相同包装。
+        new window.MutationObserver(() => frames.installFrameTree(window)).observe(root, {
+          childList: true,
+          subtree: true,
+        });
+      },
     };
-    if (window.document?.documentElement) observeFrames();
-    else window.addEventListener?.("DOMContentLoaded", observeFrames, { once: true });
+    frames.installFrameTree(window);
+    if (window.document?.documentElement) frames.observeFrames();
+    else window.addEventListener?.("DOMContentLoaded", frames.observeFrames, { once: true });
   },
   args: [BRIDGE_KEY],
 });
+
+if (typeof window !== "undefined") installEmbeddedBrowserFullscreen();

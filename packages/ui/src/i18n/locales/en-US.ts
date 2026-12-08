@@ -554,6 +554,7 @@ const enUS: Record<string, string> = {
   "browser.back": "Back",
   "browser.forward": "Forward",
   "browser.reload": "Refresh",
+  "browser.exitPageFullscreen": "Exit page fullscreen",
   "browser.more": "More browser actions",
   "browser.openExternal": "Open in default browser",
   "browser.devtools": "Open DevTools",

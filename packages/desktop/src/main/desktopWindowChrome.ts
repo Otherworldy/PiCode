@@ -11,12 +11,14 @@ import type {
 import type { DesktopTitleBarTheme, Locale } from "@picode/shared";
 import {
   DEFAULT_LOCALE,
+  EmbeddedBrowserFullscreenChannels,
   desktopMenuMessageIds,
   getDesktopMenuMessage,
   isTrustedCodingPlanWebviewOrigin,
   resolveZaiBusinessBaseUrl,
   PlatformChannels,
 } from "@picode/shared";
+import { EMBEDDED_BROWSER_PARTITION } from "./browserDataManager.js";
 import { loadWindow, type WindowBootstrapOptions } from "./desktopHostProcess.js";
 import {
   buildWindowsTitleBarOverlayForZoomLevel,
@@ -56,6 +58,7 @@ const embeddedBrowserJavaScriptDialogPreloadPath = join(
 );
 // Coding Plan 官网页专用 preload：挂 window.zcodeBridge 供官网回传购买完成信号。
 const codingPlanWebviewPreloadPath = join(import.meta.dirname, "../preload/codingPlanWebview.cjs");
+const CODING_PLAN_WEBVIEW_PARTITION = "persist:zcode-coding-plan";
 
 /**
  * 判断 webview 是否加载 Coding Plan 官网购买页（/coding-plan?...&embedded=app）。
@@ -361,6 +364,17 @@ function attachEmbeddedBrowserWindowOpenHandler(options: {
   let externalBrowserModifierActive = false;
 
   options.guestWebContents.on("before-input-event", (_event, input) => {
+    if (
+      !options.isCodingPlanGuest &&
+      input.type === "keyDown" &&
+      input.key === "Escape" &&
+      !input.shift && !input.control && !input.alt && !input.meta &&
+      !options.guestWebContents.isDestroyed()
+    ) {
+      // guest 自身的键盘事件也覆盖子 frame 焦点。send 只投递到顶层 frame，原始按键继续分发。
+      options.guestWebContents.send(EmbeddedBrowserFullscreenChannels.Escape);
+    }
+
     // 某些平台的 keyUp 仍可能带 modifier 标记，直接记最近一次 modifiers
     // 会让"用系统浏览器打开"的状态粘住，导致后续普通点击也被外部打开。
     if (input.type === "keyUp" && isExternalBrowserModifierKey(input)) {
@@ -667,7 +681,18 @@ export function createBrowserWindow(options: {
       pendingWebviewGuestKinds.push({ kind: "pluginSandbox", sandboxId: decision.sandboxId });
       return;
     }
-    const isCodingPlanWebview = isCodingPlanEmbeddedWebviewSrc(targetUrl);
+    const isCodingPlanWebview =
+      params.partition === CODING_PLAN_WEBVIEW_PARTITION && isCodingPlanEmbeddedWebviewSrc(targetUrl);
+    const expectedPartition = isCodingPlanWebview
+      ? CODING_PLAN_WEBVIEW_PARTITION
+      : EMBEDDED_BROWSER_PARTITION;
+    // Electron 先合并 webpreferences 再触发此事件，显式 session 又优先于 partition。
+    // 只检查原始 partition 属性会漏掉绕开浏览器 Session 全屏限制的 guest。
+    if (webPreferences.session || webPreferences.partition !== expectedPartition) {
+      options.logger.warn("[browser-pane] blocked webview attach: partition mismatch");
+      event.preventDefault();
+      return;
+    }
     webPreferences.preload = isCodingPlanWebview
       ? codingPlanWebviewPreloadPath
       : embeddedBrowserJavaScriptDialogPreloadPath;

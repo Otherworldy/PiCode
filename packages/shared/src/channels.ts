@@ -55,6 +55,47 @@ import type {
   PrepareCuaHelperPermissionDragResult,
 } from "./cuaAccessibilitySettings.js";
 
+/** 普通浏览器的可信 renderer ↔ guest preload 消息，不经过 Agent RPC。 */
+export const EmbeddedBrowserFullscreenChannels = {
+  Command: "zcode:embedded-browser-fullscreen-command",
+  State: "zcode:embedded-browser-fullscreen-state",
+  Escape: "zcode:embedded-browser-fullscreen-escape",
+} as const;
+
+export type EmbeddedBrowserFullscreenCommand =
+  | { kind: "bind"; generation: number; eligible: boolean }
+  | { kind: "exit"; generation: number; documentId: string };
+
+export interface EmbeddedBrowserFullscreenState {
+  generation: number;
+  documentId: string;
+  active: boolean;
+}
+
+export function isEmbeddedBrowserFullscreenCommand(
+  value: unknown,
+): value is EmbeddedBrowserFullscreenCommand {
+  if (!value || typeof value !== "object") return false;
+  const command = value as Record<string, unknown>;
+  if (!Number.isSafeInteger(command.generation)) return false;
+  return (
+    (command.kind === "bind" && typeof command.eligible === "boolean") ||
+    (command.kind === "exit" && typeof command.documentId === "string")
+  );
+}
+
+export function isEmbeddedBrowserFullscreenState(
+  value: unknown,
+): value is EmbeddedBrowserFullscreenState {
+  if (!value || typeof value !== "object") return false;
+  const state = value as Record<string, unknown>;
+  return (
+    Number.isSafeInteger(state.generation) &&
+    typeof state.documentId === "string" &&
+    typeof state.active === "boolean"
+  );
+}
+
 // ============================================================================
 // RPC 服务频道 —— 通过 ChannelServer/ChannelClient 传输
 // ============================================================================

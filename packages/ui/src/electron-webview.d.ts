@@ -1,3 +1,7 @@
+import type {
+  EmbeddedBrowserFullscreenCommand,
+  EmbeddedBrowserFullscreenChannels,
+} from "@picode/shared";
 import type { DetailedHTMLProps, HTMLAttributes } from "react";
 
 declare module "react" {
@@ -14,6 +18,7 @@ type ElectronWebviewSimpleEventName =
 type ElectronWebviewNavigationEventName =
   | "did-navigate"
   | "did-navigate-in-page"
+  | "did-start-navigation"
   | "will-navigate"
   | "will-frame-navigate";
 type ElectronWebviewRenderProcessGoneReason =
@@ -30,6 +35,7 @@ declare global {
   interface ElectronWebviewNavigationEvent extends Event {
     url: string;
     isMainFrame?: boolean;
+    isInPlace?: boolean;
   }
 
   interface ElectronWebviewDidFailLoadEvent extends Event {
@@ -64,6 +70,10 @@ declare global {
     src: string;
     getURL(): string;
     getTitle(): string;
+    send(
+      channel: typeof EmbeddedBrowserFullscreenChannels.Command,
+      command: EmbeddedBrowserFullscreenCommand,
+    ): Promise<void>;
     loadURL(url: string): Promise<void>;
     executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
     // guest webContents id：dom-ready 后有效，renderer 上报给 main 用于 CDP attach（<webview>+CDP-on-guest）。

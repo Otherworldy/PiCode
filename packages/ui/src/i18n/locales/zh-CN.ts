@@ -502,6 +502,7 @@ const zhCN: Record<string, string> = {
   "browser.back": "后退",
   "browser.forward": "前进",
   "browser.reload": "刷新",
+  "browser.exitPageFullscreen": "退出网页全屏",
   "browser.more": "更多浏览器操作",
   "browser.openExternal": "在默认浏览器中打开",
   "browser.devtools": "打开调试工具",
