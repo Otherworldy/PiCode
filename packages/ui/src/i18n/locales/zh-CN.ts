@@ -3747,6 +3747,9 @@ const zhCN: Record<string, string> = {
   "settings.subagents.form.tools.mode.custom": "自定义可用工具",
   "settings.subagents.form.tools.builtin.hint":
     "候选项来自当前工作区的 Pi 运行时；未勾选的工具不会声明给该子智能体。",
+  "settings.subagents.form.tools.source.builtin": "内置",
+  "settings.subagents.form.tools.source.extension": "Pi 插件",
+  "settings.subagents.form.tools.source.nativePlugin": "PiCode 插件",
   "settings.subagents.form.tools.builtin.loading": "正在读取可用工具…",
   "settings.subagents.form.tools.builtin.restore": "恢复角色默认",
   "settings.subagents.form.tools.builtin.all": "使用全部内置工具",

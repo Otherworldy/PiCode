@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  BUILT_IN_SUBAGENTS,
   PICODE_OFFICIAL_PLUGIN_MARKETPLACE_ID as picodeOfficial,
   ZCODE_OFFICIAL_PLUGIN_MARKETPLACE_ID as official,
 } from "@picode/shared";
@@ -11,6 +12,7 @@ import { ServiceProvider } from "../../src/hooks/useServices.js";
 import { PlatformProvider } from "../../src/hooks/usePlatform.js";
 import { ZCodeIntlProvider } from "../../src/i18n/IntlProvider.js";
 import type { PluginStoreOpenTarget } from "../../src/lib/pluginStoreNavigation.js";
+import { SubagentsSection } from "../../src/settings/SubagentsSection.js";
 import { PluginsSection } from "../../src/settings/PluginsSection.js";
 import { TabStoreProvider, useTabStoreApi } from "../../src/store/TabStoreProvider.js";
 import { useRemoteWorkspaceSessionStore } from "../../src/store/remoteWorkspaceSessionStore.js";
@@ -25,6 +27,7 @@ import { createPiSessionFixture } from "./piSessionFixture.js";
 const path = "/fixture";
 const secondPath = "/fixture-two";
 const search = new URLSearchParams(location.search);
+const toolsFixture = search.get("subagent-tools") === "1";
 const configFixture = search.get("config") === "1";
 const pageOrigin = search.get("settingsPageOrigin");
 const configId = "config-probe@picode-local";
@@ -498,10 +501,33 @@ const nativePluginPageService = {
     }
   },
 };
+const subagentToolWrites: unknown[] = [];
+const subagentToolFixture = {
+  subagentsService: {
+    async list() {
+      const scout = BUILT_IN_SUBAGENTS.find((agent) => agent.name === "scout")!;
+      return { agents: [{ ...scout, id: scout.name, scope: "built-in", source: "built-in", enabled: true, readOnly: true }], pluginAgents: [], capability: { userScopeAvailable: true } };
+    },
+    async setBuiltInModelOverride() {},
+    async setBuiltInToolOverride(input: unknown) { subagentToolWrites.push(input); },
+  },
+  zcodeAgentService: {
+    async getAgentToolCatalog({ workspacePath }: { workspacePath: string }) {
+      if (workspacePath !== path) throw new Error("wrong target workspace");
+      return { tools: [
+        { name: "read", source: "builtin" },
+        { name: "pi_probe", source: "extension" },
+        { name: "native_probe", source: "nativePlugin" },
+      ] };
+    },
+  },
+};
+if (toolsFixture) Object.assign(window, { subagentToolWrites });
 const services = {
   pluginManagementService,
   zcodeSessionService: createPiSessionFixture(scenario),
   ...(pageOrigin ? { nativePluginPageService } : {}),
+  ...(toolsFixture ? subagentToolFixture : {}),
 };
 const remoteIdentity = "fixture-remote-workspace";
 const routedServices = (host: "A" | "B") => {
@@ -579,6 +605,7 @@ function Scenario() {
       store.bindWorkspaceIdentity(remoteIdentity, attachment);
     }
   };
+  if (toolsFixture) return <SubagentsSection />;
   return (
     <PluginsSection
       key={navigation.version}

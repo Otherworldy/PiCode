@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import type { CreateAgentSessionOptions } from "@earendil-works/pi-coding-agent";
+import type { CreateAgentSessionOptions, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createImageIngestionExtension, type SessionImageDiagnostic } from "./image-ingestion.js";
 import {
   createRequestDiagnosticsExtension,
@@ -12,10 +12,12 @@ import {
   type LiveSubagentOwner,
 } from "./live-subagents.js";
 import { mapThought } from "./model-delegate.js";
+import { childPackagePiToolFactory, scanPackagePiTools } from "./package-pi-tools.js";
 import { listPiAgentExtensions } from "./pi-agent-tools.js";
+import { planZcodePluginSession } from "./pi-plugins.js";
 import { ensurePiSdk, piCoding } from "./pi-sdk.js";
 import type { NativePluginCapabilityBinding } from "./native-plugin-capabilities.js";
-import { PI_BUILTIN_NAME_SET, piLocalToolNames } from "./pi-tool-names.js";
+import { isChildToolName, PI_BUILTIN_NAME_SET, piLocalToolNames } from "./pi-tool-names.js";
 import {
   createPermissionExtension,
   gateTool,
@@ -307,11 +309,15 @@ export interface PiCapabilityPorts {
     cwd: string;
     workspaceIdentity?: string;
     sessionId: string;
+    /** 子会话结束后不保留 GUI 快照。 */
+    transient?: boolean;
   }): Promise<NativePluginPiExtensionPlan>;
 }
 
 export interface NativePluginPiExtensionEntry {
   pluginId: string;
+  /** 子工具执行前复核所属工作区和安装代次。 */
+  isCurrent?(): boolean;
   isModelRegistrationCurrent?(): boolean;
   entryPath: string;
   gui: import("@picode/contracts").PluginGuiSessionHandle;
@@ -336,14 +342,6 @@ export interface NativePluginRuntimeOwnerPort {
     reason: "open" | "reload";
   }): (() => void) | undefined;
 }
-
-/** 联网工具由用户扩展注册（pi-web-tools 等）。设置页存的是 Claude 风格的名字，这里对到实际工具名。 */
-const PI_WEB_TOOL_ALIASES: Record<string, readonly string[]> = {
-  web_search: ["one_search"],
-  websearch: ["one_search"],
-  fetch_content: ["web_fetch"],
-  webfetch: ["web_fetch"],
-};
 
 /** Claude 风格名字的兼容映射；Pi 原名在 `piToolNamesForAgent` 里按精确名处理。 */
 const PI_TOOL_ALIASES: Record<string, readonly string[]> = {
@@ -380,19 +378,13 @@ export function piToolNamesForAgent(
       continue;
     }
     const name = rawName.toLowerCase();
-    const web = PI_WEB_TOOL_ALIASES[name];
-    if (web) {
-      // 联网工具由扩展注册，名字对上了就进白名单；未安装时只是多一个无效项。
-      for (const mapped of web) allowed.add(mapped);
-      continue;
-    }
     const builtin = PI_TOOL_ALIASES[name];
     if (builtin) {
       // 内置工具只认 available 里真有的实现，SSH 工作区才不会落回本机工具。
       for (const mapped of builtin) if (available.includes(mapped)) allowed.add(mapped);
       continue;
     }
-    // 其余名字当扩展工具原样放行，pi-web-tools 的 one_search / web_fetch 就是这一类。
+    // 其余名字均为扩展工具，按精确名称处理；不依赖特定插件的工具名。
     // 保留原大小写：Pi 按精确名匹配。
     allowed.add(rawName);
   }
@@ -461,7 +453,7 @@ function piRequestedToolTargets(tools: readonly string[] | undefined): string[] 
       continue;
     }
     const lower = name.toLowerCase();
-    const mapped = PI_WEB_TOOL_ALIASES[lower] ?? PI_TOOL_ALIASES[lower];
+    const mapped = PI_TOOL_ALIASES[lower];
     if (mapped) {
       for (const target of mapped) targets.add(target);
       continue;
@@ -486,6 +478,18 @@ export async function runZcodeSubagent(input: {
   onImageDiagnostic?: (diagnostic: SessionImageDiagnostic) => void;
   onRequestDiagnostic?: (diagnostic: RequestDiagnostic) => void;
   check?: ToolPermissionCheck;
+  /** 只有需要非内置工具的子会话才向 Host 请求原生装配。 */
+  nativePiExtensions?: (sessionId: string) => Promise<NativePluginPiExtensionPlan>;
+  listNativeStatusTools?: () => Promise<
+    readonly import("@picode/contracts").NativePluginToolBinding[]
+  >;
+  /** Parent invocation-scoped callback; owns projection, cancellation and cleanup. */
+  runNativePluginTool?: (
+    binding: import("@picode/contracts").NativePluginToolBinding,
+    args: unknown,
+    toolCallId: string,
+    signal?: AbortSignal,
+  ) => Promise<string>;
   /** SSH 工作区才传入。本地子会话用 Pi 内置工具，好让扩展替换 grep/find。 */
   sshTools?: readonly CodingTool[];
   /** 子会话建好后的真实 id。后台派发靠它接管取消与通知。 */
@@ -518,37 +522,82 @@ export async function runZcodeSubagent(input: {
   if (launchModel.error) return `${SUBAGENT_FAILED_PREFIX} ${launchModel.error}`;
   const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } = piCoding();
   const requestedTargets = piRequestedToolTargets(input.profile.tools);
-  const extensionToolNames = requestedTargets.filter((name) => !PI_BUILTIN_NAME_SET.has(name));
-  const extensionPaths: string[] = [];
-  const extensionTools: string[] = [];
-  if (extensionToolNames.length > 0) {
-    // 白名单只管声明；提供工具的扩展要按名字反查并显式加载，不能把用户全部插件再起一份。
-    const wanted = new Set(extensionToolNames);
-    for (const extension of await listPiAgentExtensions(input.cwd, input.agentDir)) {
-      if (!extension.tools.some((tool) => wanted.has(tool))) continue;
-      extensionPaths.push(extension.path);
-      extensionTools.push(...extension.tools);
-    }
-  }
-  const available = [
-    ...(input.sshTools?.map((tool) => tool.name) ?? piLocalToolNames()),
-    ...extensionTools,
-  ];
-  const allowed = piToolNamesForAgent(input.profile.tools, available, input.profile.toolsExclude);
-  // 设置页显式配过的扩展工具是产品承诺：缺 provider 就失败，而不是静默少一个。
-  // 内置工具的平台差异（如非 Windows 的 powershell）和角色默认缺失只静默裁剪。
-  if (input.profile.toolsSource === "override") {
-    const missing = requestedTargets.filter(
-      (name) => !PI_BUILTIN_NAME_SET.has(name) && !available.includes(name),
-    );
-    if (missing.length > 0)
-      return `${SUBAGENT_FAILED_PREFIX} tools not available: ${missing.join(", ")}`;
-  }
+  const wanted = new Set(
+    requestedTargets.filter(
+      (name) =>
+        isChildToolName(name) &&
+        !PI_BUILTIN_NAME_SET.has(name) &&
+        !input.profile.toolsExclude?.includes(name),
+    ),
+  );
   const childDir = join(
     dirname(input.parentSessionFile),
     basename(input.parentSessionFile, ".jsonl"),
     "picode-subagent",
   );
+  const sessionManager = SessionManager.create(input.cwd, childDir);
+  const pluginPlan =
+    wanted.size > 0 ? await planZcodePluginSession(input.cwd, input.agentDir) : undefined;
+  const extensionPaths: string[] = [];
+  const available = input.sshTools?.map((tool) => tool.name) ?? piLocalToolNames();
+  const claimed = new Set<string>(PI_BUILTIN_NAME_SET);
+  if (pluginPlan) {
+    for (const extension of await listPiAgentExtensions(input.cwd, input.agentDir, pluginPlan)) {
+      const selected = extension.tools.filter((name) => wanted.has(name) && !claimed.has(name));
+      if (selected.length === 0) continue;
+      extensionPaths.push(extension.path);
+      for (const name of selected) {
+        claimed.add(name);
+        available.push(name);
+      }
+    }
+  }
+  const packagePlan = [...wanted].some((name) => !claimed.has(name))
+    ? await input.nativePiExtensions?.(sessionManager.getSessionId())
+    : undefined;
+  using packageScope = { [Symbol.dispose]: () => packagePlan?.dispose() };
+  const packageFactories = [];
+  for (const { entry, tools } of await scanPackagePiTools(
+    input.cwd,
+    input.agentDir,
+    packagePlan?.entries ?? [],
+  )) {
+    const selected = new Set(tools.filter((name) => wanted.has(name) && !claimed.has(name)));
+    if (selected.size === 0) continue;
+    for (const name of selected) {
+      claimed.add(name);
+      available.push(name);
+    }
+    packageFactories.push(childPackagePiToolFactory(packageFactories.length, entry, selected));
+  }
+  const runNativePluginTool = input.runNativePluginTool;
+  const nativeStatusTools: import("@picode/contracts").NativePluginToolBinding[] = [];
+  if (runNativePluginTool && [...wanted].some((name) => !claimed.has(name))) {
+    for (const binding of (await input.listNativeStatusTools?.()) ?? []) {
+      const { name } = binding.tool;
+      if (
+        binding.kind !== "status" ||
+        !isChildToolName(name) ||
+        !wanted.has(name) ||
+        claimed.has(name)
+      )
+        continue;
+      claimed.add(name);
+      available.push(name);
+      nativeStatusTools.push(binding);
+    }
+  }
+  const allowed = piToolNamesForAgent(
+    input.profile.tools,
+    available,
+    input.profile.toolsExclude,
+  ).filter((name) => available.includes(name));
+  if (input.profile.toolsSource === "override") {
+    const missing = [...wanted].filter((name) => !available.includes(name));
+    if (missing.length > 0)
+      return `${SUBAGENT_FAILED_PREFIX} tools not available: ${missing.join(", ")}`;
+  }
+  if (input.signal?.aborted) return SUBAGENT_CANCELLED_TEXT;
   await mkdir(childDir, { recursive: true });
   // 子会话要拿到用户 Pi 包里的联网工具，就得让 Pi 看到 packages。
   // packages 按 global / project 两个 scope 读，合并成一份会弄丢其中一边；
@@ -585,6 +634,41 @@ export async function runZcodeSubagent(input: {
         parentSessionId: input.parentSessionId,
         onDiagnostic: input.onRequestDiagnostic,
       }),
+      ...packageFactories,
+      ...(runNativePluginTool && nativeStatusTools.length > 0
+        ? [
+            {
+              name: "picode-subagent-native-status-tools",
+              hidden: true,
+              factory: (pi: ExtensionAPI) => {
+                pi.on("session_start", () => {
+                  const existing = new Set(pi.getAllTools().map((tool) => tool.name));
+                  for (const binding of nativeStatusTools) {
+                    const { name, description, inputSchema } = binding.tool;
+                    if (existing.has(name)) continue;
+                    pi.registerTool({
+                      name,
+                      label: name,
+                      description,
+                      parameters: inputSchema as Parameters<
+                        ExtensionAPI["registerTool"]
+                      >[0]["parameters"],
+                      execute: async (callId, args, signal) => ({
+                        content: [
+                          {
+                            type: "text",
+                            text: await runNativePluginTool(binding, args, callId, signal),
+                          },
+                        ],
+                        details: undefined,
+                      }),
+                    });
+                  }
+                });
+              },
+            },
+          ]
+        : []),
     ],
     appendSystemPrompt: [input.profile.systemPrompt || input.profile.description].filter(
       (line) => line.trim().length > 0,
@@ -600,16 +684,26 @@ export async function runZcodeSubagent(input: {
     ...(launchModel.model ? { model: launchModel.model } : {}),
     ...(launchModel.thinkingLevel ? { thinkingLevel: launchModel.thinkingLevel } : {}),
     tools: allowed,
+    excludeTools: ["mcp__*", "subagent", "picode_subagent"],
     ...(input.sshTools
       ? { customTools: input.sshTools.filter((tool) => allowed.includes(tool.name)) as never }
       : {}),
     resourceLoader: loader,
-    sessionManager: SessionManager.create(input.cwd, childDir),
+    sessionManager,
     settingsManager: childSettings,
   });
   // 扩展的 session_start 与 resources_discover 只在 bindExtensions 里发；子会话要跑
   // 扩展的请求期 hook 就得显式绑一次。扩展报错不挡子会话，由扩展自己承担。
   await session.bindExtensions({ mode: "print" }).catch(() => undefined);
+  // Pi 动态注册工具时会自动激活，启动完成后重新按角色白名单收口。
+  const registered = new Set(
+    session
+      .getAllTools()
+      .filter((tool) => tool.exposure !== "hidden")
+      .map((tool) => tool.name),
+  );
+  const actualAllowed = allowed.filter((name) => registered.has(name));
+  session.setActiveToolsByName(actualAllowed);
   let cancelled = false;
   const stopChild = () => {
     cancelled = true;
@@ -707,6 +801,10 @@ export async function runZcodeSubagent(input: {
     // abort 可能落在 prompt 之前（后台派发在子会话建好、首轮还没起时就收到取消），
     // 而 session.abort() 在没有 activeRun 时是 no-op。不在这里拦一下，子代理会照常跑完整轮。
     if (cancelled || input.signal?.aborted) return SUBAGENT_CANCELLED_TEXT;
+    if (input.profile.toolsSource === "override") {
+      const unavailable = [...wanted].filter((name) => !actualAllowed.includes(name));
+      if (unavailable.length > 0) throw new Error(`tools not available: ${unavailable.join(", ")}`);
+    }
     await writeRole();
     if (cancelled || input.signal?.aborted) return SUBAGENT_CANCELLED_TEXT;
     await session.prompt(input.task);
@@ -737,6 +835,7 @@ export async function runZcodeSubagent(input: {
     stopUsage();
     release();
     input.signal?.removeEventListener("abort", stopChild);
+    // 子会话先完成 session_shutdown/dispose，再释放本子会话独占的 GUI handle。
     // dispose() 不替扩展收尾；和 Pi 自己的宿主一样，先发一次 session_shutdown。
     // 第三方 handler 不 resolve 时不能卡死父会话，所以给一个有界等待。
     try {

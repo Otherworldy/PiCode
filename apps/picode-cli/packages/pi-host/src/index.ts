@@ -71,6 +71,7 @@ export {
   checkPiPluginUpdates,
   installPiPlugin,
   listPiPlugins,
+  planZcodePluginSession,
   removePiPlugin,
   searchPiPackageCatalog,
   setPiPluginEnabled,
@@ -195,3 +196,5 @@ export type {
   PiSkillView,
   PiSlashCommandView,
 } from "./types.js";
+
+export { isChildToolName } from "./pi-tool-names.js";

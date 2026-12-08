@@ -143,6 +143,7 @@ export async function invokePackagePiExtension(
   pi: ExtensionAPI,
   loaded: LoadedPackagePiExtension,
   trackVirtualModel?: (providerId: string, modelId: string, registered: boolean) => void,
+  configureApi?: (scopedApi: ExtensionAPI) => void,
 ): Promise<void> {
   const scopedApi = Object.create(pi) as ExtensionAPI;
   Object.defineProperty(scopedApi, "gui", {
@@ -167,5 +168,6 @@ export async function invokePackagePiExtension(
       trackVirtualModel(providerId, modelId, false);
     };
   }
+  configureApi?.(scopedApi);
   await loaded.factory(scopedApi);
 }

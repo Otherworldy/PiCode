@@ -167,11 +167,14 @@ nodes:
       - agent profile
       - 子代理
       - 智能体配置
+      - 子代理工具配置
     codeSeeds:
       - file: packages/ui/src/settings/SubagentsSection.tsx
         symbol: SubagentsSection
-      - file: apps/picode-cli/packages/core/src/tool/handlers/agent.ts
-        symbol: agentHandler
+      - file: apps/picode-cli/packages/bootstrap/src/picode-protocol/agent-tool-catalog.ts
+        symbol: getAgentToolCatalog
+      - file: apps/picode-cli/packages/pi-host/src/host-capabilities.ts
+        symbol: runZcodeSubagent
   - id: state.subagent-form-draft
     kind: state-owner
     label: Subagent form draft

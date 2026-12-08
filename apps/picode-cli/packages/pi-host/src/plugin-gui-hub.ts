@@ -150,6 +150,13 @@ export class PluginGuiHub implements HubHandleHost {
     return revision;
   }
 
+  clearSessionState(workspaceKey: string, sessionId: string): void {
+    for (const [key, state] of this.states) {
+      if (state.workspaceKey === workspaceKey && state.sessionId === sessionId) this.states.delete(key);
+    }
+    this.streamStore.clearSession(workspaceKey, sessionId);
+  }
+
   readSurfaceSnapshot(input: {
     pluginId: string;
     surfaceId: string;

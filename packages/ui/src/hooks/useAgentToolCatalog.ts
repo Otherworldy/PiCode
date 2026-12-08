@@ -13,7 +13,7 @@ export interface AgentToolCatalogState {
 const EMPTY_STATE: AgentToolCatalogState = { tools: [], loading: false, error: null };
 
 /**
- * 内置角色工具编辑器的候选项：workspace 级现扫 Pi 内置工具与用户包扩展工具。
+ * 内置角色工具编辑器的候选项：workspace 级现扫 Pi 内置、Pi 扩展与 PiCode 原生插件工具。
  * 设置页没有活动会话，所以不带 sessionId；没有 workspace 时不请求，由调用方退回当前工具名。
  */
 export function useAgentToolCatalog(options: {

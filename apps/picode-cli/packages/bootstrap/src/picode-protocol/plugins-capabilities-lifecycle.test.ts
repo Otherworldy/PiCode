@@ -10,7 +10,7 @@ import {
   readLocalPluginInstallDigest,
 } from "@picode/adapters/plugins";
 import { pluginMcpServerName, ZCODE_OFFICIAL_PLUGIN_MARKETPLACE } from "@picode/contracts";
-import { zcodeProtocolMethods } from "@picode/shared";
+import { zcodeAgentToolCatalogResultSchema, zcodeProtocolMethods } from "@picode/shared";
 import { createPiCapabilityPorts } from "./pi-capabilities.js";
 import { ZCodeProtocolAgentServer } from "./server.js";
 import type { ZCodeProtocolAgentServerContext } from "./server-types.js";
@@ -104,10 +104,19 @@ test(
       writeFile(serverFile, MCP_SERVER),
       writeFile(join(sourcePath, "status.mjs"), "export function main() {}\n"),
       writeFile(
+        join(sourcePath, "tools.mjs"),
+        `export default (pi) => {
+        pi.gui.publishState("scan-probe", { leaked: true });
+        pi.registerTool({ name: "native_catalog_probe", description: "Probe",
+          parameters: { type: "object" }, execute: async () => ({ content: [] }) });
+      };`,
+      ),
+      writeFile(
         join(manifestDir, "plugin.json"),
         JSON.stringify({
           name,
           version: "1.0.0",
+          piExtensions: ["tools.mjs"],
           contributions: {
             schemaVersion: 1,
             entries: [
@@ -139,15 +148,6 @@ test(
       join(workspaceConfig, "config.json"),
       JSON.stringify({ plugins: { enabledPlugins: { [pluginId]: true } } }),
     );
-    await grantPluginCapabilities({
-      capabilities: ["status"],
-      storageRoot: pluginStorage,
-      target: {
-        officialMarketplace: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
-        record,
-        rootPath: record.installPath,
-      },
-    });
     const protocol = new ZCodeProtocolAgentServer({ cwd: workspacePath, env });
     try {
       const context = Reflect.get(protocol, "context") as ZCodeProtocolAgentServerContext;
@@ -165,6 +165,41 @@ test(
         (retired.error.data as { reasonCode: string }).reasonCode,
         "plugin_capability_unsupported",
       );
+      const catalog = async () => {
+        const response = await protocol.handleMessage({
+          id: 2,
+          method: zcodeProtocolMethods.agentToolCatalog,
+          params: { workspace: { workspaceKey: workspacePath, workspacePath } },
+        });
+        assert.ok(response && "result" in response, JSON.stringify(response));
+        return zcodeAgentToolCatalogResultSchema.parse(response.result).tools;
+      };
+      const beforeGrant = await catalog();
+      assert.equal(
+        beforeGrant.some((tool) => tool.name === "report_progress"),
+        false,
+      );
+      // 同包 Pi 扩展遵循装配授权，声明式 status 则须单独获授能力。
+      assert.equal(
+        beforeGrant.some((tool) => tool.name === "native_catalog_probe"),
+        true,
+      );
+      await grantPluginCapabilities({
+        capabilities: ["status"],
+        storageRoot: pluginStorage,
+        target: {
+          officialMarketplace: ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
+          record,
+          rootPath: record.installPath,
+        },
+      });
+      const firstCatalog = await catalog();
+      for (const name of ["native_catalog_probe", "report_progress"]) {
+        assert.deepEqual(
+          firstCatalog.find((tool) => tool.name === name),
+          { name, source: "nativePlugin" },
+        );
+      }
       const ports = createPiCapabilityPorts(() => context);
       const [binding] = await ports.nativePluginTools!(workspacePath);
       assert.ok(binding);
@@ -210,6 +245,39 @@ test(
         assert.equal(ports.verifyNativePluginTool!(binding), false);
         assert.equal(await ports.verifyNativePluginToolInstall!(binding), false);
         assert.deepEqual(await ports.nativePluginTools!(workspacePath), []);
+        assert.equal(
+          (await catalog()).some((tool) => tool.name === "report_progress"),
+          false,
+        );
+        const held = await ports.nativePluginPiExtensions!({
+          cwd: workspacePath,
+          sessionId: "held",
+        });
+        try {
+          const heldEntry = held.entries.find((entry) => entry.pluginId === pluginId);
+          assert.equal(heldEntry?.isCurrent?.(), true);
+          for (const enabled of [false, true]) {
+            const change = await protocol.handleMessage({
+              id: enabled ? 4 : 3,
+              method: zcodeProtocolMethods.pluginsSetEnabled,
+              params: {
+                pluginId,
+                enabled,
+                scope: "workspace",
+                workspace: { workspaceKey: workspacePath, workspacePath },
+              },
+            });
+            assert.ok(change && "result" in change, JSON.stringify(change));
+            assert.equal(
+              (await catalog()).some((tool) => tool.name === "native_catalog_probe"),
+              enabled,
+            );
+            // 重新启用也不能让上一代子会话里的工具复活。
+            assert.equal(heldEntry?.isCurrent?.(), false);
+          }
+        } finally {
+          held.dispose();
+        }
       } finally {
         await session.dispose();
       }

@@ -162,6 +162,10 @@ export class NativePluginRuntimeGenerations {
     };
   }
 
+  assemblyId(workspaceKey: string, pluginId: string): string | undefined {
+    return this.generations.get(generationKey(workspaceKey, pluginId))?.assemblyId;
+  }
+
   /** 某个已签发绑定所属的装配代次：装配工作区按绑定的作用域与附件推导。 */
   snapshotForBinding(binding: NativePluginBinding): NativePluginRuntimeGeneration | undefined {
     return this.snapshot(bindingWorkspaceKey(binding), binding.pluginId);

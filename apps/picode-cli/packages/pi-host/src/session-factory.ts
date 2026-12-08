@@ -853,6 +853,12 @@ export function createSdkSessionFactory(
     const sshTools = ssh ? piCoding().createCodingTools(input.cwd, sshCodingToolOptions(ssh)) : [];
     let live: CreateAgentSessionResult["session"] | undefined;
     let subagentResults: ReturnType<typeof createSubagentResultDelivery> | undefined;
+    const prepareNativePiExtensions = !isolated && input.loadExtensions && !input.omitHostExtensions && !ssh
+      ? options.capabilities?.nativePluginPiExtensions
+      : undefined;
+    const listNativePluginTools = options.capabilities?.nativePluginTools;
+    const listNativeStatusTools =
+      runNativePluginTool && listNativePluginTools ? () => listNativePluginTools(input.cwd) : undefined;
     // 子会话要写在真实父文件旁边，目录页才扫得到。
     const launchSubagent = (
       profile: ZcodeSubagentProfile,
@@ -884,6 +890,16 @@ export function createSdkSessionFactory(
         ...(requestedModel ? { requestedModel } : {}),
         ...(requestedThought ? { requestedThought } : {}),
         ...(sshTools.length > 0 ? { sshTools } : {}),
+        nativePiExtensions: prepareNativePiExtensions
+          ? (sessionId) => prepareNativePiExtensions({
+              cwd: input.workspacePath ?? input.cwd,
+              workspaceIdentity: input.workspaceIdentity,
+              sessionId,
+              transient: true,
+            })
+          : undefined,
+        listNativeStatusTools,
+        runNativePluginTool,
       });
     };
     // 后台派发的所有者是这个会话：并发上限、取消与结果投递都只在它这里。

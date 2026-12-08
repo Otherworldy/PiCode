@@ -4009,6 +4009,9 @@ const enUS: Record<string, string> = {
   "settings.subagents.form.tools.mode.custom": "Custom allowed tools",
   "settings.subagents.form.tools.builtin.hint":
     "Options come from the Pi runtime of the selected workspace. Unchecked tools are not declared to this SubAgent.",
+  "settings.subagents.form.tools.source.builtin": "Built-in",
+  "settings.subagents.form.tools.source.extension": "Pi extension",
+  "settings.subagents.form.tools.source.nativePlugin": "PiCode plugin",
   "settings.subagents.form.tools.builtin.loading": "Loading available tools…",
   "settings.subagents.form.tools.builtin.restore": "Restore role default",
   "settings.subagents.form.tools.builtin.all": "Use all built-in tools",

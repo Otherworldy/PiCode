@@ -16,7 +16,8 @@
   "scripts": {
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
-    "test:e2e:session-pane-subagent-panel": "node test/session-pane-subagent-panel-browser.mjs"
+    "test:e2e:session-pane-subagent-panel": "node test/session-pane-subagent-panel-browser.mjs",
+    "test:e2e:subagent-native-tools": "node test/subagent-native-tools-browser.mjs"
   },
   "dependencies": {
     "@aiden0z/pptx-renderer": "1.2.4",

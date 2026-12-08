@@ -440,11 +440,13 @@ function ToolCheckbox({
   checked,
   disabled,
   label,
+  sourceLabel,
   onToggle,
 }: {
   checked: boolean;
   disabled: boolean;
   label: string;
+  sourceLabel?: string;
   onToggle: () => void;
 }) {
   return (
@@ -474,6 +476,11 @@ function ToolCheckbox({
       <span className="min-w-0 flex-1 truncate text-ui-base font-medium text-foreground">
         {label}
       </span>
+      {sourceLabel ? (
+        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-ui-xs text-muted-foreground">
+          {sourceLabel}
+        </span>
+      ) : null}
       {RISKY_TOOLS.has(label) ? (
         <span className="size-1.5 shrink-0 rounded-full bg-destructive" aria-hidden="true" />
       ) : null}
@@ -893,6 +900,10 @@ function SubagentForm({
     [builtIn, initial?.name],
   );
   const catalogTools = useMemo(() => (toolCatalog ?? []).map((tool) => tool.name), [toolCatalog]);
+  const toolSources = useMemo(
+    () => new Map(toolCatalog?.map(({ name, source }) => [name, source])),
+    [toolCatalog],
+  );
   const builtinCatalogTools = useMemo(
     () => (toolCatalog ?? []).filter((tool) => tool.source === "builtin").map((tool) => tool.name),
     [toolCatalog],
@@ -1374,6 +1385,13 @@ function SubagentForm({
                       saving || (builtInToolsMode === "inherit" && builtinCatalogTools.length === 0)
                     }
                     label={subagentToolLabel(tool)}
+                    sourceLabel={
+                      toolSources.has(tool)
+                        ? intl.formatMessage({
+                            id: `settings.subagents.form.tools.source.${toolSources.get(tool)}`,
+                          })
+                        : undefined
+                    }
                     onToggle={() => toggleTool(tool)}
                   />
                 ))}

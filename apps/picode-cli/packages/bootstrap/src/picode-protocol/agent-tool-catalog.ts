@@ -1,13 +1,52 @@
-// 子智能体工具清单：设置页给内置角色勾工具时的候选项。
-// workspace 级、无会话，照 skills/referenceCatalog 的先例每次现扫，不缓存。
-import { zcodeAgentToolCatalogParamsSchema, type ZCodeAgentToolCatalogResult } from "@picode/shared";
-import { listPiAgentTools } from "@picode/pi-host";
+// 设置页按目标工作区即时扫描工具候选，不依赖活动会话。
+import { randomUUID } from "node:crypto";
+import {
+  isRemoteWorkspaceIdentity,
+  zcodeAgentToolCatalogParamsSchema,
+  type ZCodeAgentToolCatalogResult,
+} from "@picode/shared";
+import {
+  isChildToolName,
+  listPiAgentTools,
+  planZcodePluginSession,
+  readProcessSshRemoteSpec,
+} from "@picode/pi-host";
+import { createPiCapabilityPorts } from "./pi-capabilities.js";
 import { parseParams, type ZCodeProtocolAgentServerContext } from "./server-types.js";
 
 export async function getAgentToolCatalog(
-  _context: ZCodeProtocolAgentServerContext,
+  context: ZCodeProtocolAgentServerContext,
   rawParams: unknown,
 ): Promise<ZCodeAgentToolCatalogResult> {
-  const params = parseParams(zcodeAgentToolCatalogParamsSchema, rawParams);
-  return { tools: await listPiAgentTools(params.workspace.workspacePath) };
+  const { workspace } = parseParams(zcodeAgentToolCatalogParamsSchema, rawParams);
+  const { workspacePath: cwd, workspaceIdentity } = workspace;
+  const pluginPlan = await planZcodePluginSession(cwd);
+  const supportsNative =
+    !workspace.remoteSessionId &&
+    !isRemoteWorkspaceIdentity(workspaceIdentity ?? "") &&
+    !readProcessSshRemoteSpec(cwd);
+  const ports = createPiCapabilityPorts(() => context);
+  const nativePlan = supportsNative
+    ? await ports.nativePluginPiExtensions?.({
+        cwd,
+        workspaceIdentity,
+        sessionId: `tool-catalog:${randomUUID()}`,
+      })
+    : undefined;
+  try {
+    const [tools, statusTools] = await Promise.all([
+      listPiAgentTools(cwd, undefined, pluginPlan, nativePlan?.entries),
+      supportsNative ? ports.nativePluginTools?.(cwd) : undefined,
+    ]);
+    const names = new Set(tools.map((tool) => tool.name));
+    for (const binding of statusTools ?? []) {
+      const { name } = binding.tool;
+      if (binding.kind !== "status" || !isChildToolName(name) || names.has(name)) continue;
+      names.add(name);
+      tools.push({ name, source: "nativePlugin" });
+    }
+    return { tools: tools.sort((left, right) => left.name.localeCompare(right.name)) };
+  } finally {
+    nativePlan?.dispose();
+  }
 }

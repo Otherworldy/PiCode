@@ -2832,8 +2832,8 @@ export type ZCodeSkillsReferenceCatalogResult = z.infer<
 >;
 
 // ── 子智能体工具清单──
-// workspace 级、无会话：照 skills/referenceCatalog 的先例，每次调用现扫 Pi 内置工具与
-// 用户包扩展注册的工具。设置页可能没有活动会话，所以不读会话快照，也不收 sessionId。
+// workspace 级、无会话：现扫 Pi 内置工具、Pi 扩展与 PiCode 原生插件工具。
+// 目录项保留工具注册名与来源分类，UI 不推断工具名或插件名。
 export const zcodeAgentToolCatalogParamsSchema = z
   .object({
     workspace: zcodeWorkspaceRefSchema,
@@ -2843,7 +2843,7 @@ export type ZCodeAgentToolCatalogParams = z.infer<typeof zcodeAgentToolCatalogPa
 export const zcodeAgentToolCatalogEntrySchema = z
   .object({
     name: nonEmptyString,
-    source: z.enum(["builtin", "extension"]),
+    source: z.enum(["builtin", "extension", "nativePlugin"]),
   })
   .strict();
 export type ZCodeAgentToolCatalogEntry = z.infer<typeof zcodeAgentToolCatalogEntrySchema>;
