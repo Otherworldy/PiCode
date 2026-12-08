@@ -2155,6 +2155,8 @@ const ReasoningRowView = memo(function ReasoningRowView({
         <ReasoningTrigger
           streamingText={row.text}
           trailing={
+            // 思考行原先绕过请求详情开关，直接展示了响应耗时。
+            context.showRequestDetails !== false &&
             hasVisibleOwnedConversationStepDuration(
               row,
               context.assistantResponseDurationOwnerRowIds,

@@ -210,16 +210,20 @@ describe("重试状态沿用轮尾运行行", () => {
     },
   );
 
-  it("已有 assistant 正文时，apiRetry 清空就恢复本轮工时和工具次数", () => {
+  it("关闭请求详情时，重试提示仍可见，恢复后省略思考档位", () => {
     const rows = twoChunkRows();
-    const retrying = renderTurn(rows, undefined, retry);
+    rows[0] = runningHeader({
+      lastRequestModel: { providerId: "fixture", modelId: "example-model", thinkingLevel: "high" },
+    });
+    const context = { showRequestDetails: false };
+    const retrying = renderTurn(rows, undefined, retry, context);
     expect(retrying).toContain("继续");
     expect(retrying).toContain("正在重试… 1/10");
 
-    const resumed = renderTurn(rows, undefined, null);
+    const resumed = renderTurn(rows, undefined, null, context);
     expect(resumed).toContain("继续");
     expect(resumed).not.toContain("正在重试");
-    expect(loadingSlotLabel(resumed)).toBe("用时 14 分 6 秒 · 调用 2 次工具");
+    expect(loadingSlotLabel(resumed)).toBe("example-model · 用时 14 分 6 秒 · 调用 2 次工具");
     expect(loadingSlotHtml(resumed)).toContain(statusClass);
     expect(loadingSlotHtml(resumed)).toContain(spinnerClass);
   });
@@ -310,11 +314,51 @@ it.each(["running", "success"] as const)(
     const detailsHidden = renderTurn(rows, STARTED_AT + 55_000, null, {
       showRequestDetails: false,
     });
-    expect(detailsHidden).toContain('data-testid="conversation-row-duration-2"');
+    expect(detailsHidden).toContain('data-row-id="2"');
+    expect(detailsHidden).toContain('data-testid="chat-reasoning-trigger"');
+    expect(detailsHidden).not.toContain('data-testid="conversation-row-duration-2"');
     expect(detailsHidden).toContain('data-row-id="3"');
     expect(detailsHidden).not.toContain('data-testid="conversation-row-duration-3"');
   },
 );
+
+it.each(["streaming", "complete"] as const)(
+  "关闭请求详情时，尚在计时的 %s 思考行不显示耗时",
+  (state) => {
+    const rows = [
+      runningHeader(),
+      {
+        ...reasoningRow(2, STARTED_AT),
+        state,
+        assistantResponseStartedAt: STARTED_AT,
+        assistantResponseTtftMs: 2_000,
+      },
+    ];
+    const now = STARTED_AT + 5_000;
+    expect(renderTurn(rows, now)).toContain("首 2 秒 · 总 5 秒");
+    const hidden = renderTurn(rows, now, null, { showRequestDetails: false });
+    expect(hidden).not.toContain('data-testid="conversation-row-duration-2"');
+    expect(hidden).toContain('data-testid="chat-reasoning-trigger"');
+    if (state === "streaming") expect(hidden).toContain("正在思考");
+    expect(renderTurn(rows, now + 2_000, null, { showRequestDetails: true })).toContain(
+      "首 2 秒 · 总 7 秒",
+    );
+  },
+);
+
+it("只读分享展示思考行已持久化的耗时", () => {
+  const rows: ConversationRow[] = [
+    runningHeader(),
+    {
+      ...reasoningRow(2, STARTED_AT),
+      state: "complete",
+      assistantResponseTtftMs: 2_000,
+      assistantResponseDurationMs: 5_000,
+    },
+  ];
+  const html = renderToStaticMarkup(<ConversationShareReadonlyTimeline rows={rows} />);
+  expect(html).toContain("首 2 秒 · 总 5 秒");
+});
 
 it.each([undefined, "tool-response", "answer-response"])(
   "正文不展示步骤耗时，不依赖 response 身份：%s",
@@ -436,7 +480,46 @@ it.each([
   expect(loadingSlotLabel(renderTurn(rows))).toBe(
     `free/deepseek-v4.1-flash${expected} · 用时 14 分 6 秒 · 调用 2 次工具`,
   );
+  const hidden = renderTurn(rows, undefined, null, { showRequestDetails: false });
+  expect(loadingSlotLabel(hidden)).toBe(
+    "free/deepseek-v4.1-flash · 用时 14 分 6 秒 · 调用 2 次工具",
+  );
+  expect(loadingSlotHtml(hidden)).toContain("animate-spin");
 });
+
+it.each(["timelineOnly", "backgroundResult"] as const)(
+  "轮尾 %s 布局也遵循显示请求情况设置",
+  (layout) => {
+    const requestModel = { providerId: "fixture", modelId: "example-model", thinkingLevel: "high" };
+    const rows: ConversationRow[] =
+      layout === "timelineOnly"
+        ? [
+            runningHeader({ lastRequestModel: requestModel }),
+            {
+              rowId: 2,
+              turnId: "t1",
+              createdAt: STARTED_AT + 1_000,
+              createdAtSeq: 2,
+              kind: "timelineMarker",
+              lane: "assistantWork",
+              marker: { type: "compact", origin: "manual", status: "success" },
+            },
+          ]
+        : [
+            runningHeader({
+              origin: "backgroundResult",
+              originMeta: { backgroundSource: "bash", title: "后台结果", workId: "bg-1" },
+              lastRequestModel: requestModel,
+            }),
+            textRow(2),
+          ];
+    const visible = renderTurn(rows);
+    if (layout === "backgroundResult") expect(visible).toContain("后台结果");
+    expect(loadingSlotLabel(visible)).toBe("example-model · 高 · 用时 14 分 6 秒");
+    const hidden = renderTurn(rows, undefined, null, { showRequestDetails: false });
+    expect(loadingSlotLabel(hidden)).toBe("example-model · 用时 14 分 6 秒");
+  },
+);
 
 describe("工作块折叠标题的工时口径", () => {
   it("整轮还在跑时，工作块标题报当前动作，工时和次数只报在轮尾", () => {

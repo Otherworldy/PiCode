@@ -50,6 +50,19 @@ function turn(sequence: number, options: { tools: number; reply: string }): Conv
       origin: "realUser",
     },
   ];
+  if (scenario === "request-details") {
+    rows.push({
+      rowId: (rowId += 1),
+      turnId,
+      createdAt: rowId,
+      createdAtSeq: rowId,
+      kind: "reasoning",
+      text: "Historical reasoning content",
+      state: "complete",
+      assistantResponseTtftMs: 2_000,
+      assistantResponseDurationMs: 5_000,
+    });
+  }
   for (let index = 0; index < options.tools; index += 1) {
     rows.push({
       rowId: (rowId += 1),
@@ -79,6 +92,57 @@ function turn(sequence: number, options: { tools: number; reply: string }): Conv
   return rows;
 }
 
+function activeTurn(): ConversationRow[] {
+  const turnId = "turn:2";
+  const startedAt = Date.now() - 12_000;
+  return [
+    {
+      rowId: 201,
+      turnId,
+      createdAt: startedAt,
+      createdAtSeq: 201,
+      kind: "turnHeader",
+      origin: "userInput",
+      executionKind: "agent",
+      state: "running",
+      startedAt,
+      activeMs: 12_000,
+      lastRequestModel: { providerId: "fixture", modelId: "fixture-model", thinkingLevel: "high" },
+    },
+    {
+      rowId: 202,
+      turnId,
+      createdAt: startedAt,
+      createdAtSeq: 202,
+      kind: "userInput",
+      text: "question 2",
+      origin: "realUser",
+    },
+    {
+      rowId: 203,
+      turnId,
+      createdAt: startedAt + 1_000,
+      createdAtSeq: 203,
+      kind: "toolCall",
+      toolCallId: "call-2-0",
+      toolName: "Read",
+      status: "success",
+      inputText: '{"path":"hello.txt"}',
+    },
+    {
+      rowId: 204,
+      turnId,
+      createdAt: startedAt + 5_000,
+      createdAtSeq: 204,
+      kind: "reasoning",
+      text: "Live reasoning content",
+      state: "streaming",
+      assistantResponseStartedAt: startedAt + 2_000,
+      assistantResponseTtftMs: 3_000,
+    },
+  ];
+}
+
 // underfilled：压缩后尾窗只剩分隔线加一句回复，内容高度不足一屏。
 // tall：同样可以继续上翻，但内容已超一屏，不能触发欠满补拉。
 const rows =
@@ -86,7 +150,9 @@ const rows =
     ? Array.from({ length: 14 }, (_, index) =>
         turn(index + 1, { tools: 1, reply: `answer ${index + 1}` }),
       ).flat()
-    : turn(1, { tools: scenario === "request-details" ? 2 : 1, reply: "done" });
+    : scenario === "request-details"
+      ? [...turn(1, { tools: 2, reply: "done" }), ...activeTurn()]
+      : turn(1, { tools: 1, reply: "done" });
 const canLoadOlder = scenario !== "no-older" && scenario !== "request-details";
 
 // 这个 fixture 不加载 Tailwind，flex/overflow 类名不产生任何布局。被测事实正是
