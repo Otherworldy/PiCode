@@ -1,5 +1,20 @@
 # Changelog
 
+## [5.0.0-beta.4](https://github.com/Otherworldy/PiCode/compare/v5.0.0-beta.3...v5.0.0-beta.4) (2026-12-08)
+
+### 新功能
+
+* **workspace** 移除工作区 Todos 功能 ([d01dabe](https://github.com/Otherworldy/PiCode/commit/d01dabe9584351e2805ea32afb661f6a754489e6))
+
+
+### 其他变更
+
+* 清理插件专用适配并修复提问状态展示 ([a9629ad](https://github.com/Otherworldy/PiCode/commit/a9629ad2afcad19e48356c9a7153ddf425b445db))
+
+* 修复任务路径复制为 Pi 会话 JSONL 路径 ([e4f8cfe](https://github.com/Otherworldy/PiCode/commit/e4f8cfe3804ddecc6546215221d64be6cfb739e1))
+
+* 支持子代理使用 PiCode 原生插件工具 ([5be097f](https://github.com/Otherworldy/PiCode/commit/5be097f201d3f7a1c764a3a2b61edf71b413d3d0))
+
 ## [5.0.0-beta.3](https://github.com/Otherworldy/PiCode/compare/514d0a7c7f1bc11495ae1af7493cc6c8ddee77ed...v5.0.0-beta.3) (2026-12-03)
 
 ### 新功能
