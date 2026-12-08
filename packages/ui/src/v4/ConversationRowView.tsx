@@ -93,7 +93,9 @@ import { ToolCallBlock } from "@/ToolCallBlocks.js";
 import {
   ConversationStepDuration,
   hasVisibleOwnedConversationStepDuration,
+  resolveResponseDurationMs,
 } from "@/v4/ConversationStepDuration.js";
+import { formatConversationWorkDuration } from "@/v4/conversationWorkDuration.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { logger } from "@/logger.js";
 import { PluginUiModelContextChip, formatPluginDisplayName } from "@/plugin-ui/index.js";
@@ -2135,6 +2137,7 @@ const ReasoningRowView = memo(function ReasoningRowView({
   context: ConversationRowRenderContext;
   contentVariant?: "default" | "nested";
 }) {
+  const { intl, locale } = useZCodeIntl();
   const streaming = row.state === "streaming";
   // 外观对齐旧 ThoughtBlock（旧版 chatMessageParts）：ai-elements Reasoning
   // 折叠组件。交互调整原因：流式 reasoning 默认展开会持续挤压工具和正文空间；
@@ -2143,6 +2146,21 @@ const ReasoningRowView = memo(function ReasoningRowView({
   if (streaming && row.text.length === 0) {
     return null;
   }
+  const showRequestDetails = context.showRequestDetails !== false;
+  const hasOwnedDuration = hasVisibleOwnedConversationStepDuration(
+    row,
+    context.assistantResponseDurationOwnerRowIds,
+    context.stepDurationNowMs,
+  );
+  // 关闭明细时保留响应总耗时，沿用同一行归属与实时计时。
+  const compactDuration =
+    !showRequestDetails && hasOwnedDuration
+      ? formatConversationWorkDuration(
+          resolveResponseDurationMs(row, context.stepDurationNowMs),
+          intl,
+          locale,
+        )
+      : null;
   return (
     <RowShell rowId={row.rowId}>
       <Reasoning
@@ -2154,14 +2172,20 @@ const ReasoningRowView = memo(function ReasoningRowView({
         {/* 附件重构合并时误丢了 streamingText 接线，导致摘要组件仍在但永远收到空文本。 */}
         <ReasoningTrigger
           streamingText={row.text}
+          getThinkingMessage={
+            compactDuration === null
+              ? undefined
+              : () => (
+                  <span className="font-medium text-foreground-subtlest">
+                    {intl.formatMessage(
+                      { id: "chat.reasoning.thoughtFor" },
+                      { duration: compactDuration },
+                    )}
+                  </span>
+                )
+          }
           trailing={
-            // 思考行原先绕过请求详情开关，直接展示了响应耗时。
-            context.showRequestDetails !== false &&
-            hasVisibleOwnedConversationStepDuration(
-              row,
-              context.assistantResponseDurationOwnerRowIds,
-              context.stepDurationNowMs,
-            ) ? (
+            showRequestDetails && hasOwnedDuration ? (
               <span className="inline-flex shrink-0 items-center">
                 <ConversationStepDuration row={row} nowMs={context.stepDurationNowMs} />
               </span>

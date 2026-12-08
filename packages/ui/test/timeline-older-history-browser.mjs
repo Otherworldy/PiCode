@@ -170,6 +170,8 @@ try {
     } else {
       assert.equal(await historyReasoningTiming.count(), 0, "historical reasoning timing");
       assert.equal(await liveReasoningTiming.count(), 0, "live reasoning timing");
+      await historyReasoning.getByText("思考了 5 秒", { exact: true }).waitFor();
+      await liveReasoning.getByText(/^思考了 \d+ 秒$/).waitFor();
     }
   };
   await requestDetailsOn.waitFor();
