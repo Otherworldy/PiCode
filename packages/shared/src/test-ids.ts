@@ -80,6 +80,7 @@ export const TID_BROWSER_BACK_BUTTON = "browser-back-button";
 export const TID_BROWSER_FORWARD_BUTTON = "browser-forward-button";
 /** 浏览器刷新按钮 */
 export const TID_BROWSER_REFRESH_BUTTON = "browser-refresh-button";
+export const TID_BROWSER_EXIT_FULLSCREEN = "browser-exit-fullscreen";
 /** 浏览器自由尺寸模式按钮 */
 export const TID_BROWSER_RESPONSIVE_BUTTON = "browser-responsive-button";
 /** 浏览器自由尺寸视口 */

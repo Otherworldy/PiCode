@@ -15,7 +15,7 @@ import {
 import { buildBrowserViewCloseTabNotification } from "./browserView/browserCloseTabNotification.js";
 import { BrowserGuestManager } from "./browserView/browserGuestManager.js";
 import { createElectronBrowserWebmRecorder } from "./browserView/electronBrowserWebmRecorder.js";
-import { installBrowserRestoreBootstrapProtocol } from "./browserView/browserRestoreBootstrapProtocol.js";
+import { initializeEmbeddedBrowserSession } from "./embeddedBrowserSession.js";
 import {
   createLocalMediaPreviewPathRegistry,
   installLocalMediaPreviewProtocol,
@@ -52,7 +52,6 @@ import {
   takeDesktopPetSettingsRestore,
 } from "./pet/petController.js";
 import { createDesktopBrowserScreenshotSurfaceCoordinator } from "./browserView/browserScreenshotSurfaceCoordinatorWiring.js";
-import { EMBEDDED_BROWSER_PARTITION } from "./browserDataManager.js";
 import { EmbeddedBrowserJavaScriptDialogController } from "./embeddedBrowserJavaScriptDialog.js";
 import {
   browserOperationResetsResizeBaseline,
@@ -1332,6 +1331,7 @@ let nativePluginPreviewServer: NativePluginPreviewServerHandle | undefined;
 
 app.whenReady().then(async () => {
   markMainLaunchAppReady();
+  initializeEmbeddedBrowserSession();
   try {
     nativePluginPreviewServer = await startNativePluginPreviewServer({
       mode: "desktop",
@@ -1417,9 +1417,6 @@ app.whenReady().then(async () => {
   });
   // Electron 的 net.request 只能在 app ready 后使用；灰度请求仍是旁路预热，不阻塞首个 Host。
   void desktopContextPromptRollout?.refresh();
-  installBrowserRestoreBootstrapProtocol(
-    session.fromPartition(EMBEDDED_BROWSER_PARTITION).protocol,
-  );
   // Bootstrap: 从设置文件读取自定义数据目录，在所有 host 进程启动前生效
   let loadedBootstrapLocale = false;
   let bootstrapSettings: AppSettings | undefined;

@@ -1,5 +1,5 @@
 /* oxlint-disable eslint(max-lines) -- UnifiedBrowserView 集中维护稳定 webview 的导航、事件和 guest 生命周期；横向滚动链已下沉独立 hook。 */
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import type {
   BrowserViewScreenshotSurfacePreparePayload,
   EmbeddedBrowserViewportPreference,
@@ -12,6 +12,7 @@ import { logger } from "@/logger.js";
 import { BrowserToolbar } from "@/EmbeddedBrowserPaneParts.js";
 import { BrowserViewportSurface } from "@/browser-use/BrowserViewportSurface.js";
 import { BrowserViewportToolbar } from "@/browser-use/BrowserViewportToolbar.js";
+import { bindEmbeddedBrowserFullscreen } from "@/browser-use/embeddedBrowserFullscreen.js";
 import { useBrowserResizeOperationWarning } from "@/browser-use/useBrowserResizeOperationWarning.js";
 import { useBrowserScreenshotSurfaceReady } from "@/browser-use/useBrowserScreenshotSurfaceReady.js";
 import { useEmbeddedBrowserWheelChain } from "@/browser-use/useEmbeddedBrowserWheelChain.js";
@@ -1027,11 +1028,45 @@ export function UnifiedBrowserView({
     }
   }, [logWebviewTeardown, shouldMountWebview]);
 
+  const fullscreenBinding = useRef<ReturnType<typeof bindEmbeddedBrowserFullscreen> | null>(null);
+  const [isPageFullscreen, setIsPageFullscreen] = useState(false);
+  const canPresentFullscreen =
+    isVisible &&
+    isSelected &&
+    isCurrentTask &&
+    shouldMountWebview &&
+    !isEmptyBrowserState &&
+    !browserState.errorMessage &&
+    !browserState.guestFailure;
+
+  useLayoutEffect(() => {
+    if (!webview) return;
+    const binding = bindEmbeddedBrowserFullscreen(webview, setIsPageFullscreen);
+    fullscreenBinding.current = binding;
+    return () => {
+      fullscreenBinding.current = null;
+      binding.dispose();
+    };
+  }, [webview]);
+
+  useLayoutEffect(() => {
+    fullscreenBinding.current?.setEligible(canPresentFullscreen);
+  }, [webview, canPresentFullscreen]);
+
+  const showFullscreenExit = canPresentFullscreen && isPageFullscreen;
+  const exitFullscreen = () => fullscreenBinding.current?.exit();
+
   // inactive 的 display:none 会让 Electron 保留旧 compositor surface，后台截图会按旧表面平铺。
   // prepare 期间的 flex 只用于合成；外层 inert、pointer-events-none 和 aria-hidden 隔离交互与 a11y。
   return (
     <div
       aria-hidden={!isVisible}
+      onKeyDownCapture={(event) => {
+        if (!showFullscreenExit || event.key !== "Escape" || event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        exitFullscreen();
+      }}
       data-browser-screenshot-webview-state={
         screenshotSurfaceRequest ? (webview ? "ready" : "missing") : undefined
       }
@@ -1045,6 +1080,7 @@ export function UnifiedBrowserView({
         browserState={browserState}
         formatMessage={intl.formatMessage}
         onAddressChange={setAddressValue}
+        onExitPageFullscreen={showFullscreenExit ? exitFullscreen : undefined}
         onGoBack={handleGoBack}
         onGoForward={handleGoForward}
         onOpenExternal={handleOpenExternal}
