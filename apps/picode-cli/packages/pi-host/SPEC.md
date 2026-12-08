@@ -196,11 +196,11 @@ sequenceDiagram
 
 后台子代理的结算通知在时间线上画成一张卡，不是一大段正文：摘要行报子智能体图标、角色名和状态词，报告正文收在展开区（默认收起），角色名是右侧子会话详情的入口。卡片靠 `assistantText` 行的 `subagentSettlement` 字段识别，它由 `sendCustomMessage` 的 `details` 投影而来，实时与 jsonl 重放走同一个 `appendCustomMessageEvent`，所以刷新前后长得一样。这条行不是模型答复：不切工作折叠、不当最终答复、不挂复制/分叉/重试（`syncActions` 同样排除）；也不进「已工作」折叠，否则这一轮唯一的结果就被默认收起了。`details` 字段不全时回退成普通正文行。
 
-设置页拥有代理定义：用户 `~/.PiCode/agents`，项目 `<workspace>/.PiCode/agents`，内置 `scout`、`researcher`、`evidence-auditor`、`worker`、`reviewer`、`oracle`、`delegate`。这些角色对齐 [pi-subagents](https://github.com/nicobailon/pi-subagents) 的内置分工、工具和默认思考档位，不再提供 `general-purpose` / `Explore`。Pi 会话挂一个 `picode_subagent` 工具，按这份定义起子会话。子会话按角色的 `tools` 建工具白名单：Pi 内置工具按可用集收口，其它名字按工具名反查提供它的扩展并只加载那几个（`file://` 形式的 `additionalExtensionPaths` + `noExtensions`），不会把用户的全部插件再起一份。codemode、tool-search、MCP 是 Pi 内置扩展，需要注册对应工厂才会加载，子会话不注册，所以本来就不挂。设置页覆盖里显式列出的扩展工具在解析后仍找不到 provider 时直接失败（`subagent failed: tools not available: ...`）；内置工具的平台差异（如非 Windows 的 powershell）与角色默认缺失只静默裁剪，否则没装 web 插件的用户所有内置角色都起不来。用户/项目/插件角色维持原有的静默裁剪。子会话不再挂这个工具，也不挂 MCP。同名的 Pi 插件工具 `subagent` 在主会话上禁用，避免两套定义争用。
+子代理配置中的工具名遵循 Pi 精确工具名；Claude 风格别名仅用于 PiCode 内置工具兼容，不为第三方扩展提供专属别名。扩展工具目录来自当前 workspace 实际可用工具，用户可通过通用工具覆盖为内置子代理选择扩展工具。子代理仅加载被角色配置明确选择且当前有 provider 的扩展。PiCode 内置角色默认不捆绑任何特定扩展工具。
 
 子会话模型和思考档位可以在一次 `picode_subagent` 调用里直接指定，入参是分开的两项：`model` 只写 `provider/model`，`thought` 只写档位。模型优先级是这次调用的 `model`、设置里该角色的模型、Pi `settings.json` 的 `subagents.defaultModel`、父会话当前模型；档位优先级是这次调用的 `thought`、这次 `model` 落到的那次选择自带的档位、角色自己的档位、父会话的 `thinkingLevel`。`model` 里带 `:档位`、或缺 provider / 模型名时按参数错误返回，不启动子会话；模型目录里没有这次指定的模型时返回 `subagent failed: model … is not available`，不回退到角色或父会话。`thought` 只认 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`，其它值同样按参数错误返回，不静默折成 `off`。七档之内还要看目标模型的 `thinkingLevelMap`：模型没声明这个档位就失败并列出它支持的档位（`thought "minimal" is not supported by lens/deepseek-v4.1-flash; supported: low, high, max`），不交给 Pi 自己夹到相邻档。模型没有 `thinkingLevelMap` 时按目录同步的默认四档（`off`/`low`/`medium`/`high`）算，一个档也不支持时写 `supported: none`。这条只约束调用期指定的 `thought`：角色自己配的档位来自设置页、与模型目录同步，仍按原有映射使用。只给了 `model` 没给 `thought` 时，角色自己那档继续用：调用期换模型不会把设置页给角色配的档位一起清掉。`defaultModel` 写了但目录里没有时直接失败，不改用父会话。前后台派发同一套规则：`run_in_background` 不改变这次调用指定的模型和档位。
 
-内置角色的工具面可以被设置页覆盖（`builtInToolOverrides`），覆盖与模型覆盖同一份状态文件，存储与读写规则见 `packages/services/src/subagents/SPEC.md`。设置页候选项来自 `agents/toolCatalog`，由 `listPiAgentTools(cwd)` 现扫 Pi 内置工具与用户包扩展工具。
+内置角色的工具面包含 Pi 内置工具、Pi packages 扩展以及当前工作区启用的 PiCode 管理扩展实际注册的工具。工具目录与子会话 provider 解析共用插件扩展计划并应用启停过滤；工具名来自实际注册。同包原生插件工具在子会话有独立的 GUI 句柄与安装租约，工具执行时复核装配代次。工具目录仍排除 MCP 与子代理派发工具。
 
 ## MCP
 

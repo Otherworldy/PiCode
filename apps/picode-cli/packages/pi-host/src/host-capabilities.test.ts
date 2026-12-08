@@ -48,20 +48,16 @@ test("agent tool names map onto Pi tools", () => {
   ]);
 });
 
-test("web tool names go into the subagent allowlist", () => {
-  const available = ["read", "bash", "edit", "write"];
-  // 联网工具由用户扩展注册，不在 available 里也要留在白名单。
-  assert.deepEqual(piToolNamesForAgent(["WebSearch"], available), ["one_search"]);
-  assert.deepEqual(piToolNamesForAgent(["Read", "web_fetch", "fetch_content"], available), [
-    "read",
-    "web_fetch",
+test("extension tool names pass through exactly and wildcard uses available tools", () => {
+  const available = ["read", "bash", "custom_plan", "CustomSearch"];
+  // 扩展工具名按精确名称处理；不提供插件专属别名。
+  assert.deepEqual(piToolNamesForAgent(["CustomSearch", "custom_plan"], available), [
+    "custom_plan",
+    "CustomSearch",
   ]);
-  assert.deepEqual(
-    piToolNamesForAgent(["one_search", "get_search_content", "source_check"], available),
-    ["one_search", "get_search_content", "source_check"],
-  );
-  // 扩展工具名交给 Pi 按精确名匹配，不能先转小写。
-  assert.deepEqual(piToolNamesForAgent(["custom_plan"], available), ["custom_plan"]);
+  assert.deepEqual(piToolNamesForAgent(["web_search"], available), ["web_search"]);
+  // 通配仅返回当前可用工具，不扩大为某个固定扩展工具清单。
+  assert.deepEqual(piToolNamesForAgent(["*"], available), available);
 });
 
 test("capability tools call PiCode subagents", async () => {

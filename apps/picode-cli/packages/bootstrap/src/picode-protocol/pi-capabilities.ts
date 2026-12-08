@@ -408,8 +408,9 @@ export function createPiCapabilityPorts(
           ? runtime.listAssembledContributions(workspaceKey).flatMap((entry) => {
               if (entry.piExtensions.length === 0) return [];
               const generation = runtime.generationSnapshot(entry.pluginId, workspaceKey);
-              return generation?.viewId === entry.viewId
-                ? [{ ...entry, copyId: generation.copyId }]
+              const assemblyId = runtime.assemblyId(entry.pluginId, workspaceKey);
+              return generation?.viewId === entry.viewId && assemblyId
+                ? [{ ...entry, copyId: generation.copyId, assemblyId }]
                 : [];
             })
           : [];
@@ -473,7 +474,19 @@ export function createPiCapabilityPorts(
             });
             cleanups.push(minted.dispose);
             for (const entryPath of resolvedPaths) {
-              entries.push({ pluginId: plugin.id, entryPath, gui: minted.handle });
+              entries.push({
+                pluginId: plugin.id,
+                entryPath,
+                gui: minted.handle,
+                isCurrent: () => {
+                  const current = resolveZCodePlugins({
+                    configResult: createConfig({ env: context.deps.env, workingDirectory: input.cwd }),
+                    logger: context.logger,
+                    workingDirectory: input.cwd,
+                  }).plugins.find((item) => item.id === plugin.id);
+                  return current?.enabled === true && current.rootPath === plugin.rootPath;
+                },
+              });
             }
           }
         } catch (error) {
@@ -484,7 +497,7 @@ export function createPiCapabilityPorts(
         }
       }
 
-      for (const { pluginId, contributions, piExtensions, viewId, copyId } of assembled) {
+      for (const { pluginId, contributions, piExtensions, viewId, copyId, assemblyId } of assembled) {
         if (!runtime) continue;
         const record = records.get(pluginId);
         if (
@@ -509,7 +522,7 @@ export function createPiCapabilityPorts(
               view,
             });
             view.assertCurrent();
-            if (runtime.generationSnapshot(pluginId, workspaceKey)?.copyId !== view.copyId) {
+            if (runtime.assemblyId(pluginId, workspaceKey) !== assemblyId) {
               continue;
             }
             const declarations = projectDeclaredUiCapabilities(contributions).declarations;
@@ -586,16 +599,16 @@ export function createPiCapabilityPorts(
             cleanups.push(() => {
               void view.release().catch(() => undefined);
             });
+            const isCurrent = () => {
+              try {
+                view.assertCurrent();
+              } catch {
+                return false;
+              }
+              return runtime.assemblyId(pluginId, workspaceKey) === assemblyId;
+            };
             for (const entryPath of resolvedPaths) {
-              entries.push({
-                pluginId,
-                entryPath,
-                gui: minted.handle,
-                isModelRegistrationCurrent: () => {
-                  const generation = runtime.generationSnapshot(pluginId, workspaceKey);
-                  return generation?.viewId === viewId && generation.copyId === copyId;
-                },
-              });
+              entries.push({ pluginId, entryPath, gui: minted.handle, isCurrent, isModelRegistrationCurrent: isCurrent });
             }
             kept = true;
           } finally {
@@ -619,6 +632,7 @@ export function createPiCapabilityPorts(
               // ignore cleanup errors
             }
           }
+          if (input.transient) hub.clearSessionState(workspaceKey, input.sessionId);
         },
       };
     },

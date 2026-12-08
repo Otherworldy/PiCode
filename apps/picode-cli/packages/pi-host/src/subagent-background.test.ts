@@ -241,7 +241,7 @@ test("a resolved failure string notifies as failed", async () => {
   const notes: BackgroundSubagentNotification[] = [];
   const runner = createBackgroundSubagents({
     // `runZcodeSubagent` 的工具缺失与模型缺失走这条返回，不抛异常。
-    run: async () => "subagent failed: tools not available: web_search",
+    run: async () => "subagent failed: tools not available: example_extension_tool",
     notify: (notification) => notes.push(notification),
   });
 

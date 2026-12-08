@@ -18,3 +18,8 @@ export function piLocalToolNames(): string[] {
     (name) => name !== "powershell" || process.platform === "win32",
   );
 }
+
+/** 派发和 MCP 工具没有子会话执行端口。 */
+export function isChildToolName(name: string): boolean {
+  return !name.startsWith("mcp__") && name !== "subagent" && name !== "picode_subagent";
+}

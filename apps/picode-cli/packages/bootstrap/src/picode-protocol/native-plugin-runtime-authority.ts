@@ -255,6 +255,11 @@ export class NativePluginRuntimeAuthority implements NativePluginAuthoritySource
     return this.generations.snapshot(workspaceKey, pluginId);
   }
 
+  /** 启停会更新工作区装配代次，即使同一安装副本仍被其他工作区持有。 */
+  assemblyId(pluginId: string, workspaceKey: string): string | undefined {
+    return this.generations.assemblyId(workspaceKey, pluginId);
+  }
+
   /**
    * 某个已签发绑定所属的装配代次：装配工作区按绑定的作用域与附件推导，不能只看插件 id。
    * runner 用它把执行资源租约钉在与绑定同一代的副本上。

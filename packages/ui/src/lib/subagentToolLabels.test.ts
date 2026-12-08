@@ -18,10 +18,10 @@ test("empty and whitespace entries are dropped", () => {
   assert.deepEqual(mergeSubagentToolOptions(["", "  "], ["read"], undefined), ["read"]);
 });
 
-test("known tools get the same labels as the user-agent tool card", () => {
-  assert.equal(subagentToolLabel("read"), "Read");
-  assert.equal(subagentToolLabel("one_search"), "WebSearch");
-  assert.equal(subagentToolLabel("web_fetch"), "WebFetch");
-  // 扩展工具没有固定译名时保持原名。
+test("extension tools keep their exact Pi registration names", () => {
+  assert.equal(subagentToolLabel("one_search"), "one_search");
+  assert.equal(subagentToolLabel("web_fetch"), "web_fetch");
+  assert.equal(subagentToolLabel("get_search_content"), "get_search_content");
+  assert.equal(subagentToolLabel("source_check"), "source_check");
   assert.equal(subagentToolLabel("custom_lookup"), "custom_lookup");
 });

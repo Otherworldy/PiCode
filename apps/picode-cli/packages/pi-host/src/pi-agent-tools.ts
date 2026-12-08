@@ -1,13 +1,14 @@
 import { pathToFileURL } from "node:url";
-import { piLocalToolNames } from "./pi-tool-names.js";
+import { isChildToolName, piLocalToolNames } from "./pi-tool-names.js";
 import { ensurePiSdk, piCoding } from "./pi-sdk.js";
+import { applyZcodePluginPlan, type ZcodePluginSessionPlan } from "./pi-plugins.js";
 
-/** 子会话拿不到这两个：派发工具不进子会话，同名插件工具在主会话上也被禁用。 */
-const NON_SUBAGENT_TOOL_NAMES = new Set(["subagent", "picode_subagent"]);
+import { scanPackagePiTools } from "./package-pi-tools.js";
+import type { NativePluginPiExtensionEntry } from "./host-capabilities.js";
 
 export interface PiAgentToolEntry {
   name: string;
-  source: "builtin" | "extension";
+  source: "builtin" | "extension" | "nativePlugin";
 }
 
 export interface PiAgentExtensionTools {
@@ -16,16 +17,16 @@ export interface PiAgentExtensionTools {
   tools: string[];
 }
 
-function isChildToolName(name: string): boolean {
-  return !name.startsWith("mcp__") && !NON_SUBAGENT_TOOL_NAMES.has(name);
-}
-
 /**
  * 和 `runZcodeSubagent` 用同一套 loader 配置扫描 Pi 包扩展：
  * 读文件里的 Pi 设置（global / project 两个 scope 的 `packages` 都算），
  * 不注册 codemode / tool-search / MCP 三个内置扩展工厂。
  */
-async function scanPiExtensions(cwd: string, agentDir?: string): Promise<PiAgentExtensionTools[]> {
+async function scanPiExtensions(
+  cwd: string,
+  agentDir?: string,
+  pluginPlan?: ZcodePluginSessionPlan,
+): Promise<PiAgentExtensionTools[]> {
   await ensurePiSdk();
   const { DefaultResourceLoader, SettingsManager } = piCoding();
   const dir = agentDir ?? piCoding().getAgentDir();
@@ -34,8 +35,12 @@ async function scanPiExtensions(cwd: string, agentDir?: string): Promise<PiAgent
     agentDir: dir,
     settingsManager: SettingsManager.create(cwd, dir),
     noSkills: true,
+    ...(pluginPlan?.extensionPaths.length
+      ? { additionalExtensionPaths: [...pluginPlan.extensionPaths] }
+      : {}),
   });
   await loader.reload();
+  if (pluginPlan) applyZcodePluginPlan(loader, pluginPlan);
   return loader
     .getExtensions()
     .extensions.map((extension) => ({
@@ -49,8 +54,9 @@ async function scanPiExtensions(cwd: string, agentDir?: string): Promise<PiAgent
 export async function listPiAgentExtensions(
   cwd: string,
   agentDir?: string,
+  pluginPlan?: ZcodePluginSessionPlan,
 ): Promise<PiAgentExtensionTools[]> {
-  return scanPiExtensions(cwd, agentDir);
+  return scanPiExtensions(cwd, agentDir, pluginPlan);
 }
 
 /**
@@ -61,17 +67,26 @@ export async function listPiAgentExtensions(
 export async function listPiAgentTools(
   cwd: string,
   agentDir?: string,
+  pluginPlan?: ZcodePluginSessionPlan,
+  nativeEntries: readonly NativePluginPiExtensionEntry[] = [],
 ): Promise<PiAgentToolEntry[]> {
   const entries: PiAgentToolEntry[] = piLocalToolNames().map((name) => ({
     name,
     source: "builtin" as const,
   }));
   const seen = new Set(entries.map((entry) => entry.name));
-  for (const extension of await scanPiExtensions(cwd, agentDir)) {
+  for (const extension of await scanPiExtensions(cwd, agentDir, pluginPlan)) {
     for (const name of extension.tools) {
       if (seen.has(name)) continue;
       seen.add(name);
       entries.push({ name, source: "extension" });
+    }
+  }
+  for (const extension of await scanPackagePiTools(cwd, agentDir, nativeEntries)) {
+    for (const name of extension.tools) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      entries.push({ name, source: "nativePlugin" });
     }
   }
   return entries.sort((left, right) => left.name.localeCompare(right.name));

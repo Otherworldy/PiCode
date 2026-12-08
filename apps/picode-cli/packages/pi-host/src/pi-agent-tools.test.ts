@@ -4,6 +4,49 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { listPiAgentExtensions, listPiAgentTools } from "./pi-agent-tools.js";
+import { PluginGuiHub } from "./plugin-gui-hub.js";
+
+test("catalog scans native package tools with config and without publishing GUI state", async (t) => {
+  const { agent, cwd } = await fixture([]);
+  const hub = new PluginGuiHub();
+  t.after(() => hub.dispose());
+  const extension = await customPackage(`
+    export default async (pi) => {
+      const config = await pi.gui.readConfig();
+      pi.gui.publishState("panel", { scanned: true });
+      for (const name of [config.values.toolName, "read", "picode_subagent", "mcp__reserved"]) {
+        pi.registerTool({ name, parameters: { type: "object" }, execute: async () => ({ content: [] }) });
+      }
+    };
+  `);
+  const minted = hub.mintSessionHandle({
+    pluginId: "probe",
+    workspaceKey: cwd,
+    sessionId: "scan",
+    readConfig: async () => ({ values: { toolName: "native_probe" }, sources: {} }),
+  });
+  t.after(minted.dispose);
+  const tools = await listPiAgentTools(cwd, agent, undefined, [
+    {
+      pluginId: "probe",
+      entryPath: join(extension, "extensions", "probe.ts"),
+      gui: minted.handle,
+    },
+  ]);
+  assert.deepEqual(
+    tools.filter((tool) => tool.source === "nativePlugin"),
+    [{ name: "native_probe", source: "nativePlugin" }],
+  );
+  assert.equal(
+    hub.readSurfaceSnapshot({
+      pluginId: "probe",
+      surfaceId: "panel",
+      workspaceKey: cwd,
+      sessionId: "scan",
+    }).state,
+    null,
+  );
+});
 
 const CUSTOM_EXTENSION = `
 export default function (pi) {
@@ -65,6 +108,42 @@ test("catalog and extension map include tools registered by configured Pi packag
   assert.ok(owner.path.startsWith("file://"));
 });
 
+test("catalog and extension map include tools registered by additional PiCode extension paths", async () => {
+  const { agent, cwd } = await fixture([]);
+  const extension = await customPackage(CUSTOM_EXTENSION);
+  const extensionPath = join(extension, "extensions", "probe.ts");
+
+  const plan = {
+    extensionPaths: [extensionPath],
+    skillPaths: [],
+    promptPaths: [],
+    disabled: new Set<string>(),
+  };
+
+  const tools = await listPiAgentTools(cwd, agent, plan);
+  assert.equal(tools.filter((tool) => tool.name === "custom_lookup").length, 1);
+  assert.equal(tools.find((tool) => tool.name === "custom_lookup")?.source, "extension");
+
+  const scanned = await listPiAgentExtensions(cwd, agent, plan);
+  assert.ok(scanned.some((entry) => entry.tools.includes("custom_lookup")));
+});
+
+test("catalog filters PiCode-disabled package extensions", async () => {
+  const packageDir = await customPackage(CUSTOM_EXTENSION);
+  const { agent, cwd } = await fixture([packageDir]);
+  const plan = {
+    extensionPaths: [],
+    skillPaths: [],
+    promptPaths: [],
+    disabled: new Set([`pkg:user:${packageDir}`]),
+  };
+
+  const tools = await listPiAgentTools(cwd, agent, plan);
+  assert.equal(
+    tools.some((tool) => tool.name === "custom_lookup"),
+    false,
+  );
+});
 test("catalog never offers dispatch or MCP tools to a child session", async () => {
   const packageDir = await customPackage(`
 export default function (pi) {

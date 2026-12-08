@@ -130,6 +130,15 @@ export class PluginGuiStreamStore {
     });
   }
 
+  clearSession(workspaceKey: string, sessionId: string): void {
+    for (const [key, stream] of this.streams) {
+      if (stream.workspaceKey !== workspaceKey || stream.sessionId !== sessionId) continue;
+      clearTimeout(this.pendingTimers.get(key)?.timer);
+      this.pendingTimers.delete(key);
+      this.streams.delete(key);
+    }
+  }
+
   snapshotsFor(input: {
     pluginId: string;
     workspaceKey: string;

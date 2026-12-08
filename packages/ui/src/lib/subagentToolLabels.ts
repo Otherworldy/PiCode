@@ -28,10 +28,6 @@ const TOOL_LABELS: Record<string, string> = {
   powershell: "PowerShell",
   edit: "Edit",
   write: "Write",
-  one_search: "WebSearch",
-  web_fetch: "WebFetch",
-  get_search_content: "SearchContent",
-  source_check: "SourceCheck",
 };
 
 export function subagentToolLabel(name: string): string {
