@@ -316,14 +316,34 @@ it.each(["running", "success"] as const)(
     });
     expect(detailsHidden).toContain('data-row-id="2"');
     expect(detailsHidden).toContain('data-testid="chat-reasoning-trigger"');
+    expect(detailsHidden).toContain("思考了 54 秒");
     expect(detailsHidden).not.toContain('data-testid="conversation-row-duration-2"');
     expect(detailsHidden).toContain('data-row-id="3"');
     expect(detailsHidden).not.toContain('data-testid="conversation-row-duration-3"');
   },
 );
 
+it("关闭请求详情时，同一响应只有最后一条可见思考行显示耗时", () => {
+  const first: ReasoningRow = {
+    ...reasoningRow(2, STARTED_AT),
+    state: "complete",
+    assistantResponseId: "response-1",
+    assistantResponseDurationMs: 54_000,
+  };
+  const last = { ...first, rowId: 3, createdAtSeq: 3 };
+  const html = renderTurn([runningHeader(), first, last], undefined, null, {
+    messageStreamShowReasoning: true,
+    showRequestDetails: false,
+  });
+  const titles = Array.from(
+    html.matchAll(/data-reasoning-label="true">(?:<span[^>]*>)+([^<]+)<\/span>/g),
+    ([, title]) => title,
+  );
+  expect(titles).toEqual(["思考", "思考了 54 秒"]);
+});
+
 it.each(["streaming", "complete"] as const)(
-  "关闭请求详情时，尚在计时的 %s 思考行不显示耗时",
+  "关闭请求详情时，尚在计时的 %s 思考行显示简洁标题",
   (state) => {
     const rows = [
       runningHeader(),
@@ -339,12 +359,27 @@ it.each(["streaming", "complete"] as const)(
     const hidden = renderTurn(rows, now, null, { showRequestDetails: false });
     expect(hidden).not.toContain('data-testid="conversation-row-duration-2"');
     expect(hidden).toContain('data-testid="chat-reasoning-trigger"');
-    if (state === "streaming") expect(hidden).toContain("正在思考");
+    expect(hidden).toContain("思考了 5 秒");
+    expect(renderTurn(rows, now + 2_000, null, { showRequestDetails: false })).toContain(
+      "思考了 7 秒",
+    );
     expect(renderTurn(rows, now + 2_000, null, { showRequestDetails: true })).toContain(
       "首 2 秒 · 总 7 秒",
     );
   },
 );
+
+it("只有首字耗时时，关闭请求详情的思考行沿用默认标题", () => {
+  const rows = [
+    runningHeader(),
+    { ...reasoningRow(2, STARTED_AT), assistantResponseTtftMs: 2_000 },
+  ];
+  expect(renderTurn(rows)).toContain("首 2 秒");
+  const hidden = renderTurn(rows, undefined, null, { showRequestDetails: false });
+  expect(hidden).toContain("正在思考");
+  expect(hidden).not.toContain("思考了");
+  expect(hidden).not.toContain("首 2 秒");
+});
 
 it("只读分享展示思考行已持久化的耗时", () => {
   const rows: ConversationRow[] = [

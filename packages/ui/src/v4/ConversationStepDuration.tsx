@@ -4,7 +4,10 @@ import { formatConversationWorkDuration } from "@/v4/conversationWorkDuration.js
 
 type TimedConversationRow = ReasoningRow | ToolCallRow;
 
-function resolveResponseDurationMs(row: TimedConversationRow, nowMs?: number): number | undefined {
+export function resolveResponseDurationMs(
+  row: TimedConversationRow,
+  nowMs?: number,
+): number | undefined {
   if (row.assistantResponseDurationMs !== undefined) {
     return row.assistantResponseDurationMs > 0 ? row.assistantResponseDurationMs : undefined;
   }
