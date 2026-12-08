@@ -150,11 +150,34 @@ try {
   const groupSummary = group.getByTestId("tool-summary-trigger-explore:call-1-0");
   const child = group.getByTestId("chat-tool-call-block-call-1-0");
   const timing = "首 7 秒 · 总 1 秒";
+  const historyReasoning = page
+    .locator('[data-row-id="103"]')
+    .getByTestId("chat-reasoning-trigger");
+  const liveReasoning = page.locator('[data-row-id="204"]').getByTestId("chat-reasoning-trigger");
+  const historyReasoningTiming = historyReasoning.getByTestId("conversation-row-duration-103");
+  const liveReasoningTiming = liveReasoning.getByTestId("conversation-row-duration-204");
+  const footer = page.getByTestId("chat-loading");
+  const footerStats = "用时 12 秒 · 调用 1 次工具";
+  const assertReasoningAndFooter = async (showDetails) => {
+    await footer
+      .getByText(`fixture-model · ${showDetails ? "高 · " : ""}${footerStats}`, { exact: true })
+      .waitFor();
+    await historyReasoning.waitFor();
+    await liveReasoning.waitFor();
+    if (showDetails) {
+      await historyReasoning.getByText("首 2 秒 · 总 5 秒", { exact: true }).waitFor();
+      await liveReasoning.getByText(/^首 3 秒 · 总 \d+ 秒$/).waitFor();
+    } else {
+      assert.equal(await historyReasoningTiming.count(), 0, "historical reasoning timing");
+      assert.equal(await liveReasoningTiming.count(), 0, "live reasoning timing");
+    }
+  };
   await requestDetailsOn.waitFor();
   await workChunk.click();
   await groupSummary.getByText(timing, { exact: true }).first().waitFor();
   await groupSummary.click();
   await child.getByText(timing, { exact: true }).waitFor();
+  await assertReasoningAndFooter(true);
   // 先挂起一次捕获了旧值的读取，再提交新值，复现写后读与旧读取重叠。
   await page.evaluate(() => {
     globalThis.olderHistoryScenario.holdNextSettingsRead = true;
@@ -167,15 +190,25 @@ try {
   await requestDetailsOff.waitFor();
   await child.getByText("hello.txt", { exact: true }).waitFor();
   assert.equal(await group.getByText(timing, { exact: true }).count(), 0);
+  await assertReasoningAndFooter(false);
+  await historyReasoning.click();
+  await page.getByText("Historical reasoning content", { exact: true }).waitFor();
+  await liveReasoning.click();
+  await page
+    .locator('[data-reasoning-content="true"]')
+    .getByText("Live reasoning content", { exact: true })
+    .waitFor();
 
   await page.reload();
   await requestDetailsOff.waitFor();
   await workChunk.click();
   await groupSummary.waitFor();
   assert.equal(await group.getByText(timing, { exact: true }).count(), 0);
+  await assertReasoningAndFooter(false);
   await requestDetailsOff.click();
   await requestDetailsOn.waitFor();
   await groupSummary.getByText(timing, { exact: true }).first().waitFor();
+  await assertReasoningAndFooter(true);
 
   assert.deepEqual(errors, []);
   process.stdout.write("PASS timeline older-history and request-details browser\n");

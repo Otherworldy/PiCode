@@ -159,12 +159,14 @@ function TurnChatLoadingSlot({
   durationMs,
   toolCount = 0,
   requestModel,
+  showRequestDetails,
 }: {
   apiRetry: ApiRetryState | null;
   eligible: boolean;
   durationMs?: number;
   toolCount?: number;
   requestModel?: TurnHeaderRow["lastRequestModel"];
+  showRequestDetails: boolean | undefined;
 }) {
   const { intl, locale } = useZCodeIntl();
   const [failuresOpen, setFailuresOpen] = useState(false);
@@ -201,7 +203,8 @@ function TurnChatLoadingSlot({
       </div>
     );
   }
-  const thinkingLevel = requestModel?.thinkingLevel;
+  // 轮尾原先直接显示请求档位，导致关闭请求详情后仍残留。
+  const thinkingLevel = showRequestDetails === false ? undefined : requestModel?.thinkingLevel;
   const thinkingLevelId = thinkingLevel ? thoughtLevelLabelId(thinkingLevel) : undefined;
   const thinkingLabel = typeof thinkingLevelId === "string"
     ? intl.formatMessage({ id: thinkingLevelId })
@@ -1303,6 +1306,7 @@ function ConversationTurnFlow({
           durationMs={unit.workStatus?.durationMs}
           toolCount={countToolCallRows(unit.assistantWorkRows)}
           requestModel={unit.header?.lastRequestModel}
+          showRequestDetails={context.showRequestDetails}
         />
       </div>
     );
@@ -1374,6 +1378,7 @@ function ConversationTurnFlow({
         durationMs={unit.workStatus?.durationMs}
         toolCount={countToolCallRows(unit.assistantWorkRows)}
         requestModel={unit.header?.lastRequestModel}
+        showRequestDetails={context.showRequestDetails}
       />
     </div>
   );
@@ -1495,6 +1500,7 @@ function ConversationBackgroundResultWork({
         durationMs={unit.workStatus?.durationMs}
         toolCount={countToolCallRows(unit.assistantWorkRows)}
         requestModel={unit.header?.lastRequestModel}
+        showRequestDetails={context.showRequestDetails}
       />
     </div>
   );
