@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Review receipts</title>
+<h1>Review receipts</h1>
+<p>Keep the session reference and attempt key before submitting. Lookup never sends another review.</p>
+<label>Creation key <input id="createKey"></label><button id="create">Create session</button><br>
+<label>Session reference <input id="sessionRef"></label><br>
+<label>Attempt key <input id="key"></label><button id="newKey">New attempt key</button><br>
+<label>Review text <textarea id="text">Review this workspace</textarea></label>
+<button id="submit">Submit review</button><button id="lookup">Lookup attempt</button><br>
+<label>Execution reference <input id="executionRef"></label>
+<button id="get">Read status</button><button id="cancel">Cancel this execution</button><br>
+<label>Result reference <input id="resultRef"></label><button id="result">Read result</button>
+<hr><label>Review version <input id="version" value="v3"></label>
+<label>Decision reference <input id="decisionRef"></label>
+<button id="registerDecision">Register review version</button><button id="getDecision">Read decision receipt</button>
+<button id="withdrawDecision">Withdraw this version</button>
+<hr><label>Provider <input id="provider"></label><label>Model <input id="model"></label>
+<label>Extraction prompt <input id="prompt" value="Summarize this workspace"></label>
+<label>Summary draft <input id="summary"></label><label>Expected revision <input id="revision"></label><br>
+<button id="readState">Read private revision</button><button id="extract">Extract object</button><button id="storeObject">Save against revision</button><button id="gitHead">Read HEAD</button>
+<button id="oldRead">Legacy read</button><button id="oldWrite">Legacy write</button><button id="textOnly">Text completion</button>
+<hr><button id="observe">Read next file change</button><button id="diff">Locate the current review diff</button><button id="locate">Locate docs/notes.txt, lines 2–3</button>
+<button id="listTasks">List automations</button><select id="tasks"></select><input id="manualKey" aria-label="Manual action key"><button id="runTask">Request manual run</button><button id="lookupTask">Lookup run receipt</button>
+<pre role="status" id="response"></pre><script defer src="./page.js"></script>

@@ -1,3 +1,4 @@
+import {readPluginDirectory} from "./readPluginDirectory.js";
 import { createUuid } from "@picode/shared";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useServices } from "@/hooks/useServices.js";
@@ -22,7 +23,6 @@ import {
 import { buildOpenSurfaceRequestFromEvent, enrichOpenSurfaceRequest } from "../domain/localizeContribution.js";
 import { DirectorySurfaceStore } from "./directorySurfaceStore.js";
 import { PluginGuiDirectoryContext, PluginGuiSurfaceStoreContext, type PluginGuiDirectoryValue } from "./pluginGuiDirectoryContext.js";
-
 export {
   surfaceKeyOf, useHasVisibleGuiSection, useOptionalPluginGuiDirectory, usePluginGuiModes,
   usePluginGuiPageBudget, usePluginGuiSlot, usePluginGuiSurface, type PluginGuiDirectoryValue,
@@ -119,20 +119,17 @@ export function PluginGuiDirectoryProvider({
     setLoading(true);
     let res;
     try {
-      res = await guiService.request({
-        kind: "listContributions",
-        workspace: effectiveWorkspace,
-        ...(activeSessionId ? { sessionId: activeSessionId } : {}),
-      });
+      res=await readPluginDirectory(guiService,effectiveWorkspace,activeSessionId);
     } catch {
       // 按目录加载失败处理，保留当前工作区已显示的快照。
     }
     // 同时校验工作区世代与请求序号，旧响应不能覆写新快照。
     if (gen !== workspaceGenerationRef.current || seq !== refreshSeqRef.current) return;
-    settledRefreshSeqRef.current = seq;
     setLoading(false);
     setLoadFailed(res?.status !== "contributions" || res.partial === true);
+    // 失败时保留快照用于展示，但不能让旧命令恢复可派发；部分成功的快照仍有经复核的贡献。
     if (res?.status !== "contributions") return;
+    settledRefreshSeqRef.current = seq;
     const nextContributions = res.contributions.length ? res.contributions : EMPTY_GUI_CONTRIBUTIONS;
     const nextModes = res.modes?.length ? res.modes : EMPTY_GUI_MODES;
     const nextLabels = res.toolLabels && Object.keys(res.toolLabels).length
@@ -302,6 +299,7 @@ export function PluginGuiDirectoryProvider({
         workspace: effectiveWorkspace,
         pluginId: input.pluginId,
         method: input.method,
+        ...(input.expectedViewId?{expectedViewId:input.expectedViewId}:{}),
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
         commandId,
         ...(input.params ? { params: input.params as Record<string, never> } : {}),

@@ -52,6 +52,7 @@ export interface PluginGuiDirectoryValue {
     sessionId?: string;
   }) => Promise<void>;
   call: (input: {
+    expectedViewId?:string;
     pluginId: string;
     method: string;
     sessionId?: string;

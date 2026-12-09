@@ -292,6 +292,7 @@ export interface TurnInputIntentMetadata {
     bytes: number;
     previewRef?: string;
   }>;
+  pluginReferences?: import("@picode/shared").PluginContextReference[];
   sharedContextRefs?: Array<{
     kind: "shared_context_import";
     context_id: string;

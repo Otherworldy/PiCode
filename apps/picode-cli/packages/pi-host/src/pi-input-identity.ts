@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSession, PromptOptions } from "@earendil-works/pi-coding-agent";
+import {pluginContextSnapshotsSchema} from "@picode/shared";
 import {
   attachmentRefSchema,
   conversationInputIntentSchema,
@@ -204,6 +205,7 @@ export function readPiInputIdentity(value: unknown): PiInputIdentity | undefined
   if (typeof input.clientId !== "string" || !input.clientId) return undefined;
   const attachments = attachmentRefSchema.array().safeParse(input.attachments);
   const intent = conversationInputIntentSchema.safeParse(input.conversationInputIntent);
+  const snapshots=pluginContextSnapshotsSchema.safeParse(input.pluginReferences);
   if (
     input.conversationInputIntent !== undefined &&
     (!intent.success ||
@@ -213,6 +215,7 @@ export function readPiInputIdentity(value: unknown): PiInputIdentity | undefined
     return undefined;
   return {
     ...(intent.success ? { conversationInputIntent: intent.data } : {}),
+    ...(snapshots.success ? {pluginReferences:snapshots.data} : {}),
     sourceCommandId: input.sourceCommandId,
     clientId: input.clientId,
     ...(input.guided === true ? { guided: true as const } : {}),

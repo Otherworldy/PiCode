@@ -17,7 +17,11 @@ import {
 } from "@/v4/composer/pluginSessionMode.js";
 import type { ComposerMentionPrefill } from "@/store/picodeSessionStoreTypes.js";
 
+import {pluginContextChoiceSchema,type PluginContextChoice} from "@picode/shared";
+
 export interface V4ComposerDraft {
+  pluginContexts?:PluginContextChoice[];
+  textRevision?:number;
   text: string;
   editorStateJson?: string;
   mention?: ComposerMentionPrefill;
@@ -96,6 +100,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function readDraft(value: unknown): V4ComposerDraft | null {
   if (!isRecord(value) || typeof value.text !== "string") return null;
+  const contexts=pluginContextChoiceSchema.array().min(1).max(4).safeParse(value.pluginContexts);
   const mode = submissionModeSchema.safeParse(value.mode);
   const selection = modelSelectionSchema.safeParse(value.modelSelection);
   // 坏 options 不应连带丢掉可确定的模型身份；不读取旧 provider/model/thought 别名。
@@ -122,6 +127,8 @@ function readDraft(value: unknown): V4ComposerDraft | null {
   const activePluginMode = parseActivePluginModeRef(value.activePluginMode);
   return {
     text: value.text,
+    ...(contexts.success?{pluginContexts:contexts.data}:{}),
+    ...(typeof value.textRevision==="number" && Number.isSafeInteger(value.textRevision) && value.textRevision>=0?{textRevision:value.textRevision}:{}),
     ...(typeof value.editorStateJson === "string"
       ? { editorStateJson: value.editorStateJson }
       : {}),
@@ -189,6 +196,7 @@ export function persistV4ComposerDraft(
     !draft.text.trim() &&
     !draft.editorStateJson &&
     !draft.mention &&
+    !draft.pluginContexts?.length &&
     !draft.mode &&
     !draft.activePluginMode &&
     !draft.modelSelection &&

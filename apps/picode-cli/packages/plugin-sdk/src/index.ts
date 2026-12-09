@@ -10,3 +10,5 @@ export * from "./gui.js";
 export * from "./manifest.js";
 export * from "./native-ui/index.js";
 export * from "./workspace/index.js";
+
+export * from "./model-object.js";

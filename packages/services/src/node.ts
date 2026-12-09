@@ -390,6 +390,7 @@ import { createZCodeTaskIndexSyncer } from "./picode-agent/picodeTaskIndexSyncer
 import { TaskIndexRepo } from "./session/taskIndexRepo.js";
 import type { SessionMessageSendRequested } from "#src/session/sessionMailbox.js";
 import { createFileWatcherService } from "./fileWatcher/fileWatcherService.js";
+import {createPluginPrefixChanges} from "./fileWatcher/pluginPrefixChanges.js";
 import { createWorkspaceChangeObservation } from "./fileWatcher/workspaceChangeObservation.js";
 import {
   createWorkspaceTaskChangeDomainHubs,
@@ -2253,6 +2254,7 @@ export function createLocalServices(options: {
           // 有界变更监听（4.3/4.4）：`workspace.changed` 复用本窗口的 IFileWatcherService；
           // 自动化远端失效经 Host 桥回灌后与本地提交共用同一份 hub。
           // 没有注入 hub 的其它装配不会创建观察端口，保持 fail-closed。
+          pluginPrefixChanges:createPluginPrefixChanges(fileWatcherService),
           subscribePluginWorkspaceChanges: createPluginWorkspaceChangesPort(
             createWorkspaceChangeObservation({
               watcher: fileWatcherService,

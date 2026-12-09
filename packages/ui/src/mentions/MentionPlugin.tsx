@@ -45,7 +45,7 @@ import { $createPromptMentionNode } from "./nodes/PromptMentionNode.js";
 import { useFileMentionProvider } from "./providers/fileMentionProvider.js";
 import { usePluginsMentionProvider } from "./providers/pluginsMentionProvider.js";
 import {
-  dispatchPluginMentionSelect,
+  usePluginMentionTarget,
   usePluginMentionSuggestions,
 } from "@/native-plugin-gui/index.js";
 import { useSessionsMentionProvider } from "./providers/sessionsMentionProvider.js";
@@ -65,6 +65,8 @@ interface MentionPluginProps {
   workspaceIdentity?: string;
   /** 已有 Session 的 id；null/undefined = 新建草稿。决定 Plugins 分组的 catalog authority。 */
   sessionId?: string | null;
+  /** 插件提及只认输入框自己的会话；技能目录可用的预热会话并不等于这个草稿。 */
+  pluginContextSessionId: string | null;
   disabled?: boolean;
   onWhiteboardMentionSelected?: (boardId: string) => void | Promise<void>;
 }
@@ -135,6 +137,7 @@ export function MentionPlugin({
   workspacePath,
   workspaceIdentity,
   sessionId,
+  pluginContextSessionId,
   provider,
   container,
   disabled = false,
@@ -220,10 +223,12 @@ export function MentionPlugin({
     intl.formatMessage({ id: "chat.mention.plugins.empty" }),
     intl.formatMessage({ id: "chat.mention.plugins.title" }),
   );
+  const selectPluginMention=usePluginMentionTarget();
   const guiMentionResult = usePluginMentionSuggestions({
+    workspaceKey:workspaceIdentity?.trim()||workspacePath,
     query: deferredActiveQuery,
-    sessionId: sessionId ?? undefined,
-    enabled: isOpen && isContextTrigger,
+    sessionId: pluginContextSessionId ?? undefined,
+    enabled: !!selectPluginMention && isOpen && isContextTrigger,
   });
 
   const panelGroups = useMemo<MentionResultGroup<MentionItem>[]>(() => {
@@ -476,6 +481,8 @@ export function MentionPlugin({
   const insertMentionItem = useCallback(
     (item: MentionItem) => {
       if (item.data?.guiContextItem) {
+        const chosen = activeTokenRef.current;
+        const apply = (added:boolean) => { if(!added || activeTokenRef.current!==chosen)return;
         editor.update(() => {
           const selectionState = getCurrentTextNodeSelection();
           if (!selectionState) return;
@@ -503,8 +510,10 @@ export function MentionPlugin({
         activeTokenRef.current = null;
         setActiveTrigger(null);
         setSelectedIndex(0);
-        dispatchPluginMentionSelect(item.data.guiContextItem);
         requestAnimationFrame(() => editor.focus());
+        };
+        const selected=selectPluginMention?.(item.data.guiContextItem);
+        if(typeof selected==="boolean")apply(selected); else if(selected)void selected.then(apply);
         return;
       }
       if (item.category === "whiteboards" && onWhiteboardMentionSelected) {
@@ -622,7 +631,7 @@ export function MentionPlugin({
         editor.focus();
       });
     },
-    [editor, onWhiteboardMentionSelected],
+    [editor, onWhiteboardMentionSelected,selectPluginMention],
   );
 
   const selectOption = useCallback(

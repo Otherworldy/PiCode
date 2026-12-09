@@ -1465,6 +1465,7 @@ export function LexicalChatInput({
         />
         {enableMentionPanel ? (
           <MentionPlugin
+            pluginContextSessionId={taskId ?? null}
             workspacePath={workspacePath}
             workspaceIdentity={workspaceIdentity}
             sessionId={skillCatalogSessionId ?? taskId}

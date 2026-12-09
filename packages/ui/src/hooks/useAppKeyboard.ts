@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { SHORTCUT_COMMANDS, type ShortcutCommandId } from "@picode/shared";
+import { isPluginShortcutId,type ShortcutCommandEntry,SHORTCUT_COMMANDS, type ShortcutCommandId } from "@picode/shared";
 import {
   isEditableShortcutEventTarget,
   isShiftOnlyPrintableBinding,
@@ -14,7 +14,7 @@ import {
 } from "@/terminal/terminalFind.js";
 
 /** window 通道快捷键的处理器表：命令 ID → 回调；null/缺失表示该命令当前不可用。 */
-type AppKeyboardHandlers = Partial<Record<ShortcutCommandId, (() => void) | null>>;
+export type AppKeyboardHandlers = Partial<Record<ShortcutCommandId, (() => void) | null>>;
 
 /**
  * 全局键盘分发薄壳：window keydown capture → 内核通用匹配 → 命令 handler。
@@ -24,10 +24,10 @@ type AppKeyboardHandlers = Partial<Record<ShortcutCommandId, (() => void) | null
  * - 交互说明：capture 阶段拦截，保证焦点落在普通页面区域时不会被浏览器或桌面壳默认行为抢走；
  * - 监听只挂一次，handlers/生效表经 ref 透传 —— 设置页改键后下一次按键即按新键位分发。
  */
-export function useAppKeyboard(handlers: AppKeyboardHandlers) {
+export function useAppKeyboard(handlers: AppKeyboardHandlers, commands:readonly ShortcutCommandEntry[]=SHORTCUT_COMMANDS) {
   const effective = useEffectiveShortcutBindings();
-  const stateRef = useRef({ handlers, effective });
-  stateRef.current = { handlers, effective };
+  const stateRef = useRef({ handlers, effective,commands });
+  stateRef.current = { handlers, effective,commands };
 
   useEffect(() => {
     function handleWindowKeydown(event: KeyboardEvent) {
@@ -44,7 +44,7 @@ export function useAppKeyboard(handlers: AppKeyboardHandlers) {
       // 纯 Shift+可打印键绑定（如 Shift+f）与「输入大写字母」是同一物理事件，
       // 焦点在可编辑元素（聊天输入框/搜索框/终端）时跳过这类绑定，否则用户打不出对应大写字母。
       const editableTarget = isEditableShortcutEventTarget(event.target);
-      for (const entry of SHORTCUT_COMMANDS) {
+      for (const entry of stateRef.current.commands) {
         if (entry.channel !== "window") {
           continue;
         }
@@ -52,6 +52,7 @@ export function useAppKeyboard(handlers: AppKeyboardHandlers) {
         if (entry.scope === "composer") {
           continue;
         }
+        if(isPluginShortcutId(entry.id)&&(!event.isTrusted||event.defaultPrevented||editableTarget||isTerminalSessionEventTarget(event.target)||document.querySelector('[role="dialog"][data-state="open"]')))continue;
         const handler = currentHandlers[entry.id];
         const bindings = currentEffective[entry.id];
         if (!bindings || bindings.length === 0) {

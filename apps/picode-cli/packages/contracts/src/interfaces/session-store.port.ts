@@ -1055,6 +1055,8 @@ export interface LocalSettingStorePort {
 }
 
 export interface SessionStorePort {
+  readonly pluginDecisions?:import("./plugin-decisions.port.js").PluginDecisionStorePort;
+  readonly pluginReceipts?: import("./plugin-receipts.port.js").PluginReceiptStorePort;
   createSession(input: CreateSessionInput): Promise<SessionInfo>;
   /** legacy 兼容原语；V4 stable/compact-edit fork 禁止调用，统一走 commitForkBundle。 */
   createForkedSessionWithMetadata?(

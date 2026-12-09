@@ -66,7 +66,8 @@ export function collectPageCandidates(
         pluginId: gen.pluginId,
         title: c.title ?? c.id,
         viewId: gen.viewId,
-        scopeKind: c.scope === "app" ? "app" : "workspace",
+        scopeKind: c.scope === "resource" ? "workspace" : c.scope,
+        ...(c.capabilities.includes("workspace.automations.runNow") || (c.capabilities.includes("navigation.open") && c.capabilities.includes("workspace.git.read"))?{inspectDomainRoutes:true}:{}),
         requiresAppClientRead: c.capabilities.includes(APP_PAGE_DISPLAY_CAPABILITY_ID),
       });
     }

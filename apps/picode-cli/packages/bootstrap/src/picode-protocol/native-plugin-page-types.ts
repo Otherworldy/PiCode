@@ -169,21 +169,25 @@ export type NativePluginPageReadPreviewOutcome =
   | NativePluginPageInstanceFailure;
 
 export interface NativePluginPageInstancesOptions {
+  resourcePorts?:()=>import("./native-plugin-page-resources.js").PageResourcePorts|undefined;
+  getDecisionStore?:()=>import("@picode/contracts").PluginDecisionStorePort|undefined;
   runtime: NativePluginRuntimeAuthority;
   capabilitySupported?(id: string): boolean;
+  inspectRunnerAction?: import("./native-plugin-runner-dispatch.js").PageRunnerInspector;
   settingsPageSupported?: boolean;
   limits?: Partial<NativePluginPageInstanceLimits>;
   maxBytes?: number;
 }
 
 export interface PageCandidate {
+  inspectDomainRoutes?:boolean;
   contributionId: string;
   entry: string;
   previewBridge?: string;
   pluginId: string;
   title: string;
   viewId: string;
-  scopeKind: "app" | "workspace";
+  scopeKind: "app" | "workspace" | "session";
   requiresAppClientRead: boolean;
 }
 
@@ -203,6 +207,11 @@ export interface PageSettingsLease {
 }
 
 export interface PageInstance extends PageOwner {
+  domainRoutes?:{head:boolean;automation:boolean};
+  /** 打开时的 GUI 普通调用路径；不作为会话读取授权的目标。 */
+  dispatchSessionId?: string;
+  /** 冻结挂载目标；资源显示绑定仍独立，冷会话不因此取得执行租约。 */
+  session?: { id: string; leaseId?: string };
   binding: NativePluginBinding;
   closed: boolean;
   contributionId: string;

@@ -5,6 +5,8 @@ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { cn } from "@/components/lib/utils.js";
 import type { NativePluginPageGuiBridgeConfig } from "../contract.js";
 import { NATIVE_PLUGIN_PAGE_ALLOWED_FRAME_SCHEMES } from "../domain/pageUrl.js";
+import {usePageResourceAction} from "./usePageResourceAction.js";
+import {DecisionReviewControl} from "./DecisionReviewControl.js";
 import { NativePluginPageFrame } from "./NativePluginPageFrame.js";
 import {
   openNativePluginPageInstance,
@@ -17,7 +19,9 @@ export interface NativePluginEmbeddedPageProps {
   title: string;
   workspacePath: string;
   workspaceIdentity?: string;
+  sessionId?: string;
   remoteSessionId?: string;
+  decisionReview?:boolean;
   guiBridge?: NativePluginPageGuiBridgeConfig | null;
   className?: string;
   onClose?: () => void;
@@ -29,11 +33,13 @@ export interface NativePluginEmbeddedPageProps {
  */
 export function NativePluginEmbeddedPage({
   className,
+  decisionReview,
   contributionId,
   guiBridge,
   onClose,
   pluginId,
   remoteSessionId,
+  sessionId,
   title,
   workspaceIdentity,
   workspacePath,
@@ -57,6 +63,7 @@ export function NativePluginEmbeddedPage({
       workspacePath,
       workspaceIdentity,
       remoteSessionId,
+      sessionId,
       isCurrent: () => active,
     }).then(
       (res) => {
@@ -85,7 +92,7 @@ export function NativePluginEmbeddedPage({
       setOpened(null);
       cur?.release();
     };
-  }, [contributionId, platform, pluginId, remoteSessionId, services, title, workspaceIdentity, workspacePath]);
+  }, [contributionId, platform, pluginId, remoteSessionId, services, sessionId, title, workspaceIdentity, workspacePath]);
 
   const createFrameSource = useMemo(() => {
     if (!opened) return null;
@@ -93,11 +100,12 @@ export function NativePluginEmbeddedPage({
     return () => src;
   }, [opened]);
 
+  const {act,controlUi,canNavigate}=usePageResourceAction(opened?.binding.instanceId,workspacePath,workspaceIdentity);
   const effectiveGuiBridge = useMemo(() => {
     if (!guiBridge) return null;
-    if (!opened?.untrustedHtmlPreview) return guiBridge;
-    return { ...guiBridge, untrustedHtmlPreview: opened.untrustedHtmlPreview };
-  }, [guiBridge, opened]);
+    if (!opened) return null;
+    return { ...guiBridge, resources:async(intent:Parameters<typeof act>[0])=>{const run=intent.op==="issue"?intent.selection.kind==="automation":!!intent.use.actionKey;const q=await opened.queryApi({kind:"capability",id:run?"workspace.automations.runNow":"navigation.open",versions:[1]});return q.status==="gesture_required"&&(run||canNavigate)?act(intent):{kind:"unavailable"};},queryApi:async(q:Parameters<typeof opened.queryApi>[0])=>{const answer=await opened.queryApi(q);return q.id==="navigation.open"&&!canNavigate&&answer.status==="gesture_required"?{status:"unsupported_route" as const,version:answer.version}:answer;}, untrustedHtmlPreview: opened.untrustedHtmlPreview };
+  }, [guiBridge, opened,act,canNavigate]);
 
   if (status === "loading") {
     return (
@@ -128,6 +136,8 @@ export function NativePluginEmbeddedPage({
 
   return (
     <div className={cn("flex min-h-0 flex-col overflow-hidden", className)}>
+      {controlUi}
+      {decisionReview && !remoteSessionId && <DecisionReviewControl key={opened.binding.instanceId} instanceId={opened.binding.instanceId} workspacePath={workspacePath} workspaceIdentity={workspaceIdentity} />}
       <NativePluginPageFrame
         allowedPreviewOrigin={opened.allowedPreviewOrigin}
         allowedSchemes={NATIVE_PLUGIN_PAGE_ALLOWED_FRAME_SCHEMES}

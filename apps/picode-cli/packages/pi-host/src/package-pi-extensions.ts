@@ -13,6 +13,7 @@ import {
 export interface LoadedPackagePiExtension {
   pluginId: string;
   isModelRegistrationCurrent?(): boolean;
+  isCurrent?(): boolean;
   entryPath: string;
   gui: PluginGuiSessionHandle;
   factory: (pi: ExtensionAPI) => Promise<void> | void;

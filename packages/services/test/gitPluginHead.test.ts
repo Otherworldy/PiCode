@@ -1,0 +1,22 @@
+import assert from "node:assert/strict";
+import {execFile} from "node:child_process";
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {promisify} from "node:util";
+import test from "node:test";
+import {createGitCliRepo} from "../src/git/repo/gitCliRepo.js";
+import {createPluginGitReader} from "../src/git/pluginGitRead.js";
+test("HEAD has one observation: not a repository, unborn, full branch commit, detached",async t=>{
+ const workspacePath=await mkdtemp(join(tmpdir(),"picode-head-"));t.after(()=>rm(workspacePath,{recursive:true,force:true}));
+ const git=(...args:string[])=>promisify(execFile)("git",args,{cwd:workspacePath,timeout:5000});
+ const read=(input:unknown)=>createPluginGitReader(createGitCliRepo())({workspacePath,input,authorize(){}});
+ const head=()=>read({view:"head"});
+ assert.deepEqual(await head(),{view:"head",state:"unavailable"});
+ await git("init","-q","-b","main");assert.deepEqual(await head(),{view:"head",state:"unborn",branch:"main"});
+ await git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-qm","one");
+ const oid=(await git("rev-parse","HEAD")).stdout.trim();
+ assert.deepEqual(await head(),{view:"head",state:"branch",oid,branch:"main"});
+ await git("checkout","-q","--detach");assert.deepEqual(await head(),{view:"head",state:"detached",oid});
+ assert.equal(await read({view:"head",ref:"HEAD~1"}),undefined);
+});

@@ -3,6 +3,7 @@ import {
   ZCODE_NATIVE_PLUGIN_PAGE_CONTROL_STATUS,
   zcodeNativePluginPageControlResultSchema,
   zcodeNativePluginPageParamsSchema,
+  zcodeNativePluginPageQueryApiParamsSchema,
   zcodeNativePluginPageReadPreviewSchema,
   zcodeNativePluginPageResultSchema,
   zcodeNativePluginPageTargetSchema,
@@ -18,6 +19,26 @@ const privateTarget = {
 
 const accepts = (schema: { safeParse(value: unknown): { success: boolean } }, value: unknown) =>
   schema.safeParse(value).success;
+
+describe("page-bound API queries", () => {
+  const query = { kind: "capability", id: "session.read", versions: [2, 1] };
+  const operation = { kind: "queryApi", ...target, workspace: privateTarget.workspace, query };
+  it("accepts bounded versions without an author-supplied owner, grant or session target", () => {
+    expect(accepts(zcodeNativePluginPageTargetSchema, operation)).toBe(true);
+    expect(accepts(zcodeNativePluginPageQueryApiParamsSchema, { ...privateTarget, ...operation })).toBe(true);
+    expect(accepts(zcodeNativePluginPageParamsSchema, { ...privateTarget, ...operation })).toBe(false);
+    for (const extra of [{ sessionId: "other" }, { workspaceKey: "other" }, { gesture: true }]) {
+      expect(accepts(zcodeNativePluginPageTargetSchema, { ...operation, ...extra })).toBe(false);
+      expect(accepts(zcodeNativePluginPageTargetSchema, { ...operation, query: { ...query, ...extra } })).toBe(false);
+    }
+    for (const versions of [[], [0], [1, 1], Array.from({ length: 9 }, (_, i) => i + 1)]) {
+      expect(accepts(zcodeNativePluginPageTargetSchema, { ...operation, query: { ...query, versions } })).toBe(false);
+    }
+    expect(accepts(zcodeNativePluginPageControlResultSchema, {
+      status: "apiAvailability", availability: { status: "available" },
+    })).toBe(false);
+  });
+});
 
 describe("native plugin page open and platform intents", () => {
   const instance = {

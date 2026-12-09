@@ -18,6 +18,7 @@ import type { NativePluginRuntimeAuthority } from "./native-plugin-runtime-autho
  */
 export function createProtocolNativePluginAttachment(
   getRuntime: () => NativePluginRuntimeAuthority | undefined,
+  opened?:(workspace:{workspacePath:string;workspaceIdentity?:string},attachmentId:string)=>void,
 ) {
   const ok = { status: "ok" } as const;
   const invalid = { status: "error", code: "invalid-operation" } as const;
@@ -53,6 +54,7 @@ export function createProtocolNativePluginAttachment(
             params.workspace.workspacePath,
           ),
         });
+        if(params.clientKind==="desktop")opened?.(params.workspace,attachmentIdFor(params.attachmentId,params.workspace));
         // 成功 attach 的回执交付本 Host 标识：窗口 Host 只有这一处来源，请求帧里没有
         // 可以覆盖它的字段（schema 会整帧拒绝自报的 hostId）。
         return { status: "ok", hostId: runtime.hostId } as const;

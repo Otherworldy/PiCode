@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -156,6 +157,7 @@ export async function installLocalPlugin(
         marketplace: PICODE_LOCAL_PLUGIN_MARKETPLACE,
         name: pluginPackage.name,
         scope: "user",
+        commandOrigin:createHash("sha256").update(await realpath(sourcePath)).digest("hex"),
         source: { installDigest, kind: prepared.kind, source: "local" },
         updatedAt: now,
         version: pluginPackage.version,

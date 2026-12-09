@@ -150,7 +150,7 @@ const SLOT_SOURCES: readonly SlotSource[] = [
   { id: "session.composer.footer", container: "action", renderers: NATIVE_ONLY, scopes: ["session"], supported: true },
 
   // 4. 输入上下文源（PluginMentionHost：仅限 native）
-  { id: "session.composer.contextProvider", container: "mention", renderers: NATIVE_ONLY, scopes: ["session"], supported: true },
+  { id: "session.composer.contextProvider", container: "mention", renderers: NATIVE_ONLY, scopes: ["session", "workspace"], supported: true },
 ];
 
 type CapabilitySource = Pick<PluginUiCapabilityDescriptor, "access" | "id" | "scope"> & {
@@ -158,6 +158,9 @@ type CapabilitySource = Pick<PluginUiCapabilityDescriptor, "access" | "id" | "sc
 };
 
 /** 宿主领域能力授权 ID；插件自通信（state/stream/call）不需要在此发明专属业务权限。 */
+export const PLUGIN_UI_SESSION_STATUS_READ = "session.status.read";
+export const PLUGIN_UI_SESSION_STATUS_CHANGED = "session.status.changed";
+
 const CAPABILITY_SOURCES: readonly CapabilitySource[] = [
   { access: "read", id: "app.client.read", scope: "app", supported: true },
   { access: "read", id: PLUGIN_UI_APP_MODELS_READ_CAPABILITY, scope: "app", supported: true },
@@ -166,6 +169,8 @@ const CAPABILITY_SOURCES: readonly CapabilitySource[] = [
   { access: "write", id: "app.settings.write", scope: "app", supported: true },
   { access: "read", id: PLUGIN_UI_SETTINGS_SECTION_VIEW_CAPABILITY, scope: "app", supported: true },
   { access: "write", id: PLUGIN_UI_SETTINGS_SECTION_RUN_CAPABILITY, scope: "app", supported: true },
+  { access:"read",id:"navigation.open",scope:"workspace",supported:true },
+  { access:"write",id:"workspace.automations.runNow",scope:"workspace",supported:true },
   { access: "read", id: "projects.read", scope: "workspace", supported: true },
   { access: "read", id: PLUGIN_UI_PROJECTS_LIST_CAPABILITY, scope: "workspace", supported: true },
   { access: "read", id: PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY, scope: "workspace", supported: true },
@@ -185,11 +190,20 @@ const CAPABILITY_SOURCES: readonly CapabilitySource[] = [
   { access: "read", id: "workspace.selection.read", scope: "resource", supported: true },
   { access: "read", id: "session.list", scope: "workspace", supported: true },
   { access: "write", id: "session.create", scope: "workspace" },
+  // 执行与恢复为同一发布单元；只有完成双端和重启验收后才宣告支持。
+  { access:"read", id:"plugin.decisions.read", scope:"workspace", supported:true },
+  { access:"write", id:"plugin.decisions.write", scope:"workspace", supported:true },
+  { access:"write", id:"session.execution.create",scope:"workspace",supported:true },
+  { access:"write", id:"session.execution.bind",scope:"workspace",supported:true },
+  { access:"write", id:"session.execution.submit",scope:"workspace",supported:true },
+  { access:"read", id:"session.execution.read",scope:"workspace",supported:true },
+  { access:"write", id:"session.execution.cancel",scope:"workspace",supported:true },
   { access: "write", id: "session.rename", scope: "session", supported: true },
   { access: "write", id: "session.pin", scope: "session", supported: true },
   { access: "write", id: "session.unread", scope: "session", supported: true },
   { access: "write", id: "session.archive", scope: "session", supported: true },
   { access: "write", id: "session.deleteArchived", scope: "session", supported: true },
+  { access: "read", id: PLUGIN_UI_SESSION_STATUS_READ, scope: "session", supported: true },
   { access: "read", id: "session.read", scope: "session", supported: true },
   { access: "read", id: PLUGIN_UI_SESSION_ATTACHMENT_METADATA_CAPABILITY, scope: "session", supported: true },
   { access: "read", id: PLUGIN_UI_SESSION_ATTACHMENT_PREVIEW_CAPABILITY, scope: "session", supported: true },
@@ -209,10 +223,10 @@ const EVENT_SOURCES: readonly (Pick<PluginUiEventDescriptor, "id" | "scope"> & {
   supported?: true;
 })[] = [
   { id: "app.settings.changed", scope: "app", supported: true },
-  { id: "session.status.changed", scope: "session", supported: true },
+  { id: PLUGIN_UI_SESSION_STATUS_CHANGED, scope: "session", supported: true },
   { id: PLUGIN_UI_SESSION_HISTORY_CHANGED_EVENT, scope: "session", supported: true },
   { id: "workspace.changed", scope: "workspace", supported: true },
-  { id: "workspace.files.changed", scope: "workspace" },
+  { id: "workspace.files.changed", scope: "workspace", supported:true },
   { id: "workspace.automations.changed", scope: "workspace", supported: true },
   { id: "projects.changed", scope: "workspace", supported: true },
   { id: "plugin.settings.changed", scope: "workspace", supported: true },

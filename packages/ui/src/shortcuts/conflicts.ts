@@ -4,7 +4,7 @@
  * 从 bindings.ts 拆出（内核 vs 冲突策略分层，且 bindings.ts 有 max-lines 门禁）：
  * 键位匹配/录制/生效表仍在 bindings.ts，本模块只回答"这个绑定能不能落"。
  */
-import { parseShortcutBinding, SHORTCUT_COMMANDS, type ShortcutCommandId } from "@picode/shared";
+import { parseShortcutBinding, SHORTCUT_COMMANDS, type ShortcutCommandEntry,type ShortcutCommandId } from "@picode/shared";
 
 import {
   isAppleKeyboardPlatform,
@@ -140,12 +140,13 @@ export function checkShortcutBindingConflict(
   newBinding: string,
   overrides?: Record<string, readonly string[]>,
   options?: {
+    commands?:readonly ShortcutCommandEntry[];
     menuChannelReserved?: boolean;
     /** 缺省读运行时 navigator（单测显式传入以固定平台语义）。 */
     platformInfo?: KeyboardShortcutPlatformInfo;
   },
 ): ShortcutBindingConflict | null {
-  const commandEntry = SHORTCUT_COMMANDS.find((entry) => entry.id === commandId);
+  const commandEntry = (options?.commands??SHORTCUT_COMMANDS).find((entry) => entry.id === commandId);
   const commandScope = commandEntry?.scope ?? "global";
   const isApple = isAppleKeyboardPlatform(options?.platformInfo);
   const newKey = canonicalBindingKey(newBinding, isApple);
@@ -160,7 +161,7 @@ export function checkShortcutBindingConflict(
     }
   }
   const effective = resolveEffectiveShortcutBindings(overrides);
-  for (const entry of SHORTCUT_COMMANDS) {
+  for (const entry of (options?.commands??SHORTCUT_COMMANDS)) {
     if (entry.id === commandId) {
       continue;
     }
@@ -198,6 +199,7 @@ export function buildShortcutOverridesAfterSteal(
   commandId: ShortcutCommandId,
   newBinding: string,
   options?: {
+    commands?:readonly ShortcutCommandEntry[];
     platformInfo?: KeyboardShortcutPlatformInfo;
     /** 录制模式（来自设置页 RecordingState）：replace = 行级替换，add = 追加；缺省 = 整组替换。 */
     mode?: "replace" | "add";
@@ -208,7 +210,7 @@ export function buildShortcutOverridesAfterSteal(
   const isApple = isAppleKeyboardPlatform(options?.platformInfo);
   const newKey = canonicalBindingKey(newBinding, isApple);
   const effective = resolveEffectiveShortcutBindings(overrides);
-  const commandEntry = SHORTCUT_COMMANDS.find((entry) => entry.id === commandId);
+  const commandEntry = (options?.commands??SHORTCUT_COMMANDS).find((entry) => entry.id === commandId);
   const commandScope = commandEntry?.scope ?? "global";
   const next: Record<string, string[]> = {};
   for (const [key, value] of Object.entries(overrides ?? {})) {
@@ -225,7 +227,7 @@ export function buildShortcutOverridesAfterSteal(
   } else {
     next[commandId] = [newBinding];
   }
-  for (const entry of SHORTCUT_COMMANDS) {
+  for (const entry of (options?.commands??SHORTCUT_COMMANDS)) {
     if (entry.id === commandId) {
       continue;
     }

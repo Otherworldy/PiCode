@@ -1,0 +1,51 @@
+{
+  "name": "history-observer",
+  "version": "1.0.0",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "history",
+        "kind": "ui",
+        "version": 1,
+        "slot": "workspace.sidePane.tab",
+        "scope": "session",
+        "renderer": "page",
+        "page": {
+          "entry": "ui/index.html"
+        },
+        "runner": "runner.mjs",
+        "capabilities": [
+          "session.status.read",
+          "session.read"
+        ],
+        "subscriptions": [
+          "session.status.changed",
+          "session.history.changed"
+        ],
+        "actions": [
+          { "id": "readStatus", "title": "Read status", "access": "read", "requires": ["session.status.read"] },
+          { "id": "waitForStatus", "title": "Wait for status", "access": "read" },
+          {
+            "id": "state",
+            "title": "State",
+            "access": "read"
+          },
+          {
+            "id": "waitForHistory",
+            "title": "Wait",
+            "access": "read"
+          },
+          {
+            "id": "refreshHistory",
+            "title": "Refresh",
+            "access": "read",
+            "requires": [
+              "session.read"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

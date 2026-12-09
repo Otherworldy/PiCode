@@ -146,6 +146,8 @@ export interface PluginUiContribution extends PluginContributionBase {
   /** 徽章文案或绑定表达式（用于导航、标签与状态胶囊徽章）。 */
   badge?: PluginUiBindable<string>;
   /** 命令面板快捷键提示（仅 `app.commandPalette`）。 */
+  activateOnWorkspace?:string;
+  commandId?:string;
   shortcut?: string;
   /** 动作槽位点击打开的目标面板或区块 ID（同插件内声明）。 */
   targetSurfaceId?: string;
@@ -167,6 +169,7 @@ export interface PluginUiContribution extends PluginContributionBase {
   runner?: string;
   /** Host-provided session identity for native session-scoped UI runners. */
   hostSessionContext?: true;
+  contextReferenceVersion?: 1;
   primary?: PluginUiRendererDeclaration;
   fallback?: PluginUiRendererDeclaration;
   actions: PluginUiActionDeclaration[];

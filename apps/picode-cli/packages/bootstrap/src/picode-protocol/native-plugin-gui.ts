@@ -22,9 +22,15 @@ import { attachmentIdFor, isUnsupportedNativePluginScope } from "./native-plugin
 import {
   ensureGuiWorkspaceRunner,
   type NativePluginGuiRunnerPorts,
-  type WorkspaceRunnerHandle,
+  GuiRunnerHandles,
 } from "./native-plugin-gui-runners.js";
+import { guiRunnerKey, type PageRunnerInspector } from "./native-plugin-runner-dispatch.js";
 import { NativePluginJobRegistry } from "./native-plugin-jobs.js";
+import {HandoffOffers} from "./native-plugin-handoff-offers.js";
+import {sessionMenuHandoff} from "./native-plugin-gui-handoff.js";
+import { PluginContextReceipts } from "./native-plugin-context-receipts.js";
+import { queryContextReference } from "./native-plugin-context-references.js";
+import { NativePluginGuiObservations } from "./native-plugin-gui-observations.js";
 import type { NativePluginRuntimeAuthority } from "./native-plugin-runtime-authority.js";
 
 const MAX_COMMAND_CACHE = 256;
@@ -42,7 +48,11 @@ export interface NativePluginGuiProtocolOptions {
  */
 export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOptions) {
   const commandCache = new Map<string, Extract<ZCodeNativePluginGuiResult, { status: "called" }>>();
-  const runners = new Map<string, WorkspaceRunnerHandle>();
+  const runners = new GuiRunnerHandles();
+  const observations = new NativePluginGuiObservations();
+  const previews=new PluginContextReceipts();
+  const offers=new HandoffOffers();
+  const retiring = new Set<Promise<void>>();
   const jobs = options.jobRegistry ?? new NativePluginJobRegistry();
   const waiters = new Set<() => void>();
   let disposed = false;
@@ -59,11 +69,26 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
   function ensureRuntimeCloseSubscribed(runtime: NativePluginRuntimeAuthority) {
     if (disposed || unsubscribeRuntime) return;
     unsubscribeRuntime = runtime.onClose(async (event) => {
+      observations.invalidate(event);
       if (event.kind === "dispose") {
-        const closing = [...runners.values()].map((h) => h.runner.dispose());
+        runners.closed = true;
+        jobs.cancelAll();
+        const closing = [...retiring, ...[...runners.values()].map((h) => h.runner.dispose())];
         runners.clear();
         await Promise.allSettled(closing);
         return;
+      }
+      if (event.kind === "attachment" || event.kind === "session") {
+        const closing: Promise<void>[] = [];
+        for (const [key, handle] of runners) {
+          if (event.kind === "attachment" ? handle.attachmentId !== event.attachmentId :
+              handle.workspaceKey !== event.workspaceKey || handle.sessionId !== event.sessionId) continue;
+          runners.delete(key);
+          const release = event.kind === "attachment" && handle.retireOnDetach ? handle.retireOnDetach() : handle.runner.dispose();
+          retiring.add(release);
+          closing.push(release.finally(() => retiring.delete(release)));
+        }
+        await Promise.allSettled(closing);
       }
       if (event.kind === "grantsRevoked" || event.kind === "pluginDisabled") {
         const targetWorkspace = event.kind === "pluginDisabled" ? event.workspaceKey : undefined;
@@ -124,13 +149,32 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
     });
   }
 
+  const inspectRunnerAction: PageRunnerInspector = (page, id, kind,version) => {
+    const { binding, contributionId, session } = page;
+    const { attachment, pluginId } = binding;
+    const hub = options.getHub();
+    if (disposed || !hub) return "unsupported_route";
+    const h = runners.get(guiRunnerKey(attachment.attachmentId, attachment.workspaceKey, pluginId, contributionId, session?.id));
+    if (!h?.inspectAction || h.viewId !== binding.viewId || h.attachmentGeneration !== attachment.generation ||
+        !h.bindings.every(b => b.assemblyId === binding.assemblyId && b.installIdentity === binding.installIdentity)) return "unsupported_route";
+    if(id==="workspace.git.read"&&version===2&&!h.hasGitHead)return "unsupported_route";
+    if (kind === "event") return ((id==="workspace.files.changed"&&h.hasFileChanges?.())||(id === "session.history.changed" && h.hasHistorySubscription?.()) ||
+      (id === "session.status.changed" && h.hasStatusSubscription?.())) ? "available" : "unsupported_route";
+    // 普通调用优先派给 Extension，作业则直接走 runner；同名自通信回调不证明宿主能力可用。
+    return h.inspectAction(id, action => action.execution === "job" ||
+      !hub.hasCallHandler(pluginId, action.id, attachment.workspaceKey, page.dispatchSessionId));
+  };
+
   return {
-    async request(raw: unknown): Promise<
+    inspectRunnerAction,
+    resolveContextReceipts: previews.resolve.bind(previews),
+    async request(raw: unknown, channel?: "observation" | "contextInput" | "gui" | "sessionHandoff"): Promise<
       | { status: "ok"; result: ZCodeNativePluginGuiResult }
       | { status: "error"; code: string; message: string }
     > {
       const parsed = zcodeNativePluginGuiParamsSchema.safeParse(raw);
-      if (!parsed.success) {
+      if(parsed.success && (parsed.data.operation.kind==="handoffSession"||parsed.data.operation.kind==="inspectSessionHandoffs") && channel!=="sessionHandoff")return {status:"error",code:"plugin_gui_invalid",message:"Authenticated handoff required"};
+      if (!parsed.success || (channel && channel !== (parsed.data.operation.kind === "observeSessionSurface" ? "observation" : parsed.data.operation.kind === "authorizeContextInput" ? "contextInput" : parsed.data.operation.kind==="handoffSession"||parsed.data.operation.kind==="inspectSessionHandoffs"?"sessionHandoff":"gui"))) {
         return { status: "error", code: "plugin_gui_invalid", message: "Invalid nativePlugin/gui request" };
       }
       const params = parsed.data;
@@ -146,6 +190,32 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
       const op = params.operation;
 
       switch (op.kind) {
+        case "inspectSessionHandoffs":
+        case "handoffSession": {
+          const result=await sessionMenuHandoff(op,{offers,runtime,runners,runnerPorts:options.runnerPorts,hub,attachmentId,workspaceKey:wKey,current:()=>verifyAttachment(params).ok});
+          return {status:"ok",result};
+        }
+        case "observeSessionSurface": {
+          const active = await observations.request(runtime, runners, options.runnerPorts, attachmentId, wKey, op,
+            () => hub.invalidateWorkspace({pluginId:op.pluginId,workspaceKey:wKey}));
+          return {status:"ok",result:{status:"sessionObservation",active}};
+        }
+        case "authorizeContextInput":
+          return {status:"ok",result:{status:"contextInputAuthorized",authorized:previews.authorize(op.receipts,{...op,workspaceKey:wKey},{attachmentId,generation:params.connectionGeneration})}};
+        case "queryContextReference": {
+          const attachment=runtime.authority.readAttachment(attachmentId);
+          const current=()=>!disposed && runtime.authority.readAttachment(attachmentId)===attachment && verifyAttachment(params).ok;
+          const route={runtime,runners,runnerPorts:options.runnerPorts,workspaceKey:wKey,attachmentId,current};
+          let proof:(()=>boolean)|undefined;
+          const response=await queryContextReference(op,{...route,onPreview:check=>{proof=check;}});
+          if(response.kind==="preview" && proof?.()){
+            const {id,version}=response.reference.preview;
+            previews.remember(response,op.sessionId,{attachmentId,generation:params.connectionGeneration},proof,()=>queryContextReference({...op,input:{step:"preview",id,version}},route));
+          }
+          return {status:"ok",result:{status:"contextReference",response}};
+        }
+        case "listContextProviders":
+        case "listPublicContributions":
         case "listContributions": {
           const preparation = await runtime.prepare({
             workspaceKey: wKey,
@@ -170,7 +240,7 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
             Extract<ZCodeNativePluginGuiResult, { status: "contributions" }>["toolLabels"]
           > = {};
           for (const gen of assembled) {
-            if (gen.toolLabels) {
+            if (op.kind!=="listContextProviders" && gen.toolLabels) {
               for (const [toolName, labelEntry] of Object.entries(gen.toolLabels)) {
                 if (!Object.hasOwn(toolLabels, toolName)) {
                   toolLabels[toolName] = labelEntry;
@@ -178,6 +248,7 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
               }
             }
             for (const entry of gen.contributions) {
+              if (op.kind==="listContextProviders" && (!isPluginUiContribution(entry)||entry.contextReferenceVersion!==1 || (entry.scope==="session" && (!op.sessionId||!runtime.authority.readLease({kind:"session",workspaceKey:wKey,sessionId:op.sessionId}))))) continue;
               if (isPluginModeContribution(entry)) {
                 modes.push({
                   pluginId: gen.pluginId,
@@ -195,7 +266,7 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
                 continue;
               }
               if (!isPluginUiContribution(entry)) continue;
-              if (op.slot && entry.slot !== op.slot) continue;
+              if (op.kind!=="listContextProviders" && (entry.contextReferenceVersion || (op.slot && entry.slot !== op.slot) || (entry.slot==="session.composer.contextProvider" && entry.scope==="session" && !op.sessionId))) continue;
               const slotDesc = getPluginUiSlot(entry.slot);
               if (!slotDesc) continue;
               const resolution = resolvePluginUiContribution({
@@ -218,6 +289,7 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
                 ...(entry.titleI18n ? { titleI18n: entry.titleI18n } : {}),
                 ...(entry.icon ? { icon: entry.icon } : {}),
                 ...(entry.badge !== undefined ? { badge: entry.badge } : {}),
+                ...(op.kind==="listPublicContributions"&&entry.commandId&&gen.contributions.filter(c=>isPluginUiContribution(c)&&c.commandId===entry.commandId).length===1?{shortcutCommandId:"plugin:"+gen.commandNamespace+":"+entry.commandId}:{}),
                 ...(entry.shortcut ? { shortcut: entry.shortcut } : {}),
                 ...(entry.targetSurfaceId ? { targetSurfaceId: entry.targetSurfaceId } : {}),
                 ...(resolution.declaration.renderer === "native" && entry.initialStateActionId
@@ -231,6 +303,8 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
                   ? { view: resolution.declaration.view as never }
                   : { pageEntry: resolution.declaration.page.entry }),
                 actionIds: entry.actions.map((a) => a.id),
+                ...(op.kind==="listPublicContributions"&&entry.scope==="workspace" && resolution.declaration.renderer==="page" && entry.runner && options.runnerPorts?.decisions && ["plugin.decisions.read","plugin.decisions.write"].every(id=>entry.capabilities.includes(id))?{decisionReview:true as const}:{}),
+                ...(entry.contextReferenceVersion ? {contextReferenceVersion:entry.contextReferenceVersion} : {}),
                 hasBackend:
                   hasSessionBackend || entry.runner !== undefined || gen.piExtensions.length > 0,
                 viewId: gen.viewId,
@@ -300,7 +374,7 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
 
           await runtime.waitForAssembly();
           const assembled = runtime.listAssembledContributions(wKey).find((g) => g.pluginId === op.pluginId);
-          if (!assembled) {
+          if (!assembled || (op.expectedViewId && op.expectedViewId!==assembled.viewId)) {
             return {
               status: "ok",
               result: {
@@ -339,12 +413,7 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
             return { status: "ok", result: reply };
           }
 
-          const targetContrib = assembled.contributions.find(
-            (entry): entry is PluginUiContribution =>
-              isPluginUiContribution(entry) &&
-              Boolean(entry.runner) &&
-              (entry.id === op.frozenContext?.surfaceId || entry.actions.some((a) => a.id === op.method)),
-          );
+          const targetContrib = findRunnerContribution(assembled.contributions, op.method, op.frozenContext?.surfaceId);
           const snapGen = runtime.generationSnapshot(op.pluginId, wKey);
           if (!targetContrib || !snapGen) {
             return {
@@ -366,6 +435,7 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
               hub.invalidateWorkspace({ pluginId: op.pluginId, workspaceKey: wKey });
             },
             attachmentId,
+            sessionId: op.sessionId,
             workspaceKey: wKey,
             workspace: op.workspace,
             pluginId: op.pluginId,
@@ -447,12 +517,7 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
           if (!assembled) {
             return { status: "error", code: "plugin_unavailable", message: "Plugin is not active in this workspace" };
           }
-          const targetContrib = assembled.contributions.find(
-            (entry): entry is PluginUiContribution =>
-              isPluginUiContribution(entry) &&
-              Boolean(entry.runner) &&
-              (entry.id === op.frozenContext?.surfaceId || entry.actions.some((a) => a.id === op.method)),
-          );
+          const targetContrib = findRunnerContribution(assembled.contributions, op.method, op.frozenContext?.surfaceId);
           const actionDecl = targetContrib?.actions.find((a) => a.id === op.method);
           const snapGen = runtime.generationSnapshot(op.pluginId, wKey);
           if (!targetContrib || !actionDecl || actionDecl.execution !== "job" || !snapGen) {
@@ -470,6 +535,7 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
               hub.invalidateWorkspace({ pluginId: op.pluginId, workspaceKey: wKey });
             },
             attachmentId,
+            sessionId: op.sessionId,
             workspaceKey: wKey,
             workspace: op.workspace,
             pluginId: op.pluginId,
@@ -630,6 +696,9 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      runners.closed = true;
+      offers.clear();observations.invalidate({kind:"dispose"});
+      previews.clear();
       jobs.cancelAll();
       unsubscribeHub?.();
       unsubscribeRuntime?.();
@@ -640,6 +709,14 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
       runners.clear();
     },
   };
+}
+
+function findRunnerContribution(entries: readonly import("@picode/contracts").PluginContribution[], method: string, surfaceId?: string) {
+  const candidates = entries.filter((entry): entry is PluginUiContribution => isPluginUiContribution(entry) && Boolean(entry.runner));
+  const bound = surfaceId && candidates.find(entry => entry.id === surfaceId);
+  // 已定位到挂载贡献时，不能把相同名字的动作派给另一个面板的 runner。
+  if (bound) return bound.actions.some(action => action.id === method) ? bound : undefined;
+  return candidates.find(entry => (!surfaceId || (entry.surfaceId ?? entry.id) === surfaceId) && entry.actions.some(action => action.id === method));
 }
 
 function rememberCommand(

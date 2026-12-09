@@ -67,6 +67,18 @@ describe("native plugin page delivery routes", () => {
     await expect(routes.read("mobile", 3, read, "paired-current")).resolves.toEqual(resource);
   });
 
+  it.each(["desktop", "mobile"] as const)("keeps both session pages routable on %s", async delivery => {
+    const { routes, facade } = fixture();
+    const target = routes.attach(delivery, facade);
+    await target.control({ ...open, sessionId: "a" });
+    const second = { ...instance, instanceId: "page-two", token: "B".repeat(43) };
+    facade.requestPage.mockResolvedValueOnce({ status: "opened", instance: second });
+    await target.control({ ...open, sessionId: "b" });
+    await expect(routes.read(delivery, 3, read, facade.attachmentId)).resolves.toEqual(resource);
+    await target.control(close);
+    await expect(routes.read(delivery, 3, { ...read, instanceId: second.instanceId, token: second.token }, facade.attachmentId)).resolves.toEqual(resource);
+  });
+
   it("does not restore a closed route when a repeated open replies late", async () => {
     const { routes, facade, desktop } = fixture();
     await desktop.control(open);

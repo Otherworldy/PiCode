@@ -172,6 +172,8 @@ export interface HostedSession {
   dismissExtensionNotice(noticeId: string): boolean;
   dispose(): void | Promise<void>;
   onDeltas(listener: (deltas: ConversationDelta[]) => void): () => void;
+  /** 只在真实 Pi 终态事件提交后通知；冷回放、切分支及手动刷新不发。 */
+  onLiveTurnEnd?(listener:(turnId:string)=>void):()=>void;
   /** 只报告当前活会话新提交的历史变化，无回放、无载荷。 */
   onHistoryCommit(listener: () => void): () => void;
   onNotify(
@@ -867,6 +869,8 @@ export class HostSessionRegistry {
   async readScopedSessionHistory(input: {
     sessionId: string;
     identity: string;
+    /** 已由 Session 所有者按 sessionId + identity 核过的持久化路径，不接受插件或协议输入。 */
+    verifiedWorkspacePath?: string;
   }): Promise<PiScopedSessionHistoryRead> {
     const identity = input.identity.trim();
     // 空身份不能当工作区；远端（含旧版远端目录名）没有可以交付的本地转录。
@@ -884,7 +888,8 @@ export class HostSessionRegistry {
     const hostedDir = join(this.options.storageRoot, "pi-host-sessions", encodeKey(identity));
     if (!sameLocalPath(dirname(located.sessionFile), hostedDir)) {
       // 原生目录名不可逆：只有 header cwd 与限定身份指向同一个本地路径才有归属证明。
-      if (!cwd || !sameLocalPath(cwd, identity)) return { status: "missing" };
+      // 非路径身份的原生目录名同样不可逆。限定目录、完整 ID 和所有者核过的路径必须同时成立。
+      if (!cwd || !sameLocalPath(cwd, input.verifiedWorkspacePath ?? identity)) return { status: "missing" };
     }
     return {
       status: "found",
@@ -1378,6 +1383,7 @@ export class HostSessionRegistry {
       workId: meta.workId,
     });
     const deltaListeners = new Set<(deltas: ConversationDelta[]) => void>();
+    const liveTurnEnds=new Set<(turnId:string)=>void>();
     const historyCommitListeners = new Set<() => void>();
     const publishHistoryCommit = () => {
       for (const listener of historyCommitListeners) listener();
@@ -1899,7 +1905,13 @@ export class HostSessionRegistry {
             if (pending?.delivery.admitted === "guide") queue.consume(identity.sourceCommandId);
           }
         }
-        emit(projector.apply(event));
+        const deltas=projector.apply(event);
+        emit(deltas);
+        if(liveTurnEnds.size && (event.type==="agent_settled" || (event.type==="agent_end"&&!event.willRetry))){
+          for(const d of deltas) if((d.op==="row.upserted"||d.op==="row.appended")&&d.row.kind==="turnHeader"&&d.row.state!=="running"){
+            for(const listener of liveTurnEnds)listener(d.row.turnId);
+          }
+        }
         // 停止之后 Pi 仍可能把重试的下一跳发出来。再 abort 一次，别让它接着跑。
         if (
           projector.wantsStop() &&
@@ -2388,6 +2400,7 @@ export class HostSessionRegistry {
         history.dispose();
         stopHistoryWatch();
         unsubscribeLiveSubagents();
+        liveTurnEnds.clear();
         historyCommitListeners.clear();
         unsubscribePersisted();
         unsubscribe();
@@ -2435,6 +2448,7 @@ export class HostSessionRegistry {
           deltaListeners.delete(listener);
         };
       },
+      onLiveTurnEnd(listener){liveTurnEnds.add(listener);return ()=>{liveTurnEnds.delete(listener);};},
       onHistoryCommit: (listener) => {
         historyCommitListeners.add(listener);
         return () => {

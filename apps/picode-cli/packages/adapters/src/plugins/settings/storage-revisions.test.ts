@@ -1,0 +1,33 @@
+import assert from "node:assert/strict";
+import {mkdtemp,rm,mkdir,writeFile,readFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {test} from "node:test";
+import {readPrivateStorage,writePrivateStorage} from "./private-storage.js";
+import {resolvePluginPrivateStorageLocation} from "./storage.js";
+
+test("same-lock versioned storage survives reopen, concurrent clients, ABA and document recreation", async t=>{
+ const storageRoot=await mkdtemp(join(tmpdir(),"picode-cas-"));t.after(()=>rm(storageRoot,{force:true,recursive:true}));
+ const target={pluginId:"demo@fixtures",workspaceIdentity:"A",workspacePath:storageRoot},scope="workspace" as const;
+ const input={storageRoot,target,scope}, location=resolvePluginPrivateStorageLocation({...input,pluginId:target.pluginId,workspaceKey:"A"});
+ await mkdir(location.root,{recursive:true});const legacy={v:"A",format:2,values:"literal"};
+ await writeFile(location.documentPath,JSON.stringify(legacy));let commits=0;
+ const read=()=>readPrivateStorage({...input,version:2});
+ const write=(v:string,expectedRevision?:string)=>writePrivateStorage({...input,version:2,values:{v},expectedRevision},()=>{},()=>{commits++;});
+ assert.deepEqual((await readPrivateStorage(input)).values,legacy);
+ const a=await read();assert.ok(a.revision);assert.deepEqual(a.values,legacy);
+ assert.equal((await read()).revision,a.revision);
+ assert.notEqual((await readPrivateStorage({...input,target:{...target,workspaceIdentity:"B"},version:2})).revision,a.revision);
+ const both=await Promise.all([write("B",a.revision),write("C",a.revision)]);
+ assert.deepEqual(both.map(r=>r.status).sort(),["conflict","ok"]);assert.equal(commits,1);
+ const before=await readFile(location.documentPath,"utf8");
+ await assert.rejects(writePrivateStorage({...input,version:2,expectedRevision:a.revision,values:{v:"denied"}},()=>{throw Error("revoked");}),/revoked/);
+ assert.equal(await readFile(location.documentPath,"utf8"),before);
+ const oldReceipt=await writePrivateStorage({...input,values:{v:"A"}},()=>{});
+ assert.equal(oldReceipt.status,"ok");assert.ok(!("revision" in oldReceipt));
+ assert.deepEqual((await readPrivateStorage(input)).values,legacy);
+ assert.notEqual((await read()).revision,a.revision);assert.equal((await write("D",a.revision)).status,"conflict");
+ await rm(location.documentPath);assert.equal((await write("D",a.revision)).status,"conflict");
+ await assert.rejects(readFile(location.documentPath),{code:"ENOENT"});
+ assert.notEqual((await read()).revision,a.revision);
+});

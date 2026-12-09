@@ -20,6 +20,7 @@ import type {
 } from "@picode/contracts";
 import type { ConversationDelta, ConversationSnapshot } from "@picode/shared/picode-protocol-v4";
 import { SessionEventType, isFileSystemPortError } from "@picode/contracts";
+import {preparePluginContexts,type VerifyPluginContexts} from "./plugin-context-admission.js";
 import type { ZCodeWorkspaceRef } from "@picode/shared";
 import { extractMarkdownArtifactImageRefs } from "@picode/shared";
 import type {
@@ -256,7 +257,9 @@ export interface V4GatewayHost {
   executeCommand(
     envelope: CommandEnvelope,
     admission?: { admissionSeq: number; admittedAt: number; queueItemId: string },
+    ownerWorkspace?: ZCodeWorkspaceRef,
   ): Promise<CommandResult | undefined>;
+  verifyPluginContexts?: VerifyPluginContexts;
   /** 输入命令执行前先落 durable admission；返回同一份完整 intent 供 inbox pin。 */
   admitCommandInput?(
     envelope: CommandEnvelope,
@@ -1973,7 +1976,14 @@ export class ConversationV4Gateway {
    * await 不会把 RPC 挂到整个 turn 结束，所以同步等待终态。
    * settle 仍然固化结果供 duplicate 重放。
    */
-  async handleCommand(rawParams: unknown): Promise<CommandAck> {
+  async handleCommand(rawParams: unknown, verifyOwner?:()=>void,ownerWorkspace?:ZCodeWorkspaceRef): Promise<CommandAck> {
+    // 外部信封不能伪造执行回执的来源；必须在幂等查询之前拒绝，不能污染真实命令的缓存。
+    if (!verifyOwner && rawParams && typeof rawParams === "object" &&
+        "clientId" in rawParams && typeof rawParams.clientId === "string" &&
+        rawParams.clientId.startsWith("native-execution:")) {
+      return {commandId:"commandId" in rawParams && typeof rawParams.commandId==="string"?rawParams.commandId:"",
+        status:"rejected",reasonCode:"guard.reservedClient",revisionAtDecision:0};
+    }
     // READY 只存在于冷恢复窗口；正常命令直接进入 inbox，避免重复解析信封。
     if (this.readyFlights.size > 0) {
       const parsed = parseCommandEnvelope(rawParams);
@@ -2066,6 +2076,7 @@ export class ConversationV4Gateway {
         admittedAt: outcome.admittedAt,
         queueItemId: outcome.queueItemId,
       };
+      await preparePluginContexts(outcome.envelope,this.host.verifyPluginContexts);
       const admissionPublisher =
         outcome.envelope.type === "createSession"
           ? new ConversationTopicPublisher(`pending-${outcome.envelope.commandId}`, "admission", {
@@ -2089,12 +2100,14 @@ export class ConversationV4Gateway {
           message: `conversation projection would exceed ${PROTOCOL_V4_LIMITS.logicalFrameAssemblyMaxBytes} bytes`,
         });
       }
+      verifyOwner?.();
       durableInputIntent =
         (await this.host.admitCommandInput?.(outcome.envelope, admission)) ?? null;
       if (durableInputIntent && outcome.envelope.sessionId !== null) {
         this.inbox.pinLiveInput(outcome.envelope.sessionId, durableInputIntent);
       }
-      const result = await this.host.executeCommand(outcome.envelope, admission);
+      verifyOwner?.();
+      const result = await this.host.executeCommand(outcome.envelope, admission, verifyOwner?ownerWorkspace:undefined);
       const final = {
         status: "accepted" as const,
         ...(result ? { result } : {}),
@@ -2595,16 +2608,27 @@ export class ConversationV4Gateway {
    * 冷恢复 READY 只在明确需要 activation 的入口创建；hydratePublisher 保持 projection-only。
    * 注册 promise 早于 activation，避免 record 提前入册后并发 command/query 越过恢复水位。
    */
+  /** 仅内部已验归属的提交可以恢复冷会话；复用已有 READY，不产生客户端订阅。 */
+  async prepareOwnedInput(sessionId:string,workspace:ZCodeWorkspaceRef,resume:()=>Promise<void>):Promise<void>{
+    const ready=this.readyFlights.get(sessionId);
+    if(ready){await ready;return;}
+    if(!this.host.sessionExists(sessionId))await this.ensureColdReadyPublisher(sessionId,undefined,workspace,resume);
+  }
+
+  ownerRevision(sessionId:string):number|undefined {
+    return this.host.sessionExists(sessionId)?(this.publishers.get(sessionId)?.getSnapshot().revision??0):undefined;
+  }
   private ensureColdReadyPublisher(
     sessionId: string,
     resumeThoughtLevel?: string,
     workspace?: ZCodeWorkspaceRef,
+    scopedResume?:()=>Promise<void>,
   ): Promise<ConversationTopicPublisher> {
     const existingFlight = this.readyFlights.get(sessionId);
     if (existingFlight) return existingFlight;
     // 先登记同一个 READY，再开始所有耗时工作。
     const operation = Promise.resolve().then(async () => {
-      const persistedMessages = await this.coldResume.ensureResumed(
+      const persistedMessages = scopedResume ? await scopedResume().then(()=>undefined) : await this.coldResume.ensureResumed(
         sessionId,
         resumeThoughtLevel,
         workspace,

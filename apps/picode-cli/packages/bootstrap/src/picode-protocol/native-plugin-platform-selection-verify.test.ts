@@ -294,8 +294,8 @@ test("connection shape, client kind and remote workspaces are rejected before re
 });
 
 test("the catalog keeps the grant unavailable until it is actually mounted", () => {
-  // 生产默认读公开目录：`platform.select-file` 目前 `supported: false`，所以恒不通过。
-  const { state, verify } = verifyWith();
+  // 模拟当前客户端未挂载该表面，独立于 SDK 的公开目录。
+  const { state, verify } = verifyWith({capability:{...AVAILABLE_CAPABILITY,supported:false}});
   assert.equal(verify({ hostId: HOST_ID, connection: CONNECTION, instance: INSTANCE }), false);
   assert.equal(state.issues, 0, "unsupported capability must not issue a binding");
 });

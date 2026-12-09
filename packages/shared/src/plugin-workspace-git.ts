@@ -186,7 +186,15 @@ export type ZCodeNativePluginWorkspaceGitDiffSummary = z.infer<
 >;
 
 /** 一次读取只交付一个视图：状态摘要或单文件差异，没有批量与跨分支比较。 */
-export const zcodeNativePluginWorkspaceGitProjectionSchema = z.discriminatedUnion("view", [
+const fullOid=z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u);
+export const pluginGitHeadSchema=z.discriminatedUnion("state",[
+ z.strictObject({view:z.literal("head"),state:z.literal("branch"),branch:branchLabelSchema.unwrap(),oid:fullOid}),
+ z.strictObject({view:z.literal("head"),state:z.literal("detached"),oid:fullOid}),
+ z.strictObject({view:z.literal("head"),state:z.literal("unborn"),branch:branchLabelSchema.unwrap()}),
+ z.strictObject({view:z.literal("head"),state:z.literal("unavailable")}),
+]);
+export type PluginGitHead=z.infer<typeof pluginGitHeadSchema>;
+export const zcodeNativePluginWorkspaceGitProjectionSchema = z.union([pluginGitHeadSchema,
   z.strictObject({
     view: z.literal("status"),
     summary: zcodeNativePluginWorkspaceGitStatusSummarySchema,
@@ -226,3 +234,6 @@ export const zcodeNativePluginWorkspaceGitResultSchema = z.discriminatedUnion("s
 export type ZCodeNativePluginWorkspaceGitResult = z.infer<
   typeof zcodeNativePluginWorkspaceGitResultSchema
 >;
+/** Host-private evidence, exact workspace binding; no access to repository or task data. */
+export const pluginDomainRoutesParams=z.strictObject({filesChanged:z.literal(true).optional(),workspace:zcodeNativePluginWorkspaceGitParamsSchema.shape.workspace});
+export const pluginDomainRoutesResult=z.strictObject({head:z.boolean(),automation:z.boolean(),filesChanged:z.literal(true).optional()});

@@ -495,7 +495,10 @@ test("rejects symlink or escaping piExtensions in nativePluginPiExtensions", asy
 });
 
 test("installs picode-process ZIP and multi-mount renderer:page package end-to-end", async (t) => {
-  const procZip = "D:/Study/Code/Github/PiCode_Plugins/picode-process/dist/picode-process-0.1.0.zip";
+  // 固定验证旧手写客户端；允许 CI 指向同一版本的真实构建，不依赖开发者的盘符。
+  const procZip = process.env.PICODE_PROCESS_010_ZIP ?? join(
+    import.meta.dirname, "../../../../../../../PiCode_Plugins/picode-process/dist/picode-process-0.1.0.zip",
+  );
   const root = await mkdtemp(join(tmpdir(), "picode-zip-gui-e2e-"));
   t.after(async () => {
     await resetPluginInstallViews();
@@ -569,6 +572,7 @@ test("installs picode-process ZIP and multi-mount renderer:page package end-to-e
   const procInstall = await installLocalPlugin({ path: procZip, storageRoot: pluginStorage });
   const pageInstall = await installLocalPlugin({ path: pageSrcDir, storageRoot: pluginStorage });
   assert.equal(procInstall.installed[0]?.id, "picode-process@picode-local");
+  assert.equal(procInstall.installed[0]?.version, "0.1.0");
   assert.equal(pageInstall.installed[0]?.id, "page-showcase@picode-local");
 
   await mkdir(join(workspacePath, ".PiCode"), { recursive: true });
@@ -1112,6 +1116,8 @@ if (entry && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url)
       profile: "web-remote-replayable",
       workspaceKey: workspacePath,
     });
+    const staleRead = await callMobile({ kind: "getJob", pluginId: record.id, jobId }, 1);
+    assert.equal(staleRead.status, "error");
     let recovered = await callMobile({ kind: "getJob", pluginId: record.id, jobId }, 2);
     for (
       let attempt = 0;

@@ -111,7 +111,18 @@ export interface PluginGuiModelCompleteResult {
   modelId: string;
 }
 
+export type { PluginBranchState, PluginBranchView, PluginBranchWrite, PluginSnapshotJson } from "./branch-state.js";
+
+export interface PluginToolVisibility {
+  state(): { status:"ready"|"pending"; desired:readonly string[]|null } | {status:"stale_binding"|"invalid_tool"};
+  set(names:readonly string[]): ReturnType<PluginToolVisibility["state"]>;
+  clear(): ReturnType<PluginToolVisibility["state"]>;
+}
+
 export interface PluginGuiSessionHandle extends PluginGuiBaseHandle {
+  /** Only available to an installed same-package extension in a real session; no global tool list. */
+  readonly toolVisibility?: PluginToolVisibility;
+  readonly branchState?: import("./branch-state.js").PluginBranchState;
   readonly sessionId: string;
   requestInteraction(
     request: PluginGuiInteractionRequest,
@@ -227,7 +238,9 @@ export const ui = {
   },
 } as const;
 
-export interface DefinePluginGuiSurfaceInput {
+export interface DefinePluginGuiSurfaceInput extends Pick<
+  PluginUiContribution, "initialStateActionId" | "confirmActionId" | "configuredModel" | "hostSessionContext" | "contextReferenceVersion"
+> {
   id: string;
   slot: string;
   scope: PluginUiScopeKind;
@@ -235,6 +248,8 @@ export interface DefinePluginGuiSurfaceInput {
   titleI18n?: Record<string, string>;
   icon?: string;
   badge?: PluginUiBindable<string>;
+  activateOnWorkspace?:string;
+  commandId?:string;
   shortcut?: string;
   targetSurfaceId?: string;
   toolNames?: string[];
@@ -272,22 +287,30 @@ export function definePluginGui(input: DefinePluginGuiInput): DefinedPluginGuiMa
     slot: surface.slot,
     scope: surface.scope,
     ...(surface.required === false ? { required: false } : {}),
-    ...(surface.title ? { title: surface.title } : {}),
-    ...(surface.titleI18n ? { titleI18n: surface.titleI18n } : {}),
-    ...(surface.icon ? { icon: surface.icon } : {}),
+    ...(surface.title !== undefined ? { title: surface.title } : {}),
+    ...(surface.titleI18n !== undefined ? { titleI18n: surface.titleI18n } : {}),
+    ...(surface.icon !== undefined ? { icon: surface.icon } : {}),
     ...(surface.badge !== undefined ? { badge: surface.badge } : {}),
-    ...(surface.shortcut ? { shortcut: surface.shortcut } : {}),
-    ...(surface.targetSurfaceId ? { targetSurfaceId: surface.targetSurfaceId } : {}),
-    ...(surface.toolNames ? { toolNames: surface.toolNames } : {}),
-    ...(surface.surfaceId ? { surfaceId: surface.surfaceId } : {}),
-    ...(surface.runner ? { runner: surface.runner } : {}),
-    ...(surface.actions ? { actions: surface.actions } : {}),
-    ...(surface.capabilities ? { capabilities: surface.capabilities } : {}),
-    ...(surface.subscriptions ? { subscriptions: surface.subscriptions } : {}),
+    ...(surface.activateOnWorkspace!==undefined?{activateOnWorkspace:surface.activateOnWorkspace}:{}),
+    ...(surface.commandId!==undefined?{commandId:surface.commandId}:{}),
+    ...(surface.shortcut !== undefined ? { shortcut: surface.shortcut } : {}),
+    ...(surface.targetSurfaceId !== undefined ? { targetSurfaceId: surface.targetSurfaceId } : {}),
+    // 必须保留显式值：丢弃字段会跳过清单校验，并改变模型确认或会话绑定的语义。
+    ...(surface.confirmActionId !== undefined ? { confirmActionId: surface.confirmActionId } : {}),
+    ...(surface.configuredModel !== undefined ? { configuredModel: surface.configuredModel } : {}),
+    ...(surface.initialStateActionId !== undefined ? { initialStateActionId: surface.initialStateActionId } : {}),
+    ...(surface.contextReferenceVersion !== undefined ? { contextReferenceVersion: surface.contextReferenceVersion } : {}),
+    ...(surface.hostSessionContext !== undefined ? { hostSessionContext: surface.hostSessionContext } : {}),
+    ...(surface.toolNames !== undefined ? { toolNames: surface.toolNames } : {}),
+    ...(surface.surfaceId !== undefined ? { surfaceId: surface.surfaceId } : {}),
+    ...(surface.runner !== undefined ? { runner: surface.runner } : {}),
+    ...(surface.actions !== undefined ? { actions: surface.actions } : {}),
+    ...(surface.capabilities !== undefined ? { capabilities: surface.capabilities } : {}),
+    ...(surface.subscriptions !== undefined ? { subscriptions: surface.subscriptions } : {}),
     ...(surface.page
       ? { renderer: "page", page: surface.page }
       : { renderer: "native", view: surface.view }),
-    ...(surface.fallback ? { fallback: surface.fallback } : {}),
+    ...(surface.fallback !== undefined ? { fallback: surface.fallback } : {}),
   }));
   for (const extra of input.extraContributions ?? []) {
     entries.push(extra as unknown as Record<string, unknown>);

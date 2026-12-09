@@ -2,6 +2,7 @@ import type { TurnInputIntentMetadata } from "@picode/contracts";
 import type { ModelSelection } from "@picode/shared";
 import type { AttachmentRef, CommandEnvelope, QueueItem } from "@picode/shared/picode-protocol-v4";
 import type { SubmissionMode } from "@picode/shared/picode-protocol-v4";
+import {admittedPluginContexts} from "../plugin-context-admission.js";
 import { commandAdmissionOf } from "./executor.js";
 
 interface CanonicalCommandIntent {
@@ -44,6 +45,7 @@ export function inputIntentMetadata(
     clientId: envelope.clientId || "cli",
     kind: envelope.type === "compact" ? "compact" : "sendText",
     text: options.text,
+    ...(admittedPluginContexts(envelope)?{pluginReferences:admittedPluginContexts(envelope)}:{}),
     ...(options.modelSelection ? { modelSelection: options.modelSelection } : {}),
     ...(options.mode ? { mode: options.mode } : {}),
     ...(options.planEnabled !== undefined ? { planEnabled: options.planEnabled } : {}),

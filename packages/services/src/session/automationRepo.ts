@@ -4,6 +4,7 @@ import {
 } from "#src/session/tasksDatabase/prepared.js";
 /* eslint-disable max-lines -- automation 仓库集中维护 automations / automation_runs 的 sqlite schema、
    调度状态机写入与运行历史，稳定后再按读写职责拆分。 */
+import {inspectPluginManualClaim,persistPluginManualClaim,type PluginManualAction,type PluginManualResult} from "./pluginAutomationClaim.js";
 import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
@@ -637,15 +638,22 @@ export class AutomationRepo {
    * 进而让模型配置 revision 互相踩踏。这里复用 scheduler 的 single-flight 锁；host 派发结算后释放。
    * attempts=1 表示已经交给直接派发方；scheduler 只会在认领超时后做崩溃恢复。
    */
+  runNow(id:string,options:{now:number},workspaceKey?:string):Promise<ClaimedManualAutomationRun|null>;
+  runNow(id:string,options:{now:number;action:PluginManualAction},workspaceKey:string|undefined):Promise<PluginManualResult<ClaimedManualAutomationRun>>;
   async runNow(
     automationId: string,
-    options: { now: number },
+    options: { now: number;action?:PluginManualAction },
     workspaceKey?: string,
-  ): Promise<ClaimedManualAutomationRun | null> {
+  ): Promise<ClaimedManualAutomationRun | null | PluginManualResult<ClaimedManualAutomationRun>> {
     await this.ensureReady();
     const db = this.getDatabase();
     db.exec("BEGIN IMMEDIATE");
     try {
+      const action=options.action;
+      if(action){
+        const reply=inspectPluginManualClaim(db,workspaceKey,automationId,action,options.now);
+        if(reply){db.exec("COMMIT");return {reply};}
+      }
       db.prepare(
         `UPDATE automations
         SET running = 0, claimed_at = NULL
@@ -653,9 +661,9 @@ export class AutomationRepo {
       ).run({ stale: options.now - CLAIM_STALE_MS });
 
       const row = this.getRow(automationId, workspaceKey);
-      if (!row) {
+      if (!row || (action?.expectedUpdatedAt!==undefined && row.updated_at!==action.expectedUpdatedAt)) {
         db.exec("COMMIT");
-        return null;
+        return action?{reply:{status:"unavailable"}}:null;
       }
 
       const claimed = db
@@ -673,7 +681,7 @@ export class AutomationRepo {
         });
       if (claimed.changes !== 1) {
         db.exec("COMMIT");
-        return null;
+        return action?{reply:{status:"unavailable"}}:null;
       }
 
       const runId = `${automationId}:manual:${randomUUID()}`;
@@ -694,9 +702,10 @@ export class AutomationRepo {
         model_selection: null,
         now: options.now,
       });
+      const reply=action?persistPluginManualClaim(db,row.workspace_key,automationId,runId,action,options.now):undefined;
       db.exec("COMMIT");
       this.commit(row.workspace_key);
-      return {
+      const claim:ClaimedManualAutomationRun={
         automation: rowToAutomation({
           ...row,
           running: 1,
@@ -719,6 +728,7 @@ export class AutomationRepo {
           updated_at: options.now,
         }),
       };
+      return reply?{reply,claim}:claim;
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;

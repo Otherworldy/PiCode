@@ -1,3 +1,9 @@
+import {dispatchPaletteCommand} from "./PluginPaletteCommands.js";
+import {useEffectiveShortcutBindings} from "@/shortcuts/useShortcutBindings.js";
+import {formatShortcutBindingLabel} from "@/shortcuts/label.js";
+import {isPluginShortcutId} from "@picode/shared";
+import {useSessionHandoff} from "./useSessionHandoff.js";
+import { useSessionSurfaceObservations } from "./useSessionSurfaceObservations.js";
 import { cn } from "@/components/lib/utils.js";
 import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
@@ -50,6 +56,12 @@ export interface PluginActionItemsProps {
   className?: string;
 }
 
+function PaletteBindingLabel({entry}:{entry:PluginGuiContribution}){
+  const effective=useEffectiveShortcutBindings();
+  const id=entry.shortcutCommandId;
+  const text=id&&isPluginShortcutId(id)?(effective[id]??[]).map(b=>formatShortcutBindingLabel(b)).join(" / "):entry.shortcut;
+  return text?<span className="text-ui-xs text-foreground-subtlest">{text}</span>:null;
+}
 function resolveContributionBadgeText(
   contribution: PluginGuiContribution,
   snapshot: PluginGuiSurfaceSnapshot,
@@ -175,10 +187,18 @@ export function PluginActionItems({
   const entries = contributions.filter(
     (entry) => entry.container === "action" && entry.renderer === "native",
   );
+  useSessionSurfaceObservations(dir?.workspace ?? null, sessionId ?? undefined, entries);
+  const handoff=useSessionHandoff(dir?.workspace??null,slot==="session.menu"?sessionId??undefined:undefined,entries);
   if (!dir || entries.length === 0) return null;
 
   const trigger = (entry: PluginGuiContribution, trusted: boolean) => {
     if (!trusted || isEntryDisabled?.(entry)) return;
+    if(entry.slot==="app.commandPalette"){
+      void dispatchPaletteCommand(dir,entry,sessionId??undefined)?.catch(()=>{});
+      onAfterTrigger?.();return;
+    }
+    const handingOver=handoff(entry);
+    if(handingOver){void handingOver.catch(()=>{});onAfterTrigger?.();return;}
     const actionSessionId = respectActionScope && entry.scope === "workspace"
       ? undefined
       : (sessionId ?? undefined);
@@ -339,9 +359,7 @@ export function PluginActionItems({
           >
             <PluginUiIcon className="size-4 shrink-0 text-foreground-subtle" name={entry.icon} />
             <span className="min-w-0 flex-1 truncate">{title}</span>
-            {entry.shortcut ? (
-              <span className="text-ui-xs text-foreground-subtlest">{entry.shortcut}</span>
-            ) : null}
+            {entry.shortcutCommandId?<PaletteBindingLabel entry={entry}/>:entry.shortcut?<span className="text-ui-xs text-foreground-subtlest">{entry.shortcut}</span>:null}
           </CommandItem>
         );
       })}

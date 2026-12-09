@@ -18,6 +18,7 @@ import {
   type PluginUiRunnerResultFrame,
 } from "@picode/contracts";
 import { createPluginHostPreferencesDelivery } from "@picode/shared";
+import { STATUS_READ, STATUS_EVENT, createStatusDelivery } from "./native-plugin-status-delivery.js";
 import { NativePluginUiRunnerCalls } from "./native-plugin-ui-runner-calls.js";
 import type { NativePluginUiRunnerChildExit } from "./native-plugin-ui-runner-child.js";
 import {
@@ -127,6 +128,7 @@ export class NativePluginUiRunner {
     ack(sequence: number): boolean;
     release(): void;
   };
+  private sessionStatus?: ReturnType<typeof createStatusDelivery>;
   private sessionHistory?: {
     id: string;
     notificationInFlight?: number;
@@ -201,6 +203,7 @@ export class NativePluginUiRunner {
             this.counters.lateFrames += 1;
           }
         },
+        onHostSessionStatusEventAck: ({id,sequence}) => { if (!this.sessionStatus?.ack(id,sequence)) this.counters.lateFrames++; },
         onHostSessionHistoryEventAck: ({ id, sequence }) => {
           const lease = this.sessionHistory;
           if (!lease || id !== lease.id || lease.notificationInFlight !== sequence) {
@@ -298,7 +301,7 @@ export class NativePluginUiRunner {
   async invoke(
     actionId: string,
     input?: unknown,
-    options: { signal?: AbortSignal; timeoutMs?: number } = {},
+    options: { signal?: AbortSignal; timeoutMs?: number; selectedSession?:()=>string|undefined } = {},
   ): Promise<unknown> {
     this.requireOpen();
     const actionGate = checkAction(this.binding, actionId);
@@ -314,6 +317,7 @@ export class NativePluginUiRunner {
       capabilities: action.requires,
       hostRead: this.hostRead !== undefined && action.requires.some((id) => getPluginUiCapability(id)?.access === "read"),
       hostWrite: this.hostWrite !== undefined && action.requires.some((id) => getPluginUiCapability(id)?.access === "write"),
+      selectedSession:options.selectedSession,
       hasInput: inputGate.present,
       input,
       signal: options.signal,
@@ -753,6 +757,31 @@ export class NativePluginUiRunner {
     }
   }
 
+  /** 只接受 Host 状态投影的变化；插件向宿主自报的同名旧事件不是状态信源。 */
+  async watchHostSessionStatus(current: () => boolean, onClose: () => void) {
+    this.requireOpen();
+    const read = this.hostRead;
+    const allow = () => {
+      if (!current() || this.closed || !read || this.binding.scope.kind !== "session" ||
+          !this.binding.contribution.subscriptions.includes(STATUS_EVENT) ||
+          !this.binding.contribution.capabilities.includes(STATUS_READ) || !this.binding.grantedCapabilities.includes(STATUS_READ)) return false;
+      try { this.verifyAuthority([STATUS_READ]); return true; } catch { return false; }
+    };
+    if (!allow() || !read) return;
+    try {
+      await this.process.ensureReady(() => { if (!allow()) throw this.closedError(); });
+      if (!allow() || !this.process.supportsSessionStatusEvents || this.sessionStatus) return;
+      const lease = createStatusDelivery({read, current: () => allow() && this.process.supportsSessionStatusEvents,
+        post: frame => this.process.write(frame), onClose: () => {
+          if (this.sessionStatus === lease) this.sessionStatus = undefined;
+          try { onClose(); } finally { this.maybeIdleStop(); }
+        }});
+      this.sessionStatus = lease;
+      this.clearIdleStop();
+      return lease;
+    } finally { this.maybeIdleStop(); }
+  }
+
   /** 幂等关闭：丢掉在途序号与回调，之后的 `offer` 一律返回 false。 */
   private closeSessionHistory(lease?: NativePluginUiRunner["sessionHistory"]): void {
     if (!lease || this.sessionHistory !== lease) return;
@@ -776,6 +805,7 @@ export class NativePluginUiRunner {
 
   private async disposeInternal(): Promise<void> {
     this.clearIdleStop();
+    this.sessionStatus?.release();
     this.closeHostSettings();
     this.closeWorkspaceChanges();
     this.pluginSettingsChanges?.release();
@@ -794,6 +824,7 @@ export class NativePluginUiRunner {
   ): void {
     // 订阅帧属于旧子进程：一律失效，重启就绪后由 onReady 重新订阅。
     this.subscriptions.reset();
+    this.sessionStatus?.release();
     this.closeHostSettings();
     this.closeWorkspaceChanges();
     this.pluginSettingsChanges?.release();
@@ -865,6 +896,10 @@ export class NativePluginUiRunner {
 
   private async handleHostRead(frame: PluginUiRunnerHostReadFrame): Promise<void> {
     const { id, sequence, capability, input } = frame;
+    if (frame.statusLeaseId !== undefined) {
+      await this.sessionStatus?.read(frame);
+      return;
+    }
     if (frame.historyLeaseId !== undefined) {
       await this.handleSessionHistoryRead(frame);
       return;
@@ -1014,7 +1049,7 @@ export class NativePluginUiRunner {
     }
     this.pendingHostWrites.add(id);
     try {
-      const output = await this.hostWrite(capability, input, call.signal);
+      const output = await this.hostWrite(capability, input, call.signal,call.selectedSession);
       // 写入跨越异步边界；动作结束或绑定撤销后不再交付回执。
       if (revalidate() && !reply("ok", output)) this.hostWriteReceiptLost();
     } catch {
@@ -1054,6 +1089,7 @@ export class NativePluginUiRunner {
 
   private handleFatal(error: NativePluginUiRunnerError, issue: NativePluginUiRunnerIssue): void {
     this.record(issue);
+    this.sessionStatus?.release();
     this.closeHostSettings();
     this.closeWorkspaceChanges();
     this.pluginSettingsChanges?.release();
@@ -1098,7 +1134,7 @@ export class NativePluginUiRunner {
       this.hostSettings ||
       this.workspaceChanges ||
       this.pluginSettingsChanges ||
-      this.sessionHistory
+      this.sessionHistory || this.sessionStatus
     ) {
       this.clearIdleStop();
       return;

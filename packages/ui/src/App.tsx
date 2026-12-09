@@ -9,7 +9,7 @@ import {
 /* eslint-disable max-lines -- App 当前集中编排 workspace 级状态、导航、Git 派生数据和 shell wiring；已将新增 side pane memory 桥接抽出，剩余拆分需要按 shell 边界单独重构。 */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { GitChangeSourceId, WorkspacePurpose } from "@picode/shared";
+import { createUuid,type GitChangeSourceId,type WorkspacePurpose } from "@picode/shared";
 import { useZCodeStore } from "@/store/StoreProvider.js";
 import { getVisibleTaskMetas, useZCodeSessionStore } from "@/store/picodeSessionStore.js";
 import { useTaskQueryCacheStore } from "@/store/taskQueryCacheStore.js";
@@ -22,7 +22,10 @@ import {
   subscribeSessionWorktrees,
   workingDirectoryFor,
 } from "@/v4/sessionWorktree.js";
-import { useAppKeyboard } from "@/hooks/useAppKeyboard.js";
+import {inferCodeLanguage} from "@/lib/codeViewer.js";
+import {PageResourceNavigationProvider,type PageResourceNavigator} from "@/native-plugin-page/index.js";
+import {AppKeyboardConnector} from "@/AppKeyboardConnector.js";
+import type {AppKeyboardHandlers} from "@/hooks/useAppKeyboard.js";
 import { usePlatform } from "@/hooks/usePlatform.js";
 import { useWorkspaceActiveTaskState } from "@/hooks/useWorkspaceActiveTaskState.js";
 import { useEnsureWorkspaceMcpLoaded } from "@/hooks/useEnsureWorkspaceMcpLoaded.js";
@@ -1062,7 +1065,7 @@ export function App({
   const canPrimaryNavigationBack = workspaceMainView === "plugin-store" || canTaskNavBack;
   const shellPanelIds = useMemo(() => ["sidebar", "content"], []);
 
-  useAppKeyboard({
+  const keyboardHandlers:AppKeyboardHandlers={
     openCommandCenter: handleOpenQuickPick,
     // 打开设置页：与设置入口按钮共用 tabStore.openSettingsTab；默认 ⌘,/Ctrl+,（系统惯例）
     openSettings: openSettingsTab,
@@ -1081,7 +1084,7 @@ export function App({
     navigateForward: canTaskNavForward
       ? () => runVisibleWorkspaceCommand(handleTaskNavForward)
       : null,
-  });
+  };
 
   const quickPickCommands = useMemo(
     () =>
@@ -1281,13 +1284,25 @@ export function App({
     [workspaceAbsPath, workspaceIdentity, workspaceRemoteSessionId],
   );
 
+  const navigatePluginResource=useCallback<PageResourceNavigator>((scope,d)=>{
+    if(scope!==(workspaceIdentity?.trim()||workspaceAbsPath)||!isWorkspaceVisible||isRemoteTarget||workspaceReadOnlyReason)return false;
+    if(d.kind==="file")handleOpenCodeViewerIfWritable({type:"text",title:d.title,language:inferCodeLanguage(undefined,""),content:d.content,focusRequestId:createUuid(),focusedRange:{startLine:d.startLine,endLine:d.endLine}});
+    else if(d.kind==="diff")handleOpenCodeViewerIfWritable({type:"patch",title:d.title,patch:d.patch});
+    else{
+      if(d.kind==="message")handleSearchResultHighlightRequest({taskId:d.sessionId,workspacePath:workspaceAbsPath,workspaceIdentity,query:d.query,messageId:d.messageId});
+      handleSelectTask(workspaceAbsPath,d.sessionId,workspaceIdentity);
+    }
+    setPluginDialog(null);return true;
+  },[workspaceIdentity,workspaceAbsPath,isWorkspaceVisible,isRemoteTarget,workspaceReadOnlyReason,handleOpenCodeViewerIfWritable,handleSelectTask,handleSearchResultHighlightRequest]);
   return (
+    <PageResourceNavigationProvider value={isWorkspaceVisible&&!isRemoteTarget&&!workspaceReadOnlyReason?navigatePluginResource:null}>
     <PluginGuiDirectoryProvider
       activeSessionId={activeTaskId ?? undefined}
       isVisible={isWorkspaceVisible}
       onOpenSurface={handleOpenWorkspacePluginSurface}
       workspace={pluginDirectoryWorkspace}
     >
+      <AppKeyboardConnector handlers={keyboardHandlers} pluginsEnabled={isWorkspaceVisible&&!isQuickPickOpen&&!isRemoteTarget} />
       <CommandCenterDialog
         open={isQuickPickOpen}
         commands={quickPickCommands}
@@ -1464,6 +1479,6 @@ export function App({
             taskFindDialogProps={taskFindDialogProps}
           />
       </PluginUiWorkspaceProvider>
-    </PluginGuiDirectoryProvider>
+    </PluginGuiDirectoryProvider></PageResourceNavigationProvider>
   );
 }

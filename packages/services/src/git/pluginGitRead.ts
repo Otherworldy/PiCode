@@ -13,6 +13,7 @@ import { getChangesForSource } from "./gitService.js";
 import type { GitCliRepo, GitStatusSnapshot } from "./repo/gitCliTypes.js";
 
 export type PluginGitReadResult =
+  | import("@picode/shared").PluginGitHead
   | { view: "status"; summary: PluginGitStatusSummary }
   | { view: "diff"; diff: PluginGitDiffSummary };
 
@@ -27,7 +28,7 @@ function scopedChanges(snapshot: GitStatusSnapshot, staged: boolean): PluginGitC
 }
 
 /** 目标与授权复核均来自调用方持有的工作区绑定。 */
-export function createPluginGitReader(repo: Pick<GitCliRepo, "getStatus" | "readPluginPatch">) {
+export function createPluginGitReader(repo: Pick<GitCliRepo, "getStatus" | "readPluginPatch" | "readPluginHead">) {
   return async (call: {
     workspacePath: string;
     input: unknown;
@@ -36,6 +37,7 @@ export function createPluginGitReader(repo: Pick<GitCliRepo, "getStatus" | "read
     const { request } = parsePluginGitReadRequest(call.input);
     if (!request) return undefined;
     call.authorize();
+    if(request.view==="head"){const head=await repo.readPluginHead(call.workspacePath);call.authorize();return head;}
     const snapshot = await repo.getStatus(call.workspacePath);
     call.authorize();
     if (request.view === "diff") {

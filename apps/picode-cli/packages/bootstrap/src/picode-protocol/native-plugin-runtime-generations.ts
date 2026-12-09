@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import {createHash, randomUUID } from "node:crypto";
 import { createConfig, resolvePath } from "@picode/adapters/config";
 import {
   getPluginInstallView,
@@ -39,6 +39,7 @@ import {
  */
 export interface PreparedNativePluginGeneration extends NativePluginRuntimeGenerationLease {
   assemblyId: string;
+  commandNamespace:string;
   pluginId: string;
   workspaceKey: string;
   piExtensions: readonly string[];
@@ -58,6 +59,10 @@ export interface NativePluginRuntimeGenerationStoreOptions {
 }
 
 /** 装配代次按（工作区, 插件）登记：同一 Host 上各工作区互不覆盖。 */
+export function namespaceForRecord(record:InstalledPluginRecord,installIdentity:string){
+  const provenance=record.commandOrigin&&/^[0-9a-f]{64}$/u.test(record.commandOrigin)?["origin",record.commandOrigin]:["generation",installIdentity];
+  return createHash("sha256").update(JSON.stringify([record.marketplace,record.name,provenance])).digest("hex");
+}
 function generationKey(workspaceKey: string, pluginId: string): string {
   return `${workspaceKey}\u0000${pluginId}`;
 }
@@ -388,6 +393,7 @@ export class NativePluginRuntimeGenerations {
       }
       this.generations.set(key, {
         assemblyId: randomUUID(),
+        commandNamespace:namespaceForRecord(input.record,view.installIdentity),
         contributions,
         copyId: view.copyId,
         installDigest: view.installDigest,
@@ -416,6 +422,7 @@ export class NativePluginRuntimeGenerations {
 
   /** 某工作区的当前贡献声明快照，供只读投影使用；不暴露副本与租约。 */
   listContributions(workspaceKey: string): Array<{
+    commandNamespace:string;
     pluginId: string;
     contributions: readonly PluginContribution[];
     piExtensions: readonly string[];
@@ -423,7 +430,8 @@ export class NativePluginRuntimeGenerations {
     viewId: string;
   }> {
     return this.listCurrent(workspaceKey).map(
-      ({ contributions, piExtensions, pluginId, toolLabels, viewId }) => ({
+      ({ contributions, piExtensions, pluginId, toolLabels, viewId,commandNamespace }) => ({
+        commandNamespace,
         contributions,
         piExtensions,
         pluginId,

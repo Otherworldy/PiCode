@@ -102,6 +102,7 @@ export interface AdmitSendInput {
   consumer?: QueueConsumerClaim;
   modelSelection?: SubmissionModel;
   attachments?: PiPromptAttachment[];
+  pluginReferences?: PiInputIdentity["pluginReferences"];
 }
 
 export type AdmitSendResult =
@@ -182,6 +183,7 @@ export class CommandBridge {
           admitted: "guide",
           modelSelection: queuedSelection(input.modelSelection),
           attachments: promptAttachmentRefs(input.attachments),
+          pluginReferences:input.pluginReferences,
         });
         this.queue.enqueue({
           ...item,
@@ -199,6 +201,7 @@ export class CommandBridge {
             {
               sourceCommandId: input.commandId,
               clientId: input.clientId,
+              ...(input.pluginReferences?{pluginReferences:input.pluginReferences}:{}),
             },
           );
           if (kind === "handled") this.queue.consume(input.commandId);
@@ -213,6 +216,7 @@ export class CommandBridge {
       await this.useModel(input.modelSelection);
       const text = await this.expandDeclarativeCommand(input.text);
       const kind = await this.promptNow("prompt", text, input.attachments, false, undefined, {
+        ...(input.pluginReferences?{pluginReferences:input.pluginReferences}:{}),
         sourceCommandId: input.commandId,
         clientId: input.clientId,
       });
@@ -230,6 +234,7 @@ export class CommandBridge {
       admitted: "queue",
       modelSelection: queuedSelection(input.modelSelection),
       attachments: promptAttachmentRefs(input.attachments),
+      pluginReferences:input.pluginReferences,
     });
     this.queue.enqueue(item);
     return { kind: "queued", queueItemId: item.queueItemId };
@@ -276,6 +281,7 @@ export class CommandBridge {
         await this.useModel(selected ? submissionModel(selected) : undefined);
         const text = await this.expandDeclarativeCommand(item.text);
         await this.promptNow("prompt", text, item.attachments, false, undefined, {
+          ...(item.pluginReferences?{pluginReferences:item.pluginReferences}:{}),
           sourceCommandId: item.sourceCommandId,
           clientId: item.clientId,
         });

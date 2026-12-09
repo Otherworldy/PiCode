@@ -66,9 +66,23 @@ describe("nativePlugin/gui protocol schemas", () => {
         values: { choice: "A" },
       }),
     ).toBe(true);
-    expect(NATIVE_PLUGIN_GUI_SLOTS).toHaveLength(31);
+    // 工作区 Todos 移除后目录从 31 项变为 30 项；历史观察复用现有侧栏，不恢复旧槽位。
+    expect(NATIVE_PLUGIN_GUI_SLOTS).toHaveLength(30);
+    expect(NATIVE_PLUGIN_GUI_SLOTS).not.toContain("session.panel");
+    expect(NATIVE_PLUGIN_GUI_SLOTS).not.toContain("workspace.todos.actions");
     expect(NATIVE_PLUGIN_GUI_SLOTS).toContain("session.composer.modelMenu");
     expect(ZCODE_NATIVE_PLUGIN_GUI_RESULT_STATUS.call).toBe("called");
+  });
+
+  it("accepts a version-bound session mount, and rejects a missing identity or a caller-supplied lease", () => {
+    const mount = { kind: "observeSessionSurface", action: "retain", workspace, sessionId: "s", pluginId: "demo",
+      contributionId: "history", viewId: "view", mountId: "mount" };
+    expect(accepts(zcodeNativePluginGuiTargetSchema, mount)).toBe(true);
+    expect(accepts(zcodeNativePluginGuiTargetSchema, { ...mount, action: "release" })).toBe(true);
+    for (const field of ["sessionId", "viewId", "mountId"]) {
+      expect(accepts(zcodeNativePluginGuiTargetSchema, { ...mount, [field]: undefined })).toBe(false);
+    }
+    expect(accepts(zcodeNativePluginGuiTargetSchema, { ...mount, leaseId: "caller" })).toBe(false);
   });
 
   it("rejects host-owned reserved keys inside plugin call params and interaction values", () => {

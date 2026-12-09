@@ -548,9 +548,10 @@ export function createPiCapabilityPorts(
                   { storageRoot, workspacePath: input.cwd },
                   fn,
                 ),
-              completeModel: (request, signal) => {
+              completeModel: async (request, signal) => {
+                if("op" in request)throw new NativePluginModelCompleteError("invalid_request","Text request required");
                 const gate = context.nativePluginModelGate ?? fallbackModelGate;
-                return gate.execute({
+                const result=await gate.execute({
                   authorize: () => {
                     view.assertCurrent();
                     const grant = readPluginCapabilityGrants(storageRoot).plugins[pluginId]?.ui;
@@ -593,6 +594,8 @@ export function createPiCapabilityPorts(
                   signal,
                   workspaceKey,
                 });
+                if(!("text" in result))throw new NativePluginModelCompleteError("invalid_request","Text response required");
+                return result;
               },
             });
             cleanups.push(minted.dispose);

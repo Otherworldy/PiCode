@@ -13,6 +13,7 @@ for (const scenario of [
   "selected",
   "disabled",
   "unselected",
+  "hidden",
   "cancelled",
   "denied",
   "missing",
@@ -37,6 +38,7 @@ for (const scenario of [
         entryPath,
         `export default (pi) => {
       pi.gui.onCall("probe", async () => true);
+      if (${JSON.stringify(scenario)} === "hidden") pi.gui.toolVisibility?.set([]);
       for (const name of ["native_probe", "native_other"]) {
         pi.registerTool({
           name, label: name, description: "fixture", parameters: { type: "object" },
@@ -97,7 +99,7 @@ for (const scenario of [
         },
         check: async ({ toolName }) => {
           checked.push(toolName);
-          return scenario === "denied" ? "deny" : "allow";
+          return scenario === "denied" || scenario === "hidden" ? "deny" : "allow";
         },
         onStarted: (id) => {
           assert.equal(id, childId || id);
@@ -167,7 +169,7 @@ for (const scenario of [
       }
       assert.match(result, /completed/);
       if (scenario !== "unselected") {
-        assert.ok(modelToolNames.includes(toolName));
+        assert.equal(modelToolNames.includes(toolName),scenario !== "hidden");
         assert.deepEqual(checked, [toolName]);
         assert.match(
           results.join(),

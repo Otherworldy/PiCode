@@ -52,6 +52,9 @@ export interface PluginGuiMentionItem {
   label: string;
   description?: string;
   payload: unknown;
+  /** Structured candidates resolve only after selection; never append their preview to editable text. */
+  loadPreview?:()=>Promise<import("@picode/shared").PluginContextChoice|undefined>;
+  choice?:import("@picode/shared").PluginContextChoice;
 }
 
 export type PluginGuiCallResult = Extract<ZCodeNativePluginGuiResult, { status: "called" }>;

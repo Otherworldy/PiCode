@@ -64,6 +64,7 @@ interface V4CommandAdmission {
 }
 
 interface V4CommandExecutionContext {
+  ownerWorkspace?:import("@picode/shared").ZCodeWorkspaceRef;
   /** 内部 auto-drain 必须在 reserve 前由 handler 原子校验 Core idle。 */
   autoDrainPromotion?: true;
 }

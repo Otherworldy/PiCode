@@ -261,12 +261,15 @@ export interface PluginSettingsSensitiveClearCall {
 
 /** 插件私有存储：按插件与作用域命名空间隔离，只有自己的插件能读写。 */
 export interface PluginPrivateStorageView {
+  revision?: string;
   pluginId: string;
   scope: PluginSettingsScope;
   values: PluginSettingsValueMap;
 }
 
 export interface PluginPrivateStorageWriteCall {
+  version?:2;
+  expectedRevision?:string;
   target: PluginSettingsTarget;
   scope: PluginSettingsScope;
   values: PluginSettingsValueMap;
@@ -274,9 +277,10 @@ export interface PluginPrivateStorageWriteCall {
 }
 
 export interface PluginPrivateStorageReceipt {
+  revision?:string;
   pluginId: string;
   scope: PluginSettingsScope;
-  status: PluginSettingsReceiptStatus;
+  status: PluginSettingsReceiptStatus | "conflict";
   code?: PluginSettingsErrorCode;
   appliedKeys: string[];
 }
@@ -294,7 +298,7 @@ export interface PluginSettingsOwner<Binding> {
   ): Promise<PluginSettingsReceipt>;
   readPrivateStorage(
     binding: Binding,
-    call: PluginSettingsReadCall,
+    call: PluginSettingsReadCall & {version?:2},
   ): Promise<PluginPrivateStorageView>;
   writePrivateStorage(
     binding: Binding,

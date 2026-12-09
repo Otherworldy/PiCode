@@ -318,9 +318,11 @@ export function createNativePluginAttachment(input: {
         workspaceKey: key,
         ...(ws.workspaceIdentity ? { workspaceIdentity: ws.workspaceIdentity } : {}),
       };
-      // 桌面允许目录先于会话拉起只读 CLI；手机请求不得启动运行时。
-      const outcome = await attachWithPolicy(workspaceRef, interactiveRuntimePolicy);
-      if (outcome.status !== "attached" || disposed) throw new Error(GUI_UNAVAILABLE);
+      // 观察只能到已有附件。目录刷新或冷会话的挂载不能为了探测而拉起 CLI。
+      if (target.data.kind !== "observeSessionSurface" && target.data.kind !== "authorizeContextInput" && target.data.kind!=="handoffSession" && target.data.kind!=="inspectSessionHandoffs") {
+        const outcome = await attachWithPolicy(workspaceRef, interactiveRuntimePolicy);
+        if (outcome.status !== "attached" || disposed) throw new Error(GUI_UNAVAILABLE);
+      }
       const owner = registrations.get(key);
       if (!owner || owner.client.isDisposed) throw new Error(GUI_UNAVAILABLE);
       const frame = zcodeNativePluginGuiParamsSchema.safeParse({
@@ -333,10 +335,10 @@ export function createNativePluginAttachment(input: {
       if (!frame.success) throw new Error(GUI_UNAVAILABLE);
       const { client } = owner;
       const result = await client.request(
-        zcodeProtocolMethods.nativePluginGui,
+        target.data.kind === "observeSessionSurface" ? zcodeProtocolMethods.nativePluginObserveSessionSurface : target.data.kind === "authorizeContextInput" ? zcodeProtocolMethods.nativePluginAuthorizeContextInput : target.data.kind==="handoffSession"||target.data.kind==="inspectSessionHandoffs"?zcodeProtocolMethods.nativePluginSessionHandoff:zcodeProtocolMethods.nativePluginGui,
         frame.data,
         zcodeNativePluginGuiResultSchema,
-        target.data.kind === "listContributions" ? NATIVE_PLUGIN_DIRECTORY_REQUEST_OPTIONS : pageTimeout,
+        (target.data.kind === "listContributions"||target.data.kind==="listPublicContributions") ? NATIVE_PLUGIN_DIRECTORY_REQUEST_OPTIONS : pageTimeout,
       );
       if (disposed || client.isDisposed || registrations.get(key) !== owner) {
         throw new Error(GUI_UNAVAILABLE);

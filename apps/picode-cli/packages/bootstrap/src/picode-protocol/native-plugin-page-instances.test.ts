@@ -79,12 +79,13 @@ const silentLogger = {
 /** 原生 UI 贡献的清单条目。 */
 interface UiEntry {
   capabilities?: string[];
+  subscriptions?: string[];
   fallback?: Record<string, unknown>;
   id: string;
   page?: { entry: string };
   pageContributionId?: string;
   renderer: "native" | "page";
-  scope: "app" | "workspace";
+  scope: "app" | "workspace" | "session";
   slot: string;
   title?: string;
   view?: Record<string, unknown>;
@@ -254,7 +255,7 @@ async function writeWorkspaceConfig(input: {
   );
 }
 
-async function createHarness(root: string, local = false): Promise<Harness> {
+async function createHarness(root: string, local = false, extra: UiEntry[] = []): Promise<Harness> {
   const workspacePath = join(root, "workspace");
   const otherWorkspacePath = join(root, "workspace-other");
   const env = {
@@ -278,7 +279,7 @@ async function createHarness(root: string, local = false): Promise<Harness> {
   const secondInstallPath = join(root, "installs", SECOND_PLUGIN_NAME);
   await Promise.all([
     writeInstallTree({
-      entries: local ? PRIMARY_ENTRIES.filter(({ id }) => id === "settings" || id === "board") : PRIMARY_ENTRIES,
+      entries: local ? PRIMARY_ENTRIES.filter(({ id }) => id === "settings" || id === "board") : [...PRIMARY_ENTRIES, ...extra],
       files: PRIMARY_FILES,
       installPath,
       name: PLUGIN_NAME,
@@ -403,11 +404,11 @@ async function createHarness(root: string, local = false): Promise<Harness> {
   };
 }
 
-async function withHarness(run: (harness: Harness) => Promise<void>, local = false): Promise<void> {
+async function withHarness(run: (harness: Harness) => Promise<void>, local = false, extra: UiEntry[] = []): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "picode-page-instances-"));
   let harness: Harness | undefined;
   try {
-    harness = await createHarness(root, local);
+    harness = await createHarness(root, local, extra);
     await run(harness);
   } finally {
     harness?.instances.dispose();
@@ -507,6 +508,86 @@ test("rejects page instance requests for a remote workspace", async () => {
       "plugin_page_instance_unsupported",
     );
   });
+});
+
+test("queries only the page declaration and live authority without issuing or exercising capabilities", async t => {
+  await withHarness(async h => {
+    const self = await openBoard(h);
+    const issue = t.mock.method(h.authority, "issueBinding");
+    const prepare = t.mock.method(h.authority, "prepare");
+    const query = (id: string, versions = [1]) => h.instances.queryApi({
+      ...h.client, kind: "queryApi", instanceId: self.instanceId, query: { kind: "capability", id, versions },
+    }).availability;
+    assert.deepEqual(query("app.client.read", [2, 1]), { status: "available", version: 1 });
+    assert.deepEqual(query("app.client.read", [2]), { status: "unsupported_version" });
+    assert.deepEqual(query("session.read"), query("does.not.exist"));
+    assert.deepEqual(query("session.read"), { status: "unknown" });
+    assert.deepEqual(query(COPY_TEXT_CAPABILITY.id), { status: "not_granted", version: 1 });
+    assert.equal(issue.mock.callCount(), 0);
+    assert.equal(prepare.mock.callCount(), 0);
+    await h.regrant(h.pluginId, [DISPLAY_CAPABILITY, COPY_TEXT_CAPABILITY]);
+    const again = await openBoard(h);
+    const request = { ...h.client, instanceId: again.instanceId, kind: "queryApi" as const,
+      query: { kind: "capability" as const, id: COPY_TEXT_CAPABILITY.id, versions: [1] } };
+    assert.deepEqual(h.instances.queryApi(request).availability, { status: "gesture_required", version: 1 });
+    await h.revoke();
+    assert.deepEqual(h.instances.recheckCopyText({ ...h.client, instanceId: again.instanceId }), { status: "copyTextRecheck", authorized: false });
+    assert.equal(h.instances.queryApi(request).availability.status, "stale_binding");
+    assert.equal(h.instances.queryApi({ ...request, workspace: { ...h.client.workspace, remoteSessionId: "ssh" } }).availability.status, "unsupported_route");
+  });
+});
+
+test("checks the frozen session and actual producer for each panel, including a paired attachment", async () => {
+  await withHarness(async h => {
+    const release = h.authority.openSessionScope({ sessionId: "live", workspaceKey: h.workspacePath, workspacePath: h.workspacePath });
+    const mobile = { ...h.client, connectionAttachmentId: "paired" };
+    h.authority.clientAttachments.attachClient({ attachmentId: "paired#" + h.workspacePath, connectionGeneration: 1,
+      kind: "mobile", profile: "web-remote-replayable", workspaceKey: h.workspacePath });
+    const open = async (client: NativePluginPageClientInput, sessionId: string) => {
+      const page = await h.instances.open({ ...client, pluginId: h.pluginId, contributionId: "status-page", sessionId });
+      assert.equal(page.status, "opened");
+      return page.instance.instanceId;
+    };
+    const live = await open(h.client, "live"), cold = await open(mobile, "cold");
+    const query = (client: NativePluginPageClientInput, instanceId: string) => h.instances.queryApi({
+      ...client, kind: "queryApi", instanceId, query: { kind: "event", id: "session.status.changed", versions: [1] },
+    }).availability;
+    assert.deepEqual(query(h.client, live), { status: "unsupported_route", version: 1 });
+    assert.deepEqual(query(mobile, cold), { status: "missing_target", version: 1 });
+    assert.deepEqual(query(h.client, cold), { status: "stale_binding" });
+    // 同 ID 重载不会先释放旧 owner；原面板的工作区能力查询仍必须看到租约失效。
+    const replaced = h.authority.openSessionScope({reason: "reload", sessionId: "live", workspaceKey: h.workspacePath, workspacePath: h.workspacePath});
+    assert.deepEqual(h.instances.queryApi({...h.client, kind: "queryApi", instanceId: live,
+      query: {kind: "capability", id: "app.client.read", versions: [1]}}).availability, {status: "stale_binding"});
+    release?.();
+    replaced?.();
+    assert.deepEqual(query(h.client, live), { status: "stale_binding" });
+    assert.deepEqual(query(mobile, cold), { status: "missing_target", version: 1 });
+    assert.equal(h.authority.authority.readLease({ kind: "session", workspaceKey: h.workspacePath, sessionId: "cold" }), undefined);
+  }, false, [{ id: "status-page", page: { entry: BOARD_ENTRY }, renderer: "page", scope: "session", slot: "workspace.sidePane.tab",
+    subscriptions: ["session.status.changed"], capabilities: ["session.read"] }]);
+});
+
+test("separates session mounts without copying the assets or starting cold sessions", async () => {
+  await withHarness(async ({ authority, instances, client, workspacePath, pluginId }) => {
+    const open = async (sessionId?: string) => {
+      const res = await instances.open({ ...client, pluginId, contributionId: "per-session", sessionId });
+      assert.equal(res.status, "opened");
+      return res.instance;
+    };
+    const a = await open("a"), b = await open("b"), legacy = await open();
+    assert.notEqual(a.instanceId, b.instanceId);
+    assert.notEqual(a.token, b.token);
+    assert.equal(a.entry, b.entry);
+    assert.notEqual(a.instanceId, legacy.instanceId);
+    assert.equal((await open("b")).instanceId, b.instanceId);
+    const aScope = { kind: "session" as const, workspaceKey: workspacePath, sessionId: "a" };
+    assert.equal(authority.authority.readLease(aScope), undefined);
+    assert.equal(instances.close({ ...client, instanceId: a.instanceId }).status, "closed");
+    assert.equal((await open("b")).instanceId, b.instanceId);
+    const read = await instances.read({ instanceId: b.instanceId, token: b.token, relativePath: b.entry });
+    assert.equal(read.status, "ok");
+  }, false, [{ id: "per-session", page: { entry: BOARD_ENTRY }, renderer: "page", scope: "session", slot: "workspace.sidePane.tab" }]);
 });
 
 test("opens an opaque per-instance handle and reuses it for the same contribution", async () => {

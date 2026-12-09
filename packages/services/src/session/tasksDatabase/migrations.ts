@@ -43,6 +43,10 @@ const boundIndex = `CREATE UNIQUE INDEX IF NOT EXISTS idx_off_peak_bound_active 
 
 // 与 Agent 同样是库级串行事务，但不跨域依赖其具体 adapter。TS 转换使用冻结语义版本，
 // 禁用 function.toString 哈希：Electron/SEA 打包会改变函数文本而非迁移语义。
+const manualReceiptSql=`CREATE TABLE plugin_automation_receipts (
+  workspace TEXT NOT NULL, owner TEXT NOT NULL, action_key TEXT NOT NULL, automation TEXT NOT NULL,
+  run_ref TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(workspace,owner,action_key));
+  CREATE INDEX plugin_automation_receipt_expiry ON plugin_automation_receipts(expires_at);`;
 const definitions = [
   {
     id: "0001_adopt_task_schema",
@@ -64,6 +68,7 @@ const definitions = [
     id: "0003_official_glm_selection",
     checksumInput: [OFFICIAL_GLM_SELECTION_MIGRATION_SQL],
   },
+  {id:"0004_plugin_manual_receipts",checksumInput:[manualReceiptSql]},
 ] as const;
 
 export function runTasksDatabaseMigrations(
@@ -113,7 +118,8 @@ export function runTasksDatabaseMigrations(
       options.onProgress?.("migrating", { ...migrationFacts });
       if (migration.id === "0001_adopt_task_schema") adoptSchema(db);
       else if (migration.id === "0002_provider_selection") importLegacyAutomationSelections(db);
-      else db.exec(OFFICIAL_GLM_SELECTION_MIGRATION_SQL);
+      else if(migration.id==="0003_official_glm_selection")db.exec(OFFICIAL_GLM_SELECTION_MIGRATION_SQL);
+      else db.exec(manualReceiptSql);
       migrationFacts.executedCount++;
       db.prepare("INSERT INTO tasks_schema_migration VALUES(?,?,?)").run(
         migration.id,

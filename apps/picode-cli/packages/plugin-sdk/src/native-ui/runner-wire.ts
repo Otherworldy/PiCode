@@ -119,6 +119,7 @@ export type PluginUiRunnerHostFrame =
   | PluginUiRunnerHostWorkspaceChangesEventFrame
   | PluginUiRunnerHostPluginSettingsChangesEventFrame
   | PluginUiRunnerHostSessionHistoryEventFrame
+  | PluginUiRunnerHostSessionStatusEventFrame
   | PluginUiRunnerShutdownFrame;
 
 /**
@@ -192,6 +193,8 @@ export interface PluginUiRunnerSessionHistoryPayload {
  * `id` 是 Host 租约 id，`sequence` 只用于 ACK 配对；`payload.revision` 是该会话已提交
  * 历史的失效序号。同一个租约内序号单调前进，跳号表示中间那些失效已被合并。
  */
+export type PluginUiRunnerHostSessionStatusEventFrame = Omit<PluginUiRunnerHostSessionHistoryEventFrame, "type"> & { type: "hostSessionStatusEvent" };
+
 export interface PluginUiRunnerHostSessionHistoryEventFrame {
   type: "hostSessionHistoryEvent";
   version: typeof PLUGIN_UI_RUNNER_PROTOCOL_VERSION;
@@ -220,6 +223,7 @@ export interface PluginUiRunnerReadyFrame {
   hostWorkspaceChangesEvents?: true;
   hostPluginSettingsChangesEvents?: true;
   sessionHistoryEvents?: true;
+  sessionStatusEvents?: true;
 }
 
 /** runner→Host：动作结果。`output` 由能力的输出 schema 解释。 */
@@ -251,6 +255,7 @@ export interface PluginUiRunnerEventFrame {
 
 export type PluginUiRunnerChildFrame =
   | PluginUiRunnerReadyFrame
+  | { type: "hostSessionStatusEventAck"; version: 1; id: string; sequence: number }
   | PluginUiRunnerResultFrame
   | PluginUiRunnerErrorFrame
   | PluginUiRunnerHostReadFrame
@@ -265,6 +270,7 @@ export interface PluginUiRunnerHostReadFrame {
   capability: string;
   /** Only valid for session.read requests bound to the active history lease. */
   historyLeaseId?: string;
+  statusLeaseId?: string;
   input?: unknown;
 }
 
@@ -347,6 +353,7 @@ const HOST_FRAME_FIELDS: Readonly<Record<PluginUiRunnerHostFrame["type"], readon
   hostSettingsEvent: ["type", "version", "id", "sequence", "payload"],
   hostWorkspaceChangesEvent: ["type", "version", "id", "sequence", "payload"],
   hostPluginSettingsChangesEvent: ["type", "version", "id", "sequence", "payload"],
+  hostSessionStatusEvent: ["type", "version", "id", "sequence", "payload"],
   hostSessionHistoryEvent: ["type", "version", "id", "sequence", "payload"],
   shutdown: ["type", "version"],
   subscribe: ["type", "version", "id", "event"],
@@ -354,9 +361,10 @@ const HOST_FRAME_FIELDS: Readonly<Record<PluginUiRunnerHostFrame["type"], readon
 };
 
 const CHILD_FRAME_FIELDS: Readonly<Record<PluginUiRunnerChildFrame["type"], readonly string[]>> = {
+  hostSessionStatusEventAck: ["type", "version", "id", "sequence"],
   error: ["type", "version", "id", "code", "message", "retryable"],
   event: ["type", "version", "id", "sequence", "payload"],
-  hostRead: ["type", "version", "id", "sequence", "capability", "historyLeaseId", "input"],
+  hostRead: ["type", "version", "id", "sequence", "capability", "historyLeaseId", "statusLeaseId", "input"],
   hostWrite: ["type", "version", "id", "sequence", "capability", "input"],
   // 可选通告全部缺席是旧 peer 的正常形态，Host 因此不得发送对应事件帧。
   ready: [
@@ -365,6 +373,7 @@ const CHILD_FRAME_FIELDS: Readonly<Record<PluginUiRunnerChildFrame["type"], read
     "hostSettingsEvents",
     "hostWorkspaceChangesEvents",
     "hostPluginSettingsChangesEvents",
+    "sessionStatusEvents",
     "sessionHistoryEvents",
   ],
   result: ["type", "version", "id", "output"],
@@ -604,6 +613,7 @@ export function parsePluginUiRunnerHostFrame(
         },
       };
     }
+    case "hostSessionStatusEvent":
     case "hostSessionHistoryEvent": {
       if (!isPluginUiRunnerFrameId(raw.id)) {
         return { problem: "hostSessionHistoryEvent frame requires a Host lease id" };
@@ -623,7 +633,7 @@ export function parsePluginUiRunnerHostFrame(
           id: raw.id,
           payload: payload.frame,
           sequence: raw.sequence,
-          type: "hostSessionHistoryEvent",
+          type: type === "hostSessionStatusEvent" ? type : "hostSessionHistoryEvent",
           version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,
         },
       };
@@ -814,12 +824,18 @@ export function parsePluginUiRunnerChildFrame(
       if (!isPluginUiRunnerFrameId(raw.id) || !isSequence(raw.sequence) || !isPluginUiRunnerEventId(raw.capability)) {
         return { problem: `${requestType} frame requires a bounded id, sequence and capability` };
       }
+      if (Object.hasOwn(raw, "statusLeaseId") && (!isPluginUiRunnerFrameId(raw.statusLeaseId) || Object.hasOwn(raw,"historyLeaseId"))) return { problem: "invalid status lease" };
       if (requestType === "hostRead" && Object.hasOwn(raw, "historyLeaseId") && !isPluginUiRunnerFrameId(raw.historyLeaseId)) {
         return { problem: "hostRead historyLeaseId must be a bounded id" };
       }
-      return { frame: { type: requestType, version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION, id: raw.id, sequence: raw.sequence, capability: raw.capability, ...(requestType === "hostRead" && typeof raw.historyLeaseId === "string" ? { historyLeaseId: raw.historyLeaseId } : {}), ...(Object.hasOwn(raw, "input") ? { input: raw.input } : {}) } };
+      return { frame: { type: requestType, version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION, id: raw.id, sequence: raw.sequence, capability: raw.capability, ...(requestType === "hostRead" && typeof raw.statusLeaseId === "string" ? { statusLeaseId:raw.statusLeaseId } : {}), ...(requestType === "hostRead" && typeof raw.historyLeaseId === "string" ? { historyLeaseId: raw.historyLeaseId } : {}), ...(Object.hasOwn(raw, "input") ? { input: raw.input } : {}) } };
     }
+    case "hostSessionStatusEventAck":
+      return isPluginUiRunnerFrameId(raw.id) && isSequence(raw.sequence)
+        ? { frame: { type: "hostSessionStatusEventAck", version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION, id: raw.id, sequence: raw.sequence } }
+        : { problem: "invalid Host session status acknowledgment" };
     case "ready": {
+      if (Object.hasOwn(raw, "sessionStatusEvents") && raw.sessionStatusEvents !== true) return { problem: "sessionStatusEvents must be true when present" };
       // 只有 `true` 表示「这套帧可用」；不支持就不写字段，不用假值表达第二种语义。
       if (Object.hasOwn(raw, "hostSettingsEvents") && raw.hostSettingsEvents !== true) {
         return { problem: "ready frame hostSettingsEvents must be true when present" };
@@ -846,6 +862,7 @@ export function parsePluginUiRunnerChildFrame(
           ...(hasPluginSettingsChangesEvents
             ? { hostPluginSettingsChangesEvents: true as const }
             : {}),
+          ...(raw.sessionStatusEvents === true ? { sessionStatusEvents: true as const } : {}),
           ...(raw.sessionHistoryEvents === true ? { sessionHistoryEvents: true as const } : {}),
           type: "ready",
           version: PLUGIN_UI_RUNNER_PROTOCOL_VERSION,

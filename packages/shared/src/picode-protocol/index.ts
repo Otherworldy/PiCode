@@ -72,6 +72,9 @@ import { zcodeTaskModeSchema } from "../picode-task-mode-schema.js";
 export * from "./pi-provider-auth.js";
 export * from "./native-plugin-attachment.js";
 export * from "./native-plugin-gui.js";
+export * from "./native-plugin-context-reference.js";
+export * from "./native-plugin-execution.js";
+export * from "./native-plugin-decision.js";
 export * from "./native-plugin-session-history.js";
 export * from "./native-plugin-session-selection.js";
 export * from "./native-plugin-page.js";
@@ -3834,6 +3837,9 @@ export const zcodeProtocolMethods = {
   nativePluginRequestHostPreferences: "nativePlugin/requestHostPreferences",
   nativePluginWriteHostPreferences: "nativePlugin/writeHostPreferences",
   // 私有读帧：插件 runner 的 `workspace.git.read` 投影由已连接工作区的 Host 推导并复核。
+  nativePluginManualAutomation:"nativePlugin/confirmManualAutomation",
+  nativePluginPrefixChanges:"nativePlugin/prefixChanges",
+  nativePluginInspectDomainRoutes:"nativePlugin/inspectDomainRoutes",
   nativePluginReadWorkspaceGit: "nativePlugin/readWorkspaceGit",
   // 同一套私有读帧：`workspace.files.read` 的有界列举/搜索/范围，读取目标是 Host 托管工作区。
   nativePluginReadWorkspaceFiles: "nativePlugin/readWorkspaceFiles",
@@ -3849,9 +3855,13 @@ export const zcodeProtocolMethods = {
   // 有界变更监听的停等接收（subscribe/next/release）：只回答合并且无路径的失效事件。
   nativePluginWorkspaceChanges: "nativePlugin/workspaceChanges",
   nativePluginGui: "nativePlugin/gui",
+  nativePluginObserveSessionSurface: "nativePlugin/observeSessionSurface",
+  nativePluginSessionHandoff: "nativePlugin/sessionHandoff",
+  nativePluginAuthorizeContextInput: "nativePlugin/authorizeContextInput",
   nativePluginDirectoryChanged: "nativePlugin/directoryChanged",
   nativePluginPageSettings: "nativePlugin/pageSettings",
   nativePluginPage: "nativePlugin/page",
+  nativePluginPageQueryApi: "nativePlugin/pageQueryApi",
   // 选择票据签发与交接的 Host→CLI 复核帧（task 4.6）：只复核实例、附件、来源与授权，
   // 票据与选中项本体留在窗口 Host，不上这条通道。方法名与
   // `PLUGIN_PLATFORM_SELECTION_TICKET_METHOD` / `PLUGIN_PLATFORM_SELECTION_HANDOVER_METHOD` 同值。
@@ -4059,3 +4069,5 @@ export const zcodeStoragePreparationFrameSchema = z.discriminatedUnion("method",
 export const zcodeStoragePathReadySchema = z
   .object({ method: z.literal("startup/storagePathReady"), reuse: z.boolean().optional() })
   .strict();
+
+export * from "./native-plugin-resource-action.js";

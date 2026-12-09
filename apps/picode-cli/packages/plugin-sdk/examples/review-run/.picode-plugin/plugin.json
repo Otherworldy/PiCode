@@ -1,0 +1,358 @@
+{
+  "name": "review-run",
+  "version": "1.0.0",
+  "description": "Review a workspace with a recoverable execution receipt",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "kind": "ui",
+        "version": 1,
+        "scope": "workspace",
+        "id": "review-menu",
+        "slot": "session.composer.modelMenu",
+        "renderer": "native",
+        "title": "Open review",
+        "targetSurfaceId": "review",
+        "view": {
+          "type": "text",
+          "text": "Open review"
+        },
+        "actions": [
+          {
+            "id": "open",
+            "title": "Open review",
+            "access": "read"
+          }
+        ]
+      },
+      {
+        "kind": "ui",
+        "version": 1,
+        "scope": "workspace",
+        "id": "review",
+        "title": "Review receipts",
+        "slot": "app.dialog",
+        "renderer": "page",
+        "page": {
+          "entry": "ui/index.html"
+        },
+        "runner": "runner.mjs",
+        "capabilities": [
+          "session.execution.create",
+          "session.execution.submit",
+          "session.execution.read",
+          "session.execution.cancel",
+          "plugin.decisions.read",
+          "plugin.decisions.write",
+          "plugin.settings.read",
+          "plugin.settings.write",
+          "app.models.complete",
+          "workspace.git.read",
+          "navigation.open",
+          {
+            "id": "workspace.files.read",
+            "pathPrefixes": [
+              "docs"
+            ]
+          },
+          "workspace.automations.read",
+          "workspace.automations.runNow"
+        ],
+        "actions": [
+          {
+            "id": "ready",
+            "title": "Check review runner",
+            "access": "read"
+          },
+          {
+            "id": "create",
+            "title": "create",
+            "access": "write",
+            "requires": [
+              "session.execution.create"
+            ]
+          },
+          {
+            "id": "submit",
+            "title": "submit",
+            "access": "write",
+            "requires": [
+              "session.execution.submit"
+            ]
+          },
+          {
+            "id": "lookup",
+            "title": "lookup",
+            "access": "read",
+            "requires": [
+              "session.execution.read"
+            ]
+          },
+          {
+            "id": "get",
+            "title": "get",
+            "access": "read",
+            "requires": [
+              "session.execution.read"
+            ]
+          },
+          {
+            "id": "changes",
+            "title": "changes",
+            "access": "read",
+            "requires": [
+              "session.execution.read"
+            ]
+          },
+          {
+            "id": "result",
+            "title": "result",
+            "access": "read",
+            "requires": [
+              "session.execution.read"
+            ]
+          },
+          {
+            "id": "wait",
+            "title": "wait",
+            "access": "read",
+            "requires": [
+              "session.execution.read"
+            ]
+          },
+          {
+            "id": "cancel",
+            "title": "cancel",
+            "access": "write",
+            "requires": [
+              "session.execution.cancel"
+            ]
+          },
+          {
+            "id": "getDecision",
+            "title": "getDecision",
+            "access": "read",
+            "requires": [
+              "plugin.decisions.read"
+            ]
+          },
+          {
+            "id": "registerDecision",
+            "title": "registerDecision",
+            "access": "write",
+            "requires": [
+              "plugin.decisions.write"
+            ]
+          },
+          {
+            "id": "withdrawDecision",
+            "title": "withdrawDecision",
+            "access": "write",
+            "requires": [
+              "plugin.decisions.write"
+            ]
+          },
+          {
+            "id": "readState",
+            "title": "readState",
+            "access": "read",
+            "requires": [
+              "plugin.settings.read"
+            ]
+          },
+          {
+            "id": "storeObject",
+            "title": "storeObject",
+            "access": "write",
+            "requires": [
+              "plugin.settings.write"
+            ]
+          },
+          {
+            "id": "extract",
+            "title": "extract",
+            "access": "write",
+            "requires": [
+              "app.models.complete"
+            ]
+          },
+          {
+            "id": "gitHead",
+            "title": "gitHead",
+            "access": "read",
+            "requires": [
+              "workspace.git.read"
+            ]
+          },
+          {
+            "id": "oldRead",
+            "title": "oldRead",
+            "access": "read",
+            "requires": [
+              "plugin.settings.read"
+            ]
+          },
+          {
+            "id": "oldWrite",
+            "title": "oldWrite",
+            "access": "write",
+            "requires": [
+              "plugin.settings.write"
+            ]
+          },
+          {
+            "id": "textOnly",
+            "title": "textOnly",
+            "access": "write",
+            "requires": [
+              "app.models.complete"
+            ]
+          },
+          {
+            "id": "listTasks",
+            "title": "Choose a workspace automation",
+            "access": "read",
+            "requires": [
+              "workspace.automations.read"
+            ]
+          },
+          {
+            "id": "fileChanges",
+            "title": "Observe approved prefixes",
+            "access": "read",
+            "requires": [
+              "workspace.files.read"
+            ]
+          }
+        ],
+        "subscriptions": [
+          "workspace.files.changed"
+        ]
+      },
+      {
+        "kind": "ui",
+        "version": 1,
+        "scope": "workspace",
+        "id": "review-bind",
+        "slot": "session.menu",
+        "renderer": "native",
+        "title": "Hand session to review",
+        "view": {
+          "type": "text",
+          "text": "Hand session to review"
+        },
+        "runner": "runner.mjs",
+        "capabilities": [
+          "session.execution.bind"
+        ],
+        "actions": [
+          {
+            "id": "bind",
+            "title": "Hand session to review",
+            "access": "write",
+            "requires": [
+              "session.execution.bind"
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "ui",
+        "version": 1,
+        "scope": "workspace",
+        "id": "review-command",
+        "slot": "app.commandPalette",
+        "renderer": "native",
+        "title": "Inspect workspace review",
+        "targetSurfaceId": "review",
+        "view": {
+          "type": "text",
+          "text": "Open review"
+        },
+        "actions": [
+          {
+            "id": "open",
+            "title": "Open review",
+            "access": "read"
+          }
+        ],
+        "commandId": "open-review"
+      },
+      {
+        "kind": "ui",
+        "version": 1,
+        "scope": "session",
+        "id": "review-message-command",
+        "slot": "app.commandPalette",
+        "renderer": "native",
+        "title": "Locate review message",
+        "targetSurfaceId": "review-message",
+        "view": {
+          "type": "text",
+          "text": "Open review"
+        },
+        "actions": [
+          {
+            "id": "open",
+            "title": "Open review",
+            "access": "read"
+          }
+        ],
+        "commandId": "locate-message"
+      },
+      {
+        "kind": "ui",
+        "version": 1,
+        "scope": "session",
+        "id": "review-message",
+        "title": "Review message",
+        "slot": "app.dialog",
+        "renderer": "page",
+        "page": {
+          "entry": "ui/message.html"
+        },
+        "capabilities": [
+          "session.read",
+          "navigation.open"
+        ],
+        "actions": []
+      },
+      {
+        "kind": "ui",
+        "id": "review-index",
+        "version": 1,
+        "scope": "workspace",
+        "slot": "workspace.sidePane.tab",
+        "renderer": "native",
+        "title": "Review index",
+        "view": {
+          "type": "text",
+          "text": "Workspace index checkpoint"
+        },
+        "runner": "index.mjs",
+        "activateOnWorkspace": "index",
+        "capabilities": [
+          {
+            "id": "workspace.files.read",
+            "pathPrefixes": [
+              "docs"
+            ]
+          },
+          "plugin.settings.write"
+        ],
+        "actions": [
+          {
+            "id": "index",
+            "title": "Index allowed documents",
+            "access": "write",
+            "requires": [
+              "workspace.files.read",
+              "plugin.settings.write"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -105,10 +105,18 @@ export type NativePluginRuntimeCloseListener = (
  */
 class ObservedRuntimeAttachments extends NativePluginRuntimeAttachments {
   constructor(
-    authority: NativePluginAuthority,
+    private readonly owner: NativePluginAuthority,
     private readonly onClosed: (attachmentId: string) => void,
   ) {
-    super(authority);
+    super(owner);
+  }
+
+  override attachClient(input: Parameters<NativePluginRuntimeAttachments["attachClient"]>[0]) {
+    const previous = this.owner.readAttachment(input.attachmentId);
+    const current = super.attachClient(input);
+    // 换代不一定先收到 detach；只在权威确实替换了对象后释放旧观察，同代重试不触发。
+    if (previous && previous !== current) this.onClosed(previous.attachmentId);
+    return current;
   }
 
   override detachClient(attachmentId: string, connectionGeneration: number): boolean {
@@ -154,7 +162,9 @@ export class NativePluginRuntimeAuthority implements NativePluginAuthoritySource
   private disposePromise?: Promise<void>;
   private disposed = false;
 
+  private readonly prepared:NativePluginRuntimeAuthorityOptions["workspacePrepared"];
   constructor(input: NativePluginRuntimeAuthorityOptions) {
+    this.prepared=input.workspacePrepared;
     this.storageRoot = resolvePath(input.storageRoot);
     this.env = input.env;
     // 同一个插件存储可能由多个实际 Host 使用；路径不是 Host 实例身份。
@@ -222,6 +232,7 @@ export class NativePluginRuntimeAuthority implements NativePluginAuthoritySource
    * 不返回副本、租约或绑定。
    */
   listAssembledContributions(workspaceKey: string): Array<{
+    commandNamespace:string;
     pluginId: string;
     contributions: readonly PluginContribution[];
     piExtensions: readonly string[];
@@ -245,6 +256,19 @@ export class NativePluginRuntimeAuthority implements NativePluginAuthoritySource
       });
       return undefined;
     }
+  }
+
+  /** 只读取这个已签发绑定对应的安装清单，不枚举工作区里的其他插件。调用方在读取前复核绑定。 */
+  readBoundUiContribution(binding: NativePluginBinding): PluginUiContribution | undefined {
+    const id = this.surfaceBindings.get(binding);
+    return id ? this.registeredUiContribution(binding.pluginId, bindingWorkspaceKey(binding), binding.viewId, id) : undefined;
+  }
+
+  registeredUiContribution(pluginId: string, workspaceKey: string, viewId: string, id: string): PluginUiContribution | undefined {
+    const generation = this.generations.get(workspaceKey, pluginId);
+    if (!generation || generation.view.viewId !== viewId) return undefined;
+    const entry = generation.contributions.find(item => item.id === id);
+    return entry && isPluginUiContribution(entry) ? entry : undefined;
   }
 
   /** 当前登记代次的只读快照；用于诊断与「是否还是同一代视图」的判断。 */
@@ -323,7 +347,10 @@ export class NativePluginRuntimeAuthority implements NativePluginAuthoritySource
     };
     // 重载：同一作用域重新取得租约即换代，旧 leaseId 自动失效。
     const key = pluginScopeKey(scope);
+    const replaced = this.scopeLeases.has(key);
     const lease = this.acquireScopeLease(scope, `session:${input.sessionId}`, input.workspacePath);
+    // 同 ID 重载不会先调用旧清理器；换代后立即归还旧观察租约，不能等下一条消息才释放。
+    if (replaced) void this.notifyClose({kind: "session", sessionId: input.sessionId, workspaceKey: input.workspaceKey});
     void this.prepare({ workspaceKey: input.workspaceKey, workspacePath: input.workspacePath });
     // 释放函数只认签发时的租约；旧会话的迟到关闭不能使重载后的新绑定失效。
     return () => {
@@ -396,7 +423,9 @@ export class NativePluginRuntimeAuthority implements NativePluginAuthoritySource
 
   /** 按已启用、来源受信且有 UI 贡献声明的插件重新装配安装代次（串行）。 */
   prepare(input: { workspaceKey: string; workspacePath: string }) {
-    return this.generations.prepare(input);
+    const settled=this.generations.prepare(input);
+    if(this.prepared)void settled.then(r=>{if(!this.disposed&&r!=="unavailable")this.prepared?.(input);}).catch(()=>{});
+    return settled;
   }
 
   forgetPreparation(workspaceKey: string): void {

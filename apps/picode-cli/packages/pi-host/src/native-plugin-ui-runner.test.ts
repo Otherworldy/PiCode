@@ -2055,12 +2055,16 @@ describe("native plugin UI runner: private settings changes", () => {
       hostPluginSettingsChangesEvents: true,
     });
     t.after(() => host.runner.dispose());
-    assert.equal(await host.runner.watchHostPluginSettingsChanges(), undefined);
+    // 目录已发布该事件；撤回路由的用例须显式关闭交付，不把旧目录状态当成前提。
+    assert.equal(await host.runner.watchHostPluginSettingsChanges({eventSupported: () => false}), undefined);
     await expectCode(
       host.runner.subscribe(eventId, () => undefined),
       "plugin_runner_undeclared_subscription",
     );
     assert.equal(host.acquireCount(), 0);
+    const published = await host.runner.watchHostPluginSettingsChanges();
+    assert.ok(published, "the default catalog route still requires and accepts a negotiated producer");
+    published.release();
   });
 
   it("gives older peers no lease even if they advertise all existing event channels", async (t) => {

@@ -1,3 +1,4 @@
+import { useSessionSurfaceObservations } from "./useSessionSurfaceObservations.js";
 import { Puzzle, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { cn } from "@/components/lib/utils.js";
@@ -6,57 +7,48 @@ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import type { PluginGuiContribution, PluginGuiMentionItem } from "../contract.js";
 import { usePluginGuiSlot } from "../store/PluginGuiDirectoryStore.js";
 
-const PLUGIN_MENTION_SELECT_EVENT = "picode:plugin-mention-select";
+import { useOptionalServices } from "@/hooks/useServices.js";
+import {searchStructuredMentions} from "./structuredMentionSearch.js";
 const EMPTY_MENTION_ITEMS: PluginGuiMentionItem[] = [];
 const EMPTY_MENTION_PROVIDERS: readonly PluginGuiContribution[] = [];
-
-export function dispatchPluginMentionSelect(item: PluginGuiMentionItem): void {
-  if (typeof window === "undefined") return;
-  window.dispatchEvent(new CustomEvent<PluginGuiMentionItem>(PLUGIN_MENTION_SELECT_EVENT, { detail: item }));
-}
-
-export function subscribePluginMentionSelect(
-  listener: (item: PluginGuiMentionItem) => void,
-): () => void {
-  if (typeof window === "undefined") return () => {};
-  const handler = (event: Event) => {
-    const detail = (event as CustomEvent<PluginGuiMentionItem>).detail;
-    if (detail) listener(detail);
-  };
-  window.addEventListener(PLUGIN_MENTION_SELECT_EVENT, handler);
-  return () => window.removeEventListener(PLUGIN_MENTION_SELECT_EVENT, handler);
-}
 
 /**
  * 订阅 `session.composer.contextProvider` 的 `@` 上下文数据源并执行防抖查询。
  * 零贡献时不发起任何后台请求，直接返回空数组。
  */
 export function usePluginMentionSuggestions(input: {
+  workspaceKey:string;
   query: string;
   sessionId?: string;
   enabled: boolean;
 }) {
   const { contributions, dir } = usePluginGuiSlot("session.composer.contextProvider", {
-    sessionId: input.sessionId,
+    sessionId: input.sessionId??null,
   });
+  const service=useOptionalServices()?.nativePluginGuiService;
+  const workspace=dir?.workspaceKey===input.workspaceKey?dir.workspace:null;
   const providers = useMemo(() => {
-    const filtered = contributions.filter((entry) => entry.container === "mention");
+    const filtered = contributions.filter((entry) => entry.container === "mention" && !!input.sessionId);
     return filtered.length === 0 ? EMPTY_MENTION_PROVIDERS : filtered;
-  }, [contributions]);
-  const call = dir?.call;
-  const [items, setItems] = useState<PluginGuiMentionItem[]>(EMPTY_MENTION_ITEMS);
+  }, [contributions,input.sessionId]);
+  useSessionSurfaceObservations(workspace ?? null, input.sessionId, input.enabled ? providers : []);
+  const call = workspace?dir?.call:undefined;
+  const searchKey=JSON.stringify([workspace?.workspaceIdentity?.trim()||workspace?.workspacePath,workspace?.remoteSessionId,input.sessionId,input.query,input.enabled]);
+  const [result,setResult]=useState<{key:string;items:PluginGuiMentionItem[]}>();
+  const items=result?.key===searchKey?result.items:EMPTY_MENTION_ITEMS;
 
   useEffect(() => {
-    if (!input.enabled || !call || providers.length === 0) {
+    if (!input.enabled || !call || (!providers.length && (!service||!workspace))) {
       // 修复：items 已为空时保持引用稳定，防止在父级重渲染或空状态重置时
       // 无条件创建新 `[]` 触发 React 连续更新栈溢出。
-      setItems((prev) => (prev.length === 0 ? prev : EMPTY_MENTION_ITEMS));
+      setResult(undefined);
       return;
     }
     let cancelled = false;
     const timer = setTimeout(() => {
-      void Promise.all(
-        providers.map(async (provider) => {
+      const negotiated=service&&workspace?searchStructuredMentions(service,workspace,input.sessionId,input.query,()=>!cancelled):Promise.resolve([]);
+      void Promise.all([
+        negotiated,...providers.map(async (provider) => {
           const method = provider.actionIds[0] ?? "search";
           const res = await call({
             pluginId: provider.pluginId,
@@ -81,12 +73,10 @@ export function usePluginMentionSuggestions(input: {
           }
           return out;
         }),
-      ).then((nested) => {
+      ]).then((nested) => {
         if (!cancelled) {
           const flat = nested.flat();
-          setItems((prev) =>
-            flat.length === 0 && prev.length === 0 ? prev : flat.length === 0 ? EMPTY_MENTION_ITEMS : flat,
-          );
+          setResult({key:searchKey,items:flat});
         }
       });
     }, 120);
@@ -95,10 +85,10 @@ export function usePluginMentionSuggestions(input: {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [call, input.enabled, input.query, input.sessionId, providers]);
+  }, [call,service,workspace,searchKey, input.enabled, input.query, input.sessionId, providers]);
 
   return {
-    hasProviders: providers.length > 0,
+    hasProviders: providers.length > 0 || items.length > 0,
     items,
   };
 }
@@ -129,7 +119,7 @@ export function PluginMentionHost({
           key={`${item.pluginId}:${item.id}`}
         >
           <Puzzle className="size-3 shrink-0 text-foreground-subtle" />
-          <span className="truncate">{item.label}</span>
+          {item.choice?<details><summary className="cursor-pointer truncate">{item.label} · {item.choice.reference.preview.version}</summary><pre className="max-h-40 overflow-auto whitespace-pre-wrap">{item.choice.reference.preview.content}</pre></details>:<span className="truncate">{item.label}</span>}
           <Button
             aria-label={intl.formatMessage({ id: "pluginUi.modelContext.remove" })}
             className="size-4 p-0 text-foreground-subtlest hover:text-foreground"

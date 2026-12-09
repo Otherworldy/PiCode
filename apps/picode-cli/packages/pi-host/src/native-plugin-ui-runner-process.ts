@@ -74,6 +74,7 @@ export interface NativePluginUiRunnerProcessDelegate {
   onHostSettingsEventAck(frame: PluginUiRunnerHostSettingsEventAckFrame): void;
   onHostWorkspaceChangesEventAck(frame: PluginUiRunnerHostWorkspaceChangesEventAckFrame): void;
   onHostPluginSettingsChangesEventAck(frame: PluginUiRunnerHostPluginSettingsChangesEventAckFrame): void;
+  onHostSessionStatusEventAck(frame: { id: string; sequence: number }): void;
   onHostSessionHistoryEventAck(frame: PluginUiRunnerHostSessionHistoryEventAckFrame): void;
   /** 协议错误或限额越界：调用方按致命错误结算在途调用。 */
   onFatal(error: NativePluginUiRunnerError, issue: NativePluginUiRunnerIssue): void;
@@ -138,6 +139,7 @@ export class NativePluginUiRunnerProcess {
   private hostWorkspaceChangesEvents = false;
   private hostPluginSettingsChangesEvents = false;
   private sessionHistoryEvents = false;
+  private sessionStatusEvents = false;
   /** 已经按致命错误收尾：同一批里剩下的帧不再分派，也不再重复记诊断。 */
   private failed = false;
   /**
@@ -179,6 +181,8 @@ export class NativePluginUiRunnerProcess {
     return this.isReady && this.hostPluginSettingsChangesEvents;
   }
 
+  get supportsSessionStatusEvents(): boolean { return this.isReady && this.sessionStatusEvents; }
+
   get supportsSessionHistoryEvents(): boolean {
     return this.isReady && this.sessionHistoryEvents;
   }
@@ -212,6 +216,7 @@ export class NativePluginUiRunnerProcess {
     ) {
       return false;
     }
+    if (frame.type === "hostSessionStatusEvent" && !this.supportsSessionStatusEvents) return false;
     if (frame.type === "hostSessionHistoryEvent" && !this.supportsSessionHistoryEvents) {
       return false;
     }
@@ -448,6 +453,12 @@ export class NativePluginUiRunnerProcess {
     }
     const frame = parsed.frame;
     switch (frame.type) {
+      case "hostSessionStatusEventAck":
+        if (!this.teardown) {
+          if (!this.supportsSessionStatusEvents) this.failProtocol("unnegotiated session status acknowledgment");
+          else this.input.delegate.onHostSessionStatusEventAck(frame);
+        }
+        return;
       case "ready":
         this.handleReady(frame);
         return;
@@ -478,6 +489,7 @@ export class NativePluginUiRunnerProcess {
     this.hostWorkspaceChangesEvents = frame.hostWorkspaceChangesEvents === true;
     this.hostPluginSettingsChangesEvents = frame.hostPluginSettingsChangesEvents === true;
     this.sessionHistoryEvents = frame.sessionHistoryEvents === true;
+    this.sessionStatusEvents = frame.sessionStatusEvents === true;
     this.clearStartTimer();
     this.input.delegate.onReady();
     this.startDeferred?.resolve();

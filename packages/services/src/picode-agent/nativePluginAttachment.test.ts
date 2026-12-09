@@ -1,5 +1,5 @@
 import { Emitter } from "@picode/rpc";
-import { zcodeProtocolMethods, type ZCodeProtocolMessage, type ZCodeWorkspaceRef } from "@picode/shared";
+import { buildRemoteWorkspaceIdentity, zcodeProtocolMethods, type ZCodeProtocolMessage, type ZCodeWorkspaceRef } from "@picode/shared";
 import { expect, it, vi } from "vitest";
 import {
   createNativePluginAttachment,
@@ -51,6 +51,61 @@ function fakeClient(
     },
   };
 }
+
+it("negotiates page queries against the existing owner without probing a legacy page control", async () => {
+  const target = { workspacePath: workspace.workspacePath };
+  const query = { kind: "queryApi" as const, workspace: target, instanceId: "page", query: { kind: "event" as const, id: "session.history.changed", versions: [1] } };
+  const client = fakeClient((frame, method) => {
+    if (method === zcodeProtocolMethods.nativePluginAttachment) return { status: "ok" };
+    if (method === zcodeProtocolMethods.nativePluginPageQueryApi) throw Object.assign(new Error("method not found"), { code: -32601 });
+    if ((frame as { kind?: string }).kind === "list") return { status: "listed", pages: [] };
+    throw new Error("unexpected legacy control");
+  });
+  const base = {} as IZCodeAgentService;
+  const open = vi.fn(async () => client.client);
+  nativePluginAttachmentClients.set(base, open);
+  const facade = createNativePluginAttachment({ base, clientKind: "mobile", attachmentId: "paired", connectionGeneration: 2 });
+  const remote = buildRemoteWorkspaceIdentity(target.workspacePath, { kind: "ssh", host: "host.example", username: "test" });
+  const answer = (status: string) => ({ status: "apiAvailability", availability: { status } });
+  try {
+    await expect(facade.requestPage(query)).resolves.toEqual(answer("stale_binding"));
+    expect(open).not.toHaveBeenCalled();
+    await facade.requestPage({ kind: "list", workspace: target });
+    client.request.mockClear();
+    await expect(facade.requestPage({ ...query, workspace: { ...target, workspaceIdentity: remote } })).resolves.toEqual(answer("unsupported_route"));
+    expect(client.request).not.toHaveBeenCalled();
+    await expect(facade.requestPage(query)).resolves.toEqual(answer("unsupported_host"));
+    expect(client.request.mock.calls.map(([method]) => method)).toEqual([zcodeProtocolMethods.nativePluginPageQueryApi]);
+    client.request.mockRejectedValueOnce(new Error("timeout"));
+    await expect(facade.requestPage(query)).resolves.toEqual(answer("unknown"));
+    expect(open).toHaveBeenCalledTimes(1);
+  } finally { facade.dispose(); }
+});
+
+it("sends surface observations only via the already-attached owner; a legacy refusal is not retried as a GUI action", async () => {
+  const target = { kind: "observeSessionSurface" as const, action: "retain" as const, workspace: { workspacePath: workspace.workspacePath },
+    pluginId: "demo", contributionId: "history", viewId: "v1", sessionId: "s", mountId: "mount" };
+  const client = fakeClient((_params, method) => {
+    if (method === zcodeProtocolMethods.nativePluginAttachment) return { status: "ok" };
+    throw Object.assign(new Error("method not found"), { code: -32601 });
+  });
+  const base = {} as IZCodeAgentService;
+  const open = vi.fn(async () => client.client);
+  nativePluginAttachmentClients.set(base, open);
+  const facade = createNativePluginAttachment({ base, clientKind: "mobile", attachmentId: "paired", connectionGeneration: 2 });
+  try {
+    await expect(facade.requestGui(target)).rejects.toThrow();
+    expect(open).not.toHaveBeenCalled();
+    await facade.attachWorkspace(workspace);
+    client.request.mockClear();
+    await expect(facade.requestGui(target)).rejects.toMatchObject({ code: -32601 });
+    expect(client.request.mock.calls.map(([method, frame]) => [method, frame])).toEqual([
+      [zcodeProtocolMethods.nativePluginObserveSessionSurface, { attachmentId: "paired", clientKind: "mobile", connectionGeneration: 2,
+        workspace, operation: target }],
+    ]);
+    expect(open).toHaveBeenCalledTimes(1);
+  } finally { facade.dispose(); }
+});
 
 it("uses the real attachment identity for page controls and never registers for resource reads", async () => {
   const target = { workspacePath: workspace.workspacePath };

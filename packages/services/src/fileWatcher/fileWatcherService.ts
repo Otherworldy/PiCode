@@ -121,7 +121,7 @@ export function createFileWatcherService(options?: {
             path: instance.path,
             error: error instanceof Error ? error.message : String(error),
           });
-          instance.changeEmitter.fire({ dirPath: instance.path });
+          instance.changeEmitter.fire({ dirPath: instance.path,interrupted:true });
           cleanup(id);
         }
       });

@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import type { ShortcutCommandId } from "@picode/shared";
+import type { ShortcutCommandEntry,ShortcutCommandId } from "@picode/shared";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { checkShortcutBindingConflict, isSamePhysicalBinding } from "@/shortcuts/conflicts.js";
 import { formatShortcutBindingLabel } from "@/shortcuts/label.js";
@@ -14,6 +14,8 @@ interface UseShortcutRecordingOptions {
   effective: EffectiveShortcutBindings;
   overrides: Record<string, readonly string[]> | undefined;
   isDesktop: boolean;
+  commands?:readonly ShortcutCommandEntry[];
+  commandLabel?:(id:ShortcutCommandId)=>string;
   /** 录制态 Backspace：恢复默认（Section 的预检逻辑）。 */
   clearBinding: (commandId: ShortcutCommandId) => void;
   appendBinding: (commandId: ShortcutCommandId, binding: string) => void;
@@ -31,6 +33,7 @@ export function useShortcutRecording({
   setRecording,
   effective,
   overrides,
+  commands,commandLabel,
   isDesktop,
   clearBinding,
   appendBinding,
@@ -108,7 +111,7 @@ export function useShortcutRecording({
           result.binding,
           overrides,
           {
-            menuChannelReserved: !isDesktop,
+            commands,menuChannelReserved: !isDesktop,
           },
         );
         if (conflict) {
@@ -125,7 +128,7 @@ export function useShortcutRecording({
                     {
                       command:
                         conflict.ownerCommandId !== undefined
-                          ? intl.formatMessage({
+                          ? commandLabel?.(conflict.ownerCommandId)??intl.formatMessage({
                               id: `settings.shortcuts.command.${conflict.ownerCommandId}`,
                             })
                           : "",
@@ -150,6 +153,7 @@ export function useShortcutRecording({
   }, [
     appendBinding,
     clearBinding,
+    commands,commandLabel,
     effective,
     intl,
     isDesktop,

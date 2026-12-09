@@ -138,6 +138,13 @@ export function parsePluginUiContribution(input: PluginUiParseInput): PluginUiPa
   if (runner && !isRunnerEntry(runner)) {
     fail(state, "`runner` must be a plugin-relative `.mjs` path without `.` or `..` segments");
   }
+  const structured = raw.contextReferenceVersion === 1;
+  if (raw.contextReferenceVersion !== undefined || (slot.container === "mention" && scope === "workspace")) {
+    if (!structured || slot.id !== "session.composer.contextProvider" || !runner ||
+      !["searchReferences","previewReference"].every(id => actions.some(a => a.id === id && a.access === "read" && !a.gesture && a.execution !== "job"))) {
+      fail(state, "A structured context provider requires contextReferenceVersion: 1 and read-only runner searchReferences/previewReference actions");
+    }
+  }
   const hostSessionContext = raw.hostSessionContext === true;
   if (raw.hostSessionContext !== undefined && (raw.hostSessionContext !== true || scope !== "session" || !runner)) {
     fail(state, "`hostSessionContext` is only allowed as true on session-scoped UI contributions with a runner");
@@ -145,6 +152,14 @@ export function parsePluginUiContribution(input: PluginUiParseInput): PluginUiPa
 
   const icon = parseIcon(raw.icon, state);
   const badge = parseBadge(raw.badge, state);
+  const activateOnWorkspace=typeof raw.activateOnWorkspace==="string"?raw.activateOnWorkspace:undefined;
+  if(raw.activateOnWorkspace!==undefined){
+    const action=actions.find(a=>a.id===activateOnWorkspace);
+    const allowed=new Set(["workspace.files.read","workspace.git.read","plugin.settings.read","plugin.settings.write"]);
+    if(!versionSupported||scope!=="workspace"||!runner||!action||action.gesture||action.execution==="job"||!action.requires.length||!capabilities.every(id=>allowed.has(id)))fail(state,"Workspace activation needs one bounded non-gesture workspace runner action with read/private-checkpoint capabilities");
+  }
+  const commandId=typeof raw.commandId==="string"&&isContributionId(raw.commandId)?raw.commandId:undefined;
+  if(raw.commandId!==undefined&&(!commandId||slot.id!=="app.commandPalette"))fail(state,"commandId must be a stable ID on app.commandPalette");
   const shortcut = parseShortcut(raw.shortcut, slot.id, state);
   const targetSurfaceId = parseTargetSurfaceId(raw.targetSurfaceId, slot.container, state);
   const confirmActionId = parseTargetSurfaceId(raw.confirmActionId, slot.container, state);
@@ -195,9 +210,12 @@ export function parsePluginUiContribution(input: PluginUiParseInput): PluginUiPa
       kind: "ui",
       required: raw.required !== false,
       ...(runner ? { runner } : {}),
+      ...(structured ? {contextReferenceVersion:1 as const} : {}),
       ...(hostSessionContext ? { hostSessionContext: true as const } : {}),
       ...(icon ? { icon } : {}),
       ...(badge !== undefined ? { badge } : {}),
+      ...(activateOnWorkspace?{activateOnWorkspace}:{}),
+      ...(commandId?{commandId}:{}),
       ...(shortcut ? { shortcut } : {}),
       ...(targetSurfaceId ? { targetSurfaceId } : {}),
       ...(confirmActionId && configuredModel ? { confirmActionId, configuredModel } : {}),
@@ -224,6 +242,7 @@ function acceptsCapabilityScope(input: {
   renderer: unknown;
 }): boolean {
   if (input.capabilityScope === input.entryScope) return true;
+  if(input.capabilityId==="navigation.open"&&input.entryScope==="session"&&input.renderer==="page"&&(input.container==="panel"||input.container==="section"))return true;
   if (
     (input.container === "panel" || input.container === "section") &&
     input.renderer === "page" &&

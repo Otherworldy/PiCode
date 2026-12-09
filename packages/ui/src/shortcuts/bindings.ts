@@ -8,6 +8,7 @@
 import {
   type ParsedShortcutBinding,
   type ShortcutCommandId,
+  isPluginShortcutId,
   parseShortcutBinding,
   serializeShortcutBinding,
   SHORTCUT_COMMANDS,
@@ -361,6 +362,7 @@ export function resolveEffectiveShortcutBindings(
     ShortcutCommandId,
     readonly string[]
   >;
+  for (const id of Object.keys(overrides??{}))if(isPluginShortcutId(id))effective[id]=(overrides?.[id]??[]).filter(b=>parseShortcutBinding(b)!==null);
   for (const entry of SHORTCUT_COMMANDS) {
     const override = overrides?.[entry.id];
     if (override === undefined) {

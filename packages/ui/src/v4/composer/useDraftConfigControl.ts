@@ -1,3 +1,4 @@
+import {settleSubmittedPluginContexts,type SubmittedPluginContextDraft} from "./pluginContextDraft.js";
 import { applyComposerPermissionGrant } from "@/v4/composer/composerPermissionGrant.js";
 /* eslint-disable max-lines -- Composer 草稿 owner 同时收口选择、正文与提交生命周期，保持单一状态边界。 */
 // Composer 的模式/模型选择与正文使用同一 scope 草稿；Session 只提供一次初始化种子。
@@ -90,6 +91,8 @@ interface DraftConfigControl {
   updateComposerContent: (
     content: Pick<V4ComposerDraft, "text" | "editorStateJson" | "mention">,
   ) => void;
+  settlePluginContexts:(receipts:readonly string[],sent?:SubmittedPluginContextDraft)=>void;
+  updatePluginContexts: (update:(choices:NonNullable<V4ComposerDraft["pluginContexts"]>)=>NonNullable<V4ComposerDraft["pluginContexts"]>)=>void;
   replaceComposerDraft: (draft: Omit<V4ComposerDraft, "updatedAt">) => void;
   /** 新任务被接纳后，把当前完整 Root Draft 原子式转移到真实 Session scope。 */
   promoteComposerDraft: (createdSessionId: string) => void;
@@ -344,10 +347,21 @@ export function useDraftConfigControl(params: {
         editorStateJson: undefined,
         mention: undefined,
         ...content,
+        textRevision:current.text===content.text?current.textRevision:(current.textRevision??0)+1,
       }));
     },
     [updateComposerDraft],
   );
+  const updatePluginContexts=useCallback((update:(choices:NonNullable<V4ComposerDraft["pluginContexts"]>)=>NonNullable<V4ComposerDraft["pluginContexts"]>)=>{
+    updateComposerDraft(current=>{const next=update(current.pluginContexts??[]);return {...current,pluginContexts:next.length?next:undefined};});
+  },[updateComposerDraft]);
+  const settlePluginContexts=useCallback((receipts:readonly string[],sent?:SubmittedPluginContextDraft)=>{
+    const settle=(draft:V4ComposerDraft)=>settleSubmittedPluginContexts(draft,receipts,sent);
+    if(stateRef.current.scopeKey===scopeKey){updateComposerDraft(settle);return;}
+    // 切换后旧 ACK 只能删除原草稿的同票据项，不能覆盖其后续编辑或当前输入框。
+    const old=readV4ComposerDraft(workspacePath,workspaceIdentity,scopeId);
+    if(old){const next=settle(old);if(next!==old)persistV4ComposerDraft(workspacePath,workspaceIdentity,scopeId,next);}
+  },[scopeKey,scopeId,workspaceIdentity,workspacePath,updateComposerDraft]);
   const replaceComposerDraft = useCallback(
     (replacement: Omit<V4ComposerDraft, "updatedAt">) => {
       // 撤回编辑替换正文/配置，但不能忘记已经消费的授权，否则旧快照会再次覆盖新选择。
@@ -558,6 +572,8 @@ export function useDraftConfigControl(params: {
     resolveInitialDraftConfig,
     composerDraft: draft,
     updateComposerContent,
+    updatePluginContexts,
+    settlePluginContexts,
     replaceComposerDraft,
     promoteComposerDraft,
     captureAcceptedModelSelection,

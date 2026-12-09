@@ -9,7 +9,7 @@ import type {
 } from "@picode/shared/picode-protocol-v4";
 import { mapAttachmentRefsToTurnAttachments } from "../attachment-refs.js";
 import { inputIntentMetadata } from "../input-intent.js";
-import { commandAdmissionOf } from "../executor.js";
+import { commandAdmissionOf, commandExecutionContextOf } from "../executor.js";
 import { startPromptTurn } from "../prompt-turn.js";
 import { requireRecord } from "../record-access.js";
 import type { V4CommandCoreHost } from "../types.js";
@@ -48,12 +48,13 @@ async function createSession(
   // 完全空的 firstInput 必须在创建 record 前拒绝，避免失败请求遗留无效 deferred session。
   if (
     payload.firstInput &&
-    !hasPromptInput(payload.firstInput.text, payload.firstInput.attachments)
+    !hasPromptInput(payload.firstInput.text, payload.firstInput.attachments,envelope)
   ) {
     throw new V4InputAdmissionRejectedError("proto.invalidPayload", "input must not be empty");
   }
   const { sessionId } = await host.createSessionRecord({
     workspaceId: payload.workspaceId,
+    ownerWorkspace:commandExecutionContextOf(envelope)?.ownerWorkspace,
     mcpServers: payload.mcpServers,
     offPeakToolEnabled: payload.offPeakToolEnabled,
     workingDirectory: payload.workingDirectory,
