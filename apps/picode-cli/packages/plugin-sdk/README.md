@@ -45,7 +45,7 @@ export const manifest = definePluginManifest({
 - 支持 13 种受批节点：`text`、`status`、`badge`、`icon`、`stepGlyph`、`collapsible`、`row`、`column`、`list`、`table`、`log`、`form`、`button`；所有节点支持 `when` 条件显隐。
 - 文本字段与 `$bind.fallback` 均支持 `{ $i18n, params? }` 多语言表达式及参数插值；`text` 支持 `clamp`、`size`、`weight`、`tone: "subtlest"`、`strikethrough` 与 `elapsedSince` 相对耗时；新增 `stepGlyph`（`pending | in_progress | inProgress | completed` 步骤状态圆点）与 `collapsible`（`variant: "section" | "composerDrawer"` 可折叠容器）；`row` 支持 `density`（`default | compact | header | item | toolbar`）、`justify`、`align`、`grow` 与点击动作（`action` / `openSurface` / `params`）；`list` 支持 `direction: "row"` + `wrap`；`button` 支持 `size: "xs" | "sm"`、`icon`、`active`（动态选中态绑定）；`log` 支持 `presentation: "card" | "panel"` 与 `running`。
 
-## 挂载点与容器规则（4 类容器 × 31 个槽位）
+## 挂载点与容器规则（4 类容器 × 30 个槽位）
 
 - **面板容器**（`app.mainView`、`workspace.sidePane.tab`、`workspace.bottomPane.tab`、`app.dialog`、`settings.tab`）与**区块/卡片容器**（`session.capsule.section`、`session.header`、`session.tool.renderer`、`session.inline`、`session.interaction`、`session.composer.above`、`workspace.git.actions`、`workspace.files.actions`、`settings.section`）：同时支持动态 `native` 视图（含 `$bind` 数据绑定与流式 `log` 原语）与包内隔离 `page`（`renderer: "page"`）。
 - **轻量触发项 / 徽章**（`app.sidebar.nav`、`app.commandPalette`、`workspace.header.actions`、`workspace.menu`、`session.menu`、`session.row.badge`、`workspace.files.menu`、`session.capsule.badge`、`session.tool.actions`、`session.message.actions`、`session.selection.actions`、`session.composer.toolbar`、`session.composer.actionMenu`、`session.composer.modelMenu`、`session.composer.footer`）与 **@ 上下文源**（`session.composer.contextProvider`）：仅允许 `native` 渲染器。
@@ -59,6 +59,46 @@ export const manifest = definePluginManifest({
 
 动作成功时可返回 `PluginUiModelMenuSelection`，例如 `{ kind: "selectModel", providerId: "my-provider", modelId: "my-model" }`。宿主校验当前目录并沿用输入框的选模流程。
 
+## 隔离页浏览器入口
+
+将 `@picode/plugin-sdk/page` 随页面脚本一起打包。每个隔离文档连接一次，不传插件、工作区或会话身份：
+
+```ts
+import { connectPage } from "@picode/plugin-sdk/page";
+
+const page = await connectPage({
+  onEvent(event) {
+    if (event.type === "state") renderState(event.value);
+    if (event.type === "stream") renderLog(event.streamId, event.text, event.reset);
+  },
+});
+// 示例中的 refresh 是本插件已声明的动作名。
+const result = await page.call("refresh");
+```
+
+`state` 属于当前面板；`stream` 属于同插件的工作区/会话流作用域，`reset: true` 表示替换而不是追加。外观变化用 `appearance` 事件；后台作业用 `startJob/getJob/cancelJob`。旧桥未声明支持作业时，调用报 `unsupported`，不会试跑。作业支持不等于动作获权。单次请求超时的错误码为 `request_timeout`，**不代表操作未执行**。离开页面自动释放，也可显式 `dispose()` 或传入 `AbortSignal`；重开时重新获取快照，不重发旧动作。
+
+### 查询当前页面能否使用一个接口
+
+```ts
+const copy = await page.queryApi({ kind: "capability", id: "platform.copy-text", versions: [1] });
+if (copy.status === "gesture_required") showCopyButton(); // 点击时仍由宿主复核，不在这里复制
+```
+
+每次只查本贡献声明的一个能力或事件，不能传 `sessionId`。旧页面桥或旧 CLI 回 `unsupported_host`；当前客户端没有对应端口时为 `unsupported_route`；传输不确定时为 `unknown`。三个结果都不是授权。
+
+### 在会话表面观察忙闲或历史
+
+[可运行的声明](examples/observation/manifest.mjs)使用 `definePluginGui`；[示例页面](examples/observation/page.mjs)直接使用编译后的浏览器入口。运行 `pnpm --dir apps/picode-cli/packages/plugin-sdk build` 后可在仓库根执行 `node apps/picode-cli/packages/plugin-sdk/examples/observation/manifest.mjs`。需要接收事件的 runner 见[可安装的测试夹具](../bootstrap/test/fixtures/session-history-sidebar/runner.mjs)。
+
+| 路由 | 读取与失效 |
+| --- | --- |
+| 本地桌面 | 挂载活会话、声明事件、单独批准对应读权、端口已装配且 runner 握手后才可用。 |
+| 配对 Web → 同一桌面 Host | 原规则不变；重连重新挂载，再读取当前值，不补播离线通知。 |
+| 冷会话 / SSH / 旧 Host | 冷会话无观察；SSH 不回退本地；旧 Host 不支持查询，不试运行。 |
+
+`session.status.read` 接受 `{}`、返回 `{state:"busy"|"idle"}`，与 `session.read` 独立授权。声明 `session.status.changed` 后，runner 在 ready 中通告 `sessionStatusEvents: true`；`hostSessionStatusEvent` 仅含修订号。原路 ACK 后可用同一租约 ID 的 `statusLeaseId` 对本次通知做一次状态重读，或由页面调用本贡献已声明的只读动作。历史使用独立的 `sessionHistoryEvents`、`historyLeaseId` 和历史读权。两者都不是执行回执。
+
 ## 校验
 
 ```ts
@@ -66,3 +106,12 @@ import { validatePluginManifest } from "@picode/plugin-sdk";
 
 const { contributions, piExtensions, toolLabels, issues } = validatePluginManifest(manifest);
 ```
+
+
+### 迁移现有会话 @ 提及
+
+可安装的 [context-tickets](examples/context-tickets/) 同时给出了会话与工作区清单。将旧的一步 `search → payload` 改为只读 `searchReferences → {items}`（不带正文），再用 `previewReference({id,version?})` 返回可预览的固定版本。草稿首发只列工作区贡献；不要自行追加文字或触发发送。未迁移的旧会话项仍走原路径。
+
+- [可恢复评审示例](./examples/review-run/)：把 ui/page.mjs 与 `@picode/plugin-sdk/page` 打包为同目录 page.js 后，将清单、页面和 runner 一起压成 ZIP。提交之前保存键，断线只查询原键；示例不会在页面打开时发起评审。
+
+示例包还包含独立的 `index.mjs`（工作区激活）和 `ui/message.html`（只定位原会话消息）。使用仓库的 [打包与安装入口](../bootstrap/test/stage-public-api-zip.mjs) 可生成与验收相同的 ZIP，不要遗漏这两个文件。动作回执、用户绑定命令、前缀观察和旧 Host 行为见[中文版](../../../../docs/picode-native-plugin-capabilities.md) / [English](../../../../docs/picode-native-plugin-capabilities.en.md)。
