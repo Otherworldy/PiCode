@@ -1,3 +1,4 @@
+import type { SshChatPrepared } from "@picode/shared/picode-protocol-v4";
 import type { Event } from "@picode/rpc";
 import { ServiceChannels } from "@picode/shared";
 import { createServiceDescriptor } from "../descriptors.js";
@@ -23,7 +24,8 @@ export interface PromptAttachmentStageParams {
   sizeBytes?: number;
 }
 
-export interface PromptAttachmentStageResult {
+export type PromptAttachmentStageResult = SshChatPrepared | {
+  kind?: undefined;
   operationId: string;
   ref: string;
   bytes: number;
@@ -35,6 +37,7 @@ export interface PromptAttachmentStageResult {
  * 本地 host 返回零拷贝路径，remote host wrapper 则先完成跨机暂存。
  */
 export interface IPromptAttachmentTransferService {
+  reserveSshUpload?(params: Omit<PromptAttachmentStageParams, "localPath">): Promise<{ kind: "reserved"; uploadId: string }>;
   stage(params: PromptAttachmentStageParams): Promise<PromptAttachmentStageResult>;
   adopt(operationId: string): Promise<void>;
   cancel(operationId: string): Promise<void>;

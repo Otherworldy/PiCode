@@ -2081,6 +2081,9 @@ function scopeConnectionOwnedResources(params: {
 
 const nativePluginPageRoutes = createNativePluginPageRoutes();
 
+import { IPromptAttachmentTransferService } from "@picode/services";
+import { createSshChatTransferPort, unscopedSshChatTransfer } from "./sshChatTransferPort.js";
+
 function exposeServicesOnMessagePort(
   port: Electron.MessagePortMain,
   services: ServiceCollection,
@@ -2091,6 +2094,7 @@ function exposeServicesOnMessagePort(
   portAttachment?: {
     attachmentId: string;
     connectionGeneration: number;
+    logicalGeneration: number;
     nativePluginWarmupTargets?: readonly NativePluginWarmupTarget[];
   },
 ): ExposedServicePortHandle {
@@ -2227,10 +2231,11 @@ function exposeServicesOnMessagePort(
       },
     });
   }
+  const connectionId = `host-rpc-${randomUUID()}`;
   const connectionScope = agentService
     ? createZCodeAgentConnectionScope(
         agentService,
-        { connectionId: `host-rpc-${randomUUID()}`, clientMode },
+        { connectionId, clientMode },
         { allowLocalPluginInstall, allowPiProviderAuth: allowLocalPluginInstall },
       )
     : undefined;
@@ -2239,6 +2244,12 @@ function exposeServicesOnMessagePort(
   const overrides = new Map<string, unknown>([
     [IWindowControllerService.channelName, controllerAttachment],
   ]);
+  // MessagePort 序号在整个窗口递增；SSH registry 比对的是这条 logical session 自己的代次。
+  const sshChat = agentService && createSshChatTransferPort(
+    agentService, attachmentScope, clientMode, portAttachment?.logicalGeneration, connectionId,
+    id => windowRemoteConnectionRegistry.getSession(id),
+  );
+  if(sshChat)overrides.set(IPromptAttachmentTransferService.channelName,sshChat.service);
   if (settingService) {
     overrides.set(
       ISettingService.channelName,
@@ -2347,6 +2358,7 @@ function exposeServicesOnMessagePort(
       controllerAttachment.dispose();
       // 先按同一实际连接代次断开本端口的原生插件附件，再释放服务端口：
       // 旧端口迟到的 detach 在 CLI 侧按代次被拒，不会撤销新连接的附件与绑定。
+      sshChat?.dispose();
       nativePluginPages?.dispose();
       nativePluginAttachment?.dispose();
       // 选择服务与组合器是同一份状态：服务 dispose 就回收本端口的票据与引用。
@@ -2405,11 +2417,13 @@ const windowHostAttachmentRegistry = createWindowHostAttachmentRegistry<
     capabilities,
     attachmentId,
     connectionGeneration,
+    generation,
     nativePluginWarmupTargets,
   }) =>
     exposeServicesOnMessagePort(port, services, false, clientMode, scope, capabilities, {
       attachmentId,
       connectionGeneration,
+      logicalGeneration: generation,
       ...(nativePluginWarmupTargets ? { nativePluginWarmupTargets } : {}),
     }),
 });
@@ -3338,6 +3352,7 @@ function createSshLocalConnectionHandle(
     passwordSecretDirectory: resolveSshPasswordSecretDirectory(),
   });
   services.register(IFileService, createSshFileService(sshSpec));
+  services.register(IPromptAttachmentTransferService, unscopedSshChatTransfer);
   const localSystem = activeServices.get(ISystemService);
   // 目录浏览器起始位置：探测远端 $HOME，失败回退常见开发目录。只探一次，失败也只退到 "/"。
   let remoteStartDirectory: Promise<string> | undefined;

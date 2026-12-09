@@ -75,14 +75,14 @@ function contexts(prefix: string): Parameters<typeof serializeComposerPromptCont
 
 const workspace = { workspacePath: "/workspace" };
 
-function fixture() {
+function fixture(ref = "artifact://ready") {
   const item = queueItemSchema.parse({
     kind: "sendText",
     sourceCommandId: "old-command",
     queueItemId: "queued-item",
     clientId: "desktop",
     text: "queued follow-up text",
-    attachments: [{ ref: "artifact://ready", fileName: "photo.png", mime: "image/png", bytes: 12 }],
+    attachments: [{ ref, fileName: "photo.png", mime: "image/png", bytes: 12 }],
     mode: "yolo",
     planEnabled: false,
     modelSelection: { providerId: "test", modelId: "model" },
@@ -184,6 +184,19 @@ function parsedFacts(text: string) {
     ]),
   };
 }
+
+test("a withdrawn SSH attachment remains the same session-owned ref without a second upload", () => {
+  const ref = "ssh-chat:" + "d".repeat(32);
+  const { request } = fixture(ref);
+  const h = restoreHarness(request);
+  assert.equal(applyComposerRestoreRequestToComposer({ ...h.options, currentSessionId: "other" }), null);
+  assert.deepEqual(h.events, []);
+  assert.equal(applyComposerRestoreRequestToComposer(h.options), request.requestId);
+  assert.equal(h.items[0]?.attachmentRef?.ref, ref);
+  assert.equal(h.items[0]?.referenceOwnership, "session");
+  assert.equal(h.items[0]?.uploadStatus, "ready");
+  assert.equal(h.items[0]?.adopted, true);
+});
 
 test("places the delivered selection after every other composer context", () => {
   const serialized = serializeComposerPromptContexts("hello", contexts("mixed"));

@@ -69,6 +69,7 @@ import {
 } from "../picode-protocol-legacy-types.js";
 import { zcodeTaskModeSchema } from "../picode-task-mode-schema.js";
 
+export * from "../picode-protocol-v4/ssh-chat-attachment.js";
 export * from "./pi-provider-auth.js";
 export * from "./native-plugin-attachment.js";
 export * from "./native-plugin-gui.js";
@@ -100,6 +101,7 @@ export const zcodePiSdkStatusSchema = z.object({
 });
 export type ZCodePiSdkStatus = z.infer<typeof zcodePiSdkStatusSchema>;
 export const zcodeRuntimeCapabilitiesSchema = z.object({
+  sshChatAttachments: z.literal(1).optional(),
   independentPlanState: z.boolean().optional(),
   piSdk: zcodePiSdkStatusSchema.optional(),
 });
@@ -3792,6 +3794,7 @@ export type ZCodeOffPeakListProtocolResult = z.infer<typeof zcodeOffPeakListResu
 
 export const zcodeProtocolMethods = {
   runtimeCapabilities: "runtime/capabilities",
+  sshChatAttachment: "host/sshChatAttachment",
   computerUseOperationEvent: "computer-use/operation-event",
   sessionCreate: "session/create",
   sessionResume: "session/resume",

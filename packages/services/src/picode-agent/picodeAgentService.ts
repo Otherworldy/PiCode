@@ -1,3 +1,4 @@
+import { SSH_CHAT_REQUEST_TIMEOUT_MS, sshChatAttachmentClients } from "./sshChatAttachmentClient.js";
 import { piProviderAuthClients } from "./piProviderAuthAttachment.js";
 import {
   NATIVE_PLUGIN_DIRECTORY_REQUEST_OPTIONS,
@@ -282,6 +283,7 @@ import {
   v4BackgroundBashOutputParamsSchema,
   V4_WIRE_PROTOCOL_VERSION,
   PROTOCOL_V4_LIMITS,
+  sshChatUploadIdSchema,
   clientHelloSchema,
   commandAckSchema,
   parseForwardedCreateSession,
@@ -5737,6 +5739,8 @@ export function createZCodeAgentService(
         V4_METHODS.attachmentCommit,
         wireParams,
         v4AttachmentCommitResultSchema,
+        // 预留的无路径附件也可能在 commit 中等 SCP，普通提交仍使用原超时。
+        sshChatUploadIdSchema.safeParse(params.uploadId).success ? { timeoutMs: SSH_CHAT_REQUEST_TIMEOUT_MS } : undefined,
       );
     },
 
@@ -6097,6 +6101,7 @@ export function createZCodeAgentService(
       disposeLocalState();
     },
   };
+  sshChatAttachmentClients.set(service, getReadOnlyClient);
   piProviderAuthClients.set(service, getReadOnlyClient);
   // 原生插件附件同样只经受信 stdio client：手机与被动观察只用现有运行时，
   // 桌面 GUI/Page 显式请求允许按需拉起只读 client，不提升模型执行权限。

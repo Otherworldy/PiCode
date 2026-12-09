@@ -250,6 +250,7 @@ export { createSettingsSyncService } from "./settings-sync/settingsSyncService.j
 export { createFeedbackDiagnosticArchive } from "./feedback/feedbackLogArchive.js";
 export { createFeedbackService } from "./feedback/feedbackService.js";
 export type { CreateFeedbackServiceOptions } from "./feedback/feedbackService.js";
+export { requestSshChatAttachment, sshChatAttachmentClients } from "./picode-agent/sshChatAttachmentClient.js";
 export { createLocalPromptAttachmentTransferService } from "./prompt-attachment-transfer/promptAttachmentTransferService.js";
 export {
   createLocalConversationShareArtifactSource,

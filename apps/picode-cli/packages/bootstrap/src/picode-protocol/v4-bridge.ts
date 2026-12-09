@@ -1,3 +1,4 @@
+import { SSH_CHAT_REF_PREFIX, SSH_CHAT_UPLOAD_PREFIX } from "@picode/shared/picode-protocol-v4";
 import { withSessionCreation } from "./runtime-resources.js";
 import {
   previewSessionFileRewind,
@@ -803,7 +804,9 @@ export function createConversationV4Gateway(
       return gateway.cancelPendingGuideInput(sessionId, input);
     },
     admitInputCommand: async (envelope, sessionId, admission) => {
-      if (!context.deps.sessionStore?.saveSessionInput) return null;
+      const store = context.deps.sessionStore;
+      if (!store?.saveSessionInput) return null;
+      const saveInput = store.saveSessionInput.bind(store);
       const input = resolveInputCommandForAdmission(
         envelope,
         sessionId,
@@ -882,7 +885,7 @@ export function createConversationV4Gateway(
         admittedAt: admission.admittedAt,
         ...(input.provenance ? { provenance: input.provenance } : {}),
       });
-      await context.deps.sessionStore.saveSessionInput({
+      const persist = () => saveInput({
         id: admission.queueItemId,
         sessionID: sessionId as SessionId,
         kind,
@@ -921,12 +924,17 @@ export function createConversationV4Gateway(
           sourceCommandType: envelope.type,
         },
       });
+      if(attachmentRefs.some(ref=>ref.ref.startsWith(SSH_CHAT_REF_PREFIX))) {
+        const owner=record?.hosted?.sshChatAttachments;
+        if(!owner) throw Error("fault.attachment.sshChatScope");
+        await owner.withAdmission(attachmentRefs,admission.queueItemId,persist);
+      } else await persist();
       if (
         conversationInputIntent.sharedContextRefs?.length &&
         conversationInputIntent.delivery.admitted !== "startNow"
       ) {
         const reference = conversationInputIntent.sharedContextRefs[0]!;
-        const reserved = await context.deps.sessionStore.transitionSharedContextImport?.({
+        const reserved = await store.transitionSharedContextImport?.({
           sessionID: sessionId as SessionId,
           contextId: reference.context_id,
           expectedStatus: "pending",
@@ -934,7 +942,7 @@ export function createConversationV4Gateway(
           sourceId: admission.queueItemId,
         });
         if (!reserved) {
-          await context.deps.sessionStore.settleSessionInput?.({
+          await store.settleSessionInput?.({
             id: admission.queueItemId,
             sessionID: sessionId as SessionId,
             status: "failed",
@@ -943,7 +951,7 @@ export function createConversationV4Gateway(
           throw new Error("fault.command.sharedContextNotAttachable");
         }
         const entry = (
-          await context.deps.sessionStore.sessionEntries?.({
+          await store.sessionEntries?.({
             sessionID: sessionId as SessionId,
             type: "v4/shared_context_import",
           })
@@ -957,7 +965,7 @@ export function createConversationV4Gateway(
           );
         });
         const data = entry?.data;
-        const session = await context.deps.sessionStore.getSession(sessionId as SessionId);
+        const session = await store.getSession(sessionId as SessionId);
         if (
           data &&
           typeof data === "object" &&
@@ -1646,10 +1654,14 @@ export function createConversationV4Gateway(
     lookupDiscardedCommand: (key) => persistentCommands.lookup("discarded", key),
     invalidatePersistentCommandFacts: (sessionId) => persistentCommands.invalidate(sessionId),
     // gateway 已完成逐片总量/checksum 校验，只把完整 bytes 原子写 artifact。
-    putSessionAttachment: async (sessionId, input) => {
+    putSessionAttachment: async (sessionId, input, upload) => {
       const record = context.sessions.get(sessionId);
       if (!record) {
         throw new Error(`fault.attachment.sessionNotFound: ${sessionId}`);
+      }
+      if(upload.uploadId.startsWith(SSH_CHAT_UPLOAD_PREFIX)) {
+        if(!record.hosted?.sshChatAttachments)throw Error("fault.attachment.sshChatScope");
+        return record.hosted.sshChatAttachments.commitBytes(upload.connectionId,upload.uploadId,input);
       }
       return writeSessionAttachment(record, input);
     },
@@ -1667,6 +1679,11 @@ export function createConversationV4Gateway(
       if (!record) {
         throw new Error(`fault.attachment.sessionNotFound: ${sessionId}`);
       }
+      if(input.ref.startsWith(SSH_CHAT_REF_PREFIX)) {
+        if(!record.hosted?.sshChatAttachments)throw Error("fault.attachment.sshChatScope");
+        const m=await record.hosted.sshChatAttachments.metadata(input.ref);
+        return {totalBytes:m.bytes,mediaType:m.mime};
+      }
       if (!record.app?.statPromptAttachment) {
         throw new Error("fault.attachment.statUnsupported");
       }
@@ -1677,6 +1694,7 @@ export function createConversationV4Gateway(
       if (!record) {
         throw new Error(`fault.attachment.sessionNotFound: ${sessionId}`);
       }
+      if(input.ref.startsWith(SSH_CHAT_REF_PREFIX))return {kind:"chunked"};
       if (!record.app) throw new Error("fault.attachment.statUnsupported");
       return record.app.resolvePromptAttachmentPreviewSource(input);
     },

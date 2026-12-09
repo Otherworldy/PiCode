@@ -10,6 +10,7 @@ export * from "./subagentSettlement.js";
 export * from "./toolDisplay.js";
 export * from "./snapshot.js";
 export * from "./attachment-ref.js";
+export * from "./ssh-chat-attachment.js";
 export * from "./attachment-faults.js";
 export * from "./delta.js";
 export * from "./coalesce.js";

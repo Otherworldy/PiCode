@@ -20,13 +20,15 @@ export interface PiPromptAttachment {
   sizeBytes?: number;
   bytes?: number;
   ref?: string;
+  /** 只由本会话受管附件解析器构造，不解析客户端提供的工具路径。 */
+  sshChat?: { text?: string; toolPath?: string };
 }
 
 function mimeOf(item: PiPromptAttachment): string {
   return item.mimeType || item.mime || "image/png";
 }
 
-function isImage(item: PiPromptAttachment): boolean {
+export function isPromptImage(item: PiPromptAttachment): boolean {
   if (item.type && item.type !== "image") return false;
   const mime = mimeOf(item).split(";", 1)[0]?.trim().toLowerCase() ?? "";
   return item.type === "image" || mime.startsWith("image/");
@@ -42,17 +44,17 @@ export function promptAttachmentRefs(items: readonly PiPromptAttachment[] | unde
   if (!items?.length) return [];
   return items.map((item) => ({
     ref: filePathOf(item) ?? item.ref ?? item.filename ?? item.fileName ?? "file",
-    fileName: item.filename || item.fileName || (isImage(item) ? "image" : "file"),
+    fileName: item.filename || item.fileName || (isPromptImage(item) ? "image" : "file"),
     mime: mimeOf(item),
     bytes: item.sizeBytes ?? item.bytes ?? 0,
   }));
 }
 
-const TEXT_ATTACHMENT_MAX_BYTES = 64 * 1024;
+export const TEXT_ATTACHMENT_MAX_BYTES = 64 * 1024;
 const TEXT_ATTACHMENT_EXT =
   /\.(cjs|conf|cpp|cs|css|csv|go|h|hpp|html|ini|java|js|json|jsx|log|md|mjs|py|rs|sh|sql|toml|ts|tsx|txt|xml|yaml|yml)$/iu;
 
-function isTextAttachment(item: PiPromptAttachment, file: string | undefined): boolean {
+export function isTextAttachment(item: PiPromptAttachment, file: string | undefined): boolean {
   if (item.type === "pdf" || item.type === "video" || item.type === "url") return false;
   const mime = (item.mimeType || item.mime || "").split(";", 1)[0]?.trim().toLowerCase() ?? "";
   if (
@@ -77,7 +79,7 @@ export async function appendFileAttachments(
 ): Promise<string> {
   const blocks: string[] = [];
   for (const item of items ?? []) {
-    if (isImage(item)) continue;
+    if (isPromptImage(item)) continue;
     const block = await fileAttachmentBlock(item);
     if (block) blocks.push(block);
   }
@@ -88,6 +90,10 @@ export async function appendFileAttachments(
 
 async function fileAttachmentBlock(item: PiPromptAttachment): Promise<string | undefined> {
   const name = item.filename || item.fileName || "file";
+  if (item.sshChat) {
+    const {text,toolPath}=item.sshChat;
+    return [`Attached file: ${name}`,text,toolPath && (text===undefined ? toolPath : `[truncated, full file: ${toolPath}]`)].filter(x=>x!==undefined).join("\n");
+  }
   const file = filePathOf(item);
   if (
     typeof item.content === "string" &&
@@ -127,7 +133,7 @@ export async function loadPromptImages(
 ): Promise<PiPromptImage[]> {
   const images: PiPromptImage[] = [];
   for (const item of items ?? []) {
-    if (!isImage(item)) continue;
+    if (!isPromptImage(item)) continue;
     const mimeType = mimeOf(item);
     const file = filePathOf(item);
     if (file) {

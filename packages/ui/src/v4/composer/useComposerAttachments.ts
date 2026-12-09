@@ -1,4 +1,5 @@
 /* oxlint-disable eslint(max-lines) -- 附件采集、分 scope 上传调度和生命周期必须在同一 hook 中原子收口。 */
+import { nanoid } from "nanoid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "@/components/ui/toast.js";
 import type { AttachmentRef } from "@picode/shared/picode-protocol-v4";
@@ -33,6 +34,9 @@ import { usePlatform } from "@/hooks/usePlatform.js";
 import { useServices } from "@/hooks/useServices.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { logger } from "@/logger.js";
+import { acceptsRemoteAttachment, isSshChatTarget, sshChatOwnerKey } from "./remoteAttachmentReceipt.js";
+import { uploadSshChatFile } from "./sshChatByteUpload.js";
+import type { AttachmentUploadOptions } from "../attachmentUploadTransaction.js";
 import {
   exposeComposerAttachmentScopeKeyForE2E,
   readComposerAttachmentScope,
@@ -60,12 +64,17 @@ export type {
 } from "@/store/composerAttachmentUploadStore.js";
 
 interface UploadTarget {
+  desktop:boolean;
   sessionId: string | null;
   workspacePath: string;
   workspaceIdentity?: string;
   remoteSessionId?: string;
   attachmentPut: AttachmentPutFn;
   transferService: IPromptAttachmentTransferService;
+}
+
+function matchesOwner(owner: ComposerAttachmentUploadItem["sshOwner"], target:UploadTarget|undefined) {
+  return !owner || (owner.key === sshChatOwnerKey(target) && owner.port === target?.transferService);
 }
 
 interface UploadQueueEntry {
@@ -175,7 +184,7 @@ function isTransientAttachmentUploadError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   // video 超限错误必须在黑名单里，否则会触发一次无意义重试；按错误类型精确拦截，
   // 避免扩大 message 正则后改变 image 超限的既有判定。
-  return !/(?:payloadTooLarge|invalidBase64|invalidServerProgress|frameTooLarge|permission|EACCES|ENOENT|not found|unsupported|附件缺少|缺少可读取内容|远端附件未完成物化)/iu.test(
+  return !/(?:payloadTooLarge|invalidBase64|invalidServerProgress|frameTooLarge|permission|EACCES|ENOENT|not found|unsupported|sshChatScope|sshChatNotPrepared|invalidSource|sourceChanged|附件缺少|缺少可读取内容|远端附件未完成物化)/iu.test(
     message,
   );
 }
@@ -251,6 +260,7 @@ export function useComposerAttachments(
   const dragFeedbackTimerRef = useRef<number | null>(null);
 
   targetsRef.current.set(scopeKey, {
+    desktop: Boolean(platform.canSelectFilePath),
     sessionId: attachmentSessionId,
     workspacePath,
     workspaceIdentity,
@@ -291,7 +301,7 @@ export function useComposerAttachments(
   }, []);
 
   const finishWithReady = useCallback(
-    (targetScopeKey: string, attachmentId: string, ref: AttachmentRef, staged: boolean) => {
+    (targetScopeKey: string, attachmentId: string, ref: AttachmentRef, staged: boolean, sshOwner?:ComposerAttachmentUploadItem["sshOwner"]) => {
       updateItem(targetScopeKey, attachmentId, (item) => ({
         ...item,
         uploadStatus: "ready",
@@ -299,6 +309,7 @@ export function useComposerAttachments(
         uploadError: undefined,
         uploadErrorKind: undefined,
         attachmentRef: ref,
+        sshOwner,
         staged,
         showComplete: !item.localZeroCopy,
       }));
@@ -330,11 +341,25 @@ export function useComposerAttachments(
         uploadErrorKind: undefined,
       }));
       let progressSubscription: { dispose(): void } | null = null;
+      let discard: (()=>Promise<void>)|undefined;
       try {
         const item = readComposerAttachmentScope(targetScopeKey).find(
           (candidate) => candidate.id === attachmentId,
         );
         if (!item || !target.sessionId) return;
+        const ssh = target.desktop && isSshChatTarget(target);
+        const key=ssh && sshChatOwnerKey(target);
+        const owner=key ? { key, port:target.transferService } : undefined;
+        const assertCurrent=()=> {
+          controller.signal.throwIfAborted();
+          if(ssh && (!owner || !matchesOwner(owner,targetsRef.current.get(targetScopeKey))))throw new RemoteAttachmentNotStagedError(intl.formatMessage({id:"chat.attachments.upload.runtimeRestarted"}));
+        };
+        if(ssh) {
+          assertCurrent();
+          updateItem(targetScopeKey,attachmentId,current=>({...current,sshOwner:owner}));
+          discard=()=>target.transferService.cleanup(item.operationId);
+          controller.signal.addEventListener("abort",()=>void discard?.().catch(()=>{}),{once:true});
+        }
         if (item.localPath && isRemoteAttachmentTarget(target)) {
           if (!target.remoteSessionId) {
             updateItem(targetScopeKey, attachmentId, (current) => ({
@@ -367,10 +392,11 @@ export function useComposerAttachments(
             mime: item.mimeType,
             sizeBytes: item.sizeBytes,
           });
+          assertCurrent();
           if (controllersRef.current.get(controllerKey) !== controller) return;
           // 远端 ServiceAccessor 曾错误注入本地 transfer service，并返回
           // staged:false + host localPath。远端 Agent 无法读取该路径，因此必须阻止发送。
-          if (!result.staged) {
+          if (!acceptsRemoteAttachment(result, { ...target, sessionId: target.sessionId, operationId: item.operationId })) {
             throw new RemoteAttachmentNotStagedError(
               intl.formatMessage({
                 id: "chat.attachments.upload.remoteMaterializationRequired",
@@ -387,16 +413,12 @@ export function useComposerAttachments(
               bytes: result.bytes,
             },
             result.staged,
+            owner,
           );
           return;
         }
 
-        const serialized = await serializeChatComposerAttachment(item);
-        const ref = await uploadComposerAttachment(
-          target.attachmentPut,
-          target.sessionId,
-          serialized,
-          {
+        const uploadOptions:AttachmentUploadOptions={
             signal: controller.signal,
             onProgress(progress) {
               if (controllersRef.current.get(controllerKey) !== controller) return;
@@ -409,12 +431,18 @@ export function useComposerAttachments(
                 ),
               }));
             },
-          },
-        );
+        };
+        const ref=ssh ? await uploadSshChatFile(item.file,{
+          workspaceIdentity:target.workspaceIdentity,workspacePath:target.workspacePath,remoteSessionId:target.remoteSessionId,sessionId:target.sessionId,
+          operationId:item.operationId,fileName:item.filename,mime:item.mimeType.split(";",1)[0]!.trim().toLowerCase()
+        },target.transferService,target.attachmentPut,uploadOptions)
+        : await uploadComposerAttachment(target.attachmentPut,target.sessionId,await serializeChatComposerAttachment(item),uploadOptions);
+        assertCurrent();
         if (!ref) throw new Error("附件缺少可读取内容");
         if (controllersRef.current.get(controllerKey) !== controller) return;
-        finishWithReady(targetScopeKey, attachmentId, ref, false);
+        finishWithReady(targetScopeKey, attachmentId, ref, false,owner);
       } catch (error) {
+        await discard?.().catch(()=>{});
         if (controllersRef.current.get(controllerKey) !== controller || controller.signal.aborted) {
           return;
         }
@@ -450,13 +478,16 @@ export function useComposerAttachments(
                 : error instanceof Error
                   ? error.message
                   : String(error);
+        const code = /fault\.attachment\.(\w+)/u.exec(message)?.[1];
+        const reasonId = code === "sshChatUnsupported" ? "chat.attachments.upload.sshUnsupported" : code === "sshChatScope" || code === "sshChatNotPrepared" ? "chat.attachments.upload.runtimeRestarted" : code === "sshCopyFailed" || code === "sshStageFailed" || code === "invalidStagingRoot" ? "chat.attachments.upload.sshStageFailed" : code === "invalidSource" || code === "sourceChanged" ? "chat.attachments.upload.invalidSource" : undefined;
+        const visibleMessage = reasonId ? intl.formatMessage({id:reasonId}) : message;
         const transient = isTransientAttachmentUploadError(error);
         if (transient && current.autoRetryCount < 1) {
           updateItem(targetScopeKey, attachmentId, (item) => ({
             ...item,
             uploadStatus: "queued",
             uploadProgress: 0,
-            uploadError: message,
+            uploadError: visibleMessage,
             uploadErrorKind: "transient",
             autoRetryCount: item.autoRetryCount + 1,
           }));
@@ -471,7 +502,7 @@ export function useComposerAttachments(
             ...item,
             uploadStatus: "failed",
             uploadProgress: Math.min(item.uploadProgress, 99),
-            uploadError: message,
+            uploadError: visibleMessage,
             uploadErrorKind: transient ? "transient" : "permanent",
           }));
           logger.warn("[v4-composer-attachments] 附件上传失败", {
@@ -507,7 +538,7 @@ export function useComposerAttachments(
       }
       const target = targetsRef.current.get(entry.scopeKey);
       const waitingForRemoteSession = Boolean(
-        target && item.localPath && isRemoteAttachmentTarget(target) && !target.remoteSessionId,
+        target && (item.localPath || (target.desktop && isSshChatTarget(target))) && isRemoteAttachmentTarget(target) && !target.remoteSessionId,
       );
       if (!target?.sessionId || waitingForRemoteSession) {
         updateItem(entry.scopeKey, entry.attachmentId, (current) => ({
@@ -526,6 +557,13 @@ export function useComposerAttachments(
     const current = readComposerAttachmentScope(scopeKey);
     const remoteTargetReady =
       !isRemoteAttachmentTarget({ remoteSessionId, workspaceIdentity }) || Boolean(remoteSessionId);
+    const target=targetsRef.current.get(scopeKey);
+    for(const item of current) {
+      if(item.uploadStatus==="ready" && item.sshOwner && !matchesOwner(item.sshOwner,target)) {
+        void item.sshOwner.port.cleanup(item.operationId).catch(()=>{});
+        updateItem(scopeKey,item.id,c=>({...c,uploadStatus:"failed",attachmentRef:undefined,staged:false,showComplete:false,sshOwner:undefined,uploadError:intl.formatMessage({id:"chat.attachments.upload.runtimeRestarted"})}));
+      }
+    }
     if (attachmentSessionId && remoteTargetReady) {
       for (const item of current) {
         if (item.uploadStatus === "waitingSession") {
@@ -540,6 +578,8 @@ export function useComposerAttachments(
   }, [
     attachmentSessionId,
     enqueueUpload,
+    intl,
+    promptAttachmentTransferService,
     remoteSessionId,
     restartEpoch,
     scopeKey,
@@ -570,7 +610,7 @@ export function useComposerAttachments(
           const key = `${targetScopeKey}\u0000${item.id}`;
           controllersRef.current.get(key)?.abort();
           controllersRef.current.delete(key);
-          if (item.staged) void target?.transferService.cleanup(item.operationId).catch(() => {});
+          if (item.sshOwner || item.staged) void (item.sshOwner?.port ?? target.transferService).cleanup(item.operationId).catch(() => {});
           if (item.runtimeRebuildRetryCount >= COMPOSER_ATTACHMENT_REBUILD_RETRY_LIMIT) {
             // 重传配额用尽是真失败，无论静默与否都必须让用户看见。
             updateItem(targetScopeKey, item.id, (current) => ({
@@ -607,6 +647,7 @@ export function useComposerAttachments(
             staged: false,
             adopted: false,
             showComplete: false,
+            ...(current.sshOwner ? { sshOwner: undefined, operationId: `prompt-attachment-${nanoid()}` } : {}),
             runtimeRebuildRetryCount: current.runtimeRebuildRetryCount + 1,
           }));
         }
@@ -946,8 +987,8 @@ export function useComposerAttachments(
       retryTimersRef.current.delete(key);
       revokeChatComposerAttachment(item);
       const target = targetsRef.current.get(scopeKey);
-      if (item.staged || item.uploadStatus === "uploading" || item.uploadStatus === "committing") {
-        void target?.transferService.cancel(item.operationId).catch((error) => {
+      if (item.sshOwner || item.staged || item.uploadStatus === "uploading" || item.uploadStatus === "committing") {
+        void (item.sshOwner?.port ?? target?.transferService)?.cancel(item.operationId).catch((error) => {
           logger.warn("[v4-composer-attachments] 取消远程附件失败", error);
         });
       }
@@ -964,9 +1005,10 @@ export function useComposerAttachments(
       );
       if (!current || current.uploadStatus !== "failed") return;
       const target = targetsRef.current.get(scopeKey);
-      void target?.transferService.cleanup(current.operationId).catch(() => {});
+      void (current.sshOwner?.port ?? target?.transferService)?.cleanup(current.operationId).catch(() => {});
       updateItem(scopeKey, id, (item) => ({
         ...item,
+        ...(target?.desktop && isSshChatTarget(target) ? { sshOwner:undefined, operationId:`prompt-attachment-${nanoid()}` } : {}),
         uploadStatus: target?.sessionId ? "queued" : "waitingSession",
         uploadProgress: 0,
         uploadError: undefined,
@@ -1003,9 +1045,9 @@ export function useComposerAttachments(
         revokeChatComposerAttachment(item);
         if (
           !item.adopted &&
-          (item.staged || item.uploadStatus === "uploading" || item.uploadStatus === "committing")
+          (item.sshOwner || item.staged || item.uploadStatus === "uploading" || item.uploadStatus === "committing")
         ) {
-          void target?.transferService.cleanup(item.operationId).catch((error) => {
+          void (item.sshOwner?.port ?? target?.transferService)?.cleanup(item.operationId).catch((error) => {
             logger.warn("[v4-composer-attachments] 清理未发送附件失败", error);
           });
         }
@@ -1039,7 +1081,8 @@ export function useComposerAttachments(
 
   const prepareForSend = useCallback(async (): Promise<AttachmentRef[] | null> => {
     const current = readComposerAttachmentScope(scopeKey);
-    if (current.some((item) => item.uploadStatus !== "ready" || !item.attachmentRef)) {
+    const target=targetsRef.current.get(scopeKey);
+    if (current.some((item) => item.uploadStatus !== "ready" || !item.attachmentRef || !matchesOwner(item.sshOwner,target))) {
       return null;
     }
     return current.flatMap((item) => (item.attachmentRef ? [item.attachmentRef] : []));
@@ -1052,9 +1095,9 @@ export function useComposerAttachments(
       const current = readComposerAttachmentScope(scopeKey).filter((item) => ids.has(item.id));
       const target = targetsRef.current.get(scopeKey);
       for (const item of current) {
-        if (item.staged && !item.adopted) {
+        if ((item.sshOwner || item.staged) && !item.adopted) {
           try {
-            await target?.transferService.adopt(item.operationId);
+            await (item.sshOwner?.port ?? target?.transferService)?.adopt(item.operationId);
           } catch (error) {
             // sendText 已成功，不能因 adopt 回执失败把同一条消息重新留在 composer。
             logger.warn("[v4-composer-attachments] 附件发送后 adopt 失败", error);

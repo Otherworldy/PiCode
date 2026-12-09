@@ -55,7 +55,7 @@ function pngChunk(name: string, bytes: Buffer): Buffer {
   return Buffer.concat([length, body, checksum]);
 }
 
-export async function noisyPng(width = 720, height = 1280): Promise<Buffer> {
+export async function noisyPng(width = 720, height = 1280, marker?:"red"|"blue"): Promise<Buffer> {
   const stride = width * 3 + 1;
   const pixels = Buffer.alloc(stride * height);
   let seed = 0x12345678;
@@ -66,6 +66,9 @@ export async function noisyPng(width = 720, height = 1280): Promise<Buffer> {
       seed ^= seed << 5;
       pixels[row * stride + col] = seed & 255;
     }
+  }
+  if(marker)for(let y=0;y<height/3;y++)for(let x=0;x<width/3;x++){
+    const n=y*stride+1+x*3;pixels[n]=marker==="red"?250:3;pixels[n+1]=5;pixels[n+2]=marker==="red"?3:250;
   }
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width);

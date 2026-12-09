@@ -1,3 +1,4 @@
+import type { IPromptAttachmentTransferService } from "@picode/services";
 import { create } from "zustand";
 import type { AttachmentRef } from "@picode/shared/picode-protocol-v4";
 import { shouldExposeE2EStoreBridge } from "@/lib/e2eStoreBridge.js";
@@ -29,6 +30,8 @@ export interface ComposerAttachmentUploadItem extends ChatComposerAttachment {
    * 换代不是「上传失败」，共用计数器会让一次换代就烧掉用户可见的重试配额。
    */
   runtimeRebuildRetryCount: number;
+  /** 仅存在内存；清理始终交回签发本次草稿的端口，不能重定向到新的连接。 */
+  sshOwner?: { key: string; port: IPromptAttachmentTransferService };
   staged: boolean;
   adopted: boolean;
   showComplete: boolean;

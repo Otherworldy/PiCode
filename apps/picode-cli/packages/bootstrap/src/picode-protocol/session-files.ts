@@ -1,3 +1,4 @@
+import { SSH_CHAT_REF_PREFIX } from "@picode/shared/picode-protocol-v4";
 import { randomUUID } from "node:crypto";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -46,6 +47,10 @@ export async function readSessionAttachment(
   record: SessionOwner,
   input: Parameters<ZCodeApp["readPromptAttachment"]>[0],
 ) {
+  if(input.ref.startsWith(SSH_CHAT_REF_PREFIX)) {
+    if(!record.hosted?.sshChatAttachments)throw Error("fault.attachment.sshChatScope");
+    return {bytes:await record.hosted.sshChatAttachments.read(input.ref,input.maxBytes),mediaType:input.mime};
+  }
   if (!record.hosted) return record.app.readPromptAttachment(input);
   const bytes = await readFile(input.ref);
   if (bytes.byteLength > input.maxBytes) throw new Error("fault.attachment.previewTooLarge");

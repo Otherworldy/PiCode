@@ -5181,6 +5181,9 @@ const zhCN: Record<string, string> = {
   "chat.attachments.upload.failed": "上传失败：{message}",
   "chat.attachments.upload.runtimeRestarted": "运行时已重启，附件引用失效",
   "chat.composer.draftRuntimeRebuilding": "会话正在重建，请稍候",
+  "chat.attachments.upload.sshUnsupported": "当前 Agent 不支持 SSH 聊天附件。请更新 PiCode 并重新连接。",
+  "chat.attachments.upload.sshStageFailed": "未能在 SSH 主机保存完整文件。请检查连接和临时目录后重试。",
+  "chat.attachments.upload.invalidSource": "所选文件已不可读或发生变化，请重新选择。",
   "chat.attachments.upload.remoteMaterializationRequired":
     "远端附件未完成物化，已阻止发送本地路径。",
   "chat.attachments.upload.retry": "重试上传",

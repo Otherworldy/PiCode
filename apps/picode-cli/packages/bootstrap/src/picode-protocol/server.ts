@@ -1,3 +1,4 @@
+import { sshChatRequestSchema } from "@picode/shared/picode-protocol-v4";
 import {WorkspacePluginActivation} from "./native-plugin-workspace-activation.js";
 import { ensureAppDataDir } from "@picode/shared/node";
 import { querySessionDebug } from "./session-debug.js";
@@ -1294,9 +1295,17 @@ export class ZCodeProtocolAgentServer {
         return await getAgentToolCatalog(this.context, request.params);
       case zcodeProtocolMethods.processChildProcesses:
         return listChildProcesses(this.context.deps.mcpProcessRegistry?.listProcesses() ?? []);
+      case zcodeProtocolMethods.sshChatAttachment: {
+        if(this.clientDisconnectError) throw this.clientDisconnectError;
+        const input=sshChatRequestSchema.parse(request.params);
+        const hosted=this.context.sessions.get(input.sessionId)?.hosted;
+        if(!hosted?.sshChatAttachments || hosted.identity!==input.workspaceIdentity)throw Error("fault.attachment.sshChatScope");
+        const store=this.context.deps.sessionStore;
+        return hosted.sshChatAttachments.request(input,store?.getSessionInputById ? async key=>(await store.getSessionInputById!(key))?.sessionID===input.sessionId : undefined);
+      }
       case zcodeProtocolMethods.runtimeCapabilities: {
         await ensurePiSdk();
-        return { independentPlanState: true, piSdk: getPiSdkStatus() };
+        return { independentPlanState: true, ...(process.env.ZCODE_SSH_REMOTE ? {sshChatAttachments:1} : {}), piSdk: getPiSdkStatus() };
       }
       case zcodeProtocolMethods.usageStats:
         return await getUsageStats(this.context, request.params);

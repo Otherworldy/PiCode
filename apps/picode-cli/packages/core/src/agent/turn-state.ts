@@ -162,6 +162,8 @@ export interface TurnErrorState {
 }
 
 export interface TurnAttachment {
+  /** SSH 附件只在 owning Pi session 内解析，不是文件系统路径。 */
+  ref?: string;
   type: "file" | "image" | "video" | "pdf" | "url";
   path?: string;
   content?: string;
