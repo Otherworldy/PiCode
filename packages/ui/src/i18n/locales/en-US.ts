@@ -5518,6 +5518,9 @@ const enUS: Record<string, string> = {
   "chat.attachments.upload.runtimeRestarted":
     "The runtime restarted and invalidated this attachment",
   "chat.composer.draftRuntimeRebuilding": "Rebuilding session, please wait",
+  "chat.attachments.upload.sshUnsupported": "This Agent does not support chat attachments over SSH. Update PiCode and reconnect.",
+  "chat.attachments.upload.sshStageFailed": "Could not save the complete file on the SSH host. Check the connection and the temporary directory, then retry.",
+  "chat.attachments.upload.invalidSource": "The selected file is unavailable or changed. Select it again.",
   "chat.attachments.upload.remoteMaterializationRequired":
     "This remote attachment could not be staged, so its local path was not sent.",
   "chat.attachments.upload.retry": "Retry upload",

@@ -1,4 +1,5 @@
 import { zcodeProtocolMethods, type ZCodeProtocolMessage } from "@picode/shared";
+import { V4_METHODS, sshChatUploadIdSchema } from "@picode/shared/picode-protocol-v4";
 
 const NATIVE_PLUGIN_WRITE_METHODS = new Set<string>([
   zcodeProtocolMethods.pluginsSetEnabled,
@@ -107,6 +108,16 @@ function isNativePluginPageSettings(message: ZCodeProtocolMessage): boolean {
   );
 }
 
+function isSshChatTransfer(message: ZCodeProtocolMessage): boolean {
+  if (!("method" in message)) return false;
+  if (message.method === zcodeProtocolMethods.sshChatAttachment) return true;
+  if (message.method !== V4_METHODS.attachmentCommit) return false;
+  const params = message.params;
+  // 两种来源均可能等待 SCP；不能占住释放操作或下一草稿的 FIFO。票据归属与接纳仍由会话校验。
+  return typeof params === "object" && params !== null && "uploadId" in params &&
+    sshChatUploadIdSchema.safeParse(params.uploadId).success;
+}
+
 export function shouldBypassProcessingQueue(message: ZCodeProtocolMessage): boolean {
   // 模型任务占住串行队列时，停止/取消请求必须仍能进入 server，
   // 才能把底层 AbortSignal 传给真实模型请求。控制面只旁路当前执行，普通请求仍保持串行。
@@ -118,6 +129,7 @@ export function shouldBypassProcessingQueue(message: ZCodeProtocolMessage): bool
     (message.method === zcodeProtocolMethods.sessionStop ||
       message.method === zcodeProtocolMethods.workspaceCancelGenerateText ||
       MCP_APP_CONCURRENT_METHODS.has(message.method) ||
+      isSshChatTransfer(message) ||
       isConcurrentNativePluginGui(message) ||
       pageKind === "read" ||
       pageKind === "configureSettingsPage" ||

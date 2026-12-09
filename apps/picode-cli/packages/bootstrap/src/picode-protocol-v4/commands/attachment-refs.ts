@@ -11,7 +11,7 @@
 // 2. 本地路径 ref（desktop 直传绝对路径）——按旧 mapProtocolPromptAttachment 的
 //    localPath 分支映射为 path 引用，core 已有读取阈值与降级策略。
 import type { TurnAttachment } from "@picode/core";
-import type { AttachmentRef } from "@picode/shared/picode-protocol-v4";
+import { SSH_CHAT_REF_PREFIX, sshChatRefSchema, type AttachmentRef } from "@picode/shared/picode-protocol-v4";
 import type { ZCodeApp } from "../../app/types.js";
 
 const URI_REF_PATTERN = /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//;
@@ -58,11 +58,16 @@ function decodeDataUrlText(content: string): string | undefined {
   }
 }
 
+
 async function mapAttachmentRef(
   app: Pick<ZCodeApp, "readToolResultArtifact"> | undefined,
   ref: AttachmentRef,
 ): Promise<TurnAttachment> {
   const displayMeta = displayMetaOf(ref);
+  if (ref.ref.startsWith(SSH_CHAT_REF_PREFIX)) {
+    if (app) throw Error("fault.attachment.sshChatScope");
+    return { ref:sshChatRefSchema.parse(ref.ref), type:isImageRef(ref)?"image":"file", ...displayMeta };
+  }
   if (!isUriAttachmentRef(ref.ref)) {
     // 本地路径引用：交给 core 的文件/图片读取链路（阈值与降级已内建）。
     if (isVideoRef(ref)) {

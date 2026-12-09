@@ -36,6 +36,8 @@ export interface AttachmentUploadProgress {
 }
 
 export interface AttachmentUploadOptions {
+  /** SSH 路径外的 File 来源必须使用当前端口的会话预留票据。 */
+  uploadId?: string;
   signal?: AbortSignal;
   onProgress?: (progress: AttachmentUploadProgress) => void;
 }
@@ -77,7 +79,7 @@ function decodedBase64ByteLength(dataBase64: string): number {
   return (dataBase64.length / 4) * 3 - padding;
 }
 
-function encodeBase64(bytes: Uint8Array): string {
+export function encodeAttachmentBase64(bytes: Uint8Array): string {
   let binary = "";
   const callStackSafeChunk = 0x8000;
   for (let index = 0; index < bytes.length; index += callStackSafeChunk) {
@@ -132,7 +134,7 @@ export async function uploadAttachmentTransaction(
   }
   const bytes = decodeBase64(input.dataBase64);
   if (bytes.byteLength !== decodedBytes) throw new Error("proto.invalidBase64");
-  const uploadId = createUploadId();
+  const uploadId = options.uploadId ?? createUploadId();
   const common = { ...workspace, sessionId: input.sessionId, uploadId };
   const totalChunks = Math.ceil(bytes.byteLength / ATTACHMENT_UPLOAD_CHUNK_BYTES);
   const beginParams: ZCodeAgentAttachmentBeginParams = {
@@ -175,7 +177,7 @@ export async function uploadAttachmentTransaction(
       const chunkParams: ZCodeAgentAttachmentChunkParams = {
         ...common,
         chunkIndex,
-        dataBase64: encodeBase64(
+        dataBase64: encodeAttachmentBase64(
           bytes.subarray(start, Math.min(start + ATTACHMENT_UPLOAD_CHUNK_BYTES, bytes.length)),
         ),
       };

@@ -73,7 +73,11 @@ import {
   type SessionResumeResult,
 } from "./types.js";
 
+import { boundSshWorkspace, createSessionSshChatAttachments } from "./ssh-chat-session.js";
+import type { SshChatAttachments } from "./ssh-chat-attachments.js";
+
 export interface HostedSession {
+  readonly sshChatAttachments?: SshChatAttachments;
   readonly sessionId: string;
   readonly identity: string;
   readonly workspacePath: string;
@@ -745,6 +749,7 @@ export class HostSessionRegistry {
 
   async delete(sessionId: string, identity?: string): Promise<boolean> {
     const files = new Set<string>();
+    let attachmentIdentity = identity;
     const hosted = this.sessions.get(sessionId);
     if (hosted) {
       files.add(hosted.sessionFile);
@@ -777,9 +782,17 @@ export class HostSessionRegistry {
       }
     } else if (!hosted) {
       const stored = await this.find(sessionId);
-      if (stored) files.add(stored.sessionFile);
+      if (stored) {
+        files.add(stored.sessionFile);
+        // 冷删除时没有 live owner，也可能只收到 sessionId；按冷读已验证的身份回收，不能按 cwd 猜主机。
+        attachmentIdentity = stored.identity;
+      }
     }
     if (files.size === 0) return false;
+    const attachments = hosted?.sshChatAttachments ?? (attachmentIdentity
+      ? createSessionSshChatAttachments(this.options.storageRoot, attachmentIdentity, sessionId)
+      : undefined);
+    await attachments?.removeSession();
     await Promise.all(
       [...files].map(async (file) => {
         // 会话文件可能还被刚关掉的句柄占着。Windows 上立刻删会失败，会话就留在列表里。
@@ -1296,7 +1309,9 @@ export class HostSessionRegistry {
         identity = dir;
       }
     } else {
-      identity = cwd ?? dir;
+      // Pi 原生 header 只记 cwd。仅当进程的 SSH 绑定和会话的实际存储目录同时匹配时恢复远端身份，不能凭同名路径重挂其他主机。
+      const bound = cwd && boundSshWorkspace(cwd);
+      identity = bound && headerId === sessionId && sameLocalPath(dirname(sessionFile), nativeSessionDir(bound.identity,nativeSessionsRoot(this.options.nativeSessionsRoot))) ? bound.identity : cwd ?? dir;
     }
     return {
       sessionId,
@@ -1375,6 +1390,7 @@ export class HostSessionRegistry {
       workId?: string;
     },
   ): HostedSession {
+    const sshChatAttachments = createSessionSshChatAttachments(this.options.storageRoot,meta.identity,meta.sessionId);
     const queue = new HostQueue();
     const ui = new ExtensionUiHost();
     const projector = new PiToV4Projector(meta.sessionId, `epoch:${meta.sessionId}`, {
@@ -1539,6 +1555,7 @@ export class HostSessionRegistry {
       },
       (text) => this.options.resolveDeclarativeCommand?.(meta.cwd, text) ?? Promise.resolve(undefined),
       getCurrentModelSelection,
+      sshChatAttachments,
     );
     const publishContext = () => {
       emit(projector.setCompactionModel(pi.compactionModel?.()));
@@ -2015,6 +2032,7 @@ export class HostSessionRegistry {
       const snapshot = projector.getSnapshot();
       // reload 没有模型回合；consumer 本身也要阻止常驻池把正在重建的 runtime 回收。
       return (
+        Boolean(sshChatAttachments?.hasDrafts) ||
         queue.consumerReleased !== undefined ||
         piHostBlocksResidency({
           pi,
@@ -2031,6 +2049,7 @@ export class HostSessionRegistry {
       );
     };
     const hosted: HostedSession = {
+      sshChatAttachments,
       mcpTaps: pi.mcpTaps,
       sessionId: meta.sessionId,
       identity: meta.identity,
@@ -2410,7 +2429,7 @@ export class HostSessionRegistry {
         this.toolChecks.delete(meta.sessionId);
         this.children.delete(meta.sessionId);
         for (const ids of this.children.values()) ids.delete(meta.sessionId);
-        disposing = Promise.resolve(pi.dispose());
+        disposing = Promise.all([pi.dispose(),sshChatAttachments?.dispose()]).then(() => undefined);
         return disposing;
       },
       hydrateHistory: (content) => {

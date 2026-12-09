@@ -312,6 +312,7 @@ export interface V4GatewayHost {
   putSessionAttachment?(
     sessionId: string,
     input: { fileName: string; mime: string; bytes: Uint8Array },
+    upload: {connectionId:string;uploadId:string},
   ): Promise<{ ref: string }>;
   /** 已发送 image/video/PDF 只读查询；gateway 完成 row/ref 授权后才允许进入宿主。 */
   readSessionAttachment?(
@@ -603,11 +604,11 @@ export class ConversationV4Gateway {
     });
     this.attachmentUploads = new AttachmentUploadRegistry({
       now: this.now,
-      putSessionAttachment: async (sessionId, input) => {
+      putSessionAttachment: async (sessionId, input, upload) => {
         if (!this.host.putSessionAttachment) {
           throw new Error("fault.attachment.putUnsupported");
         }
-        return this.host.putSessionAttachment(sessionId, input);
+        return this.host.putSessionAttachment(sessionId, input, upload);
       },
     });
     this.attachmentPruneTimer = setInterval(

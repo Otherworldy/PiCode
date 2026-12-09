@@ -1,5 +1,6 @@
 import type { ModelSelection } from "@picode/contracts";
-import type { AttachmentRef } from "@picode/shared/picode-protocol-v4";
+import { SSH_CHAT_REF_PREFIX, type AttachmentRef } from "@picode/shared/picode-protocol-v4";
+import type { SshChatAttachments } from "./ssh-chat-attachments.js";
 import type { HostQueue, QueueConsumerClaim } from "./host-queue.js";
 import { configuredModelUnavailable } from "./model-configuration.js";
 import {
@@ -118,6 +119,7 @@ export interface ExtensionCommandRunner {
   run(command: string, execute: () => Promise<void>): Promise<void>;
 }
 
+
 export class CommandBridge {
   constructor(
     private readonly session: PiSessionPort,
@@ -127,6 +129,7 @@ export class CommandBridge {
     private readonly extensionCommands?: ExtensionCommandRunner,
     private readonly resolveDeclarativeCommand?: (text: string) => Promise<string | undefined>,
     private readonly currentModel?: () => ModelSelection | undefined,
+    private readonly sshChat?: SshChatAttachments,
   ) {}
 
   cancelGuide(queueItemId: string): boolean {
@@ -142,6 +145,13 @@ export class CommandBridge {
   }
 
   async admitSend(input: AdmitSendInput): Promise<AdmitSendResult> {
+    const refs=promptAttachmentRefs(input.attachments);
+    if (!refs.some(r=>r.ref.startsWith(SSH_CHAT_REF_PREFIX))) return this.admitPrepared(input);
+    if (!this.sshChat) throw Error("fault.attachment.sshChatScope");
+    return this.sshChat.withAdmission(refs,`queue_${input.commandId}`,()=>this.admitPrepared(input));
+  }
+
+  private async admitPrepared(input: AdmitSendInput): Promise<AdmitSendResult> {
     const current = this.currentModel?.();
     const configuration = current?.options?.pluginConfiguration;
     const selected = input.modelSelection;
@@ -303,9 +313,14 @@ export class CommandBridge {
     onPromptInvoked?: () => void,
     identity?: PiInputIdentity,
   ): Promise<"prompt" | "steer" | "handled"> {
-    const body = await appendFileAttachments(text, attachments);
-    const images = await loadPromptImages(attachments);
     const refs = promptAttachmentRefs(attachments);
+    const prepared = attachments && await Promise.all(attachments.map(async item => {
+      if(!item.ref?.startsWith(SSH_CHAT_REF_PREFIX))return item;
+      if(!this.sshChat)throw Error("fault.attachment.sshChatScope");
+      return this.sshChat.resolve({ref:item.ref});
+    }));
+    const body = await appendFileAttachments(text, prepared);
+    const images = await loadPromptImages(prepared);
     const options = {
       ...(images.length > 0 ? { images } : {}),
       ...(identity ? { picodeInput: { ...identity, attachments: refs } } : {}),

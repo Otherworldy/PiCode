@@ -44,6 +44,7 @@ interface AttachmentUploadRegistryOptions {
   putSessionAttachment: (
     sessionId: string,
     input: { fileName: string; mime: string; bytes: Uint8Array },
+    upload: {connectionId:string;uploadId:string},
   ) => Promise<{ ref: string }>;
 }
 
@@ -255,8 +256,9 @@ export class AttachmentUploadRegistry {
       fileName: upload.metadata.fileName,
       mime: upload.metadata.mime,
       bytes,
-    });
-    if (this.staged.get(upload.key) === upload) this.deleteStaged(upload.key);
+    },{connectionId:upload.connectionId,uploadId:upload.uploadId});
+    if (this.staged.get(upload.key) !== upload) throw new Error("fault.attachment.uploadNotFound");
+    this.deleteStaged(upload.key);
     this.committed.set(upload.key, {
       connectionId: upload.connectionId,
       sessionId: upload.sessionId,
