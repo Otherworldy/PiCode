@@ -72,6 +72,7 @@ import { WORKSPACE_FILE_DRAG_MIME } from "@/lib/workspaceFileDrag.js";
 import { buildChatSessionScrollMemoryKey } from "@/lib/chatSessionScrollMemory.js";
 import type { MessageFileLinkTarget } from "@/components/ai-elements/message.js";
 import { useServices } from "@/hooks/useServices.js";
+import { useSessionReadImages } from "@/hooks/useSessionReadImages.js";
 import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 import { buildGenUiModelContext } from "@picode/shared/gen-ui";
 import { useWorkspaceHomePath } from "@/hooks/useWorkspaceHomePath.js";
@@ -479,6 +480,7 @@ export function SessionPane({
 }: SessionPaneProps) {
   const {
     layer,
+    paneScope,
     sendCommand,
     attachmentPut,
     attachmentRead,
@@ -501,7 +503,7 @@ export function SessionPane({
   });
   // SessionPane 已位于目标 Workspace 的 ServiceProvider 内，直接订阅该 Host Service；
   // 不再从展示组件二次解析 workspace/remote 路由。
-  const [lease, setLease] = useState<SessionLease | null>(null);
+  const [lease, setLease] = useState<(SessionLease & { ownerLayer: typeof layer }) | null>(null);
   const state = useConversationProjection(lease);
   const snapshot = state.snapshot;
   const livePhase = snapshot?.sessionId === sessionId ? deriveSessionRunPhase(snapshot) : null;
@@ -1997,8 +1999,15 @@ export function SessionPane({
         row.marker.type === "branchSummary" &&
         row.marker.status === "running",
     ) === true;
+  const readImages = useSessionReadImages(
+    onOpenCodeViewer && lease?.ownerLayer === layer && sessionLeaseReady && snapshot?.sessionId === sessionId
+      ? paneScope : undefined,
+    sessionId,
+    sharedSettings !== null && sharedSettings.showReadImageThumbnails !== false,
+  );
   const rowContext = useMemo<ConversationRowRenderContext>(
     () => ({
+      readImages,
       workspacePath,
       workspaceHomePath,
       workspaceIdentity,
@@ -2044,6 +2053,7 @@ export function SessionPane({
       readAttachmentRange: attachmentReadRange,
     }),
     [
+      readImages,
       workspacePath,
       workspaceHomePath,
       workspaceIdentity,
@@ -2217,7 +2227,7 @@ export function SessionPane({
     const offOnlineModelTransition = nextLease.store.onOnlineModelTransition((transition) => {
       onlineModelTransitionHandlerRef.current(effectiveSessionId, nextLease.store, transition);
     });
-    setLease(nextLease);
+    setLease({ ...nextLease, ownerLayer: layer });
     return () => {
       offOnlineModelTransition();
       nextLease.release();

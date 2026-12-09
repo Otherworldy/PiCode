@@ -90,6 +90,7 @@ function ReadyV4ConversationProvider({
     const layer = new SessionDataLayer({ transport });
     return {
       layer,
+      paneScope: { workspacePath, workspaceIdentity, remoteSessionId: remoteSessionId ?? undefined },
       sendCommand: (envelope: CommandEnvelope) => transport.sendCommand(envelope),
       fileChanges: (params: V4ConversationFileChangesParams) => transport.fileChanges(params),
       fileRewindPreview: (params: V4ConversationFileRewindPreviewParams) =>

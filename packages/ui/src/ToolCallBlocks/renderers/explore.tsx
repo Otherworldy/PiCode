@@ -4,7 +4,8 @@ import { ToolCallBlock } from "@/ToolCallBlocks.js";
 import { ToolSnapshotFieldNotice } from "@/ToolCallBlocks/ToolSnapshotFieldNotice.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { getExecuteSecondaryText } from "@/ToolCallBlocks/renderers/execute.js";
-import { buildReadSummary, ReadFileChip } from "@/ToolCallBlocks/renderers/read.js";
+import { ReadFileChip } from "@/ToolCallBlocks/renderers/read.js";
+import { buildReadSummary } from "./readSummary.js";
 import { getSearchPrimaryText } from "@/ToolCallBlocks/renderers/search.js";
 import { renderFilePath } from "@/ToolCallBlocks/shared.js";
 import { resolveToolCallIdentity } from "@/lib/toolIdentity.js";
@@ -262,7 +263,7 @@ function getLatestExploreChildSummary(
         <ReadFileChip summary={readSummary} clickable={canOpenPreview} onClick={openFilePreview} />,
       ),
       secondaryText: renderFilePath(readSummary.filePath),
-      title: readSummary.path,
+      title: readSummary.isImageFile ? undefined : readSummary.path,
     };
   }
 

@@ -978,6 +978,16 @@ export function SettingsPage({
     },
     [updateSharedSettings, intl],
   );
+  const handleShowReadImageThumbnailsChange = useCallback(
+    async (enabled: boolean) => {
+      try {
+        await updateSharedSettings({ showReadImageThumbnails: enabled });
+      } catch {
+        toast(intl.formatMessage({ id: "settings.showReadImageThumbnailsSaveFailed" }));
+      }
+    },
+    [updateSharedSettings, intl],
+  );
   const handleToolGroupingExploreEnabledChange = useCallback(
     async (enabled: boolean) => {
       await updateSharedSettings({ toolGroupingExploreEnabled: enabled });
@@ -1354,6 +1364,9 @@ export function SettingsPage({
                             setNotificationSoundEnabled={setNotificationSoundEnabled}
                             messageStreamShowReasoning={messageStreamShowReasoning}
                             showRequestDetails={sharedSettings?.showRequestDetails ?? true}
+                            showReadImageThumbnails={
+                              sharedSettings ? (sharedSettings.showReadImageThumbnails ?? true) : undefined
+                            }
                             toolGroupingExploreEnabled={toolGroupingExploreEnabled}
                             toolGroupingTerminalEnabled={toolGroupingTerminalEnabled}
                             toolGroupingChangesEnabled={toolGroupingChangesEnabled}
@@ -1374,6 +1387,7 @@ export function SettingsPage({
                               handleMessageStreamShowReasoningChange
                             }
                             onShowRequestDetailsChange={handleShowRequestDetailsChange}
+                            onShowReadImageThumbnailsChange={handleShowReadImageThumbnailsChange}
                             onToolGroupingExploreEnabledChange={
                               handleToolGroupingExploreEnabledChange
                             }

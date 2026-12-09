@@ -148,6 +148,16 @@ const windowsSshSpec = {
 };
 
 describe("createSshFileService", () => {
+  it("declines thumbnail reads without executing an SSH command", async () => {
+    let calls = 0;
+    const service = createSshFileService(spec, async () => {
+      calls++;
+      return { code: 0, stdout: Buffer.alloc(0), stderr: "" };
+    });
+    await expect(async () => service.readMediaPreview({ path: "/fixture/cover.png" })).rejects.toThrow("SSH workspace does not support readMediaPreview");
+    expect(calls).toBe(0);
+  });
+
   it("keeps POSIX readdir parsing unchanged", async () => {
     const fake = fakeRunner(() => ({ stdout: "d\tsrc\nf\tREADME.md\n" }));
     const service = createSshFileService(posixSshSpec, fake.run as never);

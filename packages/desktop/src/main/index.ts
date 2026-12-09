@@ -862,7 +862,8 @@ function syncImmediateAppSettings(patch: Partial<AppSettings>) {
   if (
     patch.shortcutBindings !== undefined ||
     updatePreferencesChanged ||
-    typeof patch.showRequestDetails === "boolean"
+    typeof patch.showRequestDetails === "boolean" ||
+    typeof patch.showReadImageThumbnails === "boolean"
   ) {
     // useSettings.update 先落盘再发 IPC，其他窗口收到通知后重新读取同一份设置。
     for (const win of getApplicationWindowsExcludingCuaIndicator()) {

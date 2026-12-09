@@ -28,6 +28,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible.js";
+import { ReadImageContext } from "@/ToolCallBlocks/renderers/readImageContext.js";
 import { ToolCallBlock } from "@/ToolCallBlocks.js";
 import { ResumeHereButton, type ResumeHereChoice } from "@/v4/ResumeHereMenu.js";
 import {
@@ -1832,4 +1833,11 @@ function ConversationTurnGroupImpl({
   );
 }
 
-export const ConversationTurnGroup = memo(ConversationTurnGroupImpl);
+export const ConversationTurnGroup = memo(function ConversationTurnGroup(props: ConversationTurnGroupProps) {
+  // 只注入真实 turn；导入分享的 headerSlot 和没有绑定目标的回放不获得文件访问能力。
+  return (
+    <ReadImageContext.Provider value={props.context.readImages ?? null}>
+      <ConversationTurnGroupImpl {...props} />
+    </ReadImageContext.Provider>
+  );
+});

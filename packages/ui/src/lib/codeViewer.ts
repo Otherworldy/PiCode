@@ -304,6 +304,11 @@ export function inferImageMediaType(path?: string): string | null {
   return IMAGE_EXTENSION_TO_MEDIA_TYPE[extension] ?? null;
 }
 
+export function getFileImageMediaType(path?: string): string | null {
+  const mediaType = inferImageMediaType(path);
+  return mediaType && mediaType !== "image/svg+xml" ? mediaType : null;
+}
+
 export function inferMediaPreview(
   path?: string,
 ): Omit<MediaCodeViewerSource, "type" | "title" | "path"> | null {
