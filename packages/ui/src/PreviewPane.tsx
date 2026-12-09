@@ -33,7 +33,7 @@ import { usePdfViewerLabels, usePptxViewerLabels } from "@/hooks/usePreviewViewe
 import {
   FILE_VIEWER_MAX_TEXT_BYTES,
   createDiffSourceFilePreviewSource,
-  inferImageMediaType,
+  getFileImageMediaType,
   inferMediaPreview,
   isPdfPreviewPath,
   isPptxPreviewPath,
@@ -230,11 +230,6 @@ function resolvePreviewPaneTextFileResult(result: FileTextSlice): {
 
 function isSvgFilePath(path?: string): boolean {
   return path?.toLowerCase().endsWith(".svg") ?? false;
-}
-
-function getFileImageMediaType(path?: string): string | null {
-  const mediaType = inferImageMediaType(path);
-  return mediaType && mediaType !== "image/svg+xml" ? mediaType : null;
 }
 
 // 与 service 层 readFileRange 的默认分段大小对齐，一次 range 请求对应一次 RPC 调用。

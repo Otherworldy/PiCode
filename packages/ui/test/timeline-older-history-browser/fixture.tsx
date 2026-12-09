@@ -208,6 +208,7 @@ function FixtureGeneralSettings() {
       terminalFontFamily=""
       messageStreamShowReasoning
       showRequestDetails={settings.showRequestDetails ?? true}
+      showReadImageThumbnails={settings.showReadImageThumbnails ?? true}
       toolGroupingExploreEnabled
       toolGroupingTerminalEnabled
       toolGroupingChangesEnabled={false}
@@ -220,6 +221,9 @@ function FixtureGeneralSettings() {
       onCloseToTrayOnWindowsChange={noopAsync}
       onMessageStreamShowReasoningChange={noopAsync}
       onShowRequestDetailsChange={(showRequestDetails) => update({ showRequestDetails })}
+      onShowReadImageThumbnailsChange={(showReadImageThumbnails) =>
+        update({ showReadImageThumbnails })
+      }
       onToolGroupingExploreEnabledChange={noopAsync}
       onToolGroupingTerminalEnabledChange={noopAsync}
       onToolGroupingChangesEnabledChange={noopAsync}

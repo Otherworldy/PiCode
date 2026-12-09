@@ -368,6 +368,8 @@ export interface AppSettings {
   messageStreamShowReasoningMigrationInitialized?: boolean;
   /** 是否显示工具调用的首字与总耗时，缺省开启。 */
   showRequestDetails?: boolean;
+  /** 是否在会话的图片读取行自动展示缩略图，缺省开启。 */
+  showReadImageThumbnails?: boolean;
   /**
    * @deprecated 历史兼容字段（旧 Plannotator 输入框待办抽屉已提取迁出至原生插件 `picode-plan`，UI 不再展示此开关）。
    */

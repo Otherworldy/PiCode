@@ -1952,6 +1952,10 @@ const zhCN: Record<string, string> = {
   "settings.showRequestDetailsDescription":
     "显示思考和工具调用的首字与总耗时，以及会话轮尾的思考档位。",
   "settings.showRequestDetailsSaveFailed": "保存请求展示设置失败，请重试。",
+  "settings.showReadImageThumbnails": "显示读取图片缩略图",
+  "settings.showReadImageThumbnailsDescription":
+    "开启时只显示缩略图，关闭时显示文件类型图标和文件名。点击即可预览原图。",
+  "settings.showReadImageThumbnailsSaveFailed": "缩略图设置未保存，请重试。",
   "settings.toolGroupingExplore": "分组探索工具",
   "settings.toolGroupingExploreDescription": "将连续的读取和搜索工具聚合为 Explore 分组。",
   "settings.toolGroupingTerminal": "分组终端命令",

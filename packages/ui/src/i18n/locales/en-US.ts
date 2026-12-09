@@ -2081,6 +2081,10 @@ const enUS: Record<string, string> = {
   "settings.showRequestDetailsDescription":
     "Show time to first token and total duration for reasoning and tool calls, and the thinking level in the running status.",
   "settings.showRequestDetailsSaveFailed": "Couldn't save the request details setting. Try again.",
+  "settings.showReadImageThumbnails": "Show thumbnails for image reads",
+  "settings.showReadImageThumbnailsDescription":
+    "Show only the thumbnail when on, or the file type icon and filename when off. Click to preview the image.",
+  "settings.showReadImageThumbnailsSaveFailed": "Couldn't save the thumbnail setting. Try again.",
   "settings.toolGroupingExplore": "Group exploration tools",
   "settings.toolGroupingExploreDescription":
     "Group consecutive reads and searches into an Explore section.",

@@ -40,7 +40,10 @@ describe("desktop pet app settings", () => {
   it("retains backwards-compatible acceptance of legacy memoryEnabled in setting.json", () => {
     const parsed = appSettingsSchema.parse({ memoryEnabled: true }) as Record<string, unknown>;
     expect(parsed.memoryEnabled).toBe(true);
-    const patched = appSettingsPatchSchema.parse({ memoryEnabled: false }) as Record<string, unknown>;
+    const patched = appSettingsPatchSchema.parse({ memoryEnabled: false }) as Record<
+      string,
+      unknown
+    >;
     expect(patched.memoryEnabled).toBe(false);
   });
 
@@ -60,19 +63,22 @@ describe("desktop pet app settings", () => {
   });
 });
 
-describe("showRequestDetails app setting", () => {
-  it("defaults to true for existing settings that omit it", () => {
-    expect(appSettingsSchema.parse({}).showRequestDetails).toBe(true);
-  });
+describe.each(["showRequestDetails", "showReadImageThumbnails"] as const)(
+  "%s app setting",
+  (key) => {
+    it("defaults to true for existing settings that omit it", () => {
+      expect(appSettingsSchema.parse({})[key]).toBe(true);
+    });
 
-  it("leaves the field absent from unrelated patches", () => {
-    const patch = { toolGroupingExploreEnabled: false };
-    expect(appSettingsPatchSchema.parse(patch)).toEqual(patch);
-  });
+    it("leaves the field absent from unrelated patches", () => {
+      const patch = { toolGroupingExploreEnabled: false };
+      expect(appSettingsPatchSchema.parse(patch)).toEqual(patch);
+    });
 
-  it("preserves an explicit false when reading or patching settings", () => {
-    const patch = { showRequestDetails: false };
-    expect(appSettingsSchema.parse(patch).showRequestDetails).toBe(false);
-    expect(appSettingsPatchSchema.parse(patch)).toEqual(patch);
-  });
-});
+    it("preserves an explicit false when reading or patching settings", () => {
+      const patch = { [key]: false };
+      expect(appSettingsSchema.parse(patch)[key]).toBe(false);
+      expect(appSettingsPatchSchema.parse(patch)).toEqual(patch);
+    });
+  },
+);

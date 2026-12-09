@@ -51,6 +51,7 @@ export function GeneralSectionContent({
   setNotificationSoundEnabled,
   messageStreamShowReasoning,
   showRequestDetails,
+  showReadImageThumbnails,
   toolGroupingExploreEnabled,
   toolGroupingTerminalEnabled,
   toolGroupingChangesEnabled,
@@ -65,6 +66,7 @@ export function GeneralSectionContent({
   onDesktopChromiumHardwareAccelerationChange = async () => {},
   onMessageStreamShowReasoningChange,
   onShowRequestDetailsChange,
+  onShowReadImageThumbnailsChange,
   onToolGroupingExploreEnabledChange,
   onToolGroupingTerminalEnabledChange,
   onToolGroupingChangesEnabledChange,
@@ -89,6 +91,7 @@ export function GeneralSectionContent({
   setNotificationSoundEnabled: (enabled: boolean) => void;
   messageStreamShowReasoning: boolean;
   showRequestDetails: boolean;
+  showReadImageThumbnails: boolean | undefined;
   toolGroupingExploreEnabled: boolean;
   toolGroupingTerminalEnabled: boolean;
   toolGroupingChangesEnabled: boolean;
@@ -103,6 +106,7 @@ export function GeneralSectionContent({
   onDesktopChromiumHardwareAccelerationChange?: (enabled: boolean) => Promise<void>;
   onMessageStreamShowReasoningChange: (enabled: boolean) => Promise<void>;
   onShowRequestDetailsChange: (enabled: boolean) => Promise<void>;
+  onShowReadImageThumbnailsChange: (enabled: boolean) => Promise<void>;
   onToolGroupingExploreEnabledChange: (enabled: boolean) => Promise<void>;
   onToolGroupingTerminalEnabledChange: (enabled: boolean) => Promise<void>;
   onToolGroupingChangesEnabledChange: (enabled: boolean) => Promise<void>;
@@ -504,6 +508,18 @@ export function GeneralSectionContent({
               onCheckedChange={(checked) => {
                 void onShowRequestDetailsChange(checked);
               }}
+            />
+          }
+        />
+        <SettingsRow
+          label={intl.formatMessage({ id: "settings.showReadImageThumbnails" })}
+          description={intl.formatMessage({ id: "settings.showReadImageThumbnailsDescription" })}
+          control={
+            <Switch
+              aria-label={intl.formatMessage({ id: "settings.showReadImageThumbnails" })}
+              checked={showReadImageThumbnails ?? true}
+              disabled={showReadImageThumbnails === undefined}
+              onCheckedChange={onShowReadImageThumbnailsChange}
             />
           }
         />

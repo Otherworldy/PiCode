@@ -1,10 +1,9 @@
-import { SearchIcon } from "lucide-react";
-import { useCallback, useMemo } from "react";
-import {
-  FileDisplayIcon,
-  FOLDER_FILE_ICON_SRC,
-  resolveFileDisplayDescriptor,
-} from "@/lib/fileDisplay.js";
+import { ImageIcon, SearchIcon } from "lucide-react";
+import { useCallback, useContext, useMemo, useRef } from "react";
+import { ReadChipThumbnail } from "./ReadChipThumbnail.js";
+import { ReadImageContext } from "./readImageContext.js";
+import { FileDisplayIcon } from "@/lib/fileDisplay.js";
+import { buildReadSummary, type ReadSummary } from "./readSummary.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { ToolLayout } from "../ToolLayout.js";
 import { ToolSnapshotFieldNotice } from "@/ToolCallBlocks/ToolSnapshotFieldNotice.js";
@@ -13,241 +12,71 @@ import { renderFilePath } from "../shared.js";
 
 const READ_TOOL_ICON = <SearchIcon className="size-4 shrink-0 text-foreground-subtle" />;
 
-export type ReadSummary = {
-  path: string;
-  fileName: string;
-  filePath: string | null;
-  fileIconSrc: string;
-  entryType: "file" | "directory";
-};
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readStringField(
-  value: Record<string, unknown>,
-  keys: readonly string[],
-): string | undefined {
-  for (const key of keys) {
-    const candidate = value[key];
-    if (typeof candidate === "string" && candidate.trim().length > 0) {
-      return candidate.trim();
-    }
-  }
-
-  return undefined;
-}
-
-function extractTaggedValue(text: string, tagName: string): string | undefined {
-  const matched = text.match(new RegExp(`<${tagName}>([\\s\\S]*?)<\\/${tagName}>`, "i"));
-  const value = matched?.[1]?.trim();
-  return value ? value : undefined;
-}
-
-function normalizeReadEntryType(value: string | undefined): "file" | "directory" {
-  const normalized = value?.trim().toLowerCase();
-  if (normalized === "dir" || normalized === "directory" || normalized === "folder") {
-    return "directory";
-  }
-
-  return "file";
-}
-
-function readReadMetadataFromRaw(raw: unknown): {
-  path?: string;
-  entryType: "file" | "directory";
-} {
-  if (!isPlainRecord(raw)) {
-    return { entryType: "file" };
-  }
-
-  const rawInput = isPlainRecord(raw.rawInput) ? raw.rawInput : null;
-  const directPath = rawInput
-    ? readStringField(rawInput, ["filePath", "file_path", "path", "filename"])
-    : undefined;
-  const directType = rawInput
-    ? readStringField(rawInput, ["type", "fileType", "entryType"])
-    : undefined;
-
-  const rawOutput = isPlainRecord(raw.rawOutput) ? raw.rawOutput : null;
-  const outputText = rawOutput
-    ? readStringField(rawOutput, ["output", "text", "content"])
-    : undefined;
-  const taggedOutputPath = outputText ? extractTaggedValue(outputText, "path") : undefined;
-  const taggedOutputType = outputText ? extractTaggedValue(outputText, "type") : undefined;
-  if (taggedOutputPath) {
-    return {
-      path: taggedOutputPath ?? directPath,
-      entryType: normalizeReadEntryType(taggedOutputType),
-    };
-  }
-
-  const contentItems = Array.isArray(raw.content) ? raw.content : [];
-  for (const item of contentItems) {
-    if (!isPlainRecord(item)) {
-      continue;
-    }
-
-    const nestedContent = isPlainRecord(item.content) ? item.content : null;
-    const text =
-      (nestedContent && readStringField(nestedContent, ["text"])) ??
-      readStringField(item, ["text"]);
-    const taggedPath = text ? extractTaggedValue(text, "path") : undefined;
-    const taggedType = text ? extractTaggedValue(text, "type") : undefined;
-    if (taggedPath) {
-      return {
-        path: taggedPath ?? directPath,
-        entryType: normalizeReadEntryType(taggedType),
-      };
-    }
-  }
-
-  if (directPath) {
-    // 有些模型只在 rawInput 里给 filePath，但会在 rawOutput/content 里补充目录类型。
-    // 之前这里一旦先读到 rawInput.filePath 就会提前返回成 file，导致目录卡片图标错误。
-    // 现在改成“类型优先看显式输出，路径再回退 rawInput”，只在确实没有输出标签时才用 input 兜底。
-    return {
-      path: directPath,
-      entryType: normalizeReadEntryType(directType),
-    };
-  }
-
-  return { entryType: "file" };
-}
-
-function readReadMetadataFromValue(value: unknown): {
-  path?: string;
-  entryType: "file" | "directory";
-} {
-  if (!isPlainRecord(value)) {
-    return { entryType: "file" };
-  }
-
-  return {
-    path: readStringField(value, ["filePath", "file_path", "path", "filename"]),
-    entryType: normalizeReadEntryType(readStringField(value, ["type", "fileType", "entryType"])),
-  };
-}
-
-function createReadSummary(
-  path: string,
-  options: {
-    fileName?: string;
-    entryType?: "file" | "directory";
-  } = {},
-): ReadSummary {
-  const entryType = options.entryType ?? "file";
-  const descriptor = resolveFileDisplayDescriptor(path);
-
-  return {
-    path,
-    fileName: options.fileName ?? descriptor.fileName,
-    filePath: descriptor.filePath,
-    fileIconSrc: entryType === "directory" ? FOLDER_FILE_ICON_SRC : descriptor.fileIconSrc,
-    entryType,
-  };
-}
-
-export function buildReadSummary(
-  toolCall: ToolCallBlockRenderContext["toolCallNode"]["toolCall"],
-): ReadSummary | null {
-  const input = toolCall.input;
-  if (isPlainRecord(input) && Array.isArray(input.parsed_cmd)) {
-    const cwd =
-      typeof input.cwd === "string" && input.cwd.trim().length > 0
-        ? input.cwd.trim().replace(/\/+$/, "")
-        : null;
-
-    for (const item of input.parsed_cmd) {
-      if (!isPlainRecord(item) || item.type !== "read") {
-        continue;
-      }
-
-      const relativePath =
-        typeof item.path === "string" && item.path.trim().length > 0 ? item.path.trim() : undefined;
-      const fileName =
-        typeof item.name === "string" && item.name.trim().length > 0
-          ? item.name.trim()
-          : relativePath
-            ? (relativePath.split("/").filter(Boolean).pop() ?? relativePath)
-            : undefined;
-
-      if (!relativePath && !fileName) {
-        continue;
-      }
-
-      const absolutePath =
-        relativePath && cwd && !relativePath.startsWith("/")
-          ? `${cwd}/${relativePath}`
-          : (relativePath ?? fileName ?? "read");
-
-      // read 卡片之前只兼容 parsed_cmd 结构。
-      // 其他模型常把路径放在 rawInput/filePath 或 rawOutput 的 <path> 标签里，
-      // 导致 UI 只能退回 kind/title。这里保留结构化优先，再补原始输出兜底。
-      return createReadSummary(absolutePath, {
-        fileName,
-        entryType: "file",
-      });
-    }
-  }
-
-  const directInputMetadata = readReadMetadataFromValue(input);
-  if (directInputMetadata.path) {
-    // 一些 provider 的 read/update 事件直接把文件路径放在 input.file_path，
-    // 不会补 parsed_cmd，也不一定把相同字段镜像到 raw.rawInput.filePath。
-    // 之前 summary 构建会直接漏掉这类 read 卡片，导致 primary/secondary 都退回标题。
-    return createReadSummary(directInputMetadata.path, {
-      entryType: directInputMetadata.entryType,
-    });
-  }
-
-  const rawMetadata = readReadMetadataFromRaw(toolCall.raw);
-  return rawMetadata.path
-    ? createReadSummary(rawMetadata.path, {
-        entryType: rawMetadata.entryType,
-      })
-    : null;
-}
-
 export function ReadFileChip({
   summary,
   clickable,
   onClick,
+  toolId,
 }: {
   summary: ReadSummary;
   clickable: boolean;
   onClick?: () => void;
+  toolId?: string;
 }) {
-  if (clickable) {
-    return (
-      <button
-        type="button"
-        className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 text-foreground-subtle hover:underline"
-        title={summary.path}
-        onMouseDown={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        }}
-        onClick={(event) => {
-          event.stopPropagation();
-          onClick?.();
-        }}
-      >
+  const button = useRef<HTMLButtonElement>(null);
+  const queue = useContext(ReadImageContext)?.queue;
+  // 关闭缩略图只移除图片预览，文件名仍配原有类型图标；两种模式都不显示图片路径。
+  const title = summary.isImageFile ? undefined : summary.path;
+  const content =
+    summary.isImageFile && queue ? (
+      clickable && summary.imageSource && toolId ? (
+        <ReadChipThumbnail
+          button={button}
+          queue={queue}
+          path={summary.imageSource.path}
+          toolId={toolId}
+        />
+      ) : (
+        <ImageIcon aria-hidden="true" className="size-4 shrink-0" />
+      )
+    ) : (
+      <>
         <FileDisplayIcon src={summary.fileIconSrc} size={16} className="size-4 shrink-0" />
         <span className="min-w-0 truncate">{summary.fileName}</span>
-      </button>
+      </>
+    );
+  if (!clickable) {
+    return (
+      <span
+        className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-foreground-subtle"
+        title={title}
+      >
+        {content}
+      </span>
     );
   }
-
   return (
-    <span
-      className="inline-flex min-w-0 text-foreground-subtle max-w-full items-center gap-1.5"
-      title={summary.path}
+    <button
+      ref={button}
+      type="button"
+      className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 text-foreground-subtle hover:underline focus-visible:outline-ring"
+      title={title}
+      aria-label={summary.fileName}
+      onKeyDown={(event) => {
+        if (summary.isImageFile && (event.key === "Enter" || event.key === " "))
+          event.stopPropagation();
+      }}
+      onMouseDown={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      onClick={(event) => {
+        event.stopPropagation();
+        onClick?.();
+      }}
     >
-      <FileDisplayIcon src={summary.fileIconSrc} size={16} className="size-4 shrink-0" />
-      <span className="min-w-0 truncate">{summary.fileName}</span>
-    </span>
+      {content}
+    </button>
   );
 }
 
@@ -255,27 +84,44 @@ export function ReadToolCallBlock(context: ToolCallBlockRenderContext) {
   const { intl } = useZCodeIntl();
   const { toolCallNode, isRunning, statusLabel, errorText, onOpenCodeViewer } = context;
   const { toolCall } = toolCallNode;
-  const summary = buildReadSummary(toolCall);
+  const binding = useContext(ReadImageContext);
+  const scope = onOpenCodeViewer ? binding?.scope : undefined;
+  const summary = useMemo(() => buildReadSummary(toolCall, scope), [scope, toolCall]);
   const canOpenPreview = summary?.entryType === "file" && Boolean(onOpenCodeViewer);
   const openFilePreview = useCallback(() => {
     if (!summary || summary.entryType !== "file" || !onOpenCodeViewer) {
       return;
     }
 
-    onOpenCodeViewer({
-      type: "file",
-      title: summary.fileName,
-      path: summary.path,
-    });
+    onOpenCodeViewer(
+      summary.imageSource ?? {
+        type: "file",
+        title: summary.fileName,
+        path: summary.path,
+      },
+    );
   }, [onOpenCodeViewer, summary]);
   const primaryText = useMemo(
     () =>
       summary ? (
-        <ReadFileChip summary={summary} clickable={canOpenPreview} onClick={openFilePreview} />
+        <ReadFileChip
+          summary={summary}
+          clickable={canOpenPreview}
+          onClick={openFilePreview}
+          toolId={toolCall.toolId}
+        />
       ) : (
         (toolCall.title ?? toolCall.kind ?? intl.formatMessage({ id: "chat.toolCall.read.read" }))
       ),
-    [canOpenPreview, intl, openFilePreview, summary, toolCall.kind, toolCall.title],
+    [
+      canOpenPreview,
+      intl,
+      openFilePreview,
+      summary,
+      toolCall.kind,
+      toolCall.title,
+      toolCall.toolId,
+    ],
   );
 
   return (
@@ -296,7 +142,7 @@ export function ReadToolCallBlock(context: ToolCallBlockRenderContext) {
         statusTooltip={toolCall.status === "failed" ? errorText : undefined}
         showFailureStatus={toolCall.status === "failed"}
         isRunning={isRunning}
-        title={toolCall.title}
+        title={summary?.isImageFile ? undefined : toolCall.title}
         content={null}
       />
       <ToolSnapshotFieldNotice
