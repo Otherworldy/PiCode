@@ -1,3 +1,4 @@
+import { openComposerModelMenu, selectComposerEffort } from "./composer-picker-test-utils.mjs";
 import {readFile,readdir,writeFile,rm} from "node:fs/promises";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
@@ -6,7 +7,7 @@ import assert from "node:assert/strict";
 
 async function reviewPage(page) {
   await page.getByTestId("composer-workspace-trigger").filter({hasText:"project-alpha"}).waitFor();
-  await page.getByTestId("chat-model-select-trigger").click();
+  await openComposerModelMenu(page);
   await page.getByRole("menuitem",{name:"Open review",exact:true}).click();
   const frame=page.frameLocator('iframe[title="Review receipts"]');
   await frame.getByRole("status").filter({hasText:/^Ready$/}).waitFor();
@@ -158,8 +159,7 @@ async function checkMessageBinding(page,other){
   const editor=page.locator('[contenteditable="true"][role="textbox"]:visible').first();
   await editor.fill(body);
   if(!await page.getByTestId("v4-model-config").getAttribute("data-thought")){
-    await page.getByTestId("chat-thought-level-select-trigger").click();
-    await page.getByRole("option",{name:/^(关闭|off)$/i}).click();
+    await selectComposerEffort(page, "off");
   }
   await page.getByTestId("v4-composer-send").click();
   await page.getByText("Fixture answer",{exact:true}).first().waitFor({timeout:30000});

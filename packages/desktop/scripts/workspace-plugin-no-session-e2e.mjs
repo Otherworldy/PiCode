@@ -1,3 +1,4 @@
+import { openComposerModelMenu } from "./composer-picker-test-utils.mjs";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -235,7 +236,7 @@ try {
   console.log("PASS compiled page SDK and unchanged handwritten page on one Desktop Host");
   const modelTrigger = page.getByTestId("chat-model-select-trigger");
   const selectedModel = await modelTrigger.getAttribute("data-model-current-value");
-  await modelTrigger.click();
+  await openComposerModelMenu(page);
   await page.getByRole("menuitem", { name: "Open model tools" }).click();
   const modelDialog = page.getByRole("dialog", { name: "Model tools" });
   await modelDialog.getByText("Bravo model tools content", { exact: true }).waitFor();
@@ -243,18 +244,18 @@ try {
   console.log("PASS composer model menu opens an installed plugin dialog without a session");
   await page.keyboard.press("Escape");
   await modelDialog.waitFor({ state: "hidden" });
-  await modelTrigger.click();
+  await openComposerModelMenu(page);
   await page.getByRole("menuitem", { name: "Fixture Provider" }).hover();
   await page.getByRole("menuitemradio", { name: targetModel }).waitFor();
   await page.keyboard.press("Escape");
   await page.getByRole("menuitem", { name: "Select fixture model" }).waitFor({ state: "hidden" });
-  await modelTrigger.click();
+  await openComposerModelMenu(page);
   await page.getByRole("menuitem", { name: "Select fixture model" }).click();
   await page
     .getByTestId("v4-model-config")
     .and(page.locator(`[data-model="${targetModel}"]`))
     .waitFor({ state: "attached" });
-  await modelTrigger.click();
+  await openComposerModelMenu(page);
   await page.getByRole("menuitem", { name: "Fixture Provider" }).hover();
   await page.getByRole("menuitemradio", { name: targetModel, checked: true }).waitFor();
   await page.keyboard.press("Escape");

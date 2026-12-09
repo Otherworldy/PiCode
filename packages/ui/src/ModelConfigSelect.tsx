@@ -149,6 +149,7 @@ interface ModelConfigSelectProps {
   tooltipTitle?: string;
   guideTooltipTitle?: ReactNode;
   guideTooltipOpen?: boolean;
+  suppressTriggerTooltip?: boolean;
   onGuideTooltipDismiss?: () => void;
   shortcutLabel?: string;
   triggerRef?: RefObject<HTMLSpanElement | null>;
@@ -164,6 +165,8 @@ interface ModelConfigSelectProps {
   triggerIconClassName?: string;
   triggerLabelClassName?: string;
   triggerTestId?: string;
+  /** 合并选择器可让同一个按钮先打开紧凑面板，进入模型列表时仍使用原 Dropdown 触发器。 */
+  triggerPrimitive?: typeof DropdownMenuTrigger;
   formatTriggerLabel?: (label: string) => string;
   /** false 时把第一个 group 作为无 provider 层的扁平模型列表展示。 */
   showProviderLevel?: boolean;
@@ -202,6 +205,7 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
   tooltipTitle,
   guideTooltipTitle,
   guideTooltipOpen = false,
+  suppressTriggerTooltip = false,
   onGuideTooltipDismiss,
   shortcutLabel,
   triggerRef,
@@ -216,6 +220,7 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
   triggerIconClassName = "hidden",
   triggerLabelClassName: customTriggerLabelClassName,
   triggerTestId = TID_CHAT_MODEL_SELECT_TRIGGER,
+  triggerPrimitive: Trigger = DropdownMenuTrigger,
   formatTriggerLabel,
   showProviderLevel,
   providerSubmenuClassName,
@@ -484,7 +489,7 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
   }, [footerActions, manageModelsLabel, onManageModels, showManageModelsAction]);
 
   const modelTrigger = (
-    <DropdownMenuTrigger asChild>
+    <Trigger asChild>
       <Button
         type="button"
         variant="ghost"
@@ -525,7 +530,7 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
           />
         )}
       </Button>
-    </DropdownMenuTrigger>
+    </Trigger>
   );
 
   return (
@@ -535,7 +540,7 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
           title={guideTooltipOpen && guideTooltipTitle ? guideTooltipTitle : tooltipTitle}
           shortcut={guideTooltipOpen ? undefined : shortcutLabel}
           triggerRef={triggerRef}
-          open={guideTooltipOpen ? true : undefined}
+          open={suppressTriggerTooltip ? false : guideTooltipOpen || undefined}
           className={guideTooltipOpen ? "bg-background py-0.5 pr-0.5 pl-2" : undefined}
         >
           {modelTrigger}

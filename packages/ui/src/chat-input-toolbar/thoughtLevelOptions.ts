@@ -4,55 +4,63 @@ import { getConfigOptionEntryLabel } from "@/chat-input-toolbar/display.js";
 
 type ThoughtLevelEntry = NonNullable<ZCodeConfigOption["options"]>[number];
 
-const NO_THOUGHT_LEVEL_VALUES = new Set([
-  "disabled",
-  "false",
-  "no",
-  "none",
-  "nothink",
-  "no-think",
-  "no_think",
-  "off",
-]);
+const THOUGHT_LEVELS = [
+  [
+    "chat.toolbar.thoughtLevel.value.off",
+    "关闭",
+    "off",
+    "disabled",
+    "false",
+    "no",
+    "none",
+    "nothink",
+    "no-think",
+    "no_think",
+  ],
+  ["chat.toolbar.thoughtLevel.value.on", "开启", "on", "enable", "enabled", "true"],
+  ["chat.toolbar.thoughtLevel.value.minimal", "极低", "minimal"],
+  ["chat.toolbar.thoughtLevel.value.low", "低", "low"],
+  ["chat.toolbar.thoughtLevel.value.medium", "中", "medium"],
+  ["chat.toolbar.thoughtLevel.value.high", "高", "high"],
+  ["chat.toolbar.thoughtLevel.value.xhigh", "极高", "xhigh", "extra-high", "extra_high"],
+  ["chat.toolbar.thoughtLevel.value.max", "最高", "max"],
+  ["chat.toolbar.thoughtLevel.value.ultra", "极致", "ultra"],
+] as const;
 
-const THOUGHT_LEVEL_LABEL_IDS: Record<string, string> = {
-  disabled: "chat.toolbar.thoughtLevel.value.off",
-  false: "chat.toolbar.thoughtLevel.value.off",
-  no: "chat.toolbar.thoughtLevel.value.off",
-  none: "chat.toolbar.thoughtLevel.value.off",
-  nothink: "chat.toolbar.thoughtLevel.value.off",
-  "no-think": "chat.toolbar.thoughtLevel.value.off",
-  no_think: "chat.toolbar.thoughtLevel.value.off",
-  off: "chat.toolbar.thoughtLevel.value.off",
-  enable: "chat.toolbar.thoughtLevel.value.on",
-  enabled: "chat.toolbar.thoughtLevel.value.on",
-  on: "chat.toolbar.thoughtLevel.value.on",
-  true: "chat.toolbar.thoughtLevel.value.on",
-  low: "chat.toolbar.thoughtLevel.value.low",
-  minimal: "chat.toolbar.thoughtLevel.value.minimal",
-  medium: "chat.toolbar.thoughtLevel.value.medium",
-  high: "chat.toolbar.thoughtLevel.value.high",
-  "extra-high": "chat.toolbar.thoughtLevel.value.xhigh",
-  extra_high: "chat.toolbar.thoughtLevel.value.xhigh",
-  xhigh: "chat.toolbar.thoughtLevel.value.xhigh",
-  max: "chat.toolbar.thoughtLevel.value.max",
-  ultra: "chat.toolbar.thoughtLevel.value.ultra",
-};
-
-function normalizeThoughtLevelText(value: string): string {
-  return value.trim().toLowerCase();
+const levelByValue = new Map<string, { rank: number; labelId?: string; englishName?: string }>();
+for (const [rank, [labelId, chineseValue, ...values]] of THOUGHT_LEVELS.entries()) {
+  // 有些渠道直接返回中文原值；只给聊天控件提供英文显示名，不改用于提交的值。
+  levelByValue.set(chineseValue, { rank, englishName: values[0] });
+  for (const value of values) levelByValue.set(value, { rank, labelId });
 }
 
-/**
- * 档位值 → 词条 id；表里没有的值返回 undefined（调用方原样显示 provider 自己的档位名）。
- * 工具条之外也有人要说这个词（工作流的子代理模型），两处必须查同一张表。
- */
+function knownThoughtLevel(value: string) {
+  return levelByValue.get(value.trim().toLowerCase());
+}
+
+export function getComposerThoughtLevelName(value: string): string {
+  return knownThoughtLevel(value)?.englishName ?? value;
+}
+
 export function thoughtLevelLabelId(value: string): string | undefined {
-  return THOUGHT_LEVEL_LABEL_IDS[normalizeThoughtLevelText(value)];
+  return knownThoughtLevel(value)?.labelId;
 }
 
 export function isNoThoughtLevel(entry: ThoughtLevelEntry): boolean {
-  return NO_THOUGHT_LEVEL_VALUES.has(normalizeThoughtLevelText(entry.value));
+  return thoughtLevelLabelId(entry.value) === "chat.toolbar.thoughtLevel.value.off";
+}
+
+export function sortComposerThoughtLevels(
+  entries: readonly ThoughtLevelEntry[],
+): ThoughtLevelEntry[] {
+  // 渠道声明顺序不一定代表强度（如 max 在 xhigh 前）。只重排可识别的槽位，不猜自定义值的强弱。
+  const ranked = entries.map((entry) => ({
+    entry,
+    rank: knownThoughtLevel(entry.value)?.rank ?? -1,
+  }));
+  const known = ranked.filter(({ rank }) => rank >= 0).sort((a, b) => a.rank - b.rank);
+  let next = 0;
+  return ranked.map(({ entry, rank }) => (rank < 0 ? entry : known[next++]!.entry));
 }
 
 export function getNextThoughtLevelValue(
@@ -62,7 +70,7 @@ export function getNextThoughtLevelValue(
     return null;
   }
 
-  // 配置已声明档位顺序；名称别名只用于展示，不能改变菜单或快捷键顺序。
+  // 循环使用调用方显示的同一份候选，返回渠道原值而不是档位索引。
   const entries = option.options;
   const currentValue = String(option.currentValue);
   const currentIndex = entries.findIndex((candidate) => candidate.value === currentValue);
@@ -77,10 +85,7 @@ export function getThoughtLevelLabel(
   option: ZCodeConfigOption,
   entry: ThoughtLevelEntry,
 ): string {
-  const value = normalizeThoughtLevelText(entry.value);
-  const labelId = Object.hasOwn(THOUGHT_LEVEL_LABEL_IDS, value)
-    ? THOUGHT_LEVEL_LABEL_IDS[value]
-    : undefined;
+  const labelId = thoughtLevelLabelId(entry.value);
   if (labelId) {
     return intl.formatMessage({ id: labelId });
   }
