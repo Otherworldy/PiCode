@@ -282,7 +282,13 @@ export default function registerExtension(pi: unknown) {
   - `gui.getActiveMode()` / `gui.onModeChange((active, modeId) => ...)` / `await gui.requestModeChange(modeId | null)`（插件只能请求切换自身模式或退出自身激活模式，禁止越权抢占他人模式）；
   - `gui.beginReviewHold(holdId, { modeId? })` / `gui.settleReviewHold(holdId)`：打开审阅面板期间保持当前回合为运行中，退出模式、点击全局 Stop 或撤销插件时宿主自动结算并恢复输入路由。
 
-## 统一挂载点矩阵（4 类容器 × 31 个挂载点）
+### 按插件控制工具，按当前分支恢复面板
+
+可直接从 [branch-plan 示例目录](../apps/picode-cli/packages/bootstrap/test/fixtures/branch-plan) 安装。进入 Plan，首次请求只展示 `plan_submit`；用户点击批准后，扩展写入 `branchState.put("plan",1,{phase:"approved"},branch)`，退出模式，再以 `toolVisibility.set(["plan_progress"])` 更新**自己的**模型工具。这里没有执行授权，`clear()` 恢复默认，`set([])` 隐藏该包全部工具。装配没完成时会返回 `pending`。
+
+用户切到没有计划的分支时，`branchState.onChange` 触发重读；`read("plan",[1])` 返回 `empty` 就发布空面板，不恢复审批。异步写带上读取的 `branch`，收到 `stale_branch` 时放弃并重读。`incompatible` 保留旧值，不盲写新版本；旧插件自定义条目可继续通过原 Pi 接口读取，需要迁移时只在当前分支显式写**自己的**新键，不改历史、不继承父会话的授权。
+
+## 统一挂载点矩阵（4 类容器 × 30 个挂载点）
 
 客户端使用 4 个通用容器承载全部标准挂载点；`< 768px` 窄屏与配对手机视口自动将侧栏与底栏面板映射为全屏可关闭抽屉 Sheet。
 
@@ -343,6 +349,18 @@ export default function registerExtension(pi: unknown) {
 ## 隔离页面（`renderer: "page"`）与 GUI Bridge
 
 在任意**面板容器**或**区块/卡片容器**中设置 `"renderer": "page"` 并给出 `"page": { "entry": "ui/index.html" }`，即可挂载沙箱隔离 `iframe`（`sandbox="allow-scripts"`、不透明 `"null"` origin、严格 CSP 与每实例令牌）。
+
+作者可将 [`@picode/plugin-sdk/page`](../apps/picode-cli/packages/plugin-sdk/README.md#隔离页浏览器入口) 打入页面，调用 `connectPage({ onEvent })` 代替手写握手。面板状态彼此独立；同插件在对应工作区/会话内共享有界日志，`reset` 时用新窗口替换旧内容。`supportsJobs` 仅表示页面桥支持作业帧，动作仍由 Host 鉴权。
+
+[示例清单和页面](../apps/picode-cli/packages/plugin-sdk/examples/observation/)演示作者声明与查询；[示例 runner](../apps/picode-cli/packages/bootstrap/test/fixtures/session-history-sidebar/runner.mjs)演示订阅、ACK 与重新读取。观察状态需单独批准 `session.status.read`；历史读权不含忙闲。
+
+| 当前页面 | `session.status.changed` / `session.history.changed` |
+| --- | --- |
+| 本地桌面 | 活会话真实挂载、相应读取已获权、生产者和 runner 均支持才可通知。 |
+| 配对 Web | 同上；重连用新附件重读，不重发操作。 |
+| SSH、冷会话、旧 Host | 不回退到本地会话或伪造通知；旧 Host 不支持能力查询。 |
+
+用 `page.queryApi({ kind: "capability", id: "platform.copy-text", versions: [1] })` 检查当前页面：支持该接口且已获权的桌面仍返回 `gesture_required`，无剪贴板端口的配对 LAN Web 不会借用桌面剪贴板。点击时宿主另行复核。会话级页面按会话分别绑定，旧宿主不支持查询时不要试调写操作。
 
 - **GUI Bridge 握手**：页面发送 `ready` 时带上 `guiBridge: true` 并随 `MessageChannel` 转移 `port2`；通过 `port1` 即可收发统一 `nativePlugin/gui` 帧：
   - 页面 → 宿主：`guiSubscribe`（可选 `surfaceId`、`sinceStateRevision`、`sinceStreamWatermark`）、`guiCall`（`requestId`、`method`、`params`）、`guiOpenSurface`（`surfaceId`、`params`）。
@@ -405,3 +423,58 @@ export default function registerExtension(pi: unknown) {
 - [自动化与会话操作契约](specs/picode-native-plugin-task-services.md) · [Host 共享偏好](specs/host-shared-preferences.md)
 - [隔离页文件选择](specs/picode-native-plugin-page-select-file.md) · [受控打开文件](specs/picode-native-plugin-open-workspace-file.md) · [复制文本](specs/picode-native-plugin-page-copy-text.md)
 - [已废弃：后台进程快照 (`local-ipc-v1`)](specs/picode-native-plugin-background-process-snapshot.md)
+
+
+#### 首发引用：从旧会话 provider 迁移
+
+安装 [context-tickets 示例](../apps/picode-cli/packages/plugin-sdk/examples/context-tickets/)，搜索 `@42`，展开标签查看 v2 的正文。可移除、切换工作区再回到草稿，只有发送时才交付。旧会话 provider 返回的 `payload` 不要复制到新接口：搜索只交付候选，显式声明 `contextReferenceVersion: 1`，给 `searchReferences` 和 `previewReference` 配普通只读 runner 动作。用户确认的预览失效时重选或移除，不静默换版本。
+
+### 可恢复的会话执行
+
+[评审 ZIP 示例](../apps/picode-cli/packages/plugin-sdk/examples/review-run/)使用工作区 runner。分别申请 `session.execution.create`、`bind`、`submit`、`read`、`cancel`；旧 `session.create`、`session.input` 不包含这些授权。插件只能使用自己创建或用户从会话菜单明确交付的引用。提交可能产生模型费用；不允许从裸会话 ID 恢复授权。
+
+1. 在发起动作前保存 UUIDv7 尝试键。创建得到 `sessionRef`；提交前保存该引用、正文及这次提交的新键。输入最多 16 KiB。
+2. 回执丢失，用原 `sessionRef + key` 做 `lookup`，不要在恢复时生成新键。幂等窗口 24 小时；同键异参是冲突，过期或证据不足须提示待核实，不能自动重发。
+3. 通过 `get/changes/wait` 核对同一执行；游标 reset 后取新快照。单次 wait 最多 15 秒，超时不停止 Agent。仅 `resultRef` 能读取本次有界输出（16 KiB），不提供整段历史。只能取消仍可精确归属的执行；`cannot_cancel` 不应回退为“停止会话”。
+
+在仓库根目录构建 CLI、Desktop/Web 后，运行 `pnpm exec tsx packages/desktop/scripts/native-plugin-context-e2e.mjs --public-apis` 会打包并真实安装示例，核对桌面提交、配对 Web 重连及 Host 重启。测试只使用本地模型和隔离配置。
+
+### 可恢复的人工决定
+
+工作区 runner 用独立的 `plugin.decisions.write` 登记、替代或撤回待审内容，用 `plugin.decisions.read` 查询引用或分页列出待审事项。请求带 `version: 1`；示例见 [review-run](../apps/picode-cli/packages/plugin-sdk/examples/review-run/runner.mjs)。登记时保存业务键、内容版本和返回的 `decisionRef`；替代时传原引用到 `replaces`。相同版本不同内容返回冲突，不改写旧稿。
+
+用户在页面外层的「查看待审决定」中对展示的版本作答。插件不能代答或据此获得工具权限。以回执的 `receiptId` 在插件自己的业务状态中去重；重新打开页面只查询，不自动提交下一轮任务。
+
+### 对象补全、私有版本与 Git 基线
+
+先查询相应能力的版本 2，不支持时不要试调。工作区 runner 的 `app.models.complete` 新形状是 `{op:"completeObject",version:2,providerId,modelId,prompt,schema}`。根为封闭对象（properties、required、additionalProperties:false），允许嵌套对象、array/items 与 string、boolean、integer、number、null；不支持引用或其他关键字。schema ≤8 KiB、深度 5、64 个节点，每对象 ≤24 个属性，每数组最多 128 项，结果 ≤16 KiB，最多 4096 输出 token。仅使用供应方结构化模式，不用文本修复。无效 schema、模型不支持和无效对象分别为 invalid_schema、unsupported_model、invalid_output。文本与对象共用配额。
+
+`plugin.settings.read({version:2})` 返回 values 与 revision；写入传 `{version:2,expectedRevision,set,clear}`。conflict 时不覆盖，不回传当前值，重新取版本后再决定。旧的不带版本读写保持原形状。第一次版本化访问会升级原文档；降级前停写、备份并显式导出旧标量格式，勿让旧 Host 覆盖新文档。`workspace.git.read({view:"head"})` 不收 ref，返回 branch/detached/unborn/unavailable；oid 是完整提交号，非工作树版本。
+
+### 在发起操作的客户端定位资源
+
+`navigation.open` 不授予读取权。页面还要声明并取得资源对应的读权：会话/消息用 `session.read`，文件用限定前缀的 `workspace.files.read`，diff 用 `workspace.git.read`。在按钮的点击回调中先查询路由，再申请引用：
+
+```js
+const api = await page.queryApi({ kind: "capability", id: "navigation.open", versions: [1] });
+if (api.status !== "gesture_required") return;
+const ref = await page.issueResource({ kind: "file", path: "docs/notes.txt" });
+if (ref.kind === "reference") {
+  await page.openResource({ resourceRef: ref.resourceRef, startLine: 2, endLine: 3 });
+}
+```
+
+用户在宿主控件中确认后，**只有当前客户端**定位。文件显示重新验证过的快照，不启动系统程序。会话和消息锁定页面打开时的会话；diff 锁定文件、暂存状态和读到的版本。引用最多有效 5 分钟，换页、撤权、文件替换或内容变化后应重新选择，不能把旧引用当成路径。旧 Host、未配对 Web 和 SSH 没有本地替代路径。
+
+要让用户选择快捷键，在已有 `app.commandPalette` 贡献中显式声明稳定的 `commandId`，例如 `locate-message`。用户在快捷键设置中分配按键前没有默认绑定；旧 `shortcut` 只是提示。键盘和命令面板走同一动作：禁用、卸载、错误会话、输入法组合或不适当的焦点都不能触发另一个目标。相同可信来源的升级保留绑定，另一来源的同名包不继承。没有物理键盘可直接使用命令面板。
+
+### 工作区动作与观察：从哪里开始，何时停止
+
+| 目的 | 最小声明及调用 | 重试与失效 |
+| --- | --- | --- |
+| 手动运行已有自动化 | 分别授权 `workspace.automations.read` 和 `workspace.automations.runNow`。从当前工作区列表选择任务，`page.issueResource({kind:"automation",automationId})`，在用户点击时用 `page.openResource({resourceRef,actionKey})` 请求确认。 | 提交前保存 UUIDv7 动作键；断线后为原任务重新取得引用，用 `page.lookupAutomation({resourceRef,actionKey})` **只查不跑**。`accepted` 和 `runRef` 表示已接纳，不是执行完成。同键改目标冲突；过期或不能核实绝不自动换键重跑。 |
+| 查看 Git 基线 | 查询 `workspace.git.read` 版本 2 后发送 `{view:"head"}`。不传目录、ref、命令或范围。 | 区分分支、游离 HEAD、未出生分支和不可用；非仓库不伪造提交。旧 Host 仅使用已经协商的旧读法。 |
+| 观察可读文件 | 在贡献中订阅 `workspace.files.changed`，为 `workspace.files.read` 声明并取得非空 `pathPrefixes`。事件查询返回 `available` 后，runner 才以 `{op:"changes"}` 开始，并把返回的 `cursor` 原样交给下一次读取。 | 只返回授权前缀内的相对路径。跨边界移动只显示可见的一端；中断、溢出或旧游标收到 `reset` 时重新读取。`{op:"changes",close:true}` 主动释放；换代或撤权不能交付积压结果。旧 `workspace.changed` 仍不提供路径。 |
+| 不打开面板也可建立索引 | 在一个工作区 runner 贡献中写 `activateOnWorkspace:"index"`，声明同名非手势、非作业动作。它只可申请工作区文件/Git 读权及插件私有存储读写权。 | 桌面打开工作区并准备好后，每插件每个启用代次最多尝试一次；刷新或配对重连不是新启动。动作限 10 秒，可取消。未声明不启动，失败不在后台重试；检查点写入原有私有存储。 |
+
+[完整可安装示例 review-run](../apps/picode-cli/packages/plugin-sdk/examples/review-run/) 在同一包中演示这四种能力：页面的 **Locate docs/notes.txt, lines 2–3**、自动化选择、Git HEAD 与文件观察，以及 [无需打开面板的索引入口](../apps/picode-cli/packages/plugin-sdk/examples/review-run/index.mjs)。在已构建本地 CLI、Desktop 和 Web 后，用 `pnpm exec tsx packages/desktop/scripts/native-plugin-context-e2e.mjs --public-apis` 会从这些源文件打包、安装、配对并验收，不需要真实模型凭据。任何查询返回未支持或未授权时，禁用相应动作，不以试运行代替查询。手动运行回执在已有的 `v2/tasks-index.sqlite` 内，与运行认领同事务写入；要撤回支持，先停写并备份原库，不删除既有运行。
