@@ -4,6 +4,7 @@ import test from "node:test";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { resizeImage } from "@earendil-works/pi-coding-agent";
 import { runZcodeSubagent } from "./host-capabilities.js";
+import { verifyOrderedAnswers } from "../test/fixtures/ordered-answers.js";
 import { normalizeIncomingImages } from "./image-ingestion.js";
 import {
   BUDGET,
@@ -19,6 +20,8 @@ import {
   history,
   type Block,
 } from "../test/fixtures/image-pipeline.js";
+
+test("ordered answer images remain identifiable in the original tool result on the actual HTTP transport",TIMEOUT,verifyOrderedAnswers);
 
 test(
   "real SDK PNG compression is bounded, idempotent and honors stricter limits",

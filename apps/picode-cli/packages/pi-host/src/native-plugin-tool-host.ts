@@ -62,6 +62,7 @@ export async function runHostNativePluginTool(input: {
   invoke?: typeof invokeNativePluginTool;
 }): Promise<string> {
   const { kind } = input.binding;
+  if(kind==="toolInteraction")throw new Error("A dedicated interaction binding is required");
   const { status } = input;
   const controller = new AbortController();
   const signal = input.signal

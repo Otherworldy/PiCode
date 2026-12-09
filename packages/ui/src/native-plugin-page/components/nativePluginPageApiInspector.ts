@@ -1,3 +1,4 @@
+import { isToolInteractionCapability } from "@picode/plugin-sdk/tool-interaction";
 import type { IServiceAccessor } from "@picode/services";
 import type { ZCodeNativePluginApiQuery, ZCodeNativePluginApiAvailability } from "@picode/shared";
 import type { NativePluginPageWorkspace } from "../domain/launchTarget.js";
@@ -5,6 +6,7 @@ import type { NativePluginPageBinding, NativePluginPageCopyTextExecutor, NativeP
 import type { NativePluginPageWorkspaceFileOpen } from "./useNativePluginPageWorkspaceFileOpen.js";
 
 interface MountedPagePorts {
+  interaction?:boolean;
   binding: Pick<NativePluginPageBinding, "instanceId">;
   copyText?: NativePluginPageCopyTextExecutor;
   selectFile?: NativePluginPageSelectFileExecutor;
@@ -26,7 +28,9 @@ export function createPageApiInspector(
     if (result?.status !== "apiAvailability") return { status: "unknown" };
     const answer = result.availability;
     if (query.kind === "capability" && (answer.status === "available" || answer.status === "gesture_required")) {
+      // 此检查器属于普通挂载，不持有可信调用和确认控件；不能把另一端的支持当成本页可用。
       const missing =
+        (isToolInteractionCapability(query.id) && !page.interaction) ||
         (query.id === "platform.copy-text" && !page.copyText) ||
         (query.id === "platform.select-file" && !page.selectFile) ||
         (query.id === "platform.open-workspace-file" && page.openWorkspaceFile?.status !== "available") ||

@@ -1,5 +1,6 @@
 import { GenUiMessageResponse } from "@/gen-ui/index.js";
 /* oxlint-disable eslint(max-lines) -- v4 逐行 row 渲染分发集中收口（每种 row 一个 memo 叶子 + timelineMarker 分隔线），拆分会打散行类型对照。 */
+import { ToolAnswerHistory } from "./ToolAnswerHistory.js";
 import { compactFailureText } from "@/v4/compactFailureText.js";
 import { subagentDisplayName } from "@/lib/subagentDisplayName.js";
 import { ConversationCappedScroll } from "@/v4/ConversationCappedScroll.js";
@@ -2529,6 +2530,7 @@ const ToolCallRowView = memo(function ToolCallRowView({
   return (
     <RowShell rowId={row.rowId} className="py-0">
       <div data-conversation-selectable="true">
+        {row.interactionSummary && <ToolAnswerHistory row={row} context={context}/>}
         <ToolCallBlock
           summaryInlineAfterKindLabel={
             hasStepDuration ? (

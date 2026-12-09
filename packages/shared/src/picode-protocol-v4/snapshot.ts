@@ -306,6 +306,8 @@ export const userInputRequestPayloadSchema = z.object({
   input: z.unknown().optional(),
   schema: z.unknown().optional(),
   questions: z.array(userInputQuestionPayloadSchema).optional(),
+  // 只是待答投影；不能用这些标识自行注册页面或确认答复。
+  toolInteraction: z.strictObject({version:z.literal(1),pluginId:z.string().min(1).max(256),surfaceId:z.string().min(1).max(64)}).optional(),
   currentQuestionIndex: z.number().optional(),
   answerDrafts: z.record(z.string(), z.array(z.string())).optional(),
   origin: zcodeInteractionRequestOriginSchema.optional(),

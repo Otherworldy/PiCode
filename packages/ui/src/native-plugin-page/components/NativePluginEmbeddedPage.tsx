@@ -6,6 +6,9 @@ import { cn } from "@/components/lib/utils.js";
 import type { NativePluginPageGuiBridgeConfig } from "../contract.js";
 import { NATIVE_PLUGIN_PAGE_ALLOWED_FRAME_SCHEMES } from "../domain/pageUrl.js";
 import {usePageResourceAction} from "./usePageResourceAction.js";
+import {ToolAnswerControl} from "./ToolAnswerControl.js";
+import type {AnswerDraftCheckpoint} from "../domain/toolAnswerDraft.js";
+import type {InteractionPageOffer} from "@picode/shared";
 import {DecisionReviewControl} from "./DecisionReviewControl.js";
 import { NativePluginPageFrame } from "./NativePluginPageFrame.js";
 import {
@@ -22,6 +25,7 @@ export interface NativePluginEmbeddedPageProps {
   sessionId?: string;
   remoteSessionId?: string;
   decisionReview?:boolean;
+  interaction?:{id:string;confirm(proof:InteractionPageOffer):Promise<boolean>};
   guiBridge?: NativePluginPageGuiBridgeConfig | null;
   className?: string;
   onClose?: () => void;
@@ -33,7 +37,7 @@ export interface NativePluginEmbeddedPageProps {
  */
 export function NativePluginEmbeddedPage({
   className,
-  decisionReview,
+  decisionReview,interaction,
   contributionId,
   guiBridge,
   onClose,
@@ -50,6 +54,9 @@ export function NativePluginEmbeddedPage({
   const [opened, setOpened] = useState<OpenedEmbeddedPluginPage | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable" | "failed">("loading");
   const openedRef = useRef<OpenedEmbeddedPluginPage | null>(null);
+  const scope = JSON.stringify([workspaceIdentity?.trim() || workspacePath, remoteSessionId, sessionId, pluginId, contributionId, interaction?.id]);
+  // 只有原调用的本地页面可以重新绑定 File；不把草稿、图片或确认凭据写入会话存储。
+  const localDraft = useMemo(() => ({scope, current: undefined as AnswerDraftCheckpoint | undefined}), [scope]);
 
   useEffect(() => {
     let active = true;
@@ -63,7 +70,7 @@ export function NativePluginEmbeddedPage({
       workspacePath,
       workspaceIdentity,
       remoteSessionId,
-      sessionId,
+      sessionId,interactionId:interaction?.id,
       isCurrent: () => active,
     }).then(
       (res) => {
@@ -92,7 +99,7 @@ export function NativePluginEmbeddedPage({
       setOpened(null);
       cur?.release();
     };
-  }, [contributionId, platform, pluginId, remoteSessionId, services, sessionId, title, workspaceIdentity, workspacePath]);
+  }, [interaction?.id,contributionId, platform, pluginId, remoteSessionId, services, sessionId, title, workspaceIdentity, workspacePath]);
 
   const createFrameSource = useMemo(() => {
     if (!opened) return null;
@@ -134,6 +141,7 @@ export function NativePluginEmbeddedPage({
     );
   }
 
+  if(interaction && sessionId)return <ToolAnswerControl key={opened.binding.instanceId} localDraft={localDraft} page={opened} sessionId={sessionId} workspacePath={workspacePath} workspaceIdentity={workspaceIdentity} confirm={interaction.confirm} frame={bridge=><NativePluginPageFrame appOrigin={opened.appAncestor} allowedSchemes={NATIVE_PLUGIN_PAGE_ALLOWED_FRAME_SCHEMES} binding={opened.binding} channelToken={opened.channelToken} createFrameSource={createFrameSource} guiBridge={bridge} title={title}/>}/>;
   return (
     <div className={cn("flex min-h-0 flex-col overflow-hidden", className)}>
       {controlUi}

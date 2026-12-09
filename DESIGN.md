@@ -233,6 +233,10 @@ Markdown rendered through the shared assistant response uses a reading-oriented 
 - **h5**: `text-ui-base`
 - **h6**: `text-ui-base`
 
+### Questionnaire content
+
+Default questionnaire prompts, option descriptions, single-choice previews and their available historical details use the same static Markdown subset (paragraphs, emphasis, lists, code and tables). Keep option labels, short headers and user answers literal. Answering never opens a link or loads an image. Long code and tables scroll horizontally inside the content area; they do not add controls inside a selectable option.
+
 ### Typography rules
 
 - Keep UI text compact and readable.

@@ -325,6 +325,7 @@ export interface V4GatewayHost {
       attachmentIndex?: number;
     },
   ): Promise<{ bytes: Uint8Array; mediaType: string }>;
+  verifyToolAnswerProof?(sessionId:string,id:string,proof:import("@picode/shared").InteractionPageOffer):boolean;
   /** Share 选择阶段的 userInput 附件 metadata stat；gateway 先完成 row/index 授权。 */
   statSessionAttachment?(
     sessionId: string,
@@ -1784,6 +1785,13 @@ export class ConversationV4Gateway {
     target?: { rowId: number; entityId: string },
     attachmentIndex?: number,
   ): { attachment: AttachmentRef; messageId?: string; attachmentIndex?: number } | null {
+    // 工具答案资产只能由当前分支的确定行及序号证明；普通用户消息不能通过复写 ref 获权。
+    if(ref.startsWith("ta_")){
+      if(!target||attachmentIndex===undefined)return null;
+      const row=publisher.getSnapshot().rows.window.find(r=>r.rowId===target.rowId && r.entityId===target.entityId);
+      const i=row?.kind==="toolCall"?row.interactionSummary?.fields.flatMap(f=>f.images??[])[attachmentIndex]:undefined;
+      return i&&i.ref===ref?{attachment:{ref:i.ref,mime:i.mime,fileName:i.displayName,bytes:0},attachmentIndex}:null;
+    }
     const isPreviewable = (attachment: AttachmentRef) => {
       const mime = attachment.mime.split(";", 1)[0]?.trim().toLowerCase() ?? "";
       return mime.startsWith("image/") || mime.startsWith("video/") || mime === "application/pdf";
@@ -1993,6 +2001,16 @@ export class ConversationV4Gateway {
       if (ready) await ready;
     }
 
+    // 业务幂等键绑定核对凭据，不能靠复用通用 commandId 绕开调用/内容复核。
+    if(rawParams && typeof rawParams==="object" && "type" in rawParams && rawParams.type==="resolveInteraction"){
+      const parsed=parseCommandEnvelope(rawParams);
+      if(parsed.ok && parsed.envelope.type==="resolveInteraction"){
+        const p=parsed.envelope.payload as import("@picode/shared/picode-protocol-v4").CommandPayloadMap["resolveInteraction"];
+        if(p.answer.toolInteraction && (!parsed.envelope.sessionId || p.answer.toolInteraction.submissionKey!==parsed.envelope.commandId ||
+          !this.host.verifyToolAnswerProof?.(parsed.envelope.sessionId,p.interactionId,p.answer.toolInteraction)))
+          return {commandId:parsed.envelope.commandId,status:"rejected",reasonCode:"guard.staleAnswerReview",revisionAtDecision:0};
+      }
+    }
     const outcome = await this.inbox.handle(rawParams);
     if (outcome.kind === "ack")
       return {

@@ -48,6 +48,7 @@ export function createProtocolNativePluginAttachment(
           attachmentId: attachmentIdFor(params.attachmentId, params.workspace),
           connectionGeneration: params.connectionGeneration,
           kind: params.clientKind,
+          toolInteractionVersion:params.toolInteractionVersion,
           profile: deliveryProfileForKind(params.clientKind),
           workspaceKey: workspaceKey(
             params.workspace.workspaceIdentity,

@@ -1,3 +1,4 @@
+import { QuestionMarkdown } from "@/QuestionMarkdown.js";
 import { CircleHelpIcon } from "lucide-react";
 import { useCallback } from "react";
 import {
@@ -39,9 +40,16 @@ export function AskQuestionToolCallBlock(context: ToolCallBlockRenderContext) {
         <div className="ml-2 space-y-2 border-l border-border pl-3.5">
           {data.questions.map((question) => (
             <div key={question.id} className="space-y-1">
-              <p className="text-ui-base font-medium leading-5 text-foreground">
-                {question.question}
-              </p>
+              <div className="text-ui-base font-medium leading-5 text-foreground">
+                <QuestionMarkdown>{question.question}</QuestionMarkdown>
+              </div>
+              {question.options.map(option => option.description || (question.type === "single" && option.preview) ? (
+                <details key={option.id} className="min-w-0 text-ui-base text-foreground-subtle">
+                  <summary>{option.label}</summary>
+                  {option.description && <QuestionMarkdown>{option.description}</QuestionMarkdown>}
+                  {question.type === "single" && option.preview && <QuestionMarkdown>{option.preview}</QuestionMarkdown>}
+                </details>
+              ) : null)}
               <p className="text-ui-base leading-5 text-foreground-subtle">
                 {getAskUserQuestionAnswerText(question, answers, noAnswerText)}
               </p>

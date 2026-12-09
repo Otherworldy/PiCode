@@ -15,7 +15,7 @@ import {
   revokePluginCapabilities,
 } from "@picode/adapters/plugins";
 import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE } from "@picode/contracts";
-import { PluginGuiHub } from "@picode/pi-host";
+import { ExtensionUiHost,PluginGuiHub } from "@picode/pi-host";
 import { buildRemoteWorkspaceIdentity } from "@picode/shared";
 import { createProtocolNativePluginAttachment } from "./native-plugin-attachment.js";
 import { createProtocolNativePluginGui } from "./native-plugin-gui.js";
@@ -90,7 +90,11 @@ test(
     const manifest = {
       name: "observer",
       version: "1.0.0",
-      contributions: { schemaVersion: 1, entries: [surface, gesture, gated] },
+      contributions: { schemaVersion: 1, entries: [surface, gesture, gated,
+        {kind:"toolInteraction", id:"capture", version:1, registeredTool:"evidence", surfaceId:"answer"},
+        {kind:"ui", id:"answer", version:1, scope:"session", slot:"session.interaction", renderer:"page",
+          page:{entry:"ui/index.html"},capabilities:["session.toolInteraction.respond","session.toolInteraction.images"]},
+      ] },
     };
     zip.addBuffer(Buffer.from(JSON.stringify(manifest)), ".picode-plugin/plugin.json");
     zip.addBuffer(Buffer.from("<!doctype html><title>Review</title>"), "ui/index.html");
@@ -128,7 +132,7 @@ test(
         rootPath: record.installPath,
       },
       ui: {
-        capabilities: [git, absent].map(workspaceGrant),
+        capabilities: [...[git, absent].map(workspaceGrant),...["respond","images"].map(n=>({id:"session.toolInteraction."+n,scope:"session" as const,version:1}))],
         expectedInstallDigest: computePluginInstallDigest(record.installPath),
         expectedInstallIdentity: resolvePluginInstallIdentity(record),
         workspaceKey: workspacePath,
@@ -142,7 +146,9 @@ test(
       getHub: () => hub,
       runnerPorts: { readWorkspaceGit: readGit },
     });
+    const calls=new ExtensionUiHost(undefined,{workspaceKey:workspacePath,sessionId:"evidence-session"}).toolInteractions;
     const pages = createProtocolNativePluginPage(() => runtime, {
+      interactions:{calls:(key,id)=>key===workspacePath&&id==="evidence-session"?calls:undefined,save:async()=>assert.fail("No media written by capability discovery")},
       inspectRunnerAction: gui.inspectRunnerAction,
     });
     const attachments = createProtocolNativePluginAttachment(() => runtime);
@@ -199,6 +205,41 @@ test(
       };
       const desktop = await page("desktop"),
         mobile = await page("mobile");
+      for (const kind of ["desktop", "mobile"] as const) {
+        const requester = { workspace, clientKind:kind, attachmentId:kind, connectionGeneration:1 };
+        const list = await gui.request({...requester, operation:{kind:"listContributions",workspace:{workspacePath}}});
+        assert.equal(list.status,"ok"); assert.equal(list.result.status,"contributions");
+        assert.ok(!list.result.contributions.some(c=>c.contributionId==="answer"));
+        const open = await gui.request({...requester, operation:{kind:"openSurface",workspace:{workspacePath},pluginId,surfaceId:"answer"}});
+        assert.equal(open.status,"error"); assert.equal(open.code,"plugin_gui_unknown_surface");
+        const direct = await pages.request({kind:"open",workspace:{workspacePath},connectionAttachmentId:kind,
+          connectionGeneration:1,contributionId:"answer",pluginId,sessionId:"not-a-calling-tool"});
+        assert.equal(direct.status,"error"); assert.equal(direct.code,"plugin_page_instance_unsupported");
+        const query = kind==="desktop" ? desktop : mobile;
+        assert.deepEqual(query("session.toolInteraction.respond").availability,{status:"unknown"});
+      }
+      const closeLease=runtime.openSessionScope({...workspace,sessionId:"evidence-session"});
+      let visual=true;const scope={workspaceKey:workspacePath,sessionId:"evidence-session",pluginId,surfaceId:"answer",generation:runtime.assemblyId(pluginId,workspacePath)!};
+      const owner=calls.bind({...scope,toolCallId:"model-call",toolName:"evidence",authorize:()=>"available",allowsImages:()=>visual,record:async()=>{}},()=>{});
+      const waiting=owner.handle.request({version:1,title:"Collect",fields:[{id:"proof",label:"Evidence",accepts:["text","image"]}]});
+      const id=calls.pending()[0]!.interactionId;
+      const forms=[];
+      for(const kind of ["desktop","mobile"]){
+        const identity={workspace:{workspacePath},connectionAttachmentId:kind,connectionGeneration:1};
+        const opened=await pages.request({...identity,kind:"open",pluginId,contributionId:"answer",slot:"session.interaction",sessionId:scope.sessionId,interactionId:id});
+        assert.equal(opened.status,"opened",JSON.stringify(opened));forms.push(opened.instance.instanceId);
+        const query=(name:string,versions=[1])=>pages.queryApi({...identity,kind:"queryApi",instanceId:opened.instance.instanceId,query:{kind:"capability",id:"session.toolInteraction."+name,versions}});
+        assert.deepEqual(query("respond").availability,{status:"gesture_required",version:1});
+        assert.deepEqual(query("images",[2]).availability,{status:"unsupported_version"});
+        visual=false;assert.deepEqual(query("images").availability,{status:"unsupported_route",version:1});visual=true;
+        assert.deepEqual(query("images").availability,{status:"gesture_required",version:1});
+        const r=await pages.request({...identity,kind:"interactionPage",instanceId:opened.instance.instanceId,intent:{op:"read"}});
+        assert.equal(r.status,"interactionPage");assert.equal(r.reply.kind,"declaration");
+      }
+      assert.notEqual(forms[0],forms[1]);
+      const proof=await pages.request({workspace:{workspacePath},connectionAttachmentId:"desktop",connectionGeneration:1,kind:"interactionPage",instanceId:forms[0],intent:{op:"review",submissionKey:"s1",answer:{status:"cancelled"}}});
+      assert.equal(proof.status,"interactionPage");assert.equal(proof.reply.kind,"offer");
+      await calls.settle(id,proof.reply.proof);assert.deepEqual(await waiting,{status:"cancelled"});owner.close();closeLease?.();
       let n = 0;
       const call = async (
         kind: "desktop" | "mobile",

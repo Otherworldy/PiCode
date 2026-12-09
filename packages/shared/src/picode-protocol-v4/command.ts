@@ -7,6 +7,7 @@
 import { z } from "zod";
 import { parseDeliveredConversationSelections } from "../conversation-selection-delivery.js";
 import { conversationRowTargetSchema, timestampSchema } from "./core.js";
+import {interactionOfferSchema} from "../picode-protocol/native-plugin-tool-interaction.js";
 import { attachmentRefSchema } from "./attachment-ref.js";
 import { v4ConversationFileRewindPreviewResultSchema } from "./transport.js";
 import { modelSelectionSchema } from "../model-selection.js";
@@ -219,6 +220,7 @@ export const commandPayloadSchemas = {
   resolveInteraction: z.object({
     interactionId: z.string(),
     answer: z.object({
+      toolInteraction:interactionOfferSchema.optional(),
       optionId: z.string().optional(),
       freeText: z.string().optional(),
       // （elicitation 回执收敛）：AskUserQuestion/plan-approval 的
@@ -227,7 +229,7 @@ export const commandPayloadSchemas = {
       // optionId/freeText 兼容路径，旧客户端行为不变。
       action: z.enum(["accept", "decline", "cancel"]).optional(),
       content: z.record(z.string(), z.unknown()).optional(),
-    }),
+    }).refine(v=>!v.toolInteraction || Object.keys(v).length===1,"Mixed interaction confirmation"),
   }),
   respondWorkspaceHookReview: workspaceHookReviewCommandTargetSchema.extend({
     decision: workspaceHookReviewDecisionSchema,

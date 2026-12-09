@@ -73,6 +73,7 @@ import {
   type SessionResumeResult,
 } from "./types.js";
 
+import {persistentInteractionReceipt} from "./tool-interaction-history.js";
 import { boundSshWorkspace, createSessionSshChatAttachments } from "./ssh-chat-session.js";
 import type { SshChatAttachments } from "./ssh-chat-attachments.js";
 
@@ -168,6 +169,7 @@ export interface HostedSession {
   getPluginSessionMode(): { pluginId: string; modeId: string } | null;
   isPluginSessionModeExclusive?(): boolean;
   setPluginSessionMode(mode: { pluginId: string; modeId: string } | null): Promise<void>;
+  publishToolInteraction?(event:Extract<PiHostEvent,{type:"tool_interaction_accepted"}>):void;
   publishUi(): void;
   /**
    * 关掉扩展命令的回执弹窗。快照是这条回执的所有者，界面不自己记「已关」，
@@ -703,6 +705,10 @@ export class HostSessionRegistry {
     return true;
   }
 
+  recheckToolInteractions(pluginId: string): void {
+    for (const session of this.sessions.values()) session.ui.toolInteractions.recheck(pluginId);
+  }
+
   revokePluginCapabilities(pluginId: string, storageRoot: string, epoch: number): void {
     for (const [invocation, binding] of this.nativeToolInvocations) {
       if (
@@ -986,6 +992,22 @@ export class HostSessionRegistry {
       sessionId: input.sessionId,
       workspacePath: input.workspacePath,
       workspaceIdentity: input.identity,
+      ...(!input.omitHostExtensions && !isRemoteWorkspaceIdentity(input.identity) ? {
+        bindToolInteraction: (call) => {
+          const hosted = owner;
+          if (!hosted || this.get(input.sessionId)!==hosted) return;
+          const scope={workspaceKey:input.identity,sessionId:input.sessionId};
+          const signal = call.signal ? AbortSignal.any([call.signal,nativeTools.lifetime.signal]) : nativeTools.lifetime.signal;
+          return hosted.ui.toolInteractions.bind({...call,...scope,signal,record:async receipt=>{
+            const durable=persistentInteractionReceipt(receipt);
+            await call.record(receipt);
+            hosted.publishToolInteraction?.({type:"tool_interaction_accepted",toolCallId:receipt.toolCallId,summary:durable.summary});
+          },authorize:()=>{
+            if (this.get(input.sessionId)!==hosted) return "stale_binding";
+            return call.authorize();
+          },canPresent:()=>this.options.capabilities?.canPresentToolInteraction?.({...scope,pluginId:call.pluginId,surfaceId:call.surfaceId})===true},hosted.publishUi);
+        },
+      } : {}),
       ...(verifyNativeTool &&
       verifyNativeInstall &&
       !input.omitHostExtensions &&
@@ -1392,7 +1414,7 @@ export class HostSessionRegistry {
   ): HostedSession {
     const sshChatAttachments = createSessionSshChatAttachments(this.options.storageRoot,meta.identity,meta.sessionId);
     const queue = new HostQueue();
-    const ui = new ExtensionUiHost();
+    const ui = new ExtensionUiHost(undefined,{workspaceKey:meta.identity,sessionId:meta.sessionId});
     const projector = new PiToV4Projector(meta.sessionId, `epoch:${meta.sessionId}`, {
       profile: this.options.profile,
       viaRegistry: meta.viaRegistry,
@@ -1516,6 +1538,7 @@ export class HostSessionRegistry {
     const cancelPendingInteractions = () => {
       // 取消只属于当前扩展命令，不能污染以后发起的提问。
       if (extensionRuntime.depth > 0) extensionRuntime.dismissed = true;
+      ui.toolInteractions.stop();
       for (const item of ui.snapshot().pending) {
         ui.respond({ id: item.interactionId, cancelled: true });
       }
@@ -1828,6 +1851,7 @@ export class HostSessionRegistry {
       try {
         lastHistory = content;
         const parsed = readPiJsonl(content, { settle });
+        ui.toolInteractions.restoreReceipts(parsed.receipts);
         emit(projector.reload(parsed.events));
         applyStoredTitle(parsed.summary);
       } finally {
@@ -2357,6 +2381,7 @@ export class HostSessionRegistry {
       markTurnFilesReverted: (turnId) => {
         emit(projector.markTurnFilesReverted(turnId));
       },
+      publishToolInteraction:event=>emit(projector.apply(event)),
       publishUi: () => {
         const snap = ui.snapshot();
         emit(projector.replaceInteractions(snap.pending));
@@ -2437,6 +2462,7 @@ export class HostSessionRegistry {
         lastHistory = content;
         const parseStarted = performance.now();
         const parsed = readPiJsonl(content, { settle: !live });
+        ui.toolInteractions.restoreReceipts(parsed.receipts);
         const parseMs = elapsedMs(parseStarted);
         const replayStarted = performance.now();
         const deltas = projector.replay(parsed.events);
@@ -2451,6 +2477,7 @@ export class HostSessionRegistry {
         const live = hasLiveSubagent(meta.sessionId);
         lastHistory = content;
         const parsed = readPiJsonl(content, { settle: !live });
+        ui.toolInteractions.restoreReceipts(parsed.receipts);
         emit(projector.reload(parsed.events));
         subagentKey = "";
         publishSubagents();

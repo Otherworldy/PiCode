@@ -26,7 +26,9 @@ const example = resolve(
 const installPath = join(store, "cache", "fixture", "context-tickets", "1.0.0"),
   projects = ["project-alpha", "project-bravo"].map((n) => join(root, n));
 const json = (p, v) => writeFile(p, JSON.stringify(v));
-const modelCalls = [];
+const evidenceMode=process.argv.includes("--field-evidence");
+const fixtureProvider=evidenceMode?"anthropic":"context-fixture";
+const modelCalls = [], offeredTools=[];
 const provider = createServer(async (req, res) => {
   if (req.method !== "POST") {
     res.writeHead(404).end();
@@ -36,6 +38,7 @@ const provider = createServer(async (req, res) => {
   for await (const data of req) parts.push(data);
   const input = JSON.parse(Buffer.concat(parts).toString());
   modelCalls.push(input.messages);
+  if(evidenceMode)offeredTools.push(input.tools?.map(t=>t.name)??[]);
   res.writeHead(200, { "Content-Type": "text/event-stream" });
   const frame = (type, body) =>
     res.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...body }) + "\n\n");
@@ -50,6 +53,12 @@ const provider = createServer(async (req, res) => {
       usage: { input_tokens: 8, output_tokens: 0 },
     },
   });
+  const key=evidenceMode && JSON.stringify(input.messages.at(-1)?.content).match(/CAPTURE_(DESKTOP|PHONE|RACE|DISCONNECT|REVOKE|CANCEL|LEGACY_AFTER|LEGACY)/)?.[1];
+  if(key && input.messages.at(-1)?.content?.[0]?.type!=="tool_result" && input.tools?.some(t=>t.name===(key.startsWith("LEGACY")?"legacy_evidence_question":"capture_evidence"))){
+    frame("content_block_start",{index:0,content_block:{type:"tool_use",id:"call_"+key,name:key.startsWith("LEGACY")?"legacy_evidence_question":"capture_evidence",input:{}}});
+    frame("content_block_delta",{index:0,delta:{type:"input_json_delta",partial_json:"{}"}});
+    frame("content_block_stop",{index:0});frame("message_delta",{delta:{stop_reason:"tool_use"},usage:{output_tokens:6}});frame("message_stop",{});res.end();return;
+  }
   frame("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
   frame("content_block_delta", { index: 0, delta: { type: "text_delta", text: input.output_config?.format?.type==="json_schema"?(JSON.stringify(input.messages).includes("bad object")?"{}":JSON.stringify({summary:"local finding"})):"Fixture answer" } });
   frame("content_block_stop", { index: 0 });
@@ -81,7 +90,7 @@ try {
     json(join(home, ".pi", "agent", "zcode-title-summary.json"), { enabled: false }),
     json(join(home, ".pi", "agent", "models.json"), {
       providers: {
-        "context-fixture": {
+        [fixtureProvider]: {
           api: "anthropic-messages",
           baseUrl: "http://127.0.0.1:" + port,
           apiKey: "fixture",
@@ -90,7 +99,7 @@ try {
               id: "context-model",
               name: "Context",
               reasoning: false,
-              input: ["text"],
+              input: evidenceMode?["text","image"]:["text"],
               contextWindow: 65536,
               maxTokens: 256,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -133,7 +142,7 @@ try {
         providerConfigRules: {
           providerRules: [
             {
-              providerId: "context-fixture",
+              providerId: fixtureProvider,
               providerName: "Fixture",
               enabled: true,
               config: {
@@ -147,7 +156,7 @@ try {
         },
         modelConfigRules: { providerModelRules: [], manualProviderModelRules: [] },
         defaultModelSelection: {
-          providerId: "context-fixture",
+          providerId: fixtureProvider,
           modelId: "context-model",
           options: { reasoningLevel: "off" },
         },
@@ -179,9 +188,18 @@ try {
     ZCODE_DESKTOP_APPLICATION_NAME: "PiCode Context E2E",
     ZCODE_DISABLE_FIXED_REMOTE_DEBUGGING_PORT: "1",
   };
+  if(evidenceMode){
+    // 缺失资产测试只删除这个临时 profile 自己写入的文件，不访问机器上的会话附件目录。
+    const scratch=join(root,"fixture-temp");await mkdir(scratch,{recursive:true});
+    Object.assign(env,{TEMP:scratch,TMP:scratch,TMPDIR:scratch});
+  }
   delete env.ELECTRON_RUN_AS_NODE;
   const publicApis=process.argv.includes("--public-apis");
-  let publicPluginId, fixtureCommit;
+  let publicPluginId, fixtureCommit, evidence;
+  if(evidenceMode){
+    const {stageEvidence}=await import("../../../apps/picode-cli/packages/bootstrap/test/stage-field-evidence.mjs");
+    evidence=await stageEvidence({root,storageRoot:store,workspacePath:projects[0]});
+  }
   if(publicApis){
     const {stagePublicApiZip}=await import("../../../apps/picode-cli/packages/bootstrap/test/stage-public-api-zip.mjs");
     const { prepareReviewGit } = await import("./native-plugin-context-fixture/review-git.mjs");
@@ -249,7 +267,12 @@ try {
     await page.getByRole("button",{name:/返回工作区|Back to workspace/i}).click();
     return {page,pid};
   };
-  if(publicApis){
+  if(evidenceMode){
+    const {verifyEvidence}=await import("./native-plugin-field-evidence-e2e.mjs");
+    await verifyEvidence({desktop:page,phone,app,root,modelCalls,offeredTools,evidence,restart:async()=>{
+      await app.close();app=await launch();const p=await app.firstWindow({timeout:20000});observe(p);return p;
+    }});
+  }else if(publicApis){
     const {verifyPublicApis}=await import("./native-plugin-public-api-e2e.mjs");
     const hostPids=await verifyPublicApis({desktop:page,phone,modelCalls,workspace:projects[0],fixtureCommit,settings,restart:async()=>{
       await app.close();app=await launch();const fresh=await app.firstWindow({timeout:20_000});

@@ -10,6 +10,7 @@ import {
   type NativePluginPageHostSettingsPort,
 } from "../contract.js";
 import { createGuiBridgeJobsHelper } from "./guiBridgeJobs.js";
+import {dispatchInteractionFrame} from "./guiBridgeInteraction.js";
 import {dispatchPageResources} from "./guiBridgeResources.js";
 import { dispatchPageApiQuery } from "./guiBridgeQuery.js";
 
@@ -110,6 +111,7 @@ export function createNativePluginPageGuiBridge(input: {
     ) {
       return;
     }
+    if(dispatchInteractionFrame(data,config,post))return;
     if (data.type === "guiSubscribe") {
       // 宿主绑定唯一决定 surfaceId，拒绝页面通过消息篡改或订阅同插件其它表面。
       if (
@@ -286,7 +288,7 @@ export function createNativePluginPageGuiBridge(input: {
             : {}),
         });
       }
-      if (config.service.onGuiEvent) {
+      if (!config.interaction && config.service.onGuiEvent) {
         const matchesSession = (eventSessionId: string | undefined) =>
           config.sessionId ? eventSessionId === config.sessionId : !eventSessionId;
         let lastSequence = 0;

@@ -8,11 +8,13 @@ import {
 export {
   NATIVE_PLUGIN_PAGE_PROTOCOL, NATIVE_PLUGIN_PAGE_PROTOCOL_VERSION, PluginPageError,
   type ConnectPageOptions, type PluginPageAppearance, type PluginPageConnection, type PluginPageEvent,
-  type PluginResourceSelection,type PluginResourceUse,type PluginResourceResult,type PluginPageJob, type PluginPageJson, type PluginPageParams, type PluginPageState,
+  type InteractionPageAction,type InteractionPageResponse,type FieldDraft,type PluginResourceSelection,type PluginResourceUse,type PluginResourceResult,type PluginPageJob, type PluginPageJson, type PluginPageParams, type PluginPageState,
 } from "./protocol.js";
 
+import {isToolInteractionRequest} from "../tool-interaction.js";
 import { readApiAvailability, validApiQuery } from "./availability.js";
 export type { PluginApiAvailability, PluginApiQuery } from "./availability.js";
+export { PLUGIN_TOOL_INTERACTION_RESPOND, PLUGIN_TOOL_INTERACTION_IMAGES } from "../tool-interaction-ids.js";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
@@ -73,7 +75,7 @@ export async function connectPage(options: ConnectPageOptions = {}): Promise<Plu
     let closed = false;
     let connected = false;
     let jobs = false;
-    let canQuery = false, canResources=false;
+    let canQuery = false, canResources=false, canInteract=false;
     let state: PluginPageState | undefined;
     let appearance: PluginPageAppearance | undefined;
     let sequence = 0;
@@ -105,7 +107,7 @@ export async function connectPage(options: ConnectPageOptions = {}): Promise<Plu
 
     function request(type: string, fields: Record<string, unknown>): Promise<Record<string, unknown>> {
       if (closed) return Promise.reject(disconnected());
-      if (type !== "guiCall" && type !== "guiQueryApi" && type!=="guiResource" && !jobs) return Promise.reject(new PluginPageError("unsupported", "This page bridge did not advertise jobs"));
+      if (type !== "guiCall" && type !== "guiQueryApi" && type!=="guiResource" && type!=="guiInteraction" && !jobs) return Promise.reject(new PluginPageError("unsupported", "This page bridge did not advertise jobs"));
       if (pending.size >= MAX_PENDING) return Promise.reject(new PluginPageError("too_many_requests", "Too many pending page requests"));
       const requestId = `page:${nonce}:${++sequence}`;
       return new Promise((yes, no) => {
@@ -114,7 +116,7 @@ export async function connectPage(options: ConnectPageOptions = {}): Promise<Plu
         // A missing receipt never proves that a write did not execute.
         const deadline = setTimeout(() => fail(new PluginPageError("request_timeout", "No receipt; execution outcome is unknown")), timeoutMs);
         pending.set(requestId, {
-          resultType: type==="guiResource"?"guiResourceResult":type === "guiQueryApi" ? "guiQueryApiResult" : type === "guiCall" ? "guiCallResult" : "guiJobResult",
+          resultType: type==="guiInteraction"?"guiInteractionResult":type==="guiResource"?"guiResourceResult":type === "guiQueryApi" ? "guiQueryApiResult" : type === "guiCall" ? "guiCallResult" : "guiJobResult",
           settle: reply => { release(); yes(reply); }, fail,
         });
         try { send(type, { ...fields, requestId }); } catch (err) { fail(err); }
@@ -141,7 +143,17 @@ export async function connectPage(options: ConnectPageOptions = {}): Promise<Plu
       }
       throw invalidReply();
     }
+    async function interaction(action:import("./protocol.js").InteractionPageAction):Promise<import("./protocol.js").InteractionPageResponse>{
+      if(closed)throw disconnected();
+      if(!canInteract)return {kind:"unavailable",code:"unsupported_route"};
+      const r=await request("guiInteraction",{action});
+      if(r.kind==="ok")return {kind:"ok"};
+      if(r.kind==="unavailable"&&typeof r.code==="string")return {kind:"unavailable",code:r.code};
+      if(r.kind==="draft"&&Array.isArray(r.fields)&&isRevision(r.revision)&&isToolInteractionRequest(r.request))return {kind:"draft",fields:r.fields,revision:r.revision,request:r.request};
+      throw invalidReply();
+    }
     const client: PluginPageConnection = {
+      interaction:{read:()=>interaction({op:"read"}),setField:f=>interaction({...f,op:"draft"}),focusImage:fieldId=>interaction({op:"focusImage",fieldId}),review:()=>interaction({op:"review"})},
       issueResource:selection=>resource({op:"issue",selection}),
       openResource:use=>resource({op:"open",use}),
       lookupAutomation:use=>resource({op:"lookup",use}),
@@ -173,7 +185,7 @@ export async function connectPage(options: ConnectPageOptions = {}): Promise<Plu
     port.onmessage = ({ data: frame }: MessageEvent<unknown>) => {
       if (closed || !isRecord(frame) || frame.protocol !== envelope.protocol || frame.version !== envelope.version ||
           frame.channel !== envelope.channel || frame.instanceId !== envelope.instanceId) return;
-      if (frame.type === "guiCallResult" || frame.type === "guiJobResult" || frame.type === "guiQueryApiResult" || frame.type==="guiResourceResult") {
+      if (frame.type === "guiCallResult" || frame.type === "guiJobResult" || frame.type === "guiQueryApiResult" || frame.type==="guiResourceResult" || frame.type==="guiInteractionResult") {
         if (typeof frame.requestId !== "string") return;
         const entry = pending.get(frame.requestId);
         if (!entry || entry.resultType !== frame.type) return;
@@ -188,6 +200,7 @@ export async function connectPage(options: ConnectPageOptions = {}): Promise<Plu
         if (updated) state = { surfaceId: frame.surfaceId, revision: frame.stateRevision, value: frame.state };
         if (!connected && snapshot) {
           jobs = isRecord(frame.pageFeatures) && frame.pageFeatures.jobs === true;
+          canInteract=isRecord(frame.pageFeatures)&&frame.pageFeatures.interaction===true;
           canResources=isRecord(frame.pageFeatures)&&frame.pageFeatures.resources===true;
           canQuery = isRecord(frame.pageFeatures) && frame.pageFeatures.apiQuery === true;
           connected = true;

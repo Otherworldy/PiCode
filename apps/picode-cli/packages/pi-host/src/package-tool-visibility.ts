@@ -1,5 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { PluginToolVisibility } from "@picode/contracts";
+import {
+  TOOL_INTERACTION_HANDLE, isToolInteractionResult,
+  type ToolInteractionRequest,
+  type PluginToolVisibility,
+} from "@picode/contracts";
+import type { BoundToolInteraction } from "./tool-interaction-calls.js";
 import { PI_BUILTIN_NAME_SET } from "./pi-tool-names.js";
 
 type Hook = NonNullable<ToolDefinition["prepareLoadout"]>;
@@ -16,8 +22,17 @@ const MAX_TOOLS = 256,
 /** Only plugin preferences live here; Pi remains the sole registry, allowlist and loadout owner. */
 export class PackageToolVisibility {
   private readonly scopes = new Map<string, Scope>();
+  private readonly executing = new AsyncLocalStorage<symbol>();
   private registry?: Registry;
-  bind(plugin: string, isCurrent: () => boolean) {
+  bind(
+    plugin: string,
+    isCurrent: () => boolean,
+    bindInteraction?: (
+      name: string,
+      callId: string,
+      signal: AbortSignal | undefined,
+    ) => BoundToolInteraction | undefined,
+  ) {
     let stored = this.scopes.get(plugin);
     if (!stored) {
       stored = { hooks: new Map(), desired: null, pending: null, invalid: false };
@@ -93,7 +108,52 @@ export class PackageToolVisibility {
         prepareLoadout,
         execute: async (...args) => {
           if (!current()) throw new Error(`Plugin tool is no longer available: ${name}`);
-          return tool.execute(...args);
+          const owns = () =>
+            !PI_BUILTIN_NAME_SET.has(name) &&
+            this.registry?.(name)?.prepareLoadout === prepareLoadout;
+          if (!bindInteraction || !owns()) return tool.execute(...args);
+          const [id, params, signal, update, ctx] = args;
+          const call = bindInteraction(name, id, signal);
+          if (!call) return tool.execute(...args);
+          const execution = Symbol();
+          let live = true;
+          const handle = Object.freeze({
+            request: async (value: ToolInteractionRequest) => {
+              if (
+                !live ||
+                this.executing.getStore() !== execution ||
+                !current() ||
+                !owns() ||
+                signal?.aborted
+              ) {
+                throw Object.assign(new Error("Tool interaction: stale_binding"), {
+                  code: "stale_binding",
+                });
+              }
+              return call.handle.request(value);
+            },
+          });
+          try {
+            // 调用级能力不能放在共享的 pi.gui 上；不修改 Pi 传给其他工具的原始 ctx。
+            const local = Object.create(ctx) as typeof ctx;
+            Object.defineProperty(local, TOOL_INTERACTION_HANDLE, { value: handle });
+            // 等待中的工具仍然存活，但独立 GUI/后台回调不在该执行链中，不能借用捕获的句柄。
+            return await this.executing.run(execution, () =>
+              (async()=>{
+                const result=await tool.execute(id,params,signal,update,local);
+                if(!call.answered || !call.finish)return result;
+                const details=result.details as {toolInteractionResult?:unknown}|undefined;
+                const wire=details?.toolInteractionResult;
+                if(wire!==undefined && !isToolInteractionResult(wire))throw new Error("invalid_interaction_result");
+                if(!wire && result.content.some(b=>b.type!=="text"))throw new Error("Expected confirmed image references");
+                const content=await call.finish(wire??{type:"result",text:result.content.map(b=>b.type==="text"?b.text:"").join("\n")});
+                return {...result,content,details:(wire?{}:result.details) as D};
+              })(),
+            );
+          } finally {
+            live = false;
+            call.close();
+          }
         },
       };
     };

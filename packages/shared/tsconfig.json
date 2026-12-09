@@ -6,5 +6,6 @@
     "types": ["node"],
     "allowJs": true
   },
-  "include": ["src"]
+  "include": ["src"],
+  "references": [{ "path": "../../apps/picode-cli/packages/plugin-sdk" }]
 }

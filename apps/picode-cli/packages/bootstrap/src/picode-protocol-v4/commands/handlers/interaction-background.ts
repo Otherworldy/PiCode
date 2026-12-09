@@ -82,6 +82,15 @@ async function resolveInteraction(
   const payload = envelope.payload as CommandPayloadMap["resolveInteraction"];
   const hosted =
     envelope.sessionId === null ? undefined : host.getRecord(envelope.sessionId)?.hosted;
+  // 按 Host 实际持有的待答分派，不能凭 ID 前缀覆盖旧问卷或把新待答当成全权限确认。
+  if(payload.answer.toolInteraction){
+    if(!hosted?.ui.toolInteractions || Object.keys(payload.answer).length!==1)throw new V4CapabilityUnsupportedError("toolInteraction",envelope.sessionId??"");
+    await hosted.ui.toolInteractions.settle(payload.interactionId,payload.answer.toolInteraction);
+    return undefined;
+  }
+  if (hosted?.ui.toolInteractions?.has(payload.interactionId)) {
+    throw new V4CapabilityUnsupportedError("toolInteraction confirmation",envelope.sessionId ?? "");
+  }
   if (hosted) {
     const answer = payload.answer;
     const picked = askSelection(answer);

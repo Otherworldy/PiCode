@@ -8,6 +8,8 @@ import { workspaceKey, type NativePluginBinding } from "@picode/pi-host";
 import { attachmentIdFor, isUnsupportedNativePluginScope } from "./native-plugin-attachment.js";
 import type { ZCodeNativePluginPageQueryApiParams, ZCodeNativePluginApiAvailability } from "@picode/shared";
 import {PageResourceRequests,resourceEvidence} from "./native-plugin-page-resources.js";
+import {PageToolInteractions} from "./native-plugin-page-interactions.js";
+import type {ToolInteractionMount} from "@picode/pi-host";
 import {PageDecisionOffers, decisionUnavailable} from "./native-plugin-page-decisions.js";
 import { inspectPageApi } from "./native-plugin-page-api.js";
 import { NativePluginPageAssetResolver } from "./native-plugin-page-assets.js";
@@ -83,6 +85,7 @@ const SETTINGS_SLOTS = new Set(["settings.tab", "settings.section"]);
  * 隔离页面（`renderer: "page"`）实例注册表：服务全部 panel 与 section 挂载点的隔离 origin 页面交付。
  */
 export class NativePluginPageInstances {
+  private readonly interactions:PageToolInteractions;
   private readonly resources=new PageResourceRequests();
   private readonly resourcePorts:NativePluginPageInstancesOptions["resourcePorts"];
   private readonly decisions=new PageDecisionOffers();
@@ -100,6 +103,7 @@ export class NativePluginPageInstances {
 
   constructor(options: NativePluginPageInstancesOptions) {
     this.runtime = options.runtime;
+    this.interactions=new PageToolInteractions(options.interactions);
     this.resourcePorts=options.resourcePorts;
     this.getDecisions=options.getDecisionStore;
     this.inspectRunnerAction = options.inspectRunnerAction;
@@ -202,7 +206,9 @@ export class NativePluginPageInstances {
     if (settingsViewId !== undefined && settingsViewId !== generation.viewId) {
       return failure("plugin_page_instance_stale");
     }
-    const candidate = collectPageCandidates([generation], slotFilter).find(
+    const scope={workspaceKey:owner.workspaceKey,sessionId:input.sessionId??"",pluginId:input.pluginId,surfaceId:input.contributionId,generation:this.runtime.assemblyId(input.pluginId,owner.workspaceKey)??""};
+    if(input.interactionId && (!scope.sessionId || !this.interactions.ports?.calls(scope.workspaceKey,scope.sessionId)?.permits(input.interactionId,scope)))return failure("plugin_page_instance_denied");
+    const candidate = collectPageCandidates([generation], slotFilter,!!input.interactionId).find(
       (entry) => entry.contributionId === input.contributionId,
     );
     if (!candidate) return failure("plugin_page_instance_unsupported");
@@ -211,6 +217,7 @@ export class NativePluginPageInstances {
     const sessionId = candidate.scopeKind === "session" ? input.sessionId : undefined;
     const lease = sessionId ? this.runtime.authority.readLease({ kind: "session", workspaceKey: owner.workspaceKey, sessionId }) : undefined;
     // 路由协商不占页面名额；协商后的复核和发布必须同步，否则并发打开会漏掉同一实例。
+    if(input.interactionId&&!lease)return failure("plugin_page_instance_detached");
     const domainRoutes=candidate.inspectDomainRoutes?await this.resourcePorts?.()?.inspectDomainRoutes?.(owner.workspace).catch(()=>undefined):undefined;
     if(this.disposed||this.runtime.authority.readAttachment(owner.attachmentId)!==owner.attachment||
       this.runtime.clientAttachments.readConnectionGeneration(owner.attachmentId)!==owner.connectionGeneration ||
@@ -232,8 +239,8 @@ export class NativePluginPageInstances {
         attachmentId: owner.attachmentId,
         contributionId: candidate.contributionId,
         pluginId: input.pluginId,
-        scope: displayScope(owner, candidate),
-        target: displayTarget(candidate),
+        scope: input.interactionId?{kind:"session",workspaceKey:owner.workspaceKey,sessionId}:displayScope(owner, candidate),
+        target: input.interactionId?{family:"capability",id:"session.toolInteraction.respond",version:1}:displayTarget(candidate),
       });
     } catch (error) {
       return failure(instanceErrorCode(error));
@@ -244,6 +251,7 @@ export class NativePluginPageInstances {
     }
 
     const instance: PageInstance = {
+      ...(input.interactionId?{interactionId:input.interactionId}:{}),
       attachment: owner.attachment,
       attachmentId: owner.attachmentId,
       binding,
@@ -277,6 +285,17 @@ export class NativePluginPageInstances {
       await this.resources.request(this.runtime,p,ports,input.intent,()=>this.isLive(p),this.capabilitySupported,trusted);
     return {status:"pageResource" as const,reply};
   }
+  private mount(p:PageInstance):ToolInteractionMount|undefined{
+    if(!p.interactionId||!p.session?.id || !p.binding.assemblyId)return;
+    return {workspaceKey:p.workspaceKey,sessionId:p.session.id,pluginId:p.pluginId,surfaceId:p.contributionId,generation:p.binding.assemblyId,
+      attachmentId:p.attachmentId,connectionGeneration:p.connectionGeneration,instanceId:p.instanceId,interactionId:p.interactionId,
+      isCurrent:()=>this.instances.get(p.instanceId)===p&&this.isLive(p)};
+  }
+  async interactionPage(input:Extract<import("@picode/shared").ZCodeNativePluginPageParams,{kind:"interactionPage"}>){
+    const owner=this.readOwner(input),p=this.instances.get(input.instanceId);
+    const m=owner.status==="ok"&&!isUnsupportedNativePluginScope(input.workspace)&&isAttachedInstance(p,owner.owner,this.instances)?this.mount(p):undefined;
+    return {status:"interactionPage" as const,reply:m?await this.interactions.request(m,input.intent):{kind:"unavailable" as const,code:"stale_binding"}};
+  }
   async decisionReview(input:Extract<import("@picode/shared").ZCodeNativePluginPageParams,{kind:"decisionReview"}>){
     if(isUnsupportedNativePluginScope(input.workspace))return decisionUnavailable;
     const owner=this.readOwner(input),instance=this.instances.get(input.instanceId);
@@ -292,6 +311,13 @@ export class NativePluginPageInstances {
       return { status: "apiAvailability", availability: { status: "stale_binding" } };
     }
     const id=input.query.id;
+    if(input.query.kind==="capability" && (id==="session.toolInteraction.images"||id==="session.toolInteraction.respond")){
+      const base=inspectPageApi(this.runtime,instance,input.query,this.capabilitySupported);
+      if(base.status!=="gesture_required")return {status:"apiAvailability",availability:base};
+      const m=this.mount(instance), calls=m&&this.interactions.ports?.calls(m.workspaceKey,m.sessionId);
+      if(!m||!calls || !calls.permits(m.interactionId,m) || (id==="session.toolInteraction.images"&&!calls.images(m.interactionId,m)))return {status:"apiAvailability",availability:{status:"unsupported_route",version:1}};
+      return {status:"apiAvailability",availability:base};
+    }
     if(input.query.kind==="capability"&&["navigation.open","workspace.automations.runNow"].includes(id)){
       const c=this.runtime.readBoundUiContribution(instance.binding);
       if(!c?.capabilities.includes(id))return {status:"apiAvailability",availability:{status:"unknown"}};
@@ -356,7 +382,8 @@ export class NativePluginPageInstances {
     const input = parseReadInput(raw);
     if (!input) return failure("plugin_page_instance_denied");
     const instance = this.instances.get(input.instanceId);
-    if (!instance || instance.closed || !sameToken(instance.token, input.token)) {
+    const m=instance&&this.mount(instance);
+    if (!instance || instance.closed || !sameToken(instance.token, input.token) || (m&&!this.interactions.ports?.calls(m.workspaceKey,m.sessionId)?.permits(m.interactionId,m))) {
       return failure("plugin_page_instance_denied");
     }
     try {
@@ -367,7 +394,7 @@ export class NativePluginPageInstances {
         ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes }),
         ...(input.signal === undefined ? {} : { signal: input.signal }),
       });
-      if (instance.closed || this.instances.get(instance.instanceId) !== instance) {
+      if (instance.closed || this.instances.get(instance.instanceId) !== instance || (m&&!this.interactions.ports?.calls(m.workspaceKey,m.sessionId)?.permits(m.interactionId,m))) {
         return failure("plugin_page_instance_denied");
       }
       const allowUntrustedHtmlPreview =
@@ -458,6 +485,10 @@ export class NativePluginPageInstances {
       }
       return;
     }
+    if(event.kind==="pluginDisabled"){
+      for(const p of this.instances.values())if(p.interactionId && p.pluginId===event.pluginId && (!event.workspaceKey||p.workspaceKey===event.workspaceKey))this.teardown(p);
+      return;
+    }
     if (event.kind !== "attachment" && event.kind !== "grantsRevoked") return;
     for (const instance of this.instances.values()) {
       if (event.kind === "attachment" && instance.attachmentId === event.attachmentId) {
@@ -515,7 +546,7 @@ export class NativePluginPageInstances {
   private findExisting(owner: PageOwner, input: NativePluginPageOpenInput): PageInstance | undefined {
     for (const instance of this.instances.values()) {
       if (instance.attachmentId === owner.attachmentId && instance.workspaceKey === owner.workspaceKey &&
-          instance.pluginId === input.pluginId && instance.contributionId === input.contributionId && instance.dispatchSessionId === input.sessionId) {
+          instance.pluginId === input.pluginId && instance.contributionId === input.contributionId && instance.dispatchSessionId === input.sessionId && instance.interactionId===input.interactionId) {
         return instance;
       }
     }
@@ -539,6 +570,7 @@ export class NativePluginPageInstances {
   private teardown(instance: PageInstance): void {
     if (instance.closed) return;
     instance.closed = true;
+    const m=this.mount(instance);if(m)this.interactions.drop(m);
     this.decisions.drop(instance);
     clearInstanceHtmlPreviews(instance);
     this.instances.delete(instance.instanceId);

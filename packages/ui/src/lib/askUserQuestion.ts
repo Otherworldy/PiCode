@@ -6,6 +6,7 @@ interface AskUserQuestionOption {
   id: string;
   label: string;
   description?: string;
+  preview?: string;
   placeholder?: string;
   requiresInput: boolean;
 }
@@ -83,6 +84,7 @@ function normalizeOption(value: unknown, index: number): AskUserQuestionOption |
     id,
     label,
     description: readString(value, ["description", "detail", "help", "hint"]),
+    preview: readString(value, ["preview"]),
     placeholder,
     requiresInput:
       readBoolean(value, CUSTOM_INPUT_FLAGS) || (index >= 0 && placeholder !== undefined),

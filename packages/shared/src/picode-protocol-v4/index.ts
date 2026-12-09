@@ -32,6 +32,7 @@ export * from "./input-intent.js";
 export * from "./plugin-context-submission.js";
 export * from "./forward-prompt.js";
 export * from "../picode-protocol/native-plugin-execution.js";
+export * from "../picode-protocol/native-plugin-tool-interaction.js";
 export * from "./submission.js";
 export * from "./fork.js";
 export * from "./controller.js";

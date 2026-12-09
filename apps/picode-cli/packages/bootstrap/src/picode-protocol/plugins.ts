@@ -1247,8 +1247,7 @@ export async function revokePluginCapabilitiesCommand(
       workspaceKey,
     });
     // 持久化成功后必须结算会话，即使管理请求已取消。
-    // 只撤成形状 UI 能力时还没有会话绑定可结算（执行侧绑定属于 task 1.3），
-    // 不动 ask/status 的现有绑定。
+    // 成形状授权由 runtime 的 grantsRevoked 事件通知待答复核；不撤销旧 ask/status 绑定。
     if (
       result.record &&
       (params.capabilities !== undefined || params.uiCapabilityIds === undefined)

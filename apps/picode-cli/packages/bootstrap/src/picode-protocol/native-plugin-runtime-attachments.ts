@@ -25,6 +25,7 @@ export class NativePluginRuntimeAttachments {
    */
   private readonly retiredConnectionGenerations = new Map<string, number>();
   private disposed = false;
+  private readonly answerClients=new Set<string>();
 
   constructor(private readonly authority: NativePluginAuthority) {}
 
@@ -35,7 +36,7 @@ export class NativePluginRuntimeAttachments {
    * 给出更大的值。旧连接迟到的 attach 不会把新连接的附件改回去，也不会绕开已关闭代次。
    */
   attachClient(
-    input: AttachmentIssueInput & { connectionGeneration: number },
+    input: AttachmentIssueInput & { connectionGeneration: number;toolInteractionVersion?:1 },
   ): NativePluginClientAttachment {
     if (this.disposed)
       throw runtimeError("plugin_runtime_stale_attachment", "Plugin runtime has closed");
@@ -76,6 +77,7 @@ export class NativePluginRuntimeAttachments {
     // 活动代次已高于关闭水位：栅栏不再需要，且不会随活动附件累积。
     this.retiredConnectionGenerations.delete(attachmentId);
     this.connectionGenerations.set(attachmentId, connectionGeneration);
+    if(input.toolInteractionVersion===1)this.answerClients.add(attachmentId);else this.answerClients.delete(attachmentId);
     return attachment;
   }
 
@@ -94,6 +96,7 @@ export class NativePluginRuntimeAttachments {
     if (active !== undefined) {
       if (connectionGeneration === active) {
         this.connectionGenerations.delete(attachmentId);
+        this.answerClients.delete(attachmentId);
         this.recordRetiredGeneration(attachmentId, connectionGeneration);
         this.authority.detachClient(attachmentId);
         return true;
@@ -124,6 +127,10 @@ export class NativePluginRuntimeAttachments {
    * 该附件最新实际连接代次（活动代次或近期已关闭的代次）；未知时为 `undefined`。
    * 供协议层区分「旧连接迟到」与「本来就没登记」，不暴露附件内容。
    */
+  hasWorkspaceClient(key:string):boolean{
+    for(const id of this.answerClients)if(this.authority.readAttachment(id)?.workspaceKey===key)return true;
+    return false;
+  }
   readConnectionGeneration(attachmentId: string): number | undefined {
     return (
       this.connectionGenerations.get(attachmentId) ??
@@ -133,6 +140,7 @@ export class NativePluginRuntimeAttachments {
 
   dispose(): void {
     this.disposed = true;
+    this.answerClients.clear();
     for (const attachmentId of this.connectionGenerations.keys())
       this.authority.detachClient(attachmentId);
     this.connectionGenerations.clear();

@@ -145,6 +145,7 @@ export type PiHostEvent =
       askQuestions?: UserInputQuestionPayload[];
       workId?: string;
     }
+  | { type:"tool_interaction_accepted"; toolCallId:string; summary:import("@picode/shared/picode-protocol-v4").InteractionSummary }
   | { type: "context_usage_changed" }
   | { type: "compaction_start"; reason?: string }
   | {
@@ -374,6 +375,7 @@ export interface CreatePiSessionInput {
   omitHostExtensions?: boolean;
   loadExtensions: boolean;
   checkPermission?: ToolPermissionCheck;
+  bindToolInteraction?: (input:Omit<import("./tool-interaction-calls.js").ToolInteractionBinding, "workspaceKey"|"sessionId">)=>import("./tool-interaction-calls.js").BoundToolInteraction|undefined;
   runNativePluginTool?: (
     binding: import("@picode/contracts").NativePluginToolBinding,
     args: unknown,

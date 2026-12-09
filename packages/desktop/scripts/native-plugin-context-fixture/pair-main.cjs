@@ -16,6 +16,9 @@ utilityProcess.fork = (path, ...args) => {
   if (normalize(path) === normalize(join(desktop, "out/host/index.js"))) host = child;
   return child;
 };
+const answerAck = require("./answer-ack-fault.cjs");
+globalThis.armAnswerAckLoss = answerAck.arm;
+globalThis.answerAckStatus = answerAck.status;
 const controller = createMobileRemotePairingController({
   selectAddress: () => "127.0.0.2",
   listenHost: "127.0.0.2",
@@ -37,13 +40,7 @@ const controller = createMobileRemotePairingController({
     const { port1, port2 } = new MessageChannelMain();
     return {
       port2,
-      port1: {
-        start: () => port1.start(),
-        close: () => port1.close(),
-        postMessage: (v) => port1.postMessage(v),
-        addEventListener: (_type, fn) => port1.on("message", fn),
-        removeEventListener: (_type, fn) => port1.off("message", fn),
-      },
+      port1: answerAck.wrap(port1),
     };
   },
 });

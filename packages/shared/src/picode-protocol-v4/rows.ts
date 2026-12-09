@@ -213,6 +213,14 @@ export type CuaAppIdentity = z.infer<typeof cuaAppIdentitySchema>;
 // V4 工具行与 Host 消息选择器共用形状，校验不等同于归属证明。
 export const assistantTranscriptMessageIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/u);
 
+/** Read-only answer history: no executable handles, paths or attachment bytes. */
+export const interactionSummarySchema = z.strictObject({
+  version:z.literal(1),title:z.string().min(1).max(65536),status:z.enum(["submitted","cancelled"]),
+  delivery:z.enum(["unconfirmed","returned","failed"]),
+  fields:z.array(z.strictObject({label:z.string().max(65536),selected:z.array(z.string().max(65536)).max(32).optional(),
+    text:z.string().max(65536).optional(),images:z.array(z.strictObject({ref:z.string().regex(/^ta_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u),displayName:z.string().max(200),mime:z.enum(["image/png","image/jpeg","image/webp"])})).max(8).optional()})).max(32),
+});
+export type InteractionSummary = z.infer<typeof interactionSummarySchema>;
 export const toolCallRowSchema = z.object({
   ...rowBaseFields,
   kind: z.literal("toolCall"),
@@ -229,6 +237,7 @@ export const toolCallRowSchema = z.object({
   status: z.enum(["inputStreaming", "pendingApproval", "running", "success", "error", "cancelled"]),
   inputText: z.string(),
   input: z.unknown().optional(),
+  interactionSummary: interactionSummarySchema.optional(),
   cuaApp: cuaAppIdentitySchema.optional(),
   output: toolOutputSchema.optional(),
   // display 解析失败只丢这张卡的载荷，不拒整条 row（理由见 toolDisplay.ts 的 toolOutputSchema

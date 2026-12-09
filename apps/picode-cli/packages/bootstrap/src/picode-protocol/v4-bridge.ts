@@ -2,6 +2,7 @@ import { SSH_CHAT_REF_PREFIX, SSH_CHAT_UPLOAD_PREFIX } from "@picode/shared/pico
 import { withSessionCreation } from "./runtime-resources.js";
 import {
   previewSessionFileRewind,
+  readAnswerHistoryImage,
   readSessionAttachment,
   writeSessionAttachment,
 } from "./session-files.js";
@@ -1667,7 +1668,11 @@ export function createConversationV4Gateway(
     },
     readBackgroundBashOutput: (sessionId, workId) =>
       readBackgroundBashOutputFromOwner(context, sessionId, workId),
+    verifyToolAnswerProof:(sessionId,id,proof)=>{
+      try{return !!context.sessions.get(sessionId)?.hosted?.ui.toolInteractions.verifyProof(id,proof);}catch{return false;}
+    },
     readSessionAttachment: async (sessionId, input) => {
+      if(input.ref.startsWith("ta_") && input.attachmentIndex!==undefined)return readAnswerHistoryImage(sessionId,input);
       const record = context.sessions.get(sessionId);
       if (!record) {
         throw new Error(`fault.attachment.sessionNotFound: ${sessionId}`);

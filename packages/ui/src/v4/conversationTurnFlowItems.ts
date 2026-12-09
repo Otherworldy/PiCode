@@ -68,7 +68,7 @@ function staysOutsideWorkFold(row: AssistantWorkRow): boolean {
   // 用户看到只剩一个标题，还必须再点一次才能读到报告——比直接铺一段正文更差。
   if (row.kind === "assistantText" && row.subagentSettlement) return true;
   // 问卷收进折叠后会被卸掉，展开前看起来像调用丢了。
-  return row.kind === "toolCall" && row.toolName === "AskUserQuestion";
+  return row.kind === "toolCall" && (row.toolName === "AskUserQuestion" || !!row.interactionSummary);
 }
 
 /** 压缩状态不进「已工作」折叠。跑完的轮默认收起，塞进去就变成没有「正在压缩上下文」。 */

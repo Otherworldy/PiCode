@@ -298,6 +298,7 @@ export interface PiCapabilityPorts {
     cwd: string,
     options?: { workspaceIdentity?: string },
   ): Promise<import("@picode/contracts").NativePluginToolBinding[]>;
+  verifyNativeInteractionImages?(binding:import("@picode/contracts").NativePluginToolBinding):boolean;
   verifyNativePluginTool?(binding: import("@picode/contracts").NativePluginToolBinding): boolean;
   verifyNativePluginToolInstall?(
     binding: import("@picode/contracts").NativePluginToolBinding,
@@ -306,6 +307,8 @@ export interface PiCapabilityPorts {
   verifyCapabilityBinding?(binding: NativePluginCapabilityBinding): boolean;
   /** 原生插件页面的 Host 级运行时授权 owner；未接通的宿主不提供。 */
   nativePluginRuntimeOwner?: NativePluginRuntimeOwnerPort;
+  /** Only a Host with a live authenticated answer-page route may publish a wait. */
+  canPresentToolInteraction?(scope:{workspaceKey:string;sessionId:string;pluginId:string;surfaceId:string}):boolean;
   /** 解析同包已启用 Pi Extension 并为其注入隔离 GUI 句柄。 */
   nativePluginPiExtensions?(input: {
     cwd: string;
@@ -318,6 +321,7 @@ export interface PiCapabilityPorts {
 
 export interface NativePluginPiExtensionEntry {
   pluginId: string;
+  toolInteractions?: readonly import("./tool-interaction-calls.js").RegisteredToolInteraction[];
   /** 子工具执行前复核所属工作区和安装代次。 */
   isCurrent?(): boolean;
   isModelRegistrationCurrent?(): boolean;

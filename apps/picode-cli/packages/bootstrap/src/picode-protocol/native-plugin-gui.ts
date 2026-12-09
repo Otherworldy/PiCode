@@ -2,6 +2,7 @@ import {
   getPluginUiSlot,
   isPluginModeContribution,
   isPluginUiContribution,
+  PLUGIN_TOOL_INTERACTION_RESPOND,
   PLUGIN_UI_KIND_VERSION,
   resolvePluginUiContribution,
   type PluginGuiFrozenContext,
@@ -265,7 +266,7 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
                 });
                 continue;
               }
-              if (!isPluginUiContribution(entry)) continue;
+              if (!isPluginUiContribution(entry) || entry.capabilities.includes(PLUGIN_TOOL_INTERACTION_RESPOND)) continue;
               if (op.kind!=="listContextProviders" && (entry.contextReferenceVersion || (op.slot && entry.slot !== op.slot) || (entry.slot==="session.composer.contextProvider" && entry.scope==="session" && !op.sessionId))) continue;
               const slotDesc = getPluginUiSlot(entry.slot);
               if (!slotDesc) continue;
@@ -629,7 +630,8 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
           await runtime.waitForAssembly();
           const assembled = runtime.listAssembledContributions(wKey).find((g) => g.pluginId === op.pluginId);
           const exists = assembled?.contributions.some(
-            (entry) => isPluginUiContribution(entry) && (entry.id === op.surfaceId || entry.surfaceId === op.surfaceId),
+            (entry) => isPluginUiContribution(entry) && !entry.capabilities.includes(PLUGIN_TOOL_INTERACTION_RESPOND) &&
+              (entry.id === op.surfaceId || entry.surfaceId === op.surfaceId),
           );
           if (!exists) {
             return { status: "error", code: "plugin_gui_unknown_surface", message: "Unknown plugin surface" };

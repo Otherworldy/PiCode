@@ -12,3 +12,4 @@ export * from "./native-ui/index.js";
 export * from "./workspace/index.js";
 
 export * from "./model-object.js";
+export * from "./tool-interaction.js";

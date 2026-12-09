@@ -4,6 +4,7 @@ import {
   getPluginUiCapability,
   getPluginUiEvent,
   getPluginUiSlot,
+  isToolInteractionCapability,
   PLUGIN_UI_APP_MODELS_READ_CAPABILITY,
   PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY,
   PLUGIN_UI_PLATFORM_SELECT_FILE_CAPABILITY,
@@ -241,6 +242,9 @@ function acceptsCapabilityScope(input: {
   container: string;
   renderer: unknown;
 }): boolean {
+  if (isToolInteractionCapability(input.capabilityId)) {
+    return input.entryScope === "session" && input.slot === "session.interaction" && input.renderer === "page";
+  }
   if (input.capabilityScope === input.entryScope) return true;
   if(input.capabilityId==="navigation.open"&&input.entryScope==="session"&&input.renderer==="page"&&(input.container==="panel"||input.container==="section"))return true;
   if (
@@ -426,6 +430,10 @@ function parseActionRequires(raw: unknown, actionId: string, capabilities: reado
   const ids: string[] = [];
   for (const value of raw) {
     const id = typeof value === "string" ? value.trim() : "";
+    if (isToolInteractionCapability(id)) {
+      fail(state, `action "${actionId}" cannot request the Host-owned interaction endpoint "${id}"`);
+      return null;
+    }
     if (!capabilities.includes(id)) {
       fail(state, `action "${actionId}" requires capability "${id}" that the entry does not declare`);
       return null;

@@ -12,6 +12,98 @@ import { PiToV4Projector } from "./projector.js";
 import { HostSessionRegistry, type HostedSession } from "./session-registry.js";
 import type { CreatePiSessionInput, PiSessionPort } from "./types.js";
 
+it("isolates pending tool pages by actual execution, workspace identity and installation", async () => {
+  const { ExtensionUiHost } = await import("./extension-ui-host.js");
+  const owner = new ExtensionUiHost(undefined, { workspaceKey: "remote:a", sessionId: "s" });
+  const other = new ExtensionUiHost(undefined, { workspaceKey: "remote:b", sessionId: "s" });
+  const changes: number[] = [];
+  let granted = true;
+  const accepted: string[] = [];
+  const source = {
+    record: async (receipt: { interactionId: string }) => {
+      accepted.push(receipt.interactionId);
+    },
+    pluginId: "capture",
+    surfaceId: "form",
+    generation: "install-a",
+    toolName: "inspect",
+    authorize: () => (granted ? ("available" as const) : ("not_granted" as const)),
+  };
+  const meta = { workspaceKey: "remote:a", sessionId: "s", toolCallId: "same-model-id", ...source };
+  const declaration = {
+    version: 1 as const,
+    title: "Evidence",
+    fields: [{ id: "note", label: "Note", accepts: ["text" as const] }],
+  };
+  const bind = () =>
+    owner.toolInteractions.bind(meta, () => changes.push(owner.snapshot().pending.length));
+  const idle = bind();
+  idle.close();
+  assert.deepEqual(changes, []);
+  const first = bind(),
+    second = bind();
+  const a = first.handle.request(declaration),
+    b = second.handle.request(declaration);
+  const [one, two] = owner.snapshot().pending;
+  assert.ok(one && two && one.interactionId !== two.interactionId);
+  assert.equal(one.payload.kind === "userInput" && one.payload.toolCallId, meta.toolCallId);
+  assert.equal(other.snapshot().pending.length, 0);
+  await assert.rejects(first.handle.request(declaration), { code: "already_requested" });
+  assert.equal(owner.respond({ id: one.interactionId, confirmed: true }), false);
+  assert.equal(owner.allowPendingApprovals(), false);
+  const client = {
+    ...meta,
+    interactionId: two.interactionId,
+    instanceId: "p2",
+    attachmentId: "desktop",
+    connectionGeneration: 1,
+    isCurrent: () => true,
+  };
+  assert.throws(
+    () => other.toolInteractions.review(one.interactionId, client, { status: "cancelled" }),
+    { code: "missing_target" },
+  );
+  assert.throws(
+    () =>
+      owner.toolInteractions.review(
+        one.interactionId,
+        { ...client, workspaceKey: "remote:b" },
+        { status: "cancelled" },
+      ),
+    { code: "stale_binding" },
+  );
+  assert.throws(
+    () =>
+      owner.toolInteractions.review(two.interactionId, client, {
+        status: "submitted",
+        answers: [{ fieldId: "wrong", text: "X" }],
+      }),
+    { code: "invalid_answer" },
+  );
+  const answer = { status: "submitted" as const, answers: [{ fieldId: "note", text: "B" }] };
+  const ticket = owner.toolInteractions.review(two.interactionId, client, answer);
+  answer.answers[0]!.text = "changed after review";
+  assert.throws(
+    () => owner.toolInteractions.review(one.interactionId, client, { status: "cancelled" }),
+    { code: "stale_binding" },
+  );
+  await owner.toolInteractions.confirm(two.interactionId, client, ticket);
+  assert.deepEqual(await b, { status: "submitted", answers: [{ fieldId: "note", text: "B" }] });
+  assert.deepEqual(accepted, [two.interactionId]);
+  assert.deepEqual(
+    owner.snapshot().pending.map((p) => p.interactionId),
+    [one.interactionId],
+  );
+  const revoked = assert.rejects(a, { code: "not_granted" });
+  granted = false;
+  owner.toolInteractions.recheck("capture");
+  await revoked;
+  await assert.rejects(bind().handle.request(declaration), { code: "not_granted" });
+  assert.equal(owner.snapshot().pending.length, 0);
+  first.close();
+  second.close();
+});
+
 it("applies an authorized tool policy without MCP and removes it on revoke", async () => {
   const root = await mkdtemp(join(tmpdir(), "picode-tool-policy-"));
   const binding: NativePluginCapabilityBinding = {
@@ -76,6 +168,159 @@ it("applies an authorized tool policy without MCP and removes it on revoke", asy
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it(
+  "real registered package tool remains executable on denial; a mounted route alone can publish one wait",
+  { timeout: 20000 },
+  async (t) => {
+    const { PluginGuiHub } = await import("./plugin-gui-hub.js");
+    const root = await mkdtemp(join(tmpdir(), "picode-execute-interaction-"));
+    const hub = new PluginGuiHub();
+    let session: HostedSession | undefined;
+    t.after(async () => {
+      await session?.dispose();
+      hub.dispose();
+      await rm(root, { recursive: true, force: true, maxRetries: 4 });
+    });
+    const entryPath = join(root, "tool.mjs"),
+      pluginId = "inspect@local";
+    await writeFile(
+      entryPath,
+      `
+  import { getToolInteraction } from "@picode/plugin-sdk";
+  export default function(pi) {
+    if (getToolInteraction(pi)) throw new Error("unexpected factory handle");
+    pi.registerTool({name:"inspect_case",label:"Inspect",description:"Inspect a case",
+      parameters:{type:"object",properties:{ask:{type:"boolean"}}},
+      async execute(id,args,signal,update,ctx){
+        let text="regular";
+        if(args.ask){try{
+          const a=await getToolInteraction(ctx).request({version:1,title:"Check",fields:[{id:"note",label:"Note",accepts:["text"]}]});
+          text=a.status;
+        }catch(e){text=e.code||e.message}}
+        return {content:[{type:"text",text}],details:{}};
+      }});
+  }`,
+    );
+    const { fixture } = await import("../test/fixtures/image-pipeline.js");
+    const f = await fixture(
+      t,
+      [false, true, true, true, false].flatMap((ask) => [
+        { tool: "inspect_case", args: { ask } },
+        {},
+      ]),
+    );
+    let access: "available" | "not_granted" = "not_granted",
+      route = false;
+    const create = createSdkSessionFactory({
+      agentDir: f.agentDir,
+      modelRuntime: f.modelRuntime,
+      capabilities: {
+        listSubagents: async () => [],
+        nativePluginPiExtensions: async ({ sessionId, workspaceIdentity }) => {
+          const handle = hub.mintSessionHandle({
+            sessionId,
+            pluginId,
+            workspaceKey: workspaceIdentity ?? root,
+          });
+          return {
+            entries: [
+              {
+                pluginId,
+                entryPath,
+                gui: handle.handle,
+                toolInteractions: [
+                  {
+                    toolName: "inspect_case",
+                    surfaceId: "answer",
+                    generation: "g",
+                    captureAccess: () => () => access,
+                  },
+                ],
+              },
+            ],
+            dispose: handle.dispose,
+          };
+        },
+      },
+    });
+    let pi: PiSessionPort | undefined;
+    const registry = new HostSessionRegistry({
+      storageRoot: root,
+      nativeSessionsRoot: join(root, "sessions"),
+      readTitleSummarySettings: async () => ({ enabled: false }),
+      capabilities: { listSubagents: async () => [], canPresentToolInteraction: () => route },
+      createSession: async (input) => (pi = await create(input)),
+    });
+    session = await registry.create({ workspacePath: root });
+    assert.equal(await pi!.setModel?.("mock", "image-model", "off"), true);
+    const turn = () => pi!.prompt("Inspect").then(() => session!.waitTurn());
+    const output = () => {
+      const row = session!.projector
+        .getSnapshot()
+        .rows.window.filter((r) => r.kind === "toolCall")
+        .at(-1);
+      return row?.kind === "toolCall" && row.output;
+    };
+    await turn();
+    assert.deepEqual(output(), { text: "regular" });
+    await turn();
+    assert.deepEqual(output(), { text: "not_granted" });
+    access = "available";
+    await turn();
+    assert.deepEqual(output(), { text: "unsupported_route" });
+    assert.equal(session.ui.snapshot().pending.length, 0);
+    route = true;
+    const waiting = Promise.withResolvers<string>();
+    const off = session.onDeltas(() => {
+      const p = session!.projector
+        .getSnapshot()
+        .pendingInteractions.find(
+          (i) => i.payload.kind === "userInput" && i.payload.toolInteraction,
+        );
+      if (p) waiting.resolve(p.interactionId);
+    });
+    const active = turn();
+    const id = await Promise.race([waiting.promise, active.then(() => undefined)]);
+    off();
+    assert.ok(id, JSON.stringify(output()));
+    const mount = {
+      workspaceKey: session.identity,
+      sessionId: session.sessionId,
+      pluginId,
+      surfaceId: "answer",
+      generation: "g",
+      interactionId: id,
+      instanceId: "host-page",
+      attachmentId: "desktop",
+      connectionGeneration: 1,
+      isCurrent: () => true,
+    };
+    const token = session.ui.toolInteractions.review(id, mount, {
+      status: "submitted",
+      answers: [],
+    });
+    await session.ui.toolInteractions.confirm(id, mount, token);
+    await active;
+    assert.deepEqual(output(), { text: "submitted" });
+    const entries = (await readFile(session.sessionFile, "utf8"))
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.equal(
+      entries.filter(
+        (e) =>
+          e.type === "custom" &&
+          e.customType === "picode-tool-interaction-accepted-v1" &&
+          e.data.interactionId === id,
+      ).length,
+      1,
+    );
+    access = "not_granted";
+    await turn();
+    assert.deepEqual(output(), { text: "regular" });
+  },
+);
 
 for (const profile of ["continuous", "replayable"] as const) {
   it(
@@ -348,7 +593,12 @@ for (const profile of ["desktop-continuous", "web-remote-replayable"] as const) 
       assert.equal(new Set(statuses().map(({ key }) => key)).size, 2);
       assert.equal(await invoke(binding, { text: "finishing", finish: true }, "call-1"), "done");
       assert.ok(changes.some((texts) => texts.includes("finishing")));
-      assert.deepEqual(statuses().map(({ text }) => text).sort(), ["before reload", "parallel"]);
+      assert.deepEqual(
+        statuses()
+          .map(({ text }) => text)
+          .sort(),
+        ["before reload", "parallel"],
+      );
       const reloaded = hosted.reloadResources();
       assert.deepEqual(statuses(), []);
       await reloaded;
@@ -379,3 +629,19 @@ for (const profile of ["desktop-continuous", "web-remote-replayable"] as const) 
     }
   });
 }
+
+it("freezes content against a submission key, reconciles ACK loss and rejects competing commands",async()=>{
+ const {ToolInteractionCalls}=await import("./tool-interaction-calls.js");
+ const scope={workspaceKey:"W",sessionId:"S",pluginId:"p",surfaceId:"form",generation:"g"};
+ const calls=new ToolInteractionCalls(scope);let writes=0;
+ const bound=calls.bind({...scope,toolCallId:"c",toolName:"inspect",authorize:()=>"available",record:async()=>{writes++;}},()=>{});
+ const wait=bound.handle.request({version:1,title:"Review",fields:[{id:"x",label:"X",accepts:["text"]}]});
+ const id=calls.pending()[0]!.interactionId;
+ const mount={...scope,interactionId:id,instanceId:"P",attachmentId:"A",connectionGeneration:1,isCurrent:()=>true};
+ const reviewed=calls.offer(id,mount,{status:"submitted",answers:[{fieldId:"x",text:"yes"}]},"key-A");
+ assert.throws(()=>calls.settle(id,{...reviewed,digest:"0".repeat(64)}));
+ await Promise.all([calls.settle(id,reviewed),calls.settle(id,reviewed)]);
+ await calls.settle(id,reviewed);
+ assert.throws(()=>calls.settle(id,{...reviewed,submissionKey:"key-B"}));
+ assert.equal(writes,1);assert.equal((await wait).status,"submitted");bound.close();
+});

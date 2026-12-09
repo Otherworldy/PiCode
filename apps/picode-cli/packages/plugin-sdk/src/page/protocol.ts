@@ -47,7 +47,19 @@ export interface ConnectPageOptions {
 export type PluginResourceSelection = {kind:"file";path:string}|{kind:"diff";path:string;staged:boolean}|{kind:"session"}|{kind:"message";messageId?:string}|{kind:"automation";automationId:string};
 export interface PluginResourceUse {resourceRef:string;startLine?:number;endLine?:number;actionKey?:string}
 export type PluginResourceResult={kind:"located"|"stale"|"unavailable"|"denied"}|{kind:"reference";resourceRef:string}|{kind:"receipt";receipt:{status:"accepted";runRef:string;expiresAt:number}|{status:"conflict"|"unavailable"|"pending_verification"}};
+export type InteractionPageAction =
+  | {op:"read"} | {op:"draft";fieldId:string;selected?:string[];text?:string}
+  | {op:"focusImage";fieldId:string} | {op:"review"};
+export type FieldDraft={fieldId:string;selected?:string[];text?:string;imageCount?:number};
+export type InteractionPageResponse = {kind:"draft";request:import("../tool-interaction.js").ToolInteractionRequest;fields:FieldDraft[];revision:number}
+  | {kind:"ok"} | {kind:"unavailable";code:string};
 export interface PluginPageConnection {
+  readonly interaction:{
+    read():Promise<InteractionPageResponse>;
+    setField(field:Omit<FieldDraft,"imageCount">):Promise<InteractionPageResponse>;
+    focusImage(fieldId:string):Promise<InteractionPageResponse>;
+    review():Promise<InteractionPageResponse>;
+  };
   issueResource(selection:PluginResourceSelection):Promise<PluginResourceResult>;
   openResource(use:PluginResourceUse):Promise<PluginResourceResult>;
   lookupAutomation(use:PluginResourceUse):Promise<PluginResourceResult>;

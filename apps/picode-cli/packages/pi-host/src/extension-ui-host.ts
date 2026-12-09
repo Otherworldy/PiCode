@@ -1,4 +1,5 @@
 import type { PendingInteraction } from "@picode/shared/picode-protocol-v4";
+import { ToolInteractionCalls } from "./tool-interaction-calls.js";
 import { ASK_TOOL_PRESENTATION } from "./presentation.js";
 import { EMPTY_PLUGIN_VIEW_REGISTRY, type PluginViewRegistry } from "./plugin-adapters/registry.js";
 import type { PiExtensionUiEvent, PiExtensionUiResponse } from "./types.js";
@@ -28,10 +29,13 @@ export class ExtensionUiHost {
   private widgets: ExtensionUiState["widgets"] = [];
   private statuses: ExtensionUiState["statuses"] = [];
 
-  constructor(private readonly views: PluginViewRegistry = EMPTY_PLUGIN_VIEW_REGISTRY) {}
+  readonly toolInteractions: ToolInteractionCalls;
+  constructor(private readonly views: PluginViewRegistry = EMPTY_PLUGIN_VIEW_REGISTRY, scope?: {workspaceKey:string;sessionId:string}) {
+    this.toolInteractions = new ToolInteractionCalls(scope);
+  }
 
   snapshot(): Omit<ExtensionUiState, "sideEffects"> {
-    return { pending: this.pending, widgets: this.widgets, statuses: this.statuses };
+    return { pending: [...this.pending,...this.toolInteractions.pending()], widgets: this.widgets, statuses: this.statuses };
   }
 
   askPermission(input: {
@@ -127,7 +131,7 @@ export class ExtensionUiHost {
       default:
         break;
     }
-    return { pending: this.pending, widgets: this.widgets, statuses: this.statuses, sideEffects };
+    return { ...this.snapshot(), sideEffects };
   }
 
   wait(id: string): Promise<PiExtensionUiResponse> {

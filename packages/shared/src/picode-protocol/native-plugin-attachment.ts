@@ -23,6 +23,7 @@ export const zcodeNativePluginAttachmentParamsSchema = z.discriminatedUnion("act
     action: z.literal("attach"),
     attachmentId: id,
     clientKind: z.enum(NATIVE_PLUGIN_CLIENT_KINDS),
+    toolInteractionVersion:z.literal(1).optional(),
     connectionGeneration,
     workspace: zcodeWorkspaceRefSchema,
   }),

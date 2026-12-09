@@ -64,6 +64,19 @@ const SKILL_CONTRIBUTIONS = {
 };
 
 describe("local install review", () => {
+  it("lists respond and images as separate session grants; ask is not a substitute", async () => {
+    const root = await writePluginDir(await tempDir("picode-review-interaction-"), {
+      contributions: { schemaVersion: 1, entries: [
+        { kind:"toolInteraction", id:"capture", version:1, registeredTool:"review_capture", surfaceId:"form" },
+        { kind:"ui", id:"form", version:1, renderer:"page", scope:"session", slot:"session.interaction",
+          page:{entry:"form/index.html"}, capabilities:["session.toolInteraction.respond","session.toolInteraction.images"] },
+      ] },
+    });
+    const review = await reviewPluginInstallTree({canAuthorize:true, pluginId:"review@picode-local", rootPath:root});
+    assert.ok(!review.capabilities.includes("ask"));
+    assert.deepEqual(review.uiCapabilities?.map(({id,scope,available})=>[id,scope,available]), [
+      ["session.toolInteraction.respond","session",true], ["session.toolInteraction.images","session",true]]);
+  });
   it("previews shaped ui capabilities without advertising unimplemented ones as available", async () => {
     const sourceRoot = await writePluginDir(await tempDir("picode-review-ui-source-"), {
       contributions: {
