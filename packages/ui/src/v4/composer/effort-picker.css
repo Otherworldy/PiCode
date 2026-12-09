@@ -1,0 +1,106 @@
+/* Only the effort control has a spectrum: the rest of the composer keeps its theme colors. */
+.composer-effort-panel {
+  background-color: color-mix(in oklab, var(--color-popover) 72%, var(--color-background));
+}
+
+.composer-effort-slider {
+  --effort-knob-size: 1.75rem;
+  --effort-tone: color-mix(
+    in oklch,
+    var(--color-sky-400),
+    var(--color-violet-500) var(--effort-position)
+  );
+  --effort-knob: var(--color-neutral-100);
+  --effort-star: color-mix(in srgb, var(--color-white) 68%, transparent);
+}
+
+.composer-effort-track {
+  background: var(--color-white);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+}
+
+.composer-effort-stops {
+  --effort-dot-size: 0.25rem;
+  inset-inline: calc((var(--effort-knob-size) - var(--effort-dot-size)) / 2);
+}
+
+.composer-effort-stop {
+  width: var(--effort-dot-size);
+  height: var(--effort-dot-size);
+  background: var(--color-neutral-400);
+}
+
+.composer-effort-stop[data-reached] {
+  background: var(--color-white);
+}
+
+/* 全局焦点重置会清掉控件自身的描边，把键盘焦点画在内部滑轨上。 */
+.composer-effort-slider:focus-visible .composer-effort-track {
+  outline: 2px solid var(--color-trajectory-reasoning);
+  outline-offset: 3px;
+}
+
+.composer-effort-fill {
+  width: var(--effort-position);
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in oklch, var(--color-blue-600), var(--effort-tone) 35%),
+    var(--effort-tone)
+  );
+}
+
+.composer-effort-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    radial-gradient(circle at 8% 16%, var(--effort-star) 0.6px, transparent 1.2px),
+    radial-gradient(circle at 16% 71%, var(--effort-star) 0.9px, transparent 1.5px),
+    radial-gradient(circle at 22% 45%, var(--effort-star) 0.5px, transparent 1.1px),
+    radial-gradient(circle at 30% 81%, var(--effort-star) 0.6px, transparent 1.2px),
+    radial-gradient(circle at 38% 29%, var(--effort-star) 0.5px, transparent 1.1px),
+    radial-gradient(circle at 45% 64%, var(--effort-star) 0.7px, transparent 1.2px),
+    radial-gradient(circle at 56% 26%, var(--effort-star) 0.6px, transparent 1.3px),
+    radial-gradient(circle at 65% 80%, var(--effort-star) 0.9px, transparent 1.6px),
+    radial-gradient(circle at 73% 41%, var(--effort-star) 0.6px, transparent 1.2px),
+    radial-gradient(circle at 84% 72%, var(--effort-star) 0.7px, transparent 1.2px),
+    radial-gradient(circle at 92% 24%, var(--effort-star) 0.6px, transparent 1.3px);
+}
+
+.composer-effort-travel {
+  inset-inline: calc(var(--effort-knob-size) / 2);
+  height: 0;
+}
+
+.composer-effort-thumb {
+  left: var(--effort-position);
+  width: var(--effort-knob-size);
+  height: var(--effort-knob-size);
+  transform: translate(-50%, -50%);
+  background: var(--effort-knob);
+  box-shadow:
+    0 0 0 1px var(--color-neutral-400),
+    0 2px 5px var(--color-border-hover);
+}
+
+@media (forced-colors: active) {
+  .composer-effort-track {
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+  .composer-effort-stop {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .composer-effort-stop[data-reached] {
+    background: HighlightText;
+  }
+  .composer-effort-fill {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  .composer-effort-thumb {
+    border: 2px solid CanvasText;
+    background: Canvas;
+  }
+}

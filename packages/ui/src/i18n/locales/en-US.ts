@@ -5236,6 +5236,10 @@ const enUS: Record<string, string> = {
     "Switch the task's permission and execution mode, such as default, plan, or accept edits.",
   "chat.toolbar.thoughtLevel.label": "Reasoning effort",
   "chat.toolbar.thoughtLevel.tooltip": "Thought level",
+  "chat.toolbar.model.withEffort": "{model} · {level}",
+  "chat.toolbar.model.changeCurrent": "Change model: {model}",
+  "chat.toolbar.thoughtLevel.choices": "{level}, show all effort levels",
+  "chat.toolbar.thoughtLevel.restorePreferred": "Restore preferred reasoning effort",
   "chat.toolbar.thoughtLevel.placeholder": "Select reasoning level",
   "chat.toolbar.thoughtLevel.description":
     "Adjust how much the agent thinks before answering. Higher effort is usually steadier but slower.",

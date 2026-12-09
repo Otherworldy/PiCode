@@ -18,6 +18,8 @@ const root = resolve(here, "../../../..");
 export async function launchNativePluginPanelFixture({
   onPhase,
   entryPoint = join(here, "fixture.tsx"),
+  aliases = {},
+  withStyles = false,
 } = {}) {
   onPhase?.("bundle");
   const tempRoot = process.platform === "win32" ? "D:/tmp" : "/tmp";
@@ -26,6 +28,7 @@ export async function launchNativePluginPanelFixture({
   const shared = JSON.parse(await readFile(join(root, "packages/shared/package.json"), "utf8"));
   await build({
     alias: {
+      ...aliases,
       "@": join(root, "packages/ui/src"),
       ...Object.fromEntries(
         Object.entries(shared.exports).map(([key, path]) => [
@@ -43,12 +46,40 @@ export async function launchNativePluginPanelFixture({
     format: "iife",
     jsx: "automatic",
     logLevel: "warning",
+    loader: { ".svg": "dataurl", ".png": "dataurl" },
     outfile: join(output, "fixture.js"),
     platform: "browser",
   });
+  if (withStyles) {
+    const [{ build: buildStyles }, { default: tailwind }] = await Promise.all([
+      import("vite"),
+      import("@tailwindcss/vite"),
+    ]);
+    await buildStyles({
+      root,
+      configFile: false,
+      plugins: [tailwind()],
+      logLevel: "warn",
+      build: {
+        outDir: output,
+        emptyOutDir: false,
+        rollupOptions: {
+          input: join(root, "packages/ui/src/styles.css"),
+          output: {
+            assetFileNames: (asset) =>
+              asset.names.some((name) => name.endsWith(".css"))
+                ? "app.css"
+                : "assets/[name]-[hash][extname]",
+          },
+        },
+      },
+    });
+  }
   await writeFile(
     join(output, "index.html"),
-    '<!doctype html><meta charset="utf-8"><div id="root"></div><script src="fixture.js"></script>',
+    '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+      (withStyles ? '<link rel="stylesheet" href="app.css">' : "") +
+      '<div id="root"></div><script src="fixture.js"></script>',
   );
   await writeFile(
     join(output, "main.cjs"),

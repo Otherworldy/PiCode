@@ -2,10 +2,8 @@
 /**
  * V4 composer 工具条。
  *
- * 展示件全部复用旧 chat-input-toolbar 的纯 props 组件（ModelConfigSelect /
- * ChatModeSwitchControl / ThoughtLevelCycleControl / ChatContextUsage），外观与旧
- * ChatInputToolbar 对齐；但状态编排是全新 v4 wiring，不复活旧 ChatInputToolbar 的
- * effect 链 / 旧协议写路径：
+ * 模型、模式和用量沿用已有展示组件，思考档位使用聊天专用滑块。
+ * 状态编排仍走 V4，不复用旧工具栏的 effect 链或协议写入路径：
  * - 当前模型/档位来自 Composer；已用量来自 snapshot.usage.contextWindow
  * - 总量优先用所选模型目录里的 contextWindow。会话模型要等提交才写入，
  *   不能把圆环停在默认模型容量上
@@ -39,7 +37,7 @@ import type {
   SessionPhase,
   SessionUsageState,
 } from "@picode/shared/picode-protocol-v4";
-import { ModelConfigSelect, type ModelSelectGroup } from "@/ModelConfigSelect.js";
+import type { ModelSelectGroup } from "@/ModelConfigSelect.js";
 import { useComposerModelMenuItems } from "@/v4/composer/useComposerModelMenuItems.js";
 import { Button } from "@/components/ui/button.js";
 import { ChatContextUsage } from "@/chat-input-toolbar/display.js";
@@ -52,8 +50,11 @@ import {
   hasChatStartPlanBalance,
   type ChatStartPlanBalanceConfig,
 } from "@/chat-input-toolbar/StartPlanContextBalance.js";
-import { ThoughtLevelCycleControl } from "@/chat-input-toolbar/ThoughtLevelCycleControl.js";
-import { getNextThoughtLevelValue } from "@/chat-input-toolbar/thoughtLevelOptions.js";
+import { ComposerModelPicker } from "@/v4/composer/ComposerModelPicker.js";
+import {
+  getNextThoughtLevelValue,
+  sortComposerThoughtLevels,
+} from "@/chat-input-toolbar/thoughtLevelOptions.js";
 import type { V4ComposerConfigPicker } from "@/v4/composer/configPickerState.js";
 import { useToolbarShortcutBindings } from "@/v4/composer/toolbarShortcuts.js";
 import {
@@ -414,7 +415,6 @@ function V4ComposerModelControlsImpl({
   });
   const openSettingsTab = useTabStore((state) => state.openSettingsTab);
   const modelTriggerRef = useRef<HTMLSpanElement | null>(null);
-  const thoughtTriggerRef = useRef<HTMLSpanElement | null>(null);
   // Ctrl+M 热键：递增 openRequestKey 请求 ModelConfigSelect 打开菜单（旧 handleOpenModelMenuShortcut 语义）。
   const [modelMenuOpenRequestKey, setModelMenuOpenRequestKey] = useState(0);
   const [recoveryPending, setRecoveryPending] = useState(false);
@@ -845,6 +845,7 @@ function V4ComposerModelControlsImpl({
     if (!draftModelThoughtOption) return null;
     return {
       ...draftModelThoughtOption,
+      options: sortComposerThoughtLevels(draftModelThoughtOption.options ?? []),
       currentValue: resolveDraftThoughtCurrentValue({
         thought: effectiveConfig.thought,
         thoughtLevels: draftModelThoughtOption.options?.map((option) => option.value) ?? [],
@@ -854,14 +855,14 @@ function V4ComposerModelControlsImpl({
 
   const handleThoughtValueChange = useCallback(
     (value: string) => {
-      if (!effectiveConfig) return;
-      if (!value.trim()) {
-        // 跨模型受控 Select 重建时可能抛出一次空 value；它不是用户选择，
-        // 若继续上抛会把模型 intent 标成 superseded，导致 accepted 模型无法写入全局元组。
-        logger.debug("[v4-toolbar] ignore synthetic empty thought change", {
-          model: effectiveConfig.model,
-          provider: effectiveConfig.provider,
-        });
+      if (
+        !effectiveConfig ||
+        disabled ||
+        recoveryPending ||
+        !value.trim() ||
+        value === thoughtOption?.currentValue ||
+        !thoughtOption?.options?.some((entry) => entry.value === value)
+      ) {
         return;
       }
       onSelectThought(value, {
@@ -869,24 +870,14 @@ function V4ComposerModelControlsImpl({
         model: effectiveConfig.model,
       });
     },
-    [effectiveConfig, onSelectThought],
+    [disabled, effectiveConfig, onSelectThought, recoveryPending, thoughtOption],
   );
 
-  // Ctrl+T 热键：按目录顺序循环下一次 Submission 的思考深度。
+  // 滑块与循环快捷键共用 Composer 提交入口，不各自维护下一次请求的档位。
   const handleCycleThoughtLevel = useCallback(() => {
-    if (!thoughtOption || thoughtOption.type !== "select") {
-      return;
-    }
-    const nextValue = getNextThoughtLevelValue(thoughtOption);
-    if (nextValue == null) {
-      return;
-    }
-    if (!effectiveConfig) return;
-    onSelectThought(nextValue, {
-      provider: effectiveConfig.provider,
-      model: effectiveConfig.model,
-    });
-  }, [effectiveConfig, onSelectThought, thoughtOption]);
+    const next = thoughtOption && getNextThoughtLevelValue(thoughtOption);
+    if (next != null) handleThoughtValueChange(next);
+  }, [handleThoughtValueChange, thoughtOption]);
 
   const contextCapacity = useMemo(
     () =>
@@ -927,6 +918,15 @@ function V4ComposerModelControlsImpl({
   // 有可选组时正常显示；无组但有「管理模型」入口时也显示，避免用户零模型入口。
   const modelMenuEnabled = !disabled && !recoveryPending && modelSelectionState.status === "ready";
   const selectedModel = effectiveConfig?.modelSelection ?? null;
+  const preferred = modelSelectionView?.preferredSelection;
+  const preferredThought =
+    selectedModel &&
+    preferred &&
+    selectedModel.providerId === preferred.providerId &&
+    selectedModel.modelId === preferred.modelId &&
+    selectedModel.options?.pluginConfiguration === preferred.options?.pluginConfiguration
+      ? preferred.options?.reasoningLevel
+      : undefined;
   const rawModelValue = selectedModel
     ? encodeCustomModelValue(selectedModel.providerId, selectedModel.modelId)
     : "";
@@ -992,10 +992,10 @@ function V4ComposerModelControlsImpl({
   const modelPickerAvailable = modelMenuEnabled && modelMenuVisible;
   useLayoutEffect(() => {
     // 目录失效时清除受控开关，避免选择器恢复后沿用旧的打开状态。
-    if (!modelPickerAvailable && activeConfigPicker === "model") {
-      handleModelPickerOpenChange(false);
+    if (!modelPickerAvailable && (activeConfigPicker === "model" || activeConfigPicker === "thought")) {
+      onConfigPickerOpenChange(activeConfigPicker, false);
     }
-  }, [activeConfigPicker, handleModelPickerOpenChange, modelPickerAvailable]);
+  }, [activeConfigPicker, onConfigPickerOpenChange, modelPickerAvailable]);
   const providerSubmenuClassName = undefined;
   useToolbarShortcutBindings({
     hasAnyOption: Boolean(modelOption) || Boolean(thoughtOption),
@@ -1068,7 +1068,7 @@ function V4ComposerModelControlsImpl({
           })}
         </span>
       ) : modelMenuVisible ? (
-        <ModelConfigSelect
+        <ComposerModelPicker
           modelGroups={visibleModelGroups}
           additionalMenuItems={modelMenuItems}
           normalizedValue={normalizedModelValue}
@@ -1085,7 +1085,6 @@ function V4ComposerModelControlsImpl({
           isItemLocked={isModelOptionLocked}
           onValueChange={selectModel}
           disabled={!modelMenuEnabled}
-          tooltipTitle={modelTriggerDisplay.fullLabel}
           shortcutLabel={modelShortcutLabel}
           triggerRef={modelTriggerRef}
           open={modelPickerAvailable && activeConfigPicker === "model"}
@@ -1098,23 +1097,22 @@ function V4ComposerModelControlsImpl({
           triggerIconClassName="hidden group-data-[composer-model-icon=true]/toolbar:inline-flex"
           focusSelectorOnClose={V4_COMPOSER_INPUT_SELECTOR}
           providerSubmenuClassName={providerSubmenuClassName}
-        />
-      ) : null}
-      {thoughtOption ? (
-        <ThoughtLevelCycleControl
-          composerCollapsePriority={3}
-          labelVisibilityClassName="inline-flex"
-          indicatorClassName="block"
-          option={thoughtOption}
-          onValueChange={handleThoughtValueChange}
-          disabled={disabled || recoveryPending}
+          thoughtOption={thoughtOption}
+          preferredLevel={preferredThought}
+          gestureKey={JSON.stringify([
+            workspaceIdentity?.trim() || workspacePath,
+            sessionId,
+            effectiveConfig?.provider,
+            effectiveConfig?.model,
+            effectiveConfig?.modelSelection?.options?.pluginConfiguration,
+            // 原始目录变化即取消旧手势，即使排序后仍显示相同的档位顺序。
+            draftModelThoughtOption?.options?.map((entry) => entry.value),
+          ])}
+          onChooseEffort={handleThoughtValueChange}
           intl={intl}
-          provider={displayProvider}
-          shortcutLabel={thoughtShortcutLabel}
-          triggerRef={thoughtTriggerRef}
-          open={activeConfigPicker === "thought"}
-          onOpenChange={handleThoughtPickerOpenChange}
-          restoreFocusSelector={V4_COMPOSER_INPUT_SELECTOR}
+          effortShortcutLabel={thoughtShortcutLabel}
+          effortOpen={activeConfigPicker === "thought"}
+          onEffortOpenChange={handleThoughtPickerOpenChange}
         />
       ) : null}
     </>

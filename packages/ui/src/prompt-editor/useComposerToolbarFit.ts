@@ -23,7 +23,7 @@ function fitComposerToolbar(root: HTMLElement) {
             root.getBoundingClientRect().width
         : 0,
     );
-  // 前四档依次收起 Computer、mode、Plan、think 文字，不能合并裁决。
+  // 依次收起 Computer、mode、Plan 和合并模型按钮内的档位文字，优先保留模型名。
   for (const priority of ["0", "1", "2", "3"]) {
     if (overflow() <= 0) return;
     for (const control of controls) {
@@ -36,10 +36,6 @@ function fitComposerToolbar(root: HTMLElement) {
   if (root.querySelector(".composer-provider-prefix")) {
     root.dataset.composerProviderCompact = "true";
   }
-  if (overflow() <= 0) return;
-  const thought = root.querySelector<HTMLElement>("[data-composer-thought-control]");
-  if (thought) thought.dataset.composerCompact = "icon";
-  // think 去掉绿条后重新测量；只差这点宽度时应保留完整模型名。
   if (overflow() <= 0) return;
   root.dataset.composerModelIcon = "true";
 }

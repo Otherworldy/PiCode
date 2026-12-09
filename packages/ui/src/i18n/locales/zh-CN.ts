@@ -4912,6 +4912,10 @@ const zhCN: Record<string, string> = {
   "chat.toolbar.mode.description": "切换当前任务的权限/执行模式，例如默认、计划或接受编辑。",
   "chat.toolbar.thoughtLevel.label": "推理强度",
   "chat.toolbar.thoughtLevel.tooltip": "思考级别",
+  "chat.toolbar.model.withEffort": "{model} · {level}",
+  "chat.toolbar.model.changeCurrent": "更换模型：{model}",
+  "chat.toolbar.thoughtLevel.choices": "{level}，查看全部档位",
+  "chat.toolbar.thoughtLevel.restorePreferred": "恢复首选思考档位",
   "chat.toolbar.thoughtLevel.placeholder": "选择思考档位",
   "chat.toolbar.thoughtLevel.description":
     "调整回答前的思考深度。通常越高越稳，但响应也会更慢一些。",

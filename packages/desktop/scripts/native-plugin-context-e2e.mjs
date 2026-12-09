@@ -1,3 +1,4 @@
+import { selectComposerEffort } from "./composer-picker-test-utils.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -273,8 +274,7 @@ try {
     const previous = modelCalls.length;
     const config = p.getByTestId("v4-model-config");
     if (!(await config.getAttribute("data-thought"))) {
-      await p.getByTestId("chat-thought-level-select-trigger").click();
-      await p.getByRole("option", { name: /^(关闭|off)$/i }).click();
+      await selectComposerEffort(p, "off");
     }
     if (process.argv.includes("--diagnose"))
       console.log("Send controls:", await config.evaluate((n) => ({ ...n.dataset })));
