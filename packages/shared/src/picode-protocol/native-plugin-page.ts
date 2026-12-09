@@ -1,4 +1,5 @@
 import {pageResourceIntent,pageResourceResult} from "./native-plugin-resource-action.js";
+import {interactionPageIntent,interactionPageReply} from "./native-plugin-tool-interaction.js";
 import {pageDecisionIntent,pageDecisionResult} from "./native-plugin-decision.js";
 import { z } from "zod";
 import { zcodeNativePluginGuiSlotSchema } from "./native-plugin-gui.js";
@@ -50,6 +51,7 @@ const configureSettingsPage = z.strictObject({
 });
 
 const pageResource=z.strictObject({kind:z.literal("pageResource"),workspace,instanceId,intent:pageResourceIntent});
+const interactionPage=z.strictObject({kind:z.literal("interactionPage"),workspace,instanceId,intent:interactionPageIntent});
 const decisionReview=z.strictObject({kind:z.literal("decisionReview"),workspace,instanceId,intent:pageDecisionIntent});
 const queryApi = z.strictObject({ kind: z.literal("queryApi"), workspace, instanceId, query: zcodeNativePluginApiQuerySchema });
 
@@ -61,7 +63,7 @@ const pageControlOperations = [
     pluginId,
     contributionId,
     slot: zcodeNativePluginGuiSlotSchema.optional(),
-    sessionId: sessionId.optional(),
+    sessionId: sessionId.optional(), interactionId:z.string().regex(/^tiq_[a-f0-9-]{36}$/).optional(),
   }),
   z.strictObject({ kind: z.literal("close"), workspace, instanceId }),
   z.strictObject({ kind: z.literal("recheckCopyText"), workspace, instanceId }),
@@ -74,7 +76,7 @@ const pageControlOperations = [
   listSettingsPages,
   openSettingsPage,
   configureSettingsPage,
-  queryApi,decisionReview,pageResource,
+  queryApi,decisionReview,pageResource,interactionPage,
 ] as const;
 
 export const zcodeNativePluginPageTargetSchema = z.discriminatedUnion("kind", pageControlOperations);
@@ -120,7 +122,7 @@ export const zcodeNativePluginPageParamsSchema = z.discriminatedUnion("kind", [
   listSettingsPages.extend(connection.shape),
   openSettingsPage.extend(connection.shape),
   configureSettingsPage.extend(connection.shape),
-  pageResource.extend(connection.shape),decisionReview.extend(connection.shape),
+  pageResource.extend(connection.shape),decisionReview.extend(connection.shape),interactionPage.extend(connection.shape),
   zcodeNativePluginPageReadSchema,
   zcodeNativePluginPageReadPreviewSchema,
 ]);
@@ -164,7 +166,7 @@ const pageControlResults = [
   z.strictObject({ status: z.literal("closed") }),
   z.strictObject({ status: z.literal("copyTextRecheck"), authorized: z.boolean() }),
   zcodeNativePluginPageQueryApiResultSchema,
-  pageResourceResult,pageDecisionResult,
+  pageResourceResult,pageDecisionResult,z.strictObject({status:z.literal("interactionPage"),reply:interactionPageReply}),
   z.strictObject({
     status: z.literal("previewRegistered"),
     previewToken: token,
@@ -178,7 +180,7 @@ export const ZCODE_NATIVE_PLUGIN_PAGE_CONTROL_STATUS = {
   listSettingsPages: "listedSettingsPages",
   openSettingsPage: "openedSettingsPage",
   configureSettingsPage: "saved",
-  pageResource:"pageResource",decisionReview:"decisionReview",
+  interactionPage:"interactionPage",pageResource:"pageResource",decisionReview:"decisionReview",
   open: "opened",
   close: "closed",
   recheckCopyText: "copyTextRecheck",

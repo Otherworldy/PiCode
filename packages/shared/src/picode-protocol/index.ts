@@ -76,6 +76,7 @@ export * from "./native-plugin-gui.js";
 export * from "./native-plugin-context-reference.js";
 export * from "./native-plugin-execution.js";
 export * from "./native-plugin-decision.js";
+export * from "./native-plugin-tool-interaction.js";
 export * from "./native-plugin-session-history.js";
 export * from "./native-plugin-session-selection.js";
 export * from "./native-plugin-page.js";

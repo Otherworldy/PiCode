@@ -214,7 +214,9 @@ export function createNativePluginAttachment(input: {
     }
     const owner = current ?? { client, workspace };
     registrations.set(key, owner);
-    const result = await send(client, parsed.data);
+    // 旧 CLI 的严格 schema 会完整拒绝新字段；仅这种明确未执行的回执可降级重试登记。
+    let result=await send(client,parsed.data.action==="attach"?{...parsed.data,toolInteractionVersion:1}:parsed.data);
+    if(result.status==="error"&&result.code==="invalid-operation"&&!disposed&&!client.isDisposed)result=await send(client,parsed.data);
     if (disposed || client.isDisposed || registrations.get(key) !== owner) {
       return { status: "error", code: "invalid-operation" };
     }

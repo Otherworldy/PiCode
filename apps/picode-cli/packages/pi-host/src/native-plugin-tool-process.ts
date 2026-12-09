@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { basename, resolve } from "node:path";
 import type { Readable } from "node:stream";
-import { ZCODE_NATIVE_PLUGIN_HOST_COMMAND, type NativePluginToolBinding } from "@picode/contracts";
+import { ZCODE_NATIVE_PLUGIN_HOST_COMMAND, isToolInteractionRequest, isToolInteractionResult, type ToolInteractionRequest, type ToolInteractionResult, type ToolInteractionAnswer } from "@picode/contracts";
 
 /* eslint-disable max-lines -- 帧解析、环境白名单与一次性子进程的生命周期共用同一份协议语义，拆开会让取消/回收边界分叉。 */
 
@@ -58,7 +58,7 @@ export interface NativePluginToolInvocationInput {
   /** 插件根：子进程 cwd。 */
   rootPath: string;
   args: unknown;
-  kind: NativePluginToolBinding["kind"];
+  kind: "ask" | "status";
   /** Trusted host context for scoped local-session tools; never sourced from args. */
   sessionContext?: { sessionId: string; workspaceDir: string };
   /** Stop session, revocation, or timeout aborts; success must not escape after abort. */
@@ -349,15 +349,25 @@ export function resolveNativePluginToolRuntime(input: {
  * 失败一律 reject，错误对象带 `code`（见 `NativePluginToolErrorCode`）。
  */
 export function invokeNativePluginTool(input: NativePluginToolInvocationInput): Promise<string> {
-  return new Promise<string>((promiseResolve, promiseReject) => {
+  return invokeChild(input).then(result => {
+    if (typeof result !== "string") throw protocolError("Unexpected interaction result");
+    return result;
+  });
+}
+type InteractionInput = Omit<NativePluginToolInvocationInput,"kind"|"ask"|"status"> & {
+  request(value:ToolInteractionRequest,signal:AbortSignal):Promise<ToolInteractionAnswer>;
+};
+export async function invokeInteractionTool(input:InteractionInput):Promise<ToolInteractionResult>{
+  const result=await invokeChild({...input,kind:"toolInteraction"});
+  if(typeof result==="string")throw protocolError("Expected an interaction result");
+  return result;
+}
+function invokeChild(input:NativePluginToolInvocationInput | (InteractionInput & {kind:"toolInteraction"})): Promise<string|ToolInteractionResult>{
+  return new Promise((promiseResolve, promiseReject) => {
     const phaseTimeoutMs = resolvePhaseTimeoutMs(input.phaseTimeoutMs);
-    const { kind, status } = input;
-    if (kind !== "ask" && kind !== "status") {
-      throw toolError(
-        "plugin_tool_invalid_input",
-        "Native plugin tool requires an ask or status binding",
-      );
-    }
+    const {kind}=input;
+    const status="status" in input ? input.status : undefined;
+    if(kind!=="ask" && kind!=="status" && kind!=="toolInteraction") throw toolError("plugin_tool_invalid_input","Unknown native tool binding");
     const runtime = resolveNativePluginToolRuntime({ entryPath: input.entryPath });
     const detachers: Array<() => void> = [];
     const notificationTimes: number[] = [];
@@ -413,7 +423,7 @@ export function invokeNativePluginTool(input: NativePluginToolInvocationInput): 
       if (settled) return;
       settled = true;
       // stderr 是插件自己写的内容：只留在本地诊断，绝不拼进回给模型的错误信息。
-      if (stderrTail.trim().length > 0) {
+      if (kind!=="toolInteraction" && stderrTail.trim().length > 0) {
         const code = (error as NodeJS.ErrnoException).code ?? "failed";
         console.warn(
           `pi-host native plugin tool ${code}: ${error.message}${stderrSuffix(stderrTail)}`,
@@ -423,7 +433,7 @@ export function invokeNativePluginTool(input: NativePluginToolInvocationInput): 
       promiseReject(error);
     }
 
-    function succeed(text: string): void {
+    function succeed(text: string|ToolInteractionResult): void {
       if (settled) return;
       // 已终止的调用不得返回成功结果，即使子进程在同一时刻写回了 result。
       if (input.signal.aborted) {
@@ -456,6 +466,7 @@ export function invokeNativePluginTool(input: NativePluginToolInvocationInput): 
       // 等用户期间不放计时器：这里可能等很久，取消/停止只能经由 abort。
       let outcome: NativePluginToolAskOutcome;
       try {
+        if(input.kind!=="ask")throw protocolError("Not an ask binding");
         outcome = await input.ask(questions, human.signal);
       } catch (error) {
         // 端口自己的失败（撤销、无效问卷）原样抛出：包装成 plugin_tool_failed 会把
@@ -479,6 +490,25 @@ export function invokeNativePluginTool(input: NativePluginToolInvocationInput): 
 
     const handleFrame = (value: unknown): void => {
       if (settled) return;
+      if(input.kind==="toolInteraction" && isRecord(value)){
+        if(value.type==="interaction"){
+          if(asked || Object.keys(value).length!==2 || !isToolInteractionRequest(value.request)){
+            fail(protocolError("Invalid or repeated interaction"));return;
+          }
+          asked=true;phase="awaitingHuman";stopTimer();
+          void Promise.resolve().then(()=>input.request(value.request as ToolInteractionRequest,human.signal)).then(answer=>{
+            if(settled)return;
+            phase="postAnswer";
+            if(!write({type:"answer",result:answer}))throw protocolError("Cannot write interaction answer");
+            startPhaseTimer();
+          }).catch(e=>fail(asToolError(e)));
+          return;
+        }
+        if(value.type==="result"){
+          if(phase==="awaitingHuman" || !isToolInteractionResult(value)){fail(protocolError("Invalid interaction result"));return;}
+          succeed(value);return;
+        }
+      }
       const parsed = parseChildFrame(value);
       if ("problem" in parsed) {
         fail(protocolError(parsed.problem));

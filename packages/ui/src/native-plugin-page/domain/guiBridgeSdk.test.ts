@@ -7,6 +7,8 @@ import type {
 } from "@picode/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativePluginPageGuiBridgeConfig } from "../contract.js";
+import {AnswerDraft} from "./toolAnswerDraft.js";
+import {answerPageAction} from "./guiBridgeInteraction.js";
 import { createNativePluginPageChannel } from "./channel.js";
 import { createNativePluginPageGuiBridge } from "./guiBridge.js";
 
@@ -34,7 +36,7 @@ function frame(instanceId: string, handshake: (message: unknown, port: MessagePo
   return doc;
 }
 
-function mount(id: string, surfaceId: string, events: Emitter<Packet>, request: Request, queryApi?: NativePluginPageGuiBridgeConfig["queryApi"]) {
+function mount(id: string, surfaceId: string, events: Emitter<Packet>, request: Request, queryApi?: NativePluginPageGuiBridgeConfig["queryApi"], interaction?: NativePluginPageGuiBridgeConfig["interaction"]) {
   const binding = {
     pluginId: "demo",
     contributionId: surfaceId,
@@ -50,7 +52,7 @@ function mount(id: string, surfaceId: string, events: Emitter<Packet>, request: 
       workspace,
       surfaceId,
       sessionId: "session-a",
-      queryApi,
+      queryApi, interaction,
       service: { request, onGuiEvent: () => events.event },
     },
   });
@@ -86,6 +88,24 @@ function snapshot(
 }
 
 describe("published page SDK with the native GUI bridge", () => {
+  it("isolates two calls on the same answer surface, freezes reviewed fields and never dispatches a generic confirm",async()=>{
+    const bus=new Emitter<Packet>(), request=vi.fn<Request>();
+    const open=(id:string)=>{
+      const draft=new AnswerDraft({version:1,title:"Evidence",fields:[{id:"note",label:"Note",accepts:["text"]}]});
+      const hosted=mount(id,"evidence",bus,request,undefined,(action)=>answerPageAction(draft,action,()=>false,async()=>{draft.freeze(false);return true;}));
+      return hosted.opened;
+    };
+    const [a,b]=await Promise.all([open("first"),open("second")]);
+    await a.interaction.setField({fieldId:"note",text:"one"});await b.interaction.setField({fieldId:"note",text:"two"});
+    expect(await a.interaction.review()).toEqual({kind:"ok"});
+    expect(await a.interaction.setField({fieldId:"note",text:"changed"})).toEqual({kind:"unavailable",code:"frozen"});
+    expect(await a.interaction.read()).toMatchObject({kind:"draft",fields:[{text:"one"}]});
+    expect(await b.interaction.read()).toMatchObject({kind:"draft",fields:[{text:"two"}]});
+    await expect(a.call("resolveInteraction",{trusted:true})).rejects.toMatchObject({code:"unsupported_route"});
+    expect(request).not.toHaveBeenCalled();
+    a.dispose();await expect(a.interaction.read()).rejects.toMatchObject({code:"disconnected"});b.dispose();
+  });
+
   it("answers queries using only the bound page inspector, never the action dispatch", async () => {
     const bus = new Emitter<Packet>();
     const request: Request = async op => {

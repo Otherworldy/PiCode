@@ -17,6 +17,8 @@ export {
 export { createEmptySnapshot } from "./snapshot.js";
 export { PiToV4Projector } from "./projector.js";
 export { HostQueue, type QueueConsumerClaim } from "./host-queue.js";
+export type { ToolAnswerMedia, AnswerMediaAsset } from "./tool-interaction-media.js";
+export type { ToolInteractionCalls, InteractionOffer, RegisteredToolInteraction, ToolInteractionAccess, ToolInteractionReceipt, ToolInteractionMount } from "./tool-interaction-calls.js";
 export { ExtensionUiHost } from "./extension-ui-host.js";
 export { CommandBridge, sendDelivery } from "./command-bridge.js";
 export {

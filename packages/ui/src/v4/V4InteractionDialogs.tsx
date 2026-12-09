@@ -27,6 +27,8 @@ import {
 } from "@/v4/pendingInteractionAdapter.js";
 import { V4UserInputDialog } from "@/v4/V4UserInputDialog.js";
 import { useV4Conversation } from "@/v4/V4ConversationContext.js";
+import {NativePluginEmbeddedPage} from "@/native-plugin-page/index.js";
+import type {InteractionPageOffer} from "@picode/shared";
 import { PluginSectionHost } from "@/native-plugin-gui/index.js";
 
 interface V4InteractionDialogsProps {
@@ -118,7 +120,8 @@ export function V4InteractionDialogs({
   const pending =
     currentSnapshot?.pendingInteractions.find(
       (interaction) =>
-        interaction.payload.kind === "permission" || interaction.payload.kind === "userInput",
+        interaction.payload.kind === "permission" ||
+        (interaction.payload.kind === "userInput" && !interaction.payload.toolInteraction),
     ) ?? null;
   const workspaceHookReview = currentSnapshot?.pendingInteractions.find(
     (interaction) => interaction.payload.kind === "workspaceHookReview",
@@ -199,6 +202,7 @@ export function V4InteractionDialogs({
         freeText?: string;
         action?: "accept" | "decline" | "cancel";
         content?: Record<string, unknown>;
+        toolInteraction?:InteractionPageOffer;
       },
     ) => {
       const envelope = createCommandEnvelope({
@@ -207,6 +211,7 @@ export function V4InteractionDialogs({
         payload: { interactionId, answer },
       });
       // 权限/freeText/content 不落盘；registry 只持摘要，用于 ACK 丢失后的 query 对账。
+      if(answer.toolInteraction)envelope.commandId=answer.toolInteraction.submissionKey;
       pendingCommandRegistry.record(envelope);
       try {
         const ack = await sendCommand(envelope);
@@ -311,6 +316,8 @@ export function V4InteractionDialogs({
   }, [pending?.autoResolution, pending?.interactionId, sendSnoozeOnce]);
 
   if (!pending) {
+    const pages=currentSnapshot?.pendingInteractions.flatMap(i=>i.payload.kind==="userInput"&&i.payload.toolInteraction?[{id:i.interactionId,title:i.payload.prompt,...i.payload.toolInteraction}]:[])??[];
+    if(pages.length)return <div className="space-y-2">{pages.map(p=><NativePluginEmbeddedPage key={p.id} pluginId={p.pluginId} contributionId={p.surfaceId} sessionId={sessionId} title={p.title} workspacePath={workspacePath} workspaceIdentity={workspaceIdentity} remoteSessionId={remoteSessionId} interaction={{id:p.id,confirm:proof=>resolveInteraction(p.id,{toolInteraction:proof})}}/>)}</div>;
     return <PluginSectionHost sessionId={sessionId} slot="session.interaction" />;
   }
 

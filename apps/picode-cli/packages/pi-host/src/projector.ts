@@ -914,6 +914,11 @@ export class PiToV4Projector {
         return this.toolStart(event);
       case "tool_execution_update":
         return this.toolUpdate(event);
+      case "tool_interaction_accepted": {
+        const row=this.findToolRow(this.executingToolRowId.get(event.toolCallId) ?? this.toolRowId.get(this.canonicalToolId(event.toolCallId)));
+        if(!row||row.interactionSummary||row.status!=="running")return [];
+        return [{op:"row.upserted",row:{...row,interactionSummary:event.summary}}];
+      }
       case "tool_execution_end":
         return this.toolEnd(event);
       case "compaction_start":
@@ -1705,6 +1710,7 @@ export class PiToV4Projector {
     const next: ToolCallRow = {
       ...row,
       toolName: mapped,
+      ...(row.interactionSummary?{interactionSummary:{...row.interactionSummary,delivery:this.aborted||event.isError?"failed" as const:"returned" as const}}:{}),
       ...(event.askQuestions ? { input: { questions: event.askQuestions } } : {}),
       status: this.aborted ? "cancelled" : event.isError ? "error" : "success",
       output: {

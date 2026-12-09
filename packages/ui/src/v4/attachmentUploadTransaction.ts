@@ -89,10 +89,11 @@ export function encodeAttachmentBase64(bytes: Uint8Array): string {
 }
 
 async function checksum(bytes: Uint8Array): Promise<string> {
-  if (!globalThis.crypto?.subtle) throw new Error("fault.attachment.checksumUnavailable");
-  // WebCrypto 的 BufferSource 要求 ArrayBuffer；复制也避免调用期间底层 view 被复用。
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", Uint8Array.from(bytes).buffer);
-  const hex = [...new Uint8Array(digest)]
+  // 配对端的局域网 HTTP 没有 subtle；仍须在客户端计算 SHA-256，不能跳过完整性校验。
+  const digest = globalThis.crypto?.subtle
+    ? new Uint8Array(await crypto.subtle.digest("SHA-256", Uint8Array.from(bytes).buffer))
+    : (await import("@noble/hashes/sha2.js")).sha256(bytes);
+  const hex = [...digest]
     .map((value) => value.toString(16).padStart(2, "0"))
     .join("");
   return `sha256:${hex}`;

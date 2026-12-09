@@ -69,6 +69,7 @@ export function createProtocolNativePluginPage(
         case "openSettingsPage":
           return instances.openSettingsPage(parsed.data);
         case "pageResource":return instances.resource(parsed.data,parsed.data.intent.op==="confirm");
+        case "interactionPage":return instances.interactionPage(parsed.data);
         case "decisionReview":return instances.decisionReview(parsed.data);
         case "configureSettingsPage":
           return instances.configureSettingsPage(parsed.data);

@@ -3,6 +3,110 @@ import test from "node:test";
 import { PackageToolVisibility } from "./package-tool-visibility.js";
 import type { ToolDefinition, ToolLoadout } from "@earendil-works/pi-coding-agent";
 
+test("respond grant guards only opening the tool page, not the existing package tool", async () => {
+  const { getToolInteraction } = await import("@picode/contracts");
+  const owner = new PackageToolVisibility();
+  let granted = false,
+    requests = 0,
+    finishes = 0;
+  let captured: ReturnType<typeof getToolInteraction>;
+  const scope = owner.bind(
+    "notes",
+    () => true,
+    (name, callId) => {
+      if (name !== "inspect") return;
+      assert.equal(callId, "original");
+      return {
+        handle: {
+          async request() {
+            requests++;
+            if (!granted) throw Object.assign(new Error(), { code: "not_granted" });
+            return { status: "cancelled" as const };
+          },
+        },
+        close: () => {
+          finishes++;
+        },
+      };
+    },
+  );
+  const tool = scope.wrap({
+    name: "inspect",
+    async execute(_id: string, mode: string, _signal: unknown, _update: unknown, ctx: object) {
+      captured = getToolInteraction(ctx);
+      if (mode === "quiet") return "normal";
+      return captured!.request({
+        version: 1,
+        title: "Notes",
+        fields: [{ id: "note", label: "Note", accepts: ["text"] }],
+      });
+    },
+  } as unknown as ToolDefinition);
+  owner.ready((n) => (n === "inspect" ? tool : undefined));
+  const original = {};
+  const invoke = (mode: string) =>
+    (tool.execute as Function)("original", mode, undefined, undefined, original);
+  assert.equal(getToolInteraction(original), undefined);
+  assert.equal(await invoke("quiet"), "normal");
+  assert.equal(requests, 0);
+  await assert.rejects(invoke("ask"), { code: "not_granted" });
+  granted = true;
+  assert.deepEqual(await invoke("ask"), { status: "cancelled" });
+  await assert.rejects(captured!.request({ version: 1, title: "After return", fields: [] }), {
+    code: "stale_binding",
+  });
+  granted = false;
+  assert.equal(await invoke("quiet"), "normal");
+  assert.equal(requests, 2);
+  assert.equal(finishes, 4);
+});
+
+test("another callback cannot borrow a handle while its real tool execution is suspended", async () => {
+  const { getToolInteraction } = await import("@picode/contracts");
+  const owner = new PackageToolVisibility(),
+    ready = Promise.withResolvers<void>(),
+    resume = Promise.withResolvers<void>();
+  const request = {
+    version: 1 as const,
+    title: "Note",
+    fields: [{ id: "n", label: "Note", accepts: ["text" as const] }],
+  };
+  let saved: ReturnType<typeof getToolInteraction>,
+    opens = 0;
+  const own = owner.bind(
+    "pkg",
+    () => true,
+    () => ({
+      handle: {
+        request: async () => {
+          opens++;
+          return { status: "cancelled" };
+        },
+      },
+      close() {},
+    }),
+  );
+  const tool = own.wrap({
+    name: "review",
+    async execute(_id: unknown, _p: unknown, _s: unknown, _u: unknown, ctx: object) {
+      saved = getToolInteraction(ctx);
+      ready.resolve();
+      await resume.promise;
+      return saved!.request(request);
+    },
+  } as unknown as ToolDefinition);
+  owner.ready(() => tool);
+  const turn = (tool.execute as Function)("c", {}, undefined, undefined, {});
+  await ready.promise;
+  try {
+    await assert.rejects(saved!.request(request), { code: "stale_binding" });
+  } finally {
+    resume.resolve();
+    await turn;
+  }
+  assert.equal(opens, 1);
+});
+
 test("two mode packages restrict only their own declarations after assembly, not execution", async () => {
   const owner = new PackageToolVisibility(),
     defs = new Map<string, ToolDefinition>();

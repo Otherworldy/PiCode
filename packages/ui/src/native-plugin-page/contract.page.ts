@@ -81,6 +81,8 @@ export interface NativePluginPageGuiBridgeConfig {
   onFrameMounted?: () => void | (() => void);
   onOpenSurface?: (surfaceId: string, params?: Record<string, unknown>) => void;
   untrustedHtmlPreview?: NativePluginPageUntrustedHtmlPreviewHost | null;
+  /** Local draft only. A page can never request an upload or issue/consume Host confirmation tickets. */
+  interaction?:(action:unknown)=>Promise<import("@picode/plugin-sdk/page").InteractionPageResponse>;
   resources?:import("./domain/guiBridgeResources.js").PageResourceAction;
   queryApi?: (query: ZCodeNativePluginApiQuery) => Promise<ZCodeNativePluginApiAvailability>;
 }
@@ -131,7 +133,7 @@ export interface NativePluginPageGuiStateFrame extends NativePluginPageFrameEnve
   stateRevision: number;
   state: unknown;
   streams?: unknown[];
-  pageFeatures?: { jobs: boolean; apiQuery?: true };
+  pageFeatures?: { jobs: boolean; apiQuery?: boolean; interaction?: true; resources?: true };
 }
 
 export interface NativePluginPageGuiCallResultFrame extends NativePluginPageFrameEnvelope {

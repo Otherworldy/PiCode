@@ -348,7 +348,11 @@ export class ZCodeProtocolAgentServer {
   private resourcePorts?:import("./native-plugin-page-resources.js").PageResourcePorts;
   private readonly nativePluginPage = createProtocolNativePluginPage(
     () => this.context.nativePluginRuntime,
-    {resourcePorts:()=>this.resourcePorts, getDecisionStore:()=>this.context.deps.sessionStore?.pluginDecisions, inspectRunnerAction: (page, id, kind,v) => this.nativePluginGui.inspectRunnerAction(page, id, kind,v) },
+    {interactions:{
+      calls:(key,id)=>{const r=this.context.sessions.get(id as SessionId);return r?.workspace.workspaceKey===key?r.hosted?.ui.toolInteractions:undefined;},
+      save:async(key,id,input)=>{const r=this.context.sessions.get(id as SessionId);if(!r?.hosted||r.workspace.workspaceKey!==key)throw Error("missing_target");
+        const {saveInteractionAsset}=await import("./session-files.js");return saveInteractionAsset(r,input);}
+    },resourcePorts:()=>this.resourcePorts, getDecisionStore:()=>this.context.deps.sessionStore?.pluginDecisions, inspectRunnerAction: (page, id, kind,v) => this.nativePluginGui.inspectRunnerAction(page, id, kind,v) },
   );
   private readonly context: ZCodeProtocolAgentServerContext;
   private readonly logger;
@@ -604,6 +608,10 @@ export class ZCodeProtocolAgentServer {
         })
       : undefined;
     nativePluginRuntime?.onClose((event) => {
+      if (event.kind === "grantsRevoked" || event.kind === "pluginDisabled") {
+        // 共享安装代次退休时也须结束同包工具的待答；不能等用户下次点击才发现过期。
+        this.context?.piHost?.recheckToolInteractions(event.pluginId);
+      }
       if (event.kind === "grantsRevoked") nativePluginModelGate.abortPlugin(event.pluginId);
       else if (event.kind === "pluginDisabled") {
         nativePluginModelGate.abortPlugin(event.pluginId);

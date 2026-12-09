@@ -28,6 +28,10 @@
   `data:`／`blob:` 脚本、放宽的连接指令、`frame-ancestors` 通配或 `'none'`，以及未审阅的新指令。
   页面要内联脚本就得放宽整条指令，这里明确不接受：宿主必须先审阅新的放宽项。
 
+## 调用绑定答题页
+
+受信外框通过已打开的页面实例读取声明，按字段维护本端临时草稿。隔离页端口只读声明、更新文本和选择、定位本机文件输入或请求展示摘要，不能获得确认凭据、读图或写入正式答案。确认只从宿主按钮通过 V4 提交；上传复用分片事务，图片不进入普通 GUI 调用或聊天输入。
+
 ## 暂存导航入口
 
 由 `nativePlugin/gui` 统一目录容器（`PluginActionItems`、`PluginPaneHost`、`PluginSectionHost`）承载面板打开与目标跳转，详情见 `openspec/changes/unify-native-plugin-gui-platform/`。
@@ -165,5 +169,7 @@ new ResizeObserver(() => send({ type: "resize", height: document.body.scrollHeig
   与 `ClipboardItem` 都只在安全上下文存在，缺任一项就失败关闭，所以配对的 LAN HTTP 控制端拿不到端口，请求结算
   `unavailable` / `clipboard-unavailable`。仓库没有 `document.execCommand("copy")` 回退，也没有 `writeText` 回退
   （它无法携带延迟表示，会把授权复核退回「只在显示确认条之前」），也不会为了非安全上下文新增一条写入路径。
+
+答题页面使用调用级桥：只订阅该实例的草稿，不订阅 GUI 日志或作业；页面可发起核对，不能确认、读取宿主票据或传输图片。客户端丢失草稿时显示重选提示。桌面和配对 Web 的分片上传都保留独立 SHA-256 校验，包括没有 `crypto.subtle` 的局域网 HTTP 客户端。
 
 资源交接：隔离页只提出读取/定位请求；外层确认控件在当前页面实例内展示宿主核实的目标，真实点击后复核，执行只使用当前客户端注入的位置打开器。换工作区、连接换代、撤权或实例卸载使迟到结果作废。自动化复用同样的宿主确认，但调用独立写权和领域回执，不借导航权限。

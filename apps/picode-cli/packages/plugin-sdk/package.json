@@ -18,6 +18,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./tool-interaction": {
+      "types": "./dist/tool-interaction.d.ts",
+      "import": "./dist/tool-interaction.js"
+    },
     "./page": {
       "types": "./dist/page/index.d.ts",
       "import": "./dist/page/index.js"

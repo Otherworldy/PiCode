@@ -3,6 +3,7 @@ import {
   getPluginUiSlot,
   isPluginUiContribution,
   PLUGIN_UI_CONTRACT_VERSION,
+  PLUGIN_TOOL_INTERACTION_RESPOND,
   PLUGIN_UI_KIND_VERSION,
   resolvePluginUiContribution,
   type PluginContribution,
@@ -44,11 +45,13 @@ const ERROR_MESSAGES: Readonly<Record<NativePluginPageInstanceErrorCode, string>
 export function collectPageCandidates(
   assembled: ReadonlyArray<{ pluginId: string; contributions: readonly PluginContribution[]; viewId: string }>,
   slotFilter?: ReadonlySet<string>,
+  interactive=false,
 ): PageCandidate[] {
   const candidates: PageCandidate[] = [];
   for (const gen of assembled) {
     for (const c of gen.contributions) {
-      if (!isPluginUiContribution(c)) continue;
+      // 调用专属页面不能在普通页面目录亮相；直接按贡献 ID 打开同样不签发实例。
+      if (!isPluginUiContribution(c) || c.capabilities.includes(PLUGIN_TOOL_INTERACTION_RESPOND)!==interactive) continue;
       if (slotFilter && !slotFilter.has(c.slot)) continue;
       const slot = getPluginUiSlot(c.slot);
       if (!slot || !slot.renderers.includes("page")) continue;
@@ -240,7 +243,7 @@ export function parseOpenInput(raw: unknown): NativePluginPageOpenInput | undefi
     "pluginId",
     "contributionId",
     "slot",
-    "sessionId",
+    "sessionId","interactionId",
   ]);
   if (!input || !isRecord(raw) || typeof raw.pluginId !== "string" || typeof raw.contributionId !== "string") {
     return undefined;
@@ -249,6 +252,7 @@ export function parseOpenInput(raw: unknown): NativePluginPageOpenInput | undefi
     ...input,
     pluginId: raw.pluginId,
     contributionId: raw.contributionId,
+    ...(typeof raw.interactionId==="string"?{interactionId:raw.interactionId}:{}),
     ...(typeof raw.slot === "string" ? { slot: raw.slot } : {}),
     ...(typeof raw.sessionId === "string" ? { sessionId: raw.sessionId } : {}),
   };

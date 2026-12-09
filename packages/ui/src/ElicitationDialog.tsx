@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
 import { cn } from "@/components/lib/utils.js";
 import { Textarea } from "@/components/ui/textarea.js";
+import { QuestionMarkdown } from "@/QuestionMarkdown.js";
 import { InteractionRequestOriginBadge } from "@/InteractionRequestOriginBadge.js";
 import { isImeComposingKeyEvent } from "@/lib/imeComposition.js";
 import type { ElicitationFormDraft } from "@/store/picodeSessionStoreTypes.js";
@@ -374,7 +375,7 @@ function ElicitationDialogContent({
   );
   const [isQuestionExpanded, setIsQuestionExpanded] = useState(false);
   const [isDialogExpanded, setIsDialogExpanded] = useState(true);
-  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const optionRefs = useRef<Array<HTMLDivElement | null>>([]);
   const customInputRef = useRef<HTMLTextAreaElement | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const customInputCompositionActiveRef = useRef(false);
@@ -617,7 +618,7 @@ function ElicitationDialogContent({
   );
 
   const handleOptionKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (!currentQuestion) {
         return;
       }
@@ -765,12 +766,11 @@ function ElicitationDialogContent({
           })
         : option.description;
     return (
-      <button
+      <div
         key={option.value}
         ref={(node) => {
           optionRefs.current[index] = node;
         }}
-        type="button"
         role={question.multiSelect ? "checkbox" : "option"}
         aria-selected={question.multiSelect ? undefined : isSelected}
         aria-checked={question.multiSelect ? isSelected : undefined}
@@ -806,17 +806,17 @@ function ElicitationDialogContent({
           </span>
         )}
         {/* 界面字号可动态增大，固定 20px 行高会让大字号文字贴边或裁切。*/}
-        <span className="min-w-0 flex-1 text-ui-base leading-normal">
+        <div className="min-w-0 flex-1 text-ui-base leading-normal">
           <span className="text-ui-base font-medium leading-normal text-foreground">
             {optionLabel}
           </span>
           {optionDescription ? (
-            <span className="ml-2 text-ui-base leading-normal text-foreground-subtle">
-              {optionDescription}
-            </span>
+            <div className="text-ui-base leading-normal text-foreground-subtle">
+              {isPlanApproval ? optionDescription : <QuestionMarkdown>{optionDescription}</QuestionMarkdown>}
+            </div>
           ) : null}
-        </span>
-      </button>
+        </div>
+      </div>
     );
   };
 
@@ -1027,7 +1027,7 @@ function ElicitationDialogContent({
                   </Badge>
                 ) : null}
                 {/* 问题不能只放在会截断的标题行；移动端没有 hover，必须在 tag 后直接完整可读。*/}
-                <span
+                <div
                   title={titleQuestion}
                   className={cn(
                     "whitespace-pre-wrap break-words leading-6 text-foreground",
@@ -1036,8 +1036,8 @@ function ElicitationDialogContent({
                       : undefined,
                   )}
                 >
-                  {titleQuestion}
-                </span>
+                  {isPlanApproval ? titleQuestion : <QuestionMarkdown>{titleQuestion}</QuestionMarkdown>}
+                </div>
                 {shouldOfferQuestionCollapse ? (
                   <Button
                     type="button"
@@ -1128,7 +1128,7 @@ function ElicitationDialogContent({
               <div className="space-y-3">
                 {optionPreview ? (
                   <div className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border px-3 py-2 text-ui-base leading-normal text-foreground-subtle">
-                    {optionPreview}
+                    {isPlanApproval ? optionPreview : <QuestionMarkdown>{optionPreview}</QuestionMarkdown>}
                   </div>
                 ) : null}
                 <div

@@ -22,6 +22,7 @@ export const PLUGIN_CONTRIBUTION_KINDS = [
   "skill",
   "ask",
   "status",
+  "toolInteraction",
   "mode",
   "toolPolicy",
   "turnSignal",
@@ -41,6 +42,7 @@ export const PLUGIN_CONTRIBUTION_HOST_VERSION: Readonly<Record<PluginContributio
     skill: 1,
     ask: 2,
     status: 2,
+    toolInteraction: 1,
     mode: 1,
     toolPolicy: 1,
     turnSignal: 1,
@@ -51,7 +53,7 @@ export const PLUGIN_CONTRIBUTION_HOST_VERSION: Readonly<Record<PluginContributio
   });
 
 export const PLUGIN_CONTRIBUTION_HOST_READY: ReadonlySet<PluginContributionKind> =
-  new Set<PluginContributionKind>(["command", "skill", "ask", "status", "mode", "toolPolicy", "ui"]);
+  new Set<PluginContributionKind>(["command", "skill", "ask", "status", "mode", "toolPolicy", "ui","toolInteraction"]);
 
 export const PLUGIN_CONTRIBUTION_ISSUE_CODES = [
   "plugin_contribution_invalid",
@@ -193,8 +195,19 @@ export interface NativePluginToolContribution extends PluginContributionBase {
   tool: PluginAskToolDescriptor;
 }
 
-export interface NativePluginToolBinding {
+/** The registered name selects a definition; only its actual package-bound execute may open the page. */
+export type PluginToolInteractionContribution = PluginContributionBase & {
+  kind: "toolInteraction";
+  version: 1;
+  surfaceId: string;
+} & (
+  | { entry: string; tool: PluginAskToolDescriptor; registeredTool?: never }
+  | { registeredTool: string; tool?: never; entry?: never }
+);
+
+export type NativePluginToolBinding = ({
   kind: NativePluginToolKind;
+} | {kind:"toolInteraction"; surfaceId:string; workspaceKey:string; generation:string; viewId:string}) & {
   pluginId: string;
   storageRoot: string;
   epoch: number;
@@ -202,7 +215,7 @@ export interface NativePluginToolBinding {
   entryPath: string;
   rootPath: string;
   tool: PluginAskToolDescriptor;
-}
+};
 
 export type PluginContribution =
   | PluginCommandContribution
@@ -213,7 +226,8 @@ export type PluginContribution =
   | PluginReviewContribution
   | PluginModelCatalogContribution
   | PluginUiContribution
-  | NativePluginToolContribution;
+  | NativePluginToolContribution
+  | PluginToolInteractionContribution;
 
 export function isNativePluginToolContribution(
   contribution: PluginContribution,

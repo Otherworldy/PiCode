@@ -683,7 +683,18 @@ test("revokePluginMode isolates by workspaceKey and session-registry wires regis
       ],
     },
     createSession: async (input) => {
-      input.onNativePluginToolsRegistered?.([askBinding]);
+      input.onNativePluginToolsRegistered?.([
+        askBinding,
+        {
+          ...askBinding,
+          kind: "toolInteraction",
+          viewId: "view",
+          generation: "assembly",
+          workspaceKey: input.workspaceIdentity ?? input.cwd,
+          surfaceId: "answer",
+          tool: { ...askBinding.tool, name: "capture_evidence" },
+        },
+      ]);
       return new FakePiSession(input.sessionId);
     },
   });
@@ -701,6 +712,11 @@ test("revokePluginMode isolates by workspaceKey and session-registry wires regis
 
     // 已注册并授权的 ask_user_question 在只读 Plan 模式下放行；冒名后缀工具仍拒绝；撤销后立即拦截。
     await sessA.capabilities!.checkToolPolicy("ask_user_question", { questions: [] });
+    // 同包已获答题授权的工具仍是普通插件工具，不能继承旧 ask 的只读豁免。
+    await assert.rejects(
+      () => sessA.capabilities!.checkToolPolicy("capture_evidence", {}),
+      /read-only mode blocks tool capture_evidence/,
+    );
     await assert.rejects(
       () => sessA.capabilities!.checkToolPolicy("evil__ask_user_question", {}),
       /read-only mode blocks tool/,

@@ -17,7 +17,7 @@ import {
   resolvePluginUiCapabilityStates,
 } from "@picode/adapters/plugins";
 import {
-  isCapabilitySourceEligible,
+  isCapabilitySourceEligible, PLUGIN_TOOL_INTERACTION_RESPOND, PLUGIN_TOOL_INTERACTION_IMAGES,
   isNativePluginToolContribution,
   isPluginModeContribution,
   isPluginToolPolicyContribution,
@@ -28,6 +28,7 @@ import {
   type NativePluginToolBinding,
   type PluginMetadata,
 } from "@picode/contracts";
+import { registeredToolInteractionTargets } from "./registered-tool-interactions.js";
 import { resolveZCodePlugins } from "../plugins.js";
 import { normalizeAgentProfiles } from "@picode/core";
 import { type Logger, type McpServerConfig } from "@picode/contracts";
@@ -348,7 +349,7 @@ function readNativeToolAuthority(
     ? readPluginCapabilityGrants(binding.storageRoot).plugins[binding.pluginId]
     : undefined,
 ): NativeToolAuthority | undefined {
-  if (!grant || grant.epoch !== binding.epoch) return undefined;
+  if (binding.kind==="toolInteraction" || !grant || grant.epoch !== binding.epoch) return undefined;
   if (!grant.capabilities.includes(binding.kind)) return undefined;
   if (grant.installDigest !== binding.installDigest) return undefined;
   let localMarker: string | undefined;
@@ -381,6 +382,13 @@ export function createPiCapabilityPorts(
   getContext: () => ZCodeProtocolAgentServerContext,
 ): PiCapabilityPorts {
   const fallbackModelGate = new NativePluginModelCompletionGate();
+  const interactionAccess=(b:NativePluginToolBinding,id:string)=>{
+    if(b.kind!=="toolInteraction")return false;
+    const runtime=getContext().nativePluginRuntime;
+    if(id===PLUGIN_TOOL_INTERACTION_IMAGES&&!runtime?.listAssembledContributions(b.workspaceKey).some(p=>p.pluginId===b.pluginId&&p.viewId===b.viewId&&p.contributions.some(ui=>ui.kind==="ui"&&ui.id===b.surfaceId&&ui.capabilities.includes(id))))return false;
+    const grant=runtime?.read({pluginId:b.pluginId,workspaceKey:b.workspaceKey,attachmentWorkspaceKey:b.workspaceKey,target:{family:"capability",id,version:1}});
+    return !!grant?.granted && grant.epoch===b.epoch && grant.viewId===b.viewId && grant.assemblyId===b.generation && grant.installDigest===b.installDigest;
+  };
   return {
     /**
      * 原生插件运行时 owner 的会话生命周期端口：直接转给本进程唯一的 owner。
@@ -610,8 +618,11 @@ export function createPiCapabilityPorts(
               }
               return runtime.assemblyId(pluginId, workspaceKey) === assemblyId;
             };
+            const toolInteractions = input.transient ? [] : registeredToolInteractionTargets({
+              pluginId,workspaceKey,viewId,generation:assemblyId,contributions,current:isCurrent,read:query=>runtime.read(query),
+            });
             for (const entryPath of resolvedPaths) {
-              entries.push({ pluginId, entryPath, gui: minted.handle, isCurrent, isModelRegistrationCurrent: isCurrent });
+              entries.push({ pluginId, entryPath, gui: minted.handle, isCurrent, isModelRegistrationCurrent: isCurrent,toolInteractions });
             }
             kept = true;
           } finally {
@@ -655,10 +666,30 @@ export function createPiCapabilityPorts(
         builtInToolOverrides: loaded.builtInToolOverrides,
       }).map(toZcodeSubagentProfile);
     },
-    async nativePluginTools(cwd) {
+    canPresentToolInteraction({workspaceKey,sessionId}){
+      const runtime=getContext().nativePluginRuntime;
+      return !!runtime?.authority.readLease({kind:"session",sessionId,workspaceKey}) && runtime.clientAttachments.hasWorkspaceClient(workspaceKey);
+    },
+    verifyNativeInteractionImages:b=>interactionAccess(b,PLUGIN_TOOL_INTERACTION_IMAGES),
+    async nativePluginTools(cwd,options) {
       const context = getContext();
       const { entries, storageRoot } = grantedPlugins(context, cwd);
       const tools: NativePluginToolBinding[] = [];
+      const workspaceKey=options?.workspaceIdentity?.trim()||cwd;
+      const runtime=context.nativePluginRuntime;
+      const assemblies=runtime?.storageRoot===storageRoot&&await runtime.prepare({workspaceKey,workspacePath:cwd})!=="unavailable"?runtime.listAssembledContributions(workspaceKey):[];
+      for(const assembly of assemblies){
+        const installed=entries.find(g=>g.plugin.id===assembly.pluginId);
+        const grant=runtime?.read({pluginId:assembly.pluginId,workspaceKey,attachmentWorkspaceKey:workspaceKey,target:{family:"capability",id:PLUGIN_TOOL_INTERACTION_RESPOND,version:1}});
+        if(!installed||!grant?.granted || grant.viewId!==assembly.viewId || !grant.assemblyId || grant.installDigest!==installed.installDigest)continue;
+        for(const entry of assembly.contributions){
+          if(entry.kind!=="toolInteraction" || !entry.entry || !entry.tool)continue;
+          const path=await resolvePluginToolEntry({entry:entry.entry,rootPath:installed.rootPath});
+          if(!path)continue;
+          const binding:NativePluginToolBinding={...path,tool:entry.tool,kind:entry.kind,workspaceKey,surfaceId:entry.surfaceId,generation:grant.assemblyId,viewId:grant.viewId,epoch:grant.epoch,installDigest:grant.installDigest,pluginId:grant.pluginId,storageRoot};
+          if(interactionAccess(binding,PLUGIN_TOOL_INTERACTION_RESPOND))tools.push(binding);
+        }
+      }
       for (const granted of entries) {
         for (const contribution of granted.plugin.contributions ?? []) {
           if (!isNativePluginToolContribution(contribution)) continue;
@@ -684,10 +715,15 @@ export function createPiCapabilityPorts(
     },
     verifyNativePluginTool(binding) {
       // 每请求的轻量复核：代次、授权摘要与入口形态；重算全树只在调用前做一次。
-      return !!readNativeToolAuthority(binding) && isPluginToolEntryUsable(binding);
+      return (binding.kind==="toolInteraction"?interactionAccess(binding,PLUGIN_TOOL_INTERACTION_RESPOND):!!readNativeToolAuthority(binding)) && isPluginToolEntryUsable(binding);
     },
     async verifyNativePluginToolInstall(binding) {
       // 发现只核对元数据：调用前必须重算安装树，才能挡住授权后原地改写的内容。
+      if(binding.kind==="toolInteraction"){
+        if(!interactionAccess(binding,PLUGIN_TOOL_INTERACTION_RESPOND)|| !(await isPluginToolEntryCanonical(binding)))return false;
+        const digest=await computePluginInstallDigestAsync(binding.rootPath).catch(()=>undefined);
+        return digest===binding.installDigest && interactionAccess(binding,PLUGIN_TOOL_INTERACTION_RESPOND);
+      }
       const before = readNativeToolAuthority(binding);
       if (!before) return false;
       if (!(await isPluginToolEntryCanonical(binding))) return false;

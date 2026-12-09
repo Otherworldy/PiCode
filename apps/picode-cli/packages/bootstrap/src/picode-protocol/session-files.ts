@@ -1,8 +1,8 @@
 import { SSH_CHAT_REF_PREFIX } from "@picode/shared/picode-protocol-v4";
-import { randomUUID } from "node:crypto";
-import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, mkdir, writeFile,rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join,dirname } from "node:path";
 import type { ZCodeApp } from "../app/types.js";
 import type { SessionOwner } from "./session-owner.js";
 import {
@@ -42,6 +42,23 @@ export async function writeSessionAttachment(
   const ref = join(dir, `${randomUUID()}-${safe}`);
   await writeFile(ref, input.bytes, { flag: "wx" });
   return { ref };
+}
+/** Only internally issued history IDs map to an asset; callers must first prove branch membership. */
+function interactionAssetFile(sessionId:string,id:string){
+  if(!/^ta_[a-f0-9-]{36}$/.test(id))throw new Error("invalid_asset");
+  return join(tmpdir(),"picode-prompt-images",createHash("sha256").update(sessionId).digest("hex"),id.slice(3)+"-answer-image");
+}
+export async function saveInteractionAsset(record:SessionOwner,input:{bytes:Uint8Array;mime:string}){
+  if(!record.hosted)throw Error("missing_target");
+  const asset="ta_"+randomUUID(),ref=interactionAssetFile(record.hosted.sessionId,asset);
+  await mkdir(dirname(ref),{recursive:true});await writeFile(ref,input.bytes,{flag:"wx"});
+  return {asset,read:()=>readFile(ref),discard:()=>rm(ref,{force:true})};
+}
+/** Called only after V4 proves this exact asset on the selected tool row. */
+export async function readAnswerHistoryImage(sessionId:string,input:{ref:string;mime:string;maxBytes:number}){
+ const bytes=await readFile(interactionAssetFile(sessionId,input.ref));
+ if(bytes.length>input.maxBytes)throw Error("fault.attachment.previewTooLarge");
+ return {bytes,mediaType:input.mime};
 }
 export async function readSessionAttachment(
   record: SessionOwner,

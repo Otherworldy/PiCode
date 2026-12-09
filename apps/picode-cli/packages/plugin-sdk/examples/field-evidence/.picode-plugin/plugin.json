@@ -1,0 +1,41 @@
+{
+  "name": "field-evidence",
+  "version": "1.0.0",
+  "description": "Collect scoped review evidence in the active tool result.",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "id": "capture",
+        "kind": "toolInteraction",
+        "version": 1,
+        "surfaceId": "form",
+        "entry": "tool.mjs",
+        "tool": {
+          "name": "capture_evidence",
+          "description": "Collect review notes and optional screenshot evidence.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "id": "form",
+        "kind": "ui",
+        "version": 1,
+        "scope": "session",
+        "slot": "session.interaction",
+        "renderer": "page",
+        "page": {
+          "entry": "ui/index.html"
+        },
+        "capabilities": [
+          "session.toolInteraction.respond",
+          "session.toolInteraction.images"
+        ]
+      }
+    ]
+  }
+}

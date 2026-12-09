@@ -15,6 +15,21 @@ const UI_ENTRY = {
   version: 1,
 };
 
+describe("legacy native tool contributions", () => {
+  for (const kind of ["ask", "status"] as const) {
+    it(`retains the plain v2 ${kind} entry without a page or additional grant`, () => {
+      const entry = {
+        id: kind, kind, version: 2, entry: "tools/native.mjs",
+        tool: { name: "choose_destination", description: "Choose", inputSchema: { type: "object" } },
+      };
+      const parsed = parsePluginContributions({ raw: { schemaVersion: 1, entries: [entry] } });
+      assert.deepEqual(parsed.issues, []);
+      assert.deepEqual(parsed.contributions, [{ ...entry, required: true }]);
+      assert.deepEqual(contributionKinds(parsed.contributions), [kind]);
+    });
+  }
+});
+
 describe("ui contribution wiring", () => {
   it("requires an explicit positive integer version for native UI", () => {
     for (const version of [undefined, "1", 0, 1.5]) {

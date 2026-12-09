@@ -13,8 +13,9 @@ import {
   type PluginContributionsParseResult,
   type PluginUiContribution,
 } from "../contract.js";
-import { getPluginUiSlot } from "../native-ui/catalog.js";
+import { getPluginUiSlot, isToolInteractionCapability, PLUGIN_TOOL_INTERACTION_RESPOND } from "../native-ui/catalog.js";
 import { parsePluginUiContribution } from "../native-ui/parse.js";
+import { isRunnerEntry } from "../native-ui/parse-metadata.js";
 import type { PluginUiNode } from "../native-ui/wire.js";
 import {
   linkModeContributions,
@@ -190,7 +191,23 @@ function linkTargetSurfaces(input: {
     }
     kept.push(entry);
   }
-  return kept;
+  const interactionPages = new Set(kept.filter(isPluginUiContribution)
+    .filter(ui => ui.scope === "session" && ui.slot === "session.interaction" && ui.primary?.renderer === "page" &&
+      ui.capabilities.includes(PLUGIN_TOOL_INTERACTION_RESPOND))
+    .map(ui => ui.id));
+  const boundPages = new Set(kept.flatMap(entry =>
+    entry.kind === "toolInteraction" && interactionPages.has(entry.surfaceId) ? [entry.surfaceId] : []));
+  return kept.filter(entry => {
+    if (isPluginUiContribution(entry) && entry.capabilities.some(isToolInteractionCapability) && !boundPages.has(entry.id)) {
+      input.push(input.seenIndexes.get(entry.id) ?? 0, "plugin_contribution_invalid",
+        `"${entry.id}": tool interaction capabilities require a bound answer page with ${PLUGIN_TOOL_INTERACTION_RESPOND}`, "error");
+      return false;
+    }
+    if (entry.kind !== "toolInteraction" || interactionPages.has(entry.surfaceId)) return true;
+    input.push(input.seenIndexes.get(entry.id) ?? 0, "plugin_contribution_invalid",
+      `"${entry.id}": surfaceId must name a session.interaction page contribution with session.toolInteraction.respond in this plugin`, "error");
+    return false;
+  });
 }
 
 function parseEntry(input: {
@@ -346,6 +363,22 @@ function parseKind(input: {
         required: base.required,
         version: base.version,
       };
+    }
+    case "toolInteraction": {
+      const surfaceId = raw.surfaceId;
+      if (typeof surfaceId !== "string" || !CONTRIBUTION_ID_PATTERN.test(surfaceId))
+        return invalid("invalid interaction surfaceId");
+      const binding = { ...base, kind: input.kind, version: 1, surfaceId } as const;
+      if ("registeredTool" in raw) {
+        if ("entry" in raw || "tool" in raw || typeof raw.registeredTool !== "string" ||
+            !CONTRIBUTION_ID_PATTERN.test(raw.registeredTool)) return invalid("expected registeredTool without entry or tool");
+        return { ...binding, registeredTool: raw.registeredTool };
+      }
+      const entry = raw.entry;
+      const tool = asNativeTool(raw.tool);
+      if (typeof entry !== "string" || entry.length > CONTRIBUTION_PATH_MAX_CHARS || !isRunnerEntry(entry) || !tool)
+        return invalid("expected either a native entry + tool or registeredTool");
+      return { ...binding, entry, tool };
     }
     case "ask":
     case "status": {

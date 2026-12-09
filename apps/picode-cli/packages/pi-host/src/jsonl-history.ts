@@ -2,6 +2,7 @@ import {
   userInputQuestionPayloadSchema,
   type UserInputQuestionPayload,
 } from "@picode/shared/picode-protocol-v4";
+import { readInteractionReceipt } from "./tool-interaction-history.js";
 import { NATIVE_ASK_ENTRY } from "./presentation.js";
 import type { PiHostEvent, PiMessageUsage } from "./types.js";
 import { readPiInputIdentity } from "./pi-input-identity.js";
@@ -242,6 +243,7 @@ export function readPiJsonl(
 ): {
   summary: PiJsonlSummary | null;
   events: PiHostEvent[];
+  receipts: {interactionId:string;submissionKey:string;digest:string;proofHash:string}[];
   branchGeneration: number;
 } {
   const { entries: activeBranchEntries, branchGeneration } = activeEntries(linesOf(content));
@@ -265,6 +267,8 @@ export function readPiJsonl(
   const events: PiHostEvent[] = [];
   // 调用 ID 可跨响应复用。只在当前分支的本次响应内，将已发布题目交给相同工具结果。
   const toolQuestions = new Map<string, UserInputQuestionPayload[] | undefined>();
+  const receipts:{interactionId:string;submissionKey:string;digest:string;proofHash:string}[]=[];
+  const interactionTools=new Map<string,string|null>();
   let inTurn = false;
   let turnLastAt = 0;
 
@@ -319,6 +323,15 @@ export function readPiJsonl(
           ...(typeof entry.tokensBefore === "number" ? { tokensBefore: entry.tokensBefore } : {}),
         },
       });
+      continue;
+    }
+    if(type==="custom" && entry.customType==="picode-tool-interaction-accepted-v1"){
+      const r=readInteractionReceipt(entry.data);
+      if(r && toolQuestions.has(r.toolCallId) && interactionTools.get(r.toolCallId)===r.toolName){
+        events.push({type:"tool_interaction_accepted",toolCallId:r.toolCallId,summary:r.summary});
+        receipts.push({interactionId:r.interactionId,submissionKey:r.submissionKey,digest:r.digest,proofHash:r.proofHash});
+        interactionTools.delete(r.toolCallId);
+      }
       continue;
     }
     if (type === "custom" && entry.customType === NATIVE_ASK_ENTRY) {
@@ -461,7 +474,9 @@ export function readPiJsonl(
         message: { role: "assistant", id },
       });
       toolQuestions.clear();
+      interactionTools.clear();
       for (const call of toolCallsOf(message.content)) {
+        interactionTools.set(call.id,interactionTools.has(call.id)?null:call.name);
         toolQuestions.set(call.id, undefined);
         events.push({
           type: "tool_execution_start",
@@ -510,7 +525,7 @@ export function readPiJsonl(
   if (options?.sessionTitle !== undefined) namedTitle = options.sessionTitle ?? undefined;
   // 只有扩展命令输出、还没有用户消息时也要重放这些输出。没有标题不等于没有事件。
   if (!firstUser && !namedTitle && !subagentTitle)
-    return { summary: null, events, branchGeneration };
+    return { summary: null, events, branchGeneration,receipts };
   const title = namedTitle ?? clipJsonlText(firstUser || subagentTitle, 60);
   const createdAt = headerAt || firstAt || now;
   return {
@@ -526,7 +541,7 @@ export function readPiJsonl(
       ...(subagentSettlement ? { subagentSettlement } : {}),
       ...(lastAssistant ? { lastAssistantPreview: clipJsonlText(lastAssistant, 120) } : {}),
     },
-    events,
+    events,receipts,
     branchGeneration,
   };
 }

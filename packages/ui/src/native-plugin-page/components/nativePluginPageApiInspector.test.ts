@@ -23,6 +23,13 @@ describe("mounted page capability queries", () => {
     expect(copyText.run).not.toHaveBeenCalled();
   });
 
+  it("cannot advertise call-scoped controls from an ordinary page even on a newer Host", async () => {
+    const control = vi.fn(async (): Promise<ZCodeNativePluginPageControlResult> => ({status:"apiAvailability",availability:gesture}));
+    const inspect = createPageApiInspector({control},workspace,{binding},()=>true);
+    for (const id of ["session.toolInteraction.respond","session.toolInteraction.images"]) {
+      expect(await inspect({...query,id})).toEqual({status:"unsupported_route",version:1});
+    }
+  });
   it("loses an in-flight positive receipt when this mount is retired", async () => {
     const receipt = Promise.withResolvers<ZCodeNativePluginPageControlResult>();
     const control = vi.fn(() => receipt.promise);

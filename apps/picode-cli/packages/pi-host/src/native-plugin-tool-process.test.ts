@@ -723,3 +723,18 @@ await new Promise((resolveDelay) => setTimeout(resolveDelay, 60000));
     );
   });
 });
+
+it("only the dedicated binding speaks one interaction frame and ordered result", async()=>{
+  const {invokeInteractionTool}=await import("./native-plugin-tool-process.js");
+  const declaration={version:1,title:"Review",fields:[{id:"evidence",label:"Screenshot",accepts:["image"]}]};
+  const entryPath=script("review-capture.mjs",`
+import {createInterface} from "node:readline";const reader=createInterface({input:process.stdin});
+for await(const line of reader){ const f=JSON.parse(line);
+ if(f.type==="invoke") console.log(JSON.stringify({type:"interaction",request:${JSON.stringify(declaration)}}));
+ if(f.type==="answer") console.log(JSON.stringify({type:"result",content:[{type:"text",text:f.result.status}]}));
+}`);
+  const port={entryPath,rootPath:fixtureRoot,args:{},signal:AbortSignal.timeout(5000)};
+  const output=await invokeInteractionTool({...port,request:async(value)=>{assert.deepEqual(value,declaration);return {status:"cancelled"};}});
+  assert.deepEqual(output,{type:"result",content:[{type:"text",text:"cancelled"}]});
+  await assert.rejects(invokeNativePluginTool({...port,kind:"ask",ask:async()=>({cancelled:true})}),{code:"plugin_tool_protocol_error"});
+});

@@ -59,6 +59,33 @@ export const manifest = definePluginManifest({
 
 动作成功时可返回 `PluginUiModelMenuSelection`，例如 `{ kind: "selectModel", providerId: "my-provider", modelId: "my-model" }`。宿主校验当前目录并沿用输入框的选模流程。
 
+## 调用内交互 v1
+
+`toolInteraction` 的字段、答复、草稿/正式图片引用及结果校验器可从 `@picode/plugin-sdk/tool-interaction` 导入。目录支持不是调用授权：旧 Host、无活动目标、SSH 工作区和未获批页面不能提交。答题页绑定同包 `session.interaction` 页面贡献的 **id**，不是插件名或可从任意表面打开的 URL。
+
+```js
+import { connectPage, PLUGIN_TOOL_INTERACTION_RESPOND, PLUGIN_TOOL_INTERACTION_IMAGES } from "@picode/plugin-sdk/page";
+const page = await connectPage();
+const ask = await page.queryApi({kind: "capability", id: PLUGIN_TOOL_INTERACTION_RESPOND, versions: [1]});
+const images = await page.queryApi({kind: "capability", id: PLUGIN_TOOL_INTERACTION_IMAGES, versions: [1]});
+// 不支持、没有活动目标或未获批时，保持不可用；不要用 page.call 试探或手工分片传图。
+```
+
+这是两项独立的会话能力。普通 GUI 自定义动作不能把其中任何一个声明为自己的执行权限。参见[可安装的取证示例](examples/field-evidence/README.md)：原生 `entry + tool` 入口发一次 interaction 帧并等待 answer；另一种来源用 `registeredTool` 绑定同包已注册工具，二者互斥。
+
+```js
+// 同包 Pi 工具 execute(id, params, signal, update, ctx) 内；目录和后台回调没有此句柄。
+import { getToolInteraction, interactionToolResult } from "@picode/plugin-sdk/tool-interaction";
+// execute(id, args, signal, update, ctx) 中，原工具不需要用户作答时照常执行。
+if (!args.needsEvidence) return normalNonInteractiveResult();
+const handle = getToolInteraction(ctx);
+if (!handle) throw new Error("No active answer page");
+const answer=await handle.request({version:1,title:"Review",fields:[{id:"proof",label:"Evidence",accepts:["text","image"]}]});
+return interactionToolResult({type:"result",text:answer.status==="cancelled"?"Cancelled":"Review received"});
+```
+
+旧 `ask/status v2` 不识别新帧；不要给旧包增加必需权限或同时打开两个问卷。新页面使用 `interaction.read/setField/focusImage/review`，不自行确认。图片由宿主按字段采集、解码并复核（静态 PNG/JPEG/WebP、每调用最多 8 张、每张 20 MiB、总量 64 MiB、单边最多 8192 且不超过 1600 万像素）。仅在经过验证的实际模型路线能按序保留原工具调用时可用；文本模型、未知路线、当前 OpenAI 两条编码路线不可用。用户可明确移除图片后按字段规则作答，或取消；不会自动换模型或补一次请求。`gesture_required` 表示等待用户在宿主控件上操作，不是页面可自行确认。
+
 ## 隔离页浏览器入口
 
 将 `@picode/plugin-sdk/page` 随页面脚本一起打包。每个隔离文档连接一次，不传插件、工作区或会话身份：

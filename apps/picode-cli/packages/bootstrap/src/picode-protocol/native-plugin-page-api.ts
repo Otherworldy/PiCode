@@ -40,7 +40,7 @@ export function inspectPageApi(
   // 此查询描述实际加载的页面路径。目录中存在的 runner 或事件 ID 不是当前面板已有相应端口的证明。
   const gesture =
     !event &&
-    (query.id==="navigation.open"||query.id==="workspace.automations.runNow"||query.id === "platform.select-file" ||
+    ((!!instance.interactionId && (query.id==="session.toolInteraction.images"||query.id==="session.toolInteraction.respond"))||query.id==="navigation.open"||query.id==="workspace.automations.runNow"||query.id === "platform.select-file" ||
       query.id === "platform.copy-text" ||
       query.id === "platform.open-workspace-file");
   if (query.id === "platform.open-workspace-file" && instance.attachment.kind !== "desktop") {

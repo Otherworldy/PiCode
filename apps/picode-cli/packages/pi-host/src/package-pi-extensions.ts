@@ -12,6 +12,7 @@ import {
 
 export interface LoadedPackagePiExtension {
   pluginId: string;
+  toolInteractions?: readonly import("./tool-interaction-calls.js").RegisteredToolInteraction[];
   isModelRegistrationCurrent?(): boolean;
   isCurrent?(): boolean;
   entryPath: string;
@@ -94,6 +95,7 @@ async function getUnbundledExtensionLoaderSupport(): Promise<
           ...piVirtualModules,
           "@picode/contracts": picodeContracts,
           "@picode/plugin-sdk": picodeContracts,
+          "@picode/plugin-sdk/tool-interaction": picodeContracts,
         },
         alias: resolveAliases(codingEntry),
       };
@@ -116,7 +118,7 @@ export async function loadPackagePiExtensionFactory(
     const jiti = bundled.createJiti(entryPath, {
       moduleCache: false,
       tryNative: false,
-      virtualModules: bundled.virtualModules,
+      virtualModules: {...bundled.virtualModules,"@picode/plugin-sdk/tool-interaction":picodeContracts},
     });
     exported = await jiti.import(entryPath, { default: true });
   } else {

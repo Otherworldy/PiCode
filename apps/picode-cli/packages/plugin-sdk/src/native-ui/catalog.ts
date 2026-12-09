@@ -7,6 +7,7 @@
  */
 
 import { PLUGIN_GIT_READ_CAPABILITY } from "../workspace/git-read.js";
+import { PLUGIN_TOOL_INTERACTION_RESPOND, PLUGIN_TOOL_INTERACTION_IMAGES } from "../tool-interaction-ids.js";
 
 /** 原生 UI 契约版本（清单 `entries` 中 `kind: "ui"` 的 envelope 语义）。 */
 export const PLUGIN_UI_CONTRACT_VERSION = 1;
@@ -83,6 +84,8 @@ export const PLUGIN_UI_PLATFORM_OPEN_WORKSPACE_FILE_CAPABILITY = "platform.open-
 export const PLUGIN_UI_PLATFORM_COPY_TEXT_CAPABILITY = "platform.copy-text";
 export const PLUGIN_UI_PLATFORM_UNTRUSTED_HTML_PREVIEW_CAPABILITY =
   "platform.untrusted-html-preview";
+
+export * from "../tool-interaction-ids.js";
 
 export const PLUGIN_UI_SESSION_ATTACHMENT_METADATA_CAPABILITY = "session.attachments.metadata";
 export const PLUGIN_UI_SESSION_ATTACHMENT_PREVIEW_CAPABILITY = "session.attachments.preview";
@@ -205,6 +208,9 @@ const CAPABILITY_SOURCES: readonly CapabilitySource[] = [
   { access: "write", id: "session.deleteArchived", scope: "session", supported: true },
   { access: "read", id: PLUGIN_UI_SESSION_STATUS_READ, scope: "session", supported: true },
   { access: "read", id: "session.read", scope: "session", supported: true },
+  // Recognized by install review, but not available until the full call-bound route is installed.
+  { access: "write", id: PLUGIN_TOOL_INTERACTION_RESPOND, scope: "session", supported:true },
+  { access: "write", id: PLUGIN_TOOL_INTERACTION_IMAGES, scope: "session", supported:true },
   { access: "read", id: PLUGIN_UI_SESSION_ATTACHMENT_METADATA_CAPABILITY, scope: "session", supported: true },
   { access: "read", id: PLUGIN_UI_SESSION_ATTACHMENT_PREVIEW_CAPABILITY, scope: "session", supported: true },
   { access: "read", id: PLUGIN_UI_SESSION_ATTACHMENT_BYTES_CAPABILITY, scope: "session", supported: true },

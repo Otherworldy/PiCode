@@ -53,6 +53,7 @@ export interface NativePluginPageOpenInput extends NativePluginPageClientInput {
   pluginId: string;
   contributionId: string;
   slot?: string | undefined;
+  interactionId?:string;
   sessionId?: string | undefined;
 }
 
@@ -169,6 +170,7 @@ export type NativePluginPageReadPreviewOutcome =
   | NativePluginPageInstanceFailure;
 
 export interface NativePluginPageInstancesOptions {
+  interactions?:import("./native-plugin-page-interactions.js").PageInteractionPorts;
   resourcePorts?:()=>import("./native-plugin-page-resources.js").PageResourcePorts|undefined;
   getDecisionStore?:()=>import("@picode/contracts").PluginDecisionStorePort|undefined;
   runtime: NativePluginRuntimeAuthority;
@@ -207,6 +209,7 @@ export interface PageSettingsLease {
 }
 
 export interface PageInstance extends PageOwner {
+  interactionId?:string;
   domainRoutes?:{head:boolean;automation:boolean};
   /** 打开时的 GUI 普通调用路径；不作为会话读取授权的目标。 */
   dispatchSessionId?: string;

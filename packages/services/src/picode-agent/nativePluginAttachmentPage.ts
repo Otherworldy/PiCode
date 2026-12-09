@@ -66,7 +66,7 @@ export function createNativePluginPageOperations(deps: {
         connectionGeneration: deps.connectionGeneration,
       });
       if (!frame.success) throw new Error(PAGE_UNAVAILABLE);
-      if (kind!=="pageResource" && kind !== "decisionReview" && kind !== "close" && kind !== "recheckCopyText" && kind !== "configureSettingsPage") {
+      if (kind!=="interactionPage" && kind!=="pageResource" && kind !== "decisionReview" && kind !== "close" && kind !== "recheckCopyText" && kind !== "configureSettingsPage") {
         const outcome = await deps.attachWorkspace({
           ...workspace,
           workspaceKey: workspaceKeyOf(workspace),

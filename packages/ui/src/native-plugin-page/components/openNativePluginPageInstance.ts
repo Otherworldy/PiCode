@@ -54,6 +54,7 @@ export async function openNativePluginPageInstance(input: {
   workspacePath: string;
   workspaceIdentity?: string;
   sessionId?: string;
+  interactionId?:string;
   remoteSessionId?: string;
   isCurrent: () => boolean;
 }): Promise<
@@ -77,7 +78,7 @@ export async function openNativePluginPageInstance(input: {
 
   const result = await service.control({
     contributionId: input.contributionId,
-    kind: "open",
+    kind: "open",...(input.interactionId?{interactionId:input.interactionId}:{}),
     pluginId: input.pluginId,
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     workspace,
@@ -168,6 +169,7 @@ export async function openNativePluginPageInstance(input: {
       : undefined;
   const selectionService = input.services.nativePluginPlatformSelectionService;
   const page = {
+      interaction:!!input.interactionId,
       ...(allowedPreviewOrigin ? { allowedPreviewOrigin } : {}),
       ...(untrustedHtmlPreview ? { untrustedHtmlPreview } : {}),
       appAncestor,

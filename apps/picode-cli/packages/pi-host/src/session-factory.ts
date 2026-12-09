@@ -16,6 +16,8 @@ import {
 } from "./pi-model-catalog-sync.js";
 import { createPiOAuthCredentialStore } from "./pi-oauth-credential-store.js";
 import { createPiProviderAuthAdapter } from "./pi-provider-auth.js";
+import {persistentInteractionReceipt} from "./tool-interaction-history.js";
+import { runDedicatedInteraction, orderedInteractionRoute } from "./tool-interaction-execute.js";
 import { ensurePiSdk, piCoding } from "./pi-sdk.js";
 import {
   invokePackagePiExtension,
@@ -687,7 +689,17 @@ export function createSdkSessionFactory(
               for (const ext of activePackageExtensions) {
                 try {
                   const current = ext.isCurrent ?? (() => true);
-                  const tools = packageChoices.bind(ext.pluginId,current);
+                  const tools = packageChoices.bind(ext.pluginId,current,(name,toolCallId,signal)=>{
+                    const target = ext.toolInteractions?.find(entry => entry.toolName === name);
+                    if (!target || !input.bindToolInteraction) return;
+                    const images=target.captureImageAccess?.();
+                    return input.bindToolInteraction({
+                      toolName:name, toolCallId, pluginId:ext.pluginId, generation:target.generation,
+                      surfaceId:target.surfaceId, signal, authorize:target.captureAccess(),
+                      allowsImages:()=>images?.()==="available" && orderedInteractionRoute(live?.model,modelRuntime),
+                      record:async receipt=>{pi.appendEntry("picode-tool-interaction-accepted-v1",persistentInteractionReceipt(receipt));},
+                    });
+                  });
                   const gui = Object.assign(Object.create(ext.gui),{toolVisibility:tools.handle,branchState:branches.bind(ext.pluginId,current,ext.gui.sessionId)});
                   await invokePackagePiExtension(pi, {...ext,gui}, (providerId, modelId, registered) => {
                     const key = modelKey(providerId, modelId);
@@ -727,7 +739,11 @@ export function createSdkSessionFactory(
                           parameters: inputSchema as Parameters<
                             ExtensionAPI["registerTool"]
                           >[0]["parameters"],
-                          execute: async (callId, args, signal) => ({
+                          execute: async (callId, args, signal) => binding.kind==="toolInteraction"
+                            ? runDedicatedInteraction({binding,args,callId,signal,ports:options.capabilities,bind:input.bindToolInteraction,
+                                modelReady:()=>orderedInteractionRoute(live?.model,modelRuntime),
+                                record:async receipt=>{pi.appendEntry("picode-tool-interaction-accepted-v1",persistentInteractionReceipt(receipt));}})
+                            : ({
                             content: [
                               {
                                 type: "text",
@@ -818,7 +834,7 @@ export function createSdkSessionFactory(
       },
       async () => {
         if (runNativePluginTool) {
-          nativeTools = (await options.capabilities?.nativePluginTools?.(input.cwd)) ?? [];
+          nativeTools = (await options.capabilities?.nativePluginTools?.(input.cwd,{workspaceIdentity:input.workspaceIdentity})) ?? [];
         }
         const prevDispose = disposePackageExtensions;
         disposePackageExtensions = undefined;
