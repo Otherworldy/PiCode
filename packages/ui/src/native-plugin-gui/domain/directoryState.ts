@@ -127,6 +127,7 @@ export function areGuiContributionsEqual(
       left.hasBackend !== right.hasBackend ||
       left.initialStateActionId !== right.initialStateActionId ||
       left.confirmActionId !== right.confirmActionId ||
+      left.shortcutCommandId!==right.shortcutCommandId || left.shortcut!==right.shortcut ||
       left.targetSurfaceId !== right.targetSurfaceId ||
       left.configuredModel?.providerId !== right.configuredModel?.providerId ||
       left.configuredModel?.modelId !== right.configuredModel?.modelId ||

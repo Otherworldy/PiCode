@@ -18,6 +18,8 @@ import {
   usePluginGuiSurface,
 } from "../store/PluginGuiDirectoryStore.js";
 
+import { useFrameMountObservation, useSessionSurfaceObservations } from "./useSessionSurfaceObservations.js";
+
 const dialogActionContext = (
   contribution: PluginGuiContribution,
   frozenContext?: PluginGuiFrozenContext,
@@ -125,14 +127,16 @@ export function PluginSurfaceBody({
     return () => observer.disconnect();
   }, [isPage, pageKey, suspendWhenOffscreen, touchPageBudget]);
 
+  const onFrameMounted = useFrameMountObservation(workspace, sessionId, contribution);
   const guiBridge = useMemo(() => {
     if (!isPage || !workspace || !services.nativePluginGuiService) return null;
     return {
       service: services.nativePluginGuiService,
+      onFrameMounted,
       workspace,
       surfaceId: contribution.surfaceId,
       ...(sessionId ? { sessionId } : {}),
-      ...(stableFrozenContext ? { frozenContext: stableFrozenContext } : {}),
+      frozenContext: { ...stableFrozenContext, surfaceId: contribution.contributionId },
       onOpenSurface: (targetSurfaceId: string, params?: Record<string, unknown>) => {
         openSurface?.({
           pluginId: contribution.pluginId,
@@ -146,11 +150,13 @@ export function PluginSurfaceBody({
       },
     };
   }, [
+    contribution.contributionId,
     contribution.pluginId,
     contribution.surfaceId,
     contribution.title,
     contribution.titleI18n,
     isPage,
+    onFrameMounted,
     openSurface,
     services.nativePluginGuiService,
     sessionId,
@@ -158,14 +164,14 @@ export function PluginSurfaceBody({
     workspace,
   ]);
 
+  const withinBudget = activePageBudget.length === 0 ||
+    activePageBudget.slice(-PLUGIN_GUI_MAX_ACTIVE_PAGES).includes(pageKey);
+  const shouldMountFrame = (!suspendWhenOffscreen || isInViewport) && withinBudget;
+  useSessionSurfaceObservations(workspace, sessionId, isPage ? [] : [contribution]);
+
   if (!dir || !workspace) return null;
 
   if (isPage) {
-    const withinBudget =
-      activePageBudget.length === 0 ||
-      activePageBudget.slice(-PLUGIN_GUI_MAX_ACTIVE_PAGES).includes(pageKey);
-    const shouldMountFrame = (!suspendWhenOffscreen || isInViewport) && withinBudget;
-
     return (
       <div
         className={cn("flex min-h-0 w-full flex-col", pageClassName)}
@@ -175,12 +181,14 @@ export function PluginSurfaceBody({
       >
         {shouldMountFrame ? (
           <NativePluginEmbeddedPage
-            key={pageKey}
+            key={`${pageKey}\u0000${viewId ?? ""}`}
             className="min-h-36 flex-1 w-full"
             contributionId={contribution.contributionId}
+            decisionReview={contribution.decisionReview}
             guiBridge={guiBridge}
             onClose={onClose}
             pluginId={contribution.pluginId}
+            sessionId={sessionId}
             remoteSessionId={workspace.remoteSessionId}
             title={localizedTitle}
             workspaceIdentity={workspace.workspaceIdentity}

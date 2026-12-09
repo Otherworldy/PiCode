@@ -25,6 +25,8 @@ import {
   zcodeSessionReloadResultSchema,
 } from "../picode-protocol/index.js";
 import { sharedContextRefSchema } from "./shared-context-ref.js";
+import {pluginContextReceiptsSchema} from "../picode-protocol/native-plugin-context-reference.js";
+import {normalizePluginContextSubmission} from "./plugin-context-submission.js";
 import { conversationInputSourceSchema } from "./input-intent.js";
 export type { SharedContextRef } from "./shared-context-ref.js";
 
@@ -50,6 +52,9 @@ export const commandPayloadSchemas = {
     firstInput: z
       .object({
         text: z.string(),
+        pluginContextReceipts:pluginContextReceiptsSchema.optional(),
+        // 执行归属由 Session owner 从私有回执索引核对，普通 V4 输入不能声称持有它。
+        executionRef: z.never().optional(),
         attachments: z.array(attachmentRefSchema).optional(),
         modelSelection: modelSelectionSchema.optional(),
         mode: submissionModeSchema.optional(),
@@ -83,6 +88,9 @@ export const commandPayloadSchemas = {
   sendText: z
     .object({
       text: z.string(),
+      pluginContextReceipts:pluginContextReceiptsSchema.optional(),
+        // 执行归属由 Session owner 从私有回执索引核对，普通 V4 输入不能声称持有它。
+        executionRef: z.never().optional(),
       attachments: z.array(attachmentRefSchema).optional(),
       // Desktop Cmd/Ctrl+Enter 只覆盖本次 busy input，不改 session followupMode。
       // startNow 由 CLI 原子抢占当前 turn，不经过 queue admission。
@@ -344,7 +352,7 @@ export function parseCommandEnvelope(
 ): { ok: true; envelope: CommandEnvelope } | { ok: false; error: z.ZodError } {
   const envelope = commandEnvelopeSchema.safeParse(value);
   if (!envelope.success) return { ok: false, error: envelope.error };
-  const payload = commandPayloadSchemas[envelope.data.type].safeParse(envelope.data.payload);
+  const payload = commandPayloadSchemas[envelope.data.type].safeParse(normalizePluginContextSubmission(envelope.data.type,envelope.data.payload));
   if (!payload.success) return { ok: false, error: payload.error };
   if (
     (COMMANDS_REQUIRING_BASE_REVISION.has(envelope.data.type) &&

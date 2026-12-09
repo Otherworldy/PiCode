@@ -198,3 +198,5 @@ export type {
 } from "./types.js";
 
 export { isChildToolName } from "./pi-tool-names.js";
+
+export {readPluginNavigationFile} from "./plugin-navigation-file.js";

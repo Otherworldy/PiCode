@@ -1,3 +1,6 @@
+import {createBoundFileChanges} from "./native-plugin-prefix-changes.js";
+import {DECISION_READ,DECISION_WRITE,pluginDecisionRequestSchema} from "@picode/shared";
+import {installedOwnerKey} from "./native-plugin-installed-owner.js";
 import { getPluginInstallView, listInstalledPluginRecords } from "@picode/adapters/plugins";
 import {
   createPluginSettingsOwner,
@@ -37,6 +40,8 @@ import {
   type ScopedWorkspaceTarget,
 } from "@picode/pi-host";
 import { pluginHostPreferencesRequestSchema } from "@picode/shared";
+import { boundStatusAccess, STATUS_READ, type SessionStatusPort } from "./native-plugin-session-status.js";
+import { dispatchRunnerPorts, type RunnerHostPort, type RunnerActionStatus } from "./native-plugin-runner-dispatch.js";
 import type {
   NativePluginHistoryUpdateLease,
   NativePluginHistoryUpdateRunner,
@@ -89,6 +94,8 @@ const PLUGIN_SETTINGS_CHANGED_EVENT = "plugin.settings.changed";
  */
 
 /** owner 暴露给 runner 装配的最小面（`NativePluginRuntimeAuthority` 已满足）。 */
+import {pluginExecutionCapabilities} from "@picode/shared";
+
 export interface NativePluginRuntimeRunnerOwner {
   readonly hostId: string;
   readonly storageRoot: string;
@@ -121,6 +128,7 @@ export interface NativePluginRuntimeRunnerInput {
    * 才在 runner 建好后打开一份订阅；缺省时这条通道不接（面板照常工作，只是没有失效通知）。
    */
   historyUpdates?: NativePluginHistoryUpdatesPort;
+  sessionStatus?: SessionStatusPort;
   /** 已授权的用户选区读口（`session.selection.read`）；缺省时该能力保持不可用。 */
   readSessionSelection?: NativePluginSessionSelectionReader;
   /** 已授权的内容读口（六个读授权各自一份绑定）；缺省时这些操作保持不可用。 */
@@ -129,6 +137,7 @@ export interface NativePluginRuntimeRunnerInput {
   readHostPreferences?: NativePluginHostPreferencesReader;
   readWorkspaceGit?: NativePluginSessionHistoryReader;
   readWorkspaceFiles?: NativePluginWorkspaceFilesRead;
+  prefixChanges?:import("./native-plugin-gui-runners.js").NativePluginGuiRunnerPorts["prefixChanges"];
   /**
    * 插件私有存储（4.1）：只有工作区作用域 runner 可读写。
    *
@@ -140,6 +149,8 @@ export interface NativePluginRuntimeRunnerInput {
   pluginConfigWorkspace?: NativePluginLayeredConfigWorkspace;
   scopedWorkspaceTarget?: ScopedWorkspaceTarget;
   onWorkspaceFilesWritten?: () => void;
+  decisions?: import("@picode/contracts").PluginDecisionStorePort;
+  executions?:import("./native-plugin-session-executions.js").PluginSessionExecutions;
   modelGate?: NativePluginModelCompletionGate;
   /**
    * 能力是否已在公开目录宣告可用。缺省读公开目录；只有测试会注入以覆盖 `supported` 翻转前后的
@@ -171,6 +182,7 @@ export interface NativePluginRuntimePrivateStorageWorkspace {
  * 历史更新通知的最小端口：只暴露「打开一份订阅」。
  * 序号空间、授权复核与背压都留在 owner 侧（见 `native-plugin-history-updates.ts`）。
  */
+export interface CurrentObservation { readonly closed: boolean; release(): void; }
 export type NativePluginHistoryUpdatesPort = Pick<NativePluginHistoryUpdates, "retain">;
 
 export type {
@@ -210,8 +222,14 @@ export interface NativePluginRuntimeUiRunnerCaller {
 }
 
 export interface NativePluginRuntimeUiRunner {
+  hasFileChanges():boolean;
   readonly runner: NativePluginUiRunner;
   readonly binding: NativePluginUiRunnerBinding;
+  hasHistorySubscription(): boolean;
+  hasStatusSubscription(): boolean;
+  observeStatus(isCurrent:()=>boolean): Promise<CurrentObservation|undefined>;
+  observeHistory(isCurrent: () => boolean): Promise<NativePluginHistoryUpdateLease | undefined>;
+  inspectAction(capabilityId: string, routed: (action: NativePluginUiRunnerBinding["contribution"]["actions"][number]) => boolean): RunnerActionStatus;
   /**
    * 取某个已签发绑定的调用方授权句柄。只接受该 runner 装配时登记过的绑定：
    * 别的插件、作用域或代次的绑定不能借用这条共享订阅。
@@ -348,15 +366,16 @@ async function captureDeclaredContribution(input: {
 function parsePrivateStorageReadInput(raw: unknown): boolean {
   if (raw === undefined) return true;
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return false;
-  return Object.keys(raw).length === 0;
+  return Object.keys(raw).length === 0 || (Object.keys(raw).length===1&&"version" in raw&&raw.version===2);
 }
 
 function parsePrivateStorageWriteInput(
   raw: unknown,
-): { clear: readonly string[]; set: PluginSettingsValueMap } | undefined {
+): { version?:2;expectedRevision?:string; clear: readonly string[]; set: PluginSettingsValueMap } | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const input = raw as Record<string, unknown>;
-  if (Object.keys(input).some((key) => key !== "set" && key !== "clear")) return undefined;
+  if (Object.keys(input).some((key) => key !== "set" && key !== "clear" && !(input.version===2&&(key==="expectedRevision"||key==="version")))) return undefined;
+  if(input.expectedRevision!==undefined&&(typeof input.expectedRevision!=="string"||!/^[a-f0-9]{64}$/u.test(input.expectedRevision)))return undefined;
   const set = input.set ?? {};
   if (typeof set !== "object" || set === null || Array.isArray(set)) return undefined;
   const clear = input.clear ?? [];
@@ -364,7 +383,7 @@ function parsePrivateStorageWriteInput(
     return undefined;
   }
   if (Object.keys(set).length === 0 && clear.length === 0) return undefined;
-  return { clear: clear as readonly string[], set: set as PluginSettingsValueMap };
+  return { ...(input.version===2?{version:2 as const}:{}),...(typeof input.expectedRevision==="string"?{expectedRevision:input.expectedRevision}:{}),clear: clear as readonly string[], set: set as PluginSettingsValueMap };
 }
 
 interface NativePluginPrivateStoragePorts {
@@ -430,9 +449,10 @@ function createNativePluginPrivateStorage(input: {
             if (!parsePrivateStorageReadInput(raw)) {
               throw new Error("Plugin private storage read takes no input");
             }
-            const view = await owner.readPrivateStorage(readBinding, { scope: "workspace", target });
+            const versioned=!!raw && typeof raw==="object" && "version" in raw && raw.version===2;
+            const view = await owner.readPrivateStorage(readBinding, { scope: "workspace", target,...(versioned?{version:2}:{}) });
             // 只交插件自己的数据：身份与作用域不回给子进程。
-            return { values: view.values };
+            return { values: view.values,...(versioned?{revision:view.revision}:{}) };
           },
         }
       : {}),
@@ -442,12 +462,12 @@ function createNativePluginPrivateStorage(input: {
             const parsed = parsePrivateStorageWriteInput(raw);
             if (!parsed) throw new Error("Plugin private storage write input is invalid");
             const receipt = await owner.writePrivateStorage(writeBinding, {
-              clear: parsed.clear,
+              version:parsed.version,expectedRevision:parsed.expectedRevision,clear: parsed.clear,
               scope: "workspace",
               target,
               values: parsed.set,
             });
-            return { appliedKeys: receipt.appliedKeys, status: receipt.status };
+            return { appliedKeys: receipt.appliedKeys, status: receipt.status,...(receipt.revision?{revision:receipt.revision}:{}) };
           },
         }
       : {}),
@@ -637,7 +657,12 @@ export async function createNativePluginRuntimeUiRunner(
         }
       : {}),
   });
-  const readScopedFiles = scopedFilePorts.read;
+  const observed=filesBinding&&scopedFileTarget&&contribution.subscriptions.includes("workspace.files.changed")&&
+    (input.eventSupported?.("workspace.files.changed")??getPluginUiEvent("workspace.files.changed")?.supported)&&input.prefixChanges?
+    createBoundFileChanges({binding:filesBinding,workspace:scopedFileTarget,prefixes:contribution.capabilityConstraints?.["workspace.files.read"]?.pathPrefixes,
+      verify:()=>input.owner.authority.verifyBinding(filesBinding),request:input.prefixChanges}):undefined;
+  const readScopedFiles=scopedFilePorts.read&&((raw:unknown,signal:AbortSignal)=>typeof raw==="object"&&raw!==null&&"op" in raw&&raw.op==="changes"?
+    observed?.read(raw,signal)??Promise.resolve({kind:"unavailable"}):scopedFilePorts.read!(raw,signal));
   const writeScopedFiles = scopedFilePorts.write;
   const sectionReads = new Map<string, { binding: NativePluginBinding; read(input: unknown, signal: AbortSignal): Promise<unknown> }>();
   if (primary.scope.kind === "workspace") {
@@ -735,7 +760,7 @@ export async function createNativePluginRuntimeUiRunner(
           if (
             error instanceof NativePluginModelCompleteError &&
             (error.code === "concurrency_limit" ||
-              error.code === "rate_limited" ||
+              error.code === "rate_limited" || ["invalid_output","invalid_schema","unsupported_model"].includes(error.code) ||
               error.code === "model_error")
           ) {
             input.owner.authority.verifyBinding(modelCompleteBinding);
@@ -765,92 +790,62 @@ export async function createNativePluginRuntimeUiRunner(
           return snapshot;
         }
       : undefined;
-  const hostRead =
-    readPrivateStorage ||
-    readLayeredConfig ||
-    (historyBinding && readHistory) ||
-    (selectionBinding && readSelection) ||
-    readSettings ||
-    modelBinding ||
-    (gitBinding && readGit) ||
-    readScopedFiles ||
-    sectionReads.size > 0 ||
-    (readContent && contentBindings.size > 0)
-      ? async (capability: string, payload: unknown, signal: AbortSignal): Promise<unknown> => {
-          if (capability === SESSION_HISTORY_CAPABILITY && historyBinding && readHistory) {
-            return readHistory(historyBinding, payload, signal);
-          }
-          if (capability === SESSION_SELECTION_CAPABILITY && selectionBinding && readSelection) {
-            // 读取前后各复核一次：撤权、重装或附件换代期间读到的选段不交给子进程。
-            input.owner.authority.verifyBinding(selectionBinding);
-            const selection = await readSelection(selectionBinding, payload, signal);
-            input.owner.authority.verifyBinding(selectionBinding);
-            return selection;
-          }
-          if (capability === HOST_SETTINGS_READ_CAPABILITY && readSettings) {
-            return readSettings(payload, signal);
-          }
-          if (capability === PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY && readPrivateStorage) {
-            // 读口自己经 `authority.deliver` 在读前读后复核；这里不再复核同一份绑定。
-            return readPrivateStorage(payload, signal);
-          }
-          if (capability === PLUGIN_UI_PLUGIN_CONFIG_READ_CAPABILITY && readLayeredConfig) {
-            return readLayeredConfig(payload, signal);
-          }
-          if (capability === PLUGIN_UI_APP_MODELS_READ_CAPABILITY && modelBinding) {
-            input.owner.authority.verifyBinding(modelBinding);
-            const catalog = await readNativePluginModelCatalog(payload, signal);
-            input.owner.authority.verifyBinding(modelBinding);
-            return catalog;
-          }
-          if (capability === PLUGIN_GIT_READ_CAPABILITY && gitBinding && readGit) {
-            input.owner.authority.verifyBinding(gitBinding);
-            const result = await readGit(gitBinding, payload, signal);
-            input.owner.authority.verifyBinding(gitBinding);
-            return result;
-          }
-          if (capability === PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY && readScopedFiles) {
-            return readScopedFiles(payload, signal);
-          }
-          const sectionRead = sectionReads.get(capability);
-          if (sectionRead) {
-            input.owner.authority.verifyBinding(sectionRead.binding);
-            const result = await sectionRead.read(payload, signal);
-            input.owner.authority.verifyBinding(sectionRead.binding);
-            return result;
-          }
-          if (readContent) {
-            const contentBinding = contentBindings.get(capability);
-            if (contentBinding) {
-              // 读取前后各复核一次：撤权、重装或附件换代期间读到的内容不交给子进程。
-              input.owner.authority.verifyBinding(contentBinding);
-              const output = await readContent(contentBinding, payload, signal);
-              input.owner.authority.verifyBinding(contentBinding);
-              return output;
-            }
-          }
-          throw runnerRejected("Unsupported Host read");
-        }
-      : undefined;
-  const hostWrite =
-    writePrivateStorage || writeLayeredConfig || writeScopedFiles || writeModelComplete
-      ? async (capability: string, payload: unknown, signal: AbortSignal): Promise<unknown> => {
-          if (capability === PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY && writePrivateStorage) {
-            // 写口自己经 `authority.commit`（准备前、提交前）与文件锁内复核保证授权。
-            return writePrivateStorage(payload, signal);
-          }
-          if (capability === PLUGIN_UI_PLUGIN_CONFIG_WRITE_CAPABILITY && writeLayeredConfig) {
-            return writeLayeredConfig(payload, signal);
-          }
-          if (capability === PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY && writeScopedFiles) {
-            return writeScopedFiles(payload, signal);
-          }
-          if (capability === PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY && writeModelComplete) {
-            return writeModelComplete(payload, signal);
-          }
-          throw runnerRejected("Unsupported Host write");
-        }
-      : undefined;
+  // 派发与查询共用同一份已装配处理器；目录、已授权绑定都不能替代端口本身。
+  const reads = new Map<string, RunnerHostPort>();
+  const writes = new Map<string, RunnerHostPort>();
+  const guarded = (b: NativePluginBinding, read: RunnerHostPort): RunnerHostPort => async (payload, signal) => {
+    input.owner.authority.verifyBinding(b);
+    const result = await read(payload, signal);
+    input.owner.authority.verifyBinding(b);
+    return result;
+  };
+  if (historyBinding && readHistory) reads.set(SESSION_HISTORY_CAPABILITY, (raw, sig) => readHistory(historyBinding, raw, sig));
+  const statusBinding = byCapability.get(STATUS_READ);
+  const status = boundStatusAccess(input.sessionStatus,statusBinding,()=>input.owner.authority.verifyBinding(statusBinding!));
+  if (status) reads.set(STATUS_READ,status.read);
+  let statusLease:CurrentObservation|undefined;
+  let statusTransition = Promise.resolve();
+  if (selectionBinding && readSelection) reads.set(SESSION_SELECTION_CAPABILITY, guarded(selectionBinding, (raw, sig) => readSelection(selectionBinding, raw, sig)));
+  if (readSettings) reads.set(HOST_SETTINGS_READ_CAPABILITY, readSettings);
+  if (readPrivateStorage) reads.set(PLUGIN_UI_PLUGIN_SETTINGS_READ_CAPABILITY, readPrivateStorage);
+  if (readLayeredConfig) reads.set(PLUGIN_UI_PLUGIN_CONFIG_READ_CAPABILITY, readLayeredConfig);
+  if (modelBinding) reads.set(PLUGIN_UI_APP_MODELS_READ_CAPABILITY, guarded(modelBinding, readNativePluginModelCatalog));
+  if (gitBinding && readGit) reads.set(PLUGIN_GIT_READ_CAPABILITY, guarded(gitBinding, (raw, sig) => readGit(gitBinding, raw, sig)));
+  if (readScopedFiles) reads.set(PLUGIN_UI_WORKSPACE_FILES_READ_CAPABILITY, readScopedFiles);
+  for (const [id, entry] of sectionReads) reads.set(id, guarded(entry.binding, entry.read));
+  if (readContent) {
+    for (const [id, b] of contentBindings) reads.set(id, guarded(b, (raw, sig) => readContent(b, raw, sig)));
+  }
+  if (writePrivateStorage) writes.set(PLUGIN_UI_PLUGIN_SETTINGS_WRITE_CAPABILITY, writePrivateStorage);
+  if (writeLayeredConfig) writes.set(PLUGIN_UI_PLUGIN_CONFIG_WRITE_CAPABILITY, writeLayeredConfig);
+  if (writeScopedFiles) writes.set(PLUGIN_UI_WORKSPACE_FILES_WRITE_CAPABILITY, writeScopedFiles);
+  if (writeModelComplete) writes.set(PLUGIN_UI_APP_MODELS_COMPLETE_CAPABILITY, writeModelComplete);
+  if(input.decisions && primary.scope.kind==="workspace" && scopedFileTarget && !("remoteSessionId" in scopedFileTarget && scopedFileTarget.remoteSessionId)){
+    for(const id of [DECISION_READ,DECISION_WRITE]){
+      const b=byCapability.get(id);
+      if(!b||!capabilitySupported(id)||!grantedCapabilities.includes(id)||b.scope.kind!=="workspace"||!b.scope.workspaceKey || (scopedFileTarget.workspaceIdentity?.trim()||scopedFileTarget.workspacePath)!==b.scope.workspaceKey)continue;
+      const dest=id===DECISION_READ?reads:writes;
+      const owner=installedOwnerKey({...b,workspaceKey:b.scope.workspaceKey});
+      dest.set(id,async(raw,signal)=>{
+        const q=pluginDecisionRequestSchema.safeParse(raw);
+        if(!q.success||((q.data.op==="get"||q.data.op==="list")!==(id===DECISION_READ)))return {kind:"invalid_request"};
+        const verify=()=>{signal.throwIfAborted();input.owner.authority.verifyBinding(b);};
+        const reply=await input.decisions!.request(owner,q.data,verify);verify();return reply;
+      });
+    }
+  }
+  if(input.executions && primary.scope.kind==="workspace" && scopedFileTarget && !('remoteSessionId' in scopedFileTarget && scopedFileTarget.remoteSessionId) && (scopedFileTarget.workspaceIdentity?.trim()||scopedFileTarget.workspacePath)===primary.scope.workspaceKey){
+    const {workspacePath}=scopedFileTarget;
+    for(const id of new Set(Object.values(pluginExecutionCapabilities))){
+      const b=byCapability.get(id);
+      if(!b||!capabilitySupported(id)||!grantedCapabilities.includes(id)||b.scope.kind!=="workspace"||!b.scope.workspaceKey)continue;
+      const port=id==="session.execution.read"?reads:writes;
+      const workspaceKey=b.scope.workspaceKey;
+      port.set(id,(raw,signal,selection)=>input.executions!.request(id,raw,{pluginId,workspacePath,installIdentity:b.installIdentity,installDigest:b.installDigest,workspaceKey,contributionId:contribution.id,selection,verify:()=>{signal.throwIfAborted();input.owner.authority.verifyBinding(b);}},signal));
+    }
+  }
+  const hostRead = dispatchRunnerPorts(reads);
+  const hostWrite = dispatchRunnerPorts(writes);
   const runner = new NativePluginUiRunner({
     authority,
     binding,
@@ -878,20 +873,65 @@ export async function createNativePluginRuntimeUiRunner(
    * owner 时才打开订阅。冷会话与未宣告可用都由 owner 回答 `undefined`，这里不另立判定。
    * 打开失败（撤权、换代、事件未宣告）只关闭这条通道：动作与其它读取不受影响。
    */
-  const historyUpdates =
-    input.historyUpdates &&
-    historyBinding &&
-    primary.scope.kind === "session" &&
-    contribution.slot === "session.panel" &&
-    contribution.subscriptions.includes(SESSION_HISTORY_CHANGED_EVENT) &&
-    grantedCapabilities.includes(SESSION_HISTORY_CAPABILITY)
-      ? input.historyUpdates
-          .retain({ binding: historyBinding, runner })
-          .catch(() => undefined)
-      : undefined;
+  let historyLease: NativePluginHistoryUpdateLease | undefined;
+  let historyTransition = Promise.resolve();
+  let disposed = false;
+  function observeHistory(isCurrent: () => boolean) {
+    const current = () => !disposed && isCurrent();
+    // 撤挂和重挂可交错；先归还旧握手，再开同一 runner 的唯一历史通道。
+    const next = historyTransition.then(async () => {
+      if (!current() || !input.historyUpdates || !readHistory || !historyBinding || primary.scope.kind !== "session" ||
+          contribution.scope !== "session" || !contribution.subscriptions.includes(SESSION_HISTORY_CHANGED_EVENT) ||
+          !grantedCapabilities.includes(SESSION_HISTORY_CAPABILITY)) return undefined;
+      if (historyLease && !historyLease.closed) return historyLease;
+      const opened = await input.historyUpdates.retain({ binding: historyBinding, runner, isCurrent: current }).catch(() => undefined);
+      if (!current()) { opened?.release(); return undefined; }
+      return (historyLease = opened);
+    });
+    historyTransition = next.then(() => {}, () => {});
+    return next;
+  }
 
   return {
     binding,
+    hasFileChanges:()=>!!observed?.available(),
+    observeHistory,
+    observeStatus(isCurrent) {
+      const current = () => !disposed && isCurrent();
+      const next = statusTransition.then(async () => {
+        if (!current()) return;
+        if (statusLease && !statusLease.closed) return statusLease;
+        const opened = await status?.observe(runner,current);
+        if (!current()) {opened?.release(); return;}
+        return (statusLease=opened);
+      });
+      statusTransition = next.then(()=>{},()=>{});
+      return next;
+    },
+    hasStatusSubscription() {
+      if (!statusBinding || !statusLease || statusLease.closed) return false;
+      try { input.owner.authority.verifyBinding(statusBinding); return true; } catch { return false; }
+    },
+    hasHistorySubscription() {
+      if (!historyLease || historyLease.closed || !historyBinding) return false;
+      try { input.owner.authority.verifyBinding(historyBinding); return true; } catch { return false; }
+    },
+    inspectAction(capabilityId, routed) {
+      if (!reads.has(capabilityId) && !writes.has(capabilityId)) return "unsupported_route";
+      let status: RunnerActionStatus = "unsupported_route";
+      for (const action of contribution.actions) {
+        if (!action.requires.includes(capabilityId) || !routed(action)) continue;
+        try {
+          authority.verify(binding, { capabilities: action.requires });
+        } catch {
+          if (status !== "gesture_required") status = "not_granted";
+          continue;
+        }
+        if (!action.gesture) return "available";
+        status = "gesture_required";
+      }
+      return status;
+    },
     caller(callerBinding) {
       if (
         callerBinding.pluginId !== pluginId ||
@@ -916,9 +956,11 @@ export async function createNativePluginRuntimeUiRunner(
     },
     dispose: async () => {
       // 先释放更新订阅再停子进程：之后的 `publish` 不再向已关闭的 runner 交付。
-      releasePrivateStorageChanges?.();
-      if (historyUpdates) (await historyUpdates)?.release();
+      releasePrivateStorageChanges?.();await observed?.close();
+      disposed = true;
+      historyLease?.release(); statusLease?.release();
       await runner.dispose();
+      await Promise.all([historyTransition,statusTransition]);
     },
     runner,
   };

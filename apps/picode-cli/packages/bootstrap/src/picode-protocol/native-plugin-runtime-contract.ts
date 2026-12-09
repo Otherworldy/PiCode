@@ -28,6 +28,7 @@ export type NativePluginRuntimeErrorCode =
 export type NativePluginRuntimeError = Error & { code: NativePluginRuntimeErrorCode };
 
 export interface NativePluginRuntimeAuthorityOptions {
+  workspacePrepared?:(workspace:{workspaceKey:string;workspacePath:string})=>void;
   /** Host 插件存储根：授权库存、安装记录与私有安装视图都在这份根下。 */
   storageRoot: string;
   env?: NodeJS.ProcessEnv;

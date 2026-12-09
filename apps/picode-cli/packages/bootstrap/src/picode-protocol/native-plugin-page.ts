@@ -1,5 +1,6 @@
 import {
   zcodeNativePluginPageParamsSchema,
+  zcodeNativePluginPageQueryApiParamsSchema,
   zcodeNativePluginPageSettingsParamsSchema,
   type ZCodeNativePluginPageResult,
   type ZCodeNativePluginPageSettingsResult,
@@ -39,6 +40,12 @@ export function createProtocolNativePluginPage(
       instances = undefined;
       return closing;
     },
+    queryApi(raw: unknown) {
+      const parsed = zcodeNativePluginPageQueryApiParamsSchema.safeParse(raw);
+      if (!parsed.success) return { status: "error", code: "plugin_page_instance_invalid", message: "Invalid page API query" } as const;
+      if (disconnected || !instances) return { status: "apiAvailability", availability: { status: "stale_binding" } } as const;
+      return instances.queryApi(parsed.data);
+    },
     async request(raw: unknown) {
       const parsed = zcodeNativePluginPageParamsSchema.safeParse(raw);
       if (!parsed.success) {
@@ -61,6 +68,8 @@ export function createProtocolNativePluginPage(
           return instances.listSettingsPages(parsed.data);
         case "openSettingsPage":
           return instances.openSettingsPage(parsed.data);
+        case "pageResource":return instances.resource(parsed.data,parsed.data.intent.op==="confirm");
+        case "decisionReview":return instances.decisionReview(parsed.data);
         case "configureSettingsPage":
           return instances.configureSettingsPage(parsed.data);
         case "open":

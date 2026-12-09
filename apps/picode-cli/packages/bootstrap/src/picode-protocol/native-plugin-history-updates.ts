@@ -38,6 +38,7 @@ export interface NativePluginHistoryUpdateRunnerLease {
 
 /** 一次已接入的历史更新订阅：`requery` 回答「要不要先重新查询」。 */
 export interface NativePluginHistoryUpdateLease {
+  readonly closed: boolean;
   /** 需要先重新查询：重连序号不连续，或活会话已经换代。 */
   readonly requery: boolean;
   /** 订阅时该会话的失效序号。 */
@@ -68,6 +69,7 @@ export interface NativePluginHistoryUpdates {
     runner: NativePluginHistoryUpdateRunner;
     /** 该客户端上次看到的序号（重连回填）；缺席表示新订阅。 */
     observedRevision?: number;
+    isCurrent?(): boolean;
   }): Promise<NativePluginHistoryUpdateLease | undefined>;
 }
 
@@ -94,7 +96,8 @@ export function createNativePluginHistoryUpdates(
     close: (sessionId) => publisher.close(sessionId),
     dispose: () => publisher.dispose(),
     publish: (sessionId) => publisher.publish(sessionId),
-    async retain({ binding, runner, observedRevision }) {
+    async retain({ binding, runner, observedRevision, isCurrent = () => true }) {
+      if (!isCurrent()) return undefined;
       // 目录没宣告可用时，已声明的订阅与已批准的授权都不足以打开这条通道。
       if (!eventSupported(PLUGIN_UI_SESSION_HISTORY_CHANGED_EVENT)) return undefined;
       // 先判定要不要有订阅：冷会话在这里结束，**不启动 runner**，也不读任何数据。
@@ -104,6 +107,7 @@ export function createNativePluginHistoryUpdates(
         binding,
         // 租约在 `await` 之后才拿到：期间到达的一格先留在同一格上，租约就绪后原样转交。
         deliver: (delivery) => {
+          if (!isCurrent()) return false;
           if (!lease) {
             held.pending = delivery;
             return;
@@ -134,7 +138,8 @@ export function createNativePluginHistoryUpdates(
         release();
         return undefined;
       }
-      if (opened.closed) {
+      if (opened.closed || !isCurrent()) {
+        release();
         // owner 可能在 runner 就绪之前关闭，此时才拿到需要归还的 runner 租约。
         if (!lease.closed) lease.release();
         return undefined;
@@ -159,6 +164,7 @@ export function createNativePluginHistoryUpdates(
         return undefined;
       }
       return {
+        get closed() { return opened.closed; },
         get requery() {
           return opened.requery;
         },

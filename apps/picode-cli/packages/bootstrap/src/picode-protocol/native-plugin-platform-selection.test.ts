@@ -241,8 +241,8 @@ test("the ticket frame never signs a ticket for a closed, mismatched or unregist
 });
 
 test("the ticket frame keeps the catalog gate: an unsupported capability issues nothing", async () => {
-  // 生产默认读公开目录：`platform.select-file` 仍 `supported: false`。
-  const { selection, state } = selectionWith();
+  // 目标 Host 未挂载选择服务时，即使持有原授权也不签发。
+  const { selection, state } = selectionWith({capability:{...AVAILABLE_CAPABILITY,supported:false}});
   assert.deepEqual(await selection.attestTicket(TICKET_PARAMS), {
     reason: "instance-not-attested",
     status: "rejected",
@@ -441,13 +441,12 @@ test("the ticket and handover frames stay private: neither is a MessagePort chan
   assert.equal(channels.includes(zcodeProtocolMethods.nativePluginHandoverSelectedFile), false);
 });
 
-test("the published catalog keeps platform.select-file unavailable", async () => {
+test("the published file selector still attests the registered instance and its grant", async () => {
   const { getPluginUiCapability } = await import("@picode/contracts");
-  assert.equal(getPluginUiCapability("platform.select-file")?.supported, false);
-  // 目录未宣告可用时复核恒不通过：本切片不产生任何选择能力。
-  const { selection, state } = selectionWith();
-  assert.equal((await selection.attestTicket(TICKET_PARAMS)).status, "rejected");
-  assert.equal(state.issues, 0);
+  assert.equal(getPluginUiCapability("platform.select-file")?.supported, true);
+  const { selection,state }=selectionWith();
+  assert.equal((await selection.attestTicket(TICKET_PARAMS)).status,"attested");
+  assert.equal(state.issues,1);
 });
 
 test("the verify port stays free of gates the frames rely on", () => {

@@ -46,7 +46,8 @@ import {
 import { zcodeMcpUiSamplingResultSchema } from "@picode/shared";
 import { MCP_APPS_SAMPLING_TRANSPORT_TIMEOUT_MS } from "@picode/shared/mcp-apps";
 import { requestPluginReferenceCatalog } from "#src/picode-agent/pluginReferenceCatalogRequest.js";
-import { sessionDebugSnapshotSchema } from "@picode/shared";
+import type {PluginPrefixChangesPort} from "../fileWatcher/pluginPrefixChanges.js";
+import {prefixChangesFrame,manualActionFrame,type ManualActionReply, pluginDomainRoutesParams,sessionDebugSnapshotSchema } from "@picode/shared";
 /* oxlint-disable eslint(max-lines) -- PiCode Protocol transport、通知 wiring 和 app-facing session 方法必须共享同一个 client/emitter 上下文。 */
 import { randomUUID } from "node:crypto";
 import type { ZodType } from "zod";
@@ -283,7 +284,8 @@ import {
   PROTOCOL_V4_LIMITS,
   clientHelloSchema,
   commandAckSchema,
-  commandPayloadSchemas,
+  parseForwardedCreateSession,
+  parseForwardedSendText,
   commandsQueryParamsSchema,
   commandsQueryResultSchema,
   conversationTopic,
@@ -1030,6 +1032,7 @@ interface CreateZCodeAgentServiceOptions extends Omit<
    * 订阅按授权实例（受信 stdio client）持有，client 释放时由 `wireClient` 的 disposables 回收。
    */
   subscribePluginWorkspaceChanges?: NativePluginWorkspaceChangesPort;
+  pluginPrefixChanges?:PluginPrefixChangesPort;
   /** desktop-local Host 注入；只消费已校验、已去重的 live session event。 */
   cuaOperationStateReporter?: CuaOperationStateReporter;
   onCuaPipSessionLifecycle?: (
@@ -2252,6 +2255,42 @@ export function createZCodeAgentService(
         }
       }),
       client.onRequest((request) => {
+        if(request.method===zcodeProtocolMethods.nativePluginInspectDomainRoutes){
+          const p=pluginDomainRoutesParams.safeParse(request.params),active=activeClientsByWorkspaceKey.get(resolveWorkspaceKey(workspace));
+          const valid=client.transportKind==="stdio"&&active?.client===client&&!client.isDisposed&&!workspace.remoteSessionId&&
+            !isRemoteWorkspaceIdentity(workspace.workspaceIdentity??"")&&p.success&&p.data.workspace.workspacePath===workspace.workspacePath&&
+            (p.data.workspace.workspaceIdentity?.trim()??"")===(workspace.workspaceIdentity?.trim()??"");
+          void client.respond(request.id,{...(valid&&p.data?.filesChanged&&options?.pluginPrefixChanges?{filesChanged:true as const}:{}),head:valid&&!!options?.readPluginWorkspaceGit,automation:valid&&!!options?.onAutomationManualRunRequested&&!!options?.readPluginWorkspaceAutomations}).catch(()=>{});
+          return;
+        }
+        if(request.method===zcodeProtocolMethods.nativePluginPrefixChanges){
+          const p=prefixChangesFrame.safeParse(request.params),owner=options?.pluginPrefixChanges;
+          const authorize=()=>{
+            const a=activeClientsByWorkspaceKey.get(resolveWorkspaceKey(workspace));
+            if(!p.success||client.transportKind!=="stdio"||client.isDisposed||a?.client!==client||workspace.remoteSessionId||isRemoteWorkspaceIdentity(workspace.workspaceIdentity??"")||
+              p.data.workspace.workspacePath!==workspace.workspacePath||(p.data.workspace.workspaceIdentity?.trim()??"")!==(workspace.workspaceIdentity?.trim()??""))throw Error("Workspace unavailable");
+          };
+          void (p.success&&owner?owner.handle(client,p.data,authorize):Promise.resolve({kind:"unavailable"})).catch(()=>({kind:"unavailable"})).then(r=>client.respond(request.id,r)).catch(()=>{});
+          return;
+        }
+        if(request.method===zcodeProtocolMethods.nativePluginManualAutomation){
+          void (async():Promise<ManualActionReply>=>{
+            const p=manualActionFrame.safeParse(request.params),dispatch=options?.onAutomationManualRunRequested;
+            if(!p.success||!dispatch||!options?.readPluginWorkspaceAutomations)return {status:"unavailable"};
+            const {workspace:requested,automationId,...action}=p.data;
+            const authorize=()=>{
+              const active=activeClientsByWorkspaceKey.get(resolveWorkspaceKey(workspace));
+              if(client.transportKind!=="stdio"||active?.client!==client||client.isDisposed||workspace.remoteSessionId||
+                isRemoteWorkspaceIdentity(workspace.workspaceIdentity??"")||requested.workspacePath!==workspace.workspacePath||
+                (requested.workspaceIdentity?.trim()??"")!==(workspace.workspaceIdentity?.trim()??""))throw Error("Unavailable");
+            };
+            authorize();const result=await automationService.runNow(automationId,workspace,{...action,authorize});
+            // 认领已在同一事务提交；等待派发可能反向等待正在处理确认的 CLI。回执只证明接纳。
+            if(result.claim)void Promise.resolve().then(()=>dispatch(result.claim!)).catch(()=>logger.warn(undefined,"Plugin manual automation dispatch did not complete"));
+            authorize();return result.reply;
+          })().catch(()=>({status:"pending_verification"} as const)).then(r=>client.respond(request.id,r)).catch(()=>{});
+          return;
+        }
         if (request.method === zcodeProtocolMethods.nativePluginReadWorkspaceGit) {
           const read = options?.readPluginWorkspaceGit;
           void respondToNativePluginWorkspaceGitRequest({
@@ -3156,7 +3195,7 @@ export function createZCodeAgentService(
       // 变更订阅与本 client 同生灭：stdio 关闭、进程退出或换代后，即使最后一帧 release 没发出，
       // 也不留下无人回收的 fs watcher 与在途停等。
       {
-        dispose: () => options?.subscribePluginWorkspaceChanges?.release(client),
+        dispose: () => {options?.subscribePluginWorkspaceChanges?.release(client);options?.pluginPrefixChanges?.release(client);},
       },
     ];
     clientDisposables.set(client, disposables);
@@ -3253,7 +3292,7 @@ export function createZCodeAgentService(
     interactionPreferenceSyncByWorkspaceKey.delete(workspaceKey);
     // 已 dispose 的 client 不会再触发 onClose，它的变更订阅必须在这里显式回收，
     // 否则换代后旧的 fs watcher 会留在变更投影里无人释放。
-    options?.subscribePluginWorkspaceChanges?.release(active.client);
+    options?.subscribePluginWorkspaceChanges?.release(active.client);options?.pluginPrefixChanges?.release(active.client);
     logger.warn(undefined, "复用的 PiCode Protocol client 已 disposed，清理 stale entry", {
       workspaceKey,
       workspacePath: params.workspacePath,
@@ -3535,7 +3574,7 @@ export function createZCodeAgentService(
       // 信封处同源注入；门禁 false 时不写字段（缺省即 fail-closed，与 legacy 一致）。
       const offPeakToolEnabled = isOffPeakToolSupported(params);
       if (!offPeakToolEnabled) return envelope;
-      const payload = commandPayloadSchemas.createSession.parse(envelope.payload);
+      const payload = parseForwardedCreateSession(envelope.payload);
       return {
         ...envelope,
         payload: {
@@ -3546,7 +3585,7 @@ export function createZCodeAgentService(
     }
     if (envelope.type !== "sendText") return envelope;
 
-    const payload = commandPayloadSchemas.sendText.parse(envelope.payload);
+    const payload = parseForwardedSendText(envelope.payload);
     // 读取持久化 cronAutomationId 后不能把整个绑定会话永久视为 automation
     // 执行上下文。用户后续主动输入也因此丢失 CronUpdate/CronDelete。这里只认本轮 payload；
     // automation runId 漏传 payload 的兼容识别由 CLI 的 resolveTurnAutomationId 兜底。
@@ -5612,7 +5651,7 @@ export function createZCodeAgentService(
       }
       let envelope = await buildConversationCommandEnvelope(params);
       if (envelope.type === "sendText" && envelope.sessionId) {
-        const payload = commandPayloadSchemas.sendText.parse(envelope.payload);
+        const payload = parseForwardedSendText(envelope.payload);
         const browserAmbientContext = await collectBrowserAmbientContext(
           options?.browserControlExecutor,
           {

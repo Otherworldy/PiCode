@@ -46,7 +46,7 @@ export const PLUGIN_GIT_READ_CAPABILITY_DESCRIPTOR: PluginGitReadCapabilityDescr
   scope: "workspace",
 };
 
-export const PLUGIN_GIT_READ_VIEWS = ["status", "diff"] as const;
+export const PLUGIN_GIT_READ_VIEWS = ["status", "diff","head"] as const;
 export type PluginGitReadView = (typeof PLUGIN_GIT_READ_VIEWS)[number];
 
 /**
@@ -56,6 +56,7 @@ export type PluginGitReadView = (typeof PLUGIN_GIT_READ_VIEWS)[number];
  * 宿主因此不需要先拼命令再过滤。
  */
 export type PluginGitReadRequest =
+  | {view:"head"}
   | { view: "status" }
   | { view: "diff"; path: string; staged: boolean };
 
@@ -164,10 +165,10 @@ export function parsePluginGitReadRequest(raw: unknown): PluginGitReadRequestPar
   if (typeof view !== "string" || !(PLUGIN_GIT_READ_VIEWS as readonly string[]).includes(view)) {
     return { problem: `unsupported git read view ${JSON.stringify(raw.view)}` };
   }
-  if (view === "status") {
+  if (view === "status"||view==="head") {
     const unknown = unknownFieldProblem(raw, STATUS_REQUEST_FIELDS);
     if (unknown) return { problem: unknown };
-    return { request: { view: "status" } };
+    return {request:{view}};
   }
   const unknown = unknownFieldProblem(raw, DIFF_REQUEST_FIELDS);
   if (unknown) return { problem: unknown };

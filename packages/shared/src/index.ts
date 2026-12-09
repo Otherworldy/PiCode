@@ -65,6 +65,7 @@ export type {
 } from "./shortcutCommands.js";
 export {
   SHORTCUT_COMMANDS,
+  isPluginShortcutId,
   getDefaultShortcutBindings,
   isValidShortcutBinding,
   normalizeShortcutKey,
@@ -375,3 +376,5 @@ export type {
   MobileRemoteWorkspaceListItem,
   WindowWorkspaceCatalogEntry,
 } from "./mobileRemote.js";
+
+export * from "./plugin-prefix-changes.js";

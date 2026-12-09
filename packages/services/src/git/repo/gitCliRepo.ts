@@ -1432,6 +1432,22 @@ export function createGitCliRepo(options?: { commandProvider?: GitCommandProvide
       return { ok: false as const, message: message || "merge failed" };
     },
 
+    async readPluginHead(workspacePath) {
+      const unavailable={view:"head",state:"unavailable"} as const;
+      const resolution=await this.resolveRepository(workspacePath);
+      if(!resolution.isGitAvailable||!resolution.isRepository)return unavailable;
+      // 分支与 oid 必须来自同一次 status；排除所有路径，不读取工作树 diff 或未跟踪文件。
+      const result=await commandProvider.run({cwd:resolution.repoRoot,
+        args:["--no-optional-locks","status","--porcelain=v2","--branch","--untracked-files=no","--ignore-submodules=all","--",":(exclude,glob)**"],
+        timeoutMs:DEFAULT_GIT_COMMAND_TIMEOUT_MS,maxOutputBytes:4096});
+      if(result.timedOut||result.outputTruncated||result.exitCode!==0)return unavailable;
+      const branch=/^# branch\.head ([^\r\n]+)$/mu.exec(result.stdout)?.[1];
+      const oid=/^# branch\.oid ([^\r\n]+)$/mu.exec(result.stdout)?.[1];
+      if(!branch||branch.length>200||!oid)return unavailable;
+      if(oid==="(initial)"&&branch!=="(detached)")return {view:"head",state:"unborn",branch};
+      if(!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(oid))return unavailable;
+      return branch==="(detached)"?{view:"head",state:"detached",oid}:{view:"head",state:"branch",branch,oid};
+    },
     async readPluginPatch({ workspacePath, path, staged, maxBytes }) {
       const unavailable = () => toUnavailableDiff(path, "Workspace patch unavailable.");
       if (!path || path.includes("\\") || path.includes(":") ||

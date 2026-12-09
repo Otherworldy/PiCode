@@ -1,0 +1,52 @@
+{
+  "name": "branch-plan",
+  "version": "1.0.0",
+  "piExtensions": [
+    "plan.mjs"
+  ],
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "kind": "mode",
+        "id": "plan-mode",
+        "modeId": "plan",
+        "title": "Plan"
+      },
+      {
+        "kind": "ui",
+        "version": 1,
+        "id": "plan",
+        "slot": "workspace.sidePane.tab",
+        "scope": "session",
+        "renderer": "native",
+        "title": "Plan",
+        "actions": [
+          {
+            "id": "approve",
+            "title": "Approve plan",
+            "access": "write",
+            "gesture": true
+          }
+        ],
+        "view": {
+          "type": "column",
+          "children": [
+            {
+              "type": "text",
+              "text": {
+                "$bind": "phase",
+                "fallback": "empty"
+              }
+            },
+            {
+              "type": "button",
+              "title": "Approve plan",
+              "action": "approve"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

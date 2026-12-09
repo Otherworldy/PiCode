@@ -265,6 +265,7 @@ export type NativePluginUiRunnerHostWrite = (
   capability: string,
   input: unknown,
   signal: AbortSignal,
+  selectedSession?:()=>string|undefined,
 ) => unknown;
 
 /** 一次性 promise 句柄：调用可能被取消、超时或随 runner 关闭而失败。 */

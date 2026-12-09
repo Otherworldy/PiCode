@@ -152,6 +152,7 @@ export interface ZCodeProtocolAgentServerContext {
    * 由 server 构造时创建、shutdown 时释放；没有它时原生插件链路保持不可用。
    */
   nativePluginRuntime?: NativePluginRuntimeAuthority;
+  resolvePluginContextReceipts?: import("./native-plugin-context-receipts.js").PluginContextReceipts["resolve"];
   /** 统一原生插件 GUI 中枢：连接会话内 Pi Extension 与跨端表面。 */
   pluginGuiHub?: PluginGuiHub;
   /** 受控单轮后台模型补全闸门：runner 与 Pi Extension 共用同一并发/速率/撤权边界。 */

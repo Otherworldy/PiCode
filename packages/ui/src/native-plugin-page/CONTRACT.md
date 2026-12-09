@@ -10,7 +10,7 @@
 
 - **只挂载宿主交付的隔离 origin 文档。** `NativePluginPageFrameSource` 由宿主提供：`origin` 必须与宿主应用
   不同源，`url` 必须与 `origin` 同源，`csp` 必须通过 `assertNativePluginPageCsp`。任一项不满足就不渲染 iframe，
-  只显示不可用诊断。
+  只显示不可用诊断。会话观察的挂载回调属于受信宿主：iframe 验证通过并进入 DOM 后才登记，拒绝、加载占位、服务端渲染都不登记；移出即归还。
 - **没有同源、内联或 blob 回退。** 不使用 `srcdoc`、`blob:`、`data:` 文档，也不把插件 HTML 注入宿主 DOM：
   这些做法要么让插件文档变成宿主同源，要么留下顶层导航与 `window.open` 逃逸面。宿主没有可用隔离 origin 时
   客户端明确报 `unavailable`。
@@ -37,7 +37,9 @@
 隔离页面在发送首个有效 `ready` 时可同时携带 `guiBridge: true` 并随 `MessageChannel` 转移一个 `MessagePort`（见 `domain/guiBridge.ts` 与 `contract.page.ts`）：
 
 - 宿主按同一顺序校验来源窗口、不透明 origin、协议、令牌与实例后接管 `port1` 并绑定工作区、会话与冻结上下文（页面无法篡改或扩大权限）；
-- 页面通过该端口发送 `guiSubscribe`、`guiCall`、`guiOpenSurface`，并接收宿主推送的 `guiState`、`guiStream` 与 `guiCallResult`。
+- 页面通过该端口发送 `guiSubscribe`、`guiCall`、`guiOpenSurface`，并接收宿主推送的 `guiState`、`guiStream` 与 `guiCallResult`。状态按绑定面板独立；有界日志沿用插件、工作区及会话的流作用域，不按面板隔离。
+- `page.queryApi({ kind, id, versions })` 只查本贡献，目标来自已打开的页面。会话挂载 A、B 用不同实例，静态资产仍可共用。`guiQueryApi` / `guiQueryApiResult` 在已协商的端口传递；CLI 读取当前授权，客户端只能按实际已挂载的端口缩小可用范围。无现成页面所有者不创建运行时，断线或关页后不采纳迟到结果。`gesture_required` 不提供手势或执行权。只在同一贡献、附件与安装的 runner 确实接通该能力且动作要求都获权时，Host 才能用 runner 动作为可用性依据。工作区页可按打开时的聊天区分扩展派发上下文，但不因此成为会话能力目标；同名扩展回调仍优先。
+- `@picode/plugin-sdk/page` 的 `connectPage()` 随首次 `guiSubscribe` 发送可选 `includePageFeatures: true`；仅对此已选择协商的端口，快照附带 `pageFeatures.jobs`，表示页面桥处理作业帧而不是授予动作权限。未协商的手写页面回执不变。SDK 不从超时推断写入失败，也不自动重发。
 
 ## 已安装详情设置页
 
@@ -163,3 +165,5 @@ new ResizeObserver(() => send({ type: "resize", height: document.body.scrollHeig
   与 `ClipboardItem` 都只在安全上下文存在，缺任一项就失败关闭，所以配对的 LAN HTTP 控制端拿不到端口，请求结算
   `unavailable` / `clipboard-unavailable`。仓库没有 `document.execCommand("copy")` 回退，也没有 `writeText` 回退
   （它无法携带延迟表示，会把授权复核退回「只在显示确认条之前」），也不会为了非安全上下文新增一条写入路径。
+
+资源交接：隔离页只提出读取/定位请求；外层确认控件在当前页面实例内展示宿主核实的目标，真实点击后复核，执行只使用当前客户端注入的位置打开器。换工作区、连接换代、撤权或实例卸载使迟到结果作废。自动化复用同样的宿主确认，但调用独立写权和领域回执，不借导航权限。

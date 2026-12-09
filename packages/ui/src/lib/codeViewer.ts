@@ -46,6 +46,8 @@ export interface CodeReviewCodeViewerSource extends CodeViewerWorkspaceScope {
 }
 
 export interface TextCodeViewerSource extends CodeViewerWorkspaceScope {
+  focusRequestId?:string;
+  focusedRange?:{startLine:number;endLine:number};
   type: "text";
   title: string;
   path?: string;

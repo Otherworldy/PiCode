@@ -11,6 +11,7 @@ import {
   sessionSelection,
   setSessionAutoDrain,
 } from "./session-config.js";
+import {admittedPluginContexts} from "../picode-protocol-v4/plugin-context-admission.js";
 import { isHostedExtensionCommand } from "./hosted-input.js";
 import { listProtocolSlashCommands } from "./slash-commands.js";
 import { describeHostedTurnFileChanges } from "./hosted-file-rewind.js";
@@ -857,6 +858,7 @@ export function createConversationV4Gateway(
         sourceCommandId: envelope.commandId,
         queueItemId: admission.queueItemId,
         clientId: envelope.clientId || "cli",
+        ...(admittedPluginContexts(envelope)?{pluginReferences:admittedPluginContexts(envelope)}:{}),
         kind,
         text: input.text ?? "",
         ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
@@ -906,6 +908,7 @@ export function createConversationV4Gateway(
             admittedDelivery: conversationInputIntent.delivery.admitted,
             ...(fallbackReasonCode ? { fallbackReasonCode } : {}),
             attachmentRefs,
+            ...(conversationInputIntent.pluginReferences?{pluginReferences:conversationInputIntent.pluginReferences}:{}),
             ...(conversationInputIntent.sharedContextRefs
               ? { sharedContextRefs: conversationInputIntent.sharedContextRefs }
               : {}),
@@ -1234,7 +1237,7 @@ export function createConversationV4Gateway(
     // createSession op 内（半初始化 record 的回收顺序修过 bug，不重复实现）。
     // 语义决策（draft persistence / firstInput 走原生 prompt turn）在原生 handler。
     createSessionRecord: async ({
-      workspaceId,
+      workspaceId, ownerWorkspace,
       mcpServers,
       offPeakToolEnabled,
       workingDirectory,
@@ -1249,7 +1252,8 @@ export function createConversationV4Gateway(
       // shared parser 统一兼容 WSL legacy 与显式 user identity；非远程格式继续按
       // 本地 workspacePath 处理。
       void offPeakToolEnabled;
-      const workspace = resolveWorkspaceRefFromId(workspaceId);
+      if(ownerWorkspace && ownerWorkspace.workspaceKey!==workspaceId)throw Error("Workspace binding changed");
+      const workspace = ownerWorkspace??resolveWorkspaceRefFromId(workspaceId);
       const record = await createPiSessionRecord(context, {
         workspace,
         mcpServers,
@@ -1509,10 +1513,20 @@ export function createConversationV4Gateway(
         : null,
     // 回落面已清零（20 命令全部原生）：supports 未命中（未知命令类型）→
     // notImplemented → ACK failed fault.command.notImplemented。
-    executeCommand: (envelope, admission) =>
+    executeCommand: (envelope, admission,ownerWorkspace) =>
       nativeExecutor.supports(envelope.type)
-        ? nativeExecutor.execute(envelope, admission)
+        ? nativeExecutor.execute(envelope, admission,ownerWorkspace?{ownerWorkspace}:undefined)
         : Promise.reject(new V4CommandNotImplementedError(envelope.type)),
+    verifyPluginContexts: async (envelope,receipts)=>{
+      const newSession=envelope.type==="createSession";
+      const record=envelope.sessionId?context.sessions.get(envelope.sessionId):undefined;
+      const key=newSession?(envelope.payload as {workspaceId:string}).workspaceId:record?.workspace.workspaceIdentity?.trim()||record?.workspace.workspacePath;
+      if(!key||!context.piHost||!context.resolvePluginContextReceipts||(!newSession&&!record?.hosted))throw inputLedgerFault("guard.pluginContextUnavailable");
+      const payload=envelope.payload as {text?:string;firstInput?:{text:string}};
+      const text=newSession?payload.firstInput?.text:payload.text;
+      if(typeof text!=="string")throw inputLedgerFault("guard.pluginContextReselect");
+      return context.resolvePluginContextReceipts(receipts,{workspaceKey:key,sessionId:envelope.sessionId,first:newSession||record?.persistence==="deferred",text,type:newSession?"createSession":"sendText",clientId:envelope.clientId,commandId:envelope.commandId});
+    },
     admitCommandInput: async (envelope, admission) => {
       // 仅隐藏 composer 不能阻止旧 child 标签页续聊。类型准入必须早于
       // ledger/输入历史写入；detached child 没有 record 时只查元数据，不激活第二个 runtime。

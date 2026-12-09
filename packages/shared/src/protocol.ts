@@ -30,6 +30,7 @@ export interface FileStat {
 
 /** 文件系统变更事件（目录级粒度） */
 export interface FileWatchEvent {
+  interrupted?:true;
   /** 发生变更的目录路径 */
   dirPath: string;
   /**

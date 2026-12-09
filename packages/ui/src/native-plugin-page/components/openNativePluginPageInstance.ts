@@ -23,6 +23,7 @@ import {
   buildNativePluginPageCopyTextAuthorizer,
   buildNativePluginPageCopyTextExecutor,
 } from "./nativePluginPageCopyTextExecutor.js";
+import { createPageApiInspector } from "./nativePluginPageApiInspector.js";
 import { createNativePluginPageRelease } from "./nativePluginPageRelease.js";
 import { buildNativePluginPageSelectFileExecutor } from "./nativePluginPageSelectFileExecutor.js";
 import { buildNativePluginPageWorkspaceFileOpenExecutor } from "./nativePluginPageWorkspaceFileOpenExecutor.js";
@@ -30,6 +31,7 @@ import type { NativePluginPageWorkspaceFileOpen } from "./useNativePluginPageWor
 
 export interface OpenedEmbeddedPluginPage {
   title: string;
+  queryApi: ReturnType<typeof createPageApiInspector>;
   binding: NativePluginPageBinding;
   source: NativePluginPageFrameSource;
   allowedPreviewOrigin?: string;
@@ -51,6 +53,7 @@ export async function openNativePluginPageInstance(input: {
   title: string;
   workspacePath: string;
   workspaceIdentity?: string;
+  sessionId?: string;
   remoteSessionId?: string;
   isCurrent: () => boolean;
 }): Promise<
@@ -76,6 +79,7 @@ export async function openNativePluginPageInstance(input: {
     contributionId: input.contributionId,
     kind: "open",
     pluginId: input.pluginId,
+    ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     workspace,
   });
   const instance = result.status === "opened" ? result.instance : null;
@@ -163,9 +167,7 @@ export async function openNativePluginPageInstance(input: {
         }
       : undefined;
   const selectionService = input.services.nativePluginPlatformSelectionService;
-  return {
-    status: "opened",
-    page: {
+  const page = {
       ...(allowedPreviewOrigin ? { allowedPreviewOrigin } : {}),
       ...(untrustedHtmlPreview ? { untrustedHtmlPreview } : {}),
       appAncestor,
@@ -201,6 +203,6 @@ export async function openNativePluginPageInstance(input: {
       settingsService: readNativePluginPageHostSettingsService(service),
       source,
       title: input.title,
-    },
   };
+  return { status: "opened", page: { ...page, queryApi: createPageApiInspector(service, workspace, page, input.isCurrent) } };
 }

@@ -7,6 +7,7 @@ import type {
   ZCodeAutomationUpdateParams,
 } from "@picode/shared";
 import { resolveWorkspaceKey } from "@picode/shared";
+import type {PluginManualAction,PluginManualResult} from "./pluginAutomationClaim.js";
 import { AutomationRepo } from "#src/session/automationRepo.js";
 import type { WorkspaceTaskChangeListener } from "#src/workspaceTaskChange.js";
 import {
@@ -461,11 +462,14 @@ export class AutomationService {
   }
 
   /** 立即运行：创建供当前 host 直接派发的 manual run，不修改原 cron 计划。 */
+  runNow(id:string,scope?:AutomationWorkspaceScope):Promise<{ automation: ZCodeAutomation; run: ZCodeAutomationRun }|null>;
+  runNow(id:string,scope:AutomationWorkspaceScope,action:PluginManualAction):Promise<PluginManualResult<{ automation: ZCodeAutomation; run: ZCodeAutomationRun }>>;
   async runNow(
     automationId: string,
-    scope?: AutomationWorkspaceScope,
-  ): Promise<{ automation: ZCodeAutomation; run: ZCodeAutomationRun } | null> {
+    scope?: AutomationWorkspaceScope,action?:PluginManualAction,
+  ): Promise<{ automation: ZCodeAutomation; run: ZCodeAutomationRun } | null | PluginManualResult<{ automation: ZCodeAutomation; run: ZCodeAutomationRun }>> {
     const workspaceKey = resolveScopeKey(scope);
+    if(action)return this.repo.runNow(automationId,{now:Date.now(),action},workspaceKey);
     const existing = await this.repo.get(automationId, workspaceKey);
     if (!existing) return null;
     return this.repo.runNow(automationId, { now: Date.now() }, workspaceKey);

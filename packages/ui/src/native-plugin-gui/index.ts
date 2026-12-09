@@ -1,4 +1,5 @@
 export * from "./contract.js";
+export {usePluginPaletteCommands} from "./components/PluginPaletteCommands.js";
 export {
   PluginGuiDirectoryProvider,
   useHasVisibleGuiSection,
@@ -21,11 +22,10 @@ export {
   type PluginSidePaneTarget,
 } from "./components/PluginSidePaneLauncherItems.js";
 export {
-  dispatchPluginMentionSelect,
   PluginMentionHost,
-  subscribePluginMentionSelect,
   usePluginMentionSuggestions,
 } from "./components/PluginMentionHost.js";
+export {PluginMentionTarget,usePluginMentionTarget} from "./components/pluginMentionTarget.js";
 export { PluginPaneHost, type PluginPaneHostProps } from "./components/PluginPaneHost.js";
 export { PluginSectionHost, type PluginSectionHostProps } from "./components/PluginSectionHost.js";
 export {

@@ -209,6 +209,15 @@ export class PluginGuiHub implements HubHandleHost {
     return false;
   }
 
+  private findCallHandler(pluginId: string, method: string, workspaceKey: string, sessionId?: string) {
+    return (sessionId ? this.callHandlers.get(callKey(pluginId, method, workspaceKey, sessionId)) : undefined)
+      ?? this.callHandlers.get(callKey(pluginId, method, workspaceKey));
+  }
+
+  hasCallHandler(pluginId: string, method: string, workspaceKey: string, sessionId?: string): boolean {
+    return this.findCallHandler(pluginId, method, workspaceKey, sessionId) !== undefined;
+  }
+
   async dispatchCall(input: {
     pluginId: string;
     method: string;
@@ -217,10 +226,7 @@ export class PluginGuiHub implements HubHandleHost {
     params?: Record<string, unknown>;
     frozenContext?: PluginGuiFrozenContext;
   }): Promise<PluginGuiCallResult | undefined> {
-    const reg =
-      (input.sessionId
-        ? this.callHandlers.get(callKey(input.pluginId, input.method, input.workspaceKey, input.sessionId))
-        : undefined) ?? this.callHandlers.get(callKey(input.pluginId, input.method, input.workspaceKey));
+    const reg = this.findCallHandler(input.pluginId, input.method, input.workspaceKey, input.sessionId);
     if (!reg) return undefined;
     try {
       const data = await reg.handler(input.params ?? {}, input.frozenContext ?? {});

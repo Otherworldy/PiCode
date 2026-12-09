@@ -7,6 +7,7 @@ export interface ChatSearchResultHighlightRequest {
   query: string;
   snippet?: string;
   snippetIndex?: number;
+  messageId?: string;
 }
 
 export interface ConversationFindMatchState {

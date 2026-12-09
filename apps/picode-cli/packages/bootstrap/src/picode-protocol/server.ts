@@ -1,3 +1,4 @@
+import {WorkspacePluginActivation} from "./native-plugin-workspace-activation.js";
 import { ensureAppDataDir } from "@picode/shared/node";
 import { querySessionDebug } from "./session-debug.js";
 import { resolveZCodeCustomCommandPrompt } from "../custom-command-prompt.js";
@@ -8,7 +9,7 @@ import {
   zcodeNativePluginAutomationReadResultSchema,
   zcodeNativePluginWorkspaceChangesParamsSchema,
   zcodeNativePluginWorkspaceChangesResultSchema,
-  zcodeNativePluginWorkspaceGitParamsSchema,
+  prefixChangesReply,manualActionReply,pluginDomainRoutesResult,zcodeNativePluginWorkspaceGitParamsSchema,
   zcodeNativePluginWorkspaceFilesParamsSchema,
   zcodeNativePluginWorkspaceFilesResultSchema,
   zcodeNativePluginWorkspaceGitResultSchema,
@@ -85,6 +86,7 @@ import {
   createProtocolNativePluginGui,
   type NativePluginGuiProtocolOptions,
 } from "./native-plugin-gui.js";
+import { sessionStatusSource } from "./native-plugin-session-status.js";
 import { readSessionAttachment } from "./session-files.js";
 import { dispatchNativePluginHistory } from "../picode-protocol-v4/native-plugin-history-dispatch.js";
 import { createNativePluginHistoryUpdates } from "./native-plugin-history-updates.js";
@@ -160,6 +162,8 @@ import {
   V4InteractionRegistry,
   resolveV4InteractionRegistryOptionsFromEnv,
 } from "../picode-protocol-v4/interaction-registry.js";
+import { PluginSessionExecutions } from "./native-plugin-session-executions.js";
+import { sessionExecutionPorts } from "./native-plugin-execution-ports.js";
 import { createConversationV4Gateway } from "./v4-bridge.js";
 import { createSessionResidentPoolHost } from "./session-residency.js";
 import {
@@ -317,8 +321,10 @@ export class ZCodeProtocolAgentServer {
    * 原生插件客户端附件：只由 Desktop Host 的私有 stdio 帧调用，不注册成 MessagePort
    * channel，Renderer 与插件页面都拿不到这个入口。
    */
+  private workspaceActivation?:WorkspacePluginActivation;
   private readonly nativePluginAttachment = createProtocolNativePluginAttachment(
     () => this.context.nativePluginRuntime,
+    (w,id)=>this.workspaceActivation?.opened(w,id),
   );
   private readonly pluginGuiHub = new PluginGuiHub();
   private readonly nativePluginModelGate: NativePluginModelCompletionGate;
@@ -338,8 +344,10 @@ export class ZCodeProtocolAgentServer {
     }
     return this.context.v4Gateway?.getPluginHistoryRows(sessionId);
   }
+  private resourcePorts?:import("./native-plugin-page-resources.js").PageResourcePorts;
   private readonly nativePluginPage = createProtocolNativePluginPage(
     () => this.context.nativePluginRuntime,
+    {resourcePorts:()=>this.resourcePorts, getDecisionStore:()=>this.context.deps.sessionStore?.pluginDecisions, inspectRunnerAction: (page, id, kind,v) => this.nativePluginGui.inspectRunnerAction(page, id, kind,v) },
   );
   private readonly context: ZCodeProtocolAgentServerContext;
   private readonly logger;
@@ -379,6 +387,8 @@ export class ZCodeProtocolAgentServer {
       readHostPreferences: createNativePluginHostPreferencesReader({
         requestClient: (...args) => this.requestClient(...args),
       }),
+      prefixChanges:(frame,signal)=>this.requestClient(zcodeProtocolMethods.nativePluginPrefixChanges,frame,prefixChangesReply,{signal,timeoutMs:5000}),
+      inspectDomainRoutes:workspace=>this.requestClient(zcodeProtocolMethods.nativePluginInspectDomainRoutes,{workspace,filesChanged:true},pluginDomainRoutesResult,{timeoutMs:1500}).catch(()=>this.requestClient(zcodeProtocolMethods.nativePluginInspectDomainRoutes,{workspace},pluginDomainRoutesResult,{timeoutMs:1500}).catch(()=>({head:false,automation:false}))),
       readWorkspaceGit: async (workspace, input, signal) => {
         const params = zcodeNativePluginWorkspaceGitParamsSchema.parse({ workspace, input });
         const response = await this.requestClient(
@@ -430,6 +440,7 @@ export class ZCodeProtocolAgentServer {
           zcodeNativePluginSessionListResultSchema,
           { signal, timeoutMs: 5_000 },
         ),
+      sessionStatus: (key,id) => sessionStatusSource(this.context.sessions,key,id),
       readSessionHistory: historySource
         ? async (binding, input, signal) => {
             const authority = this.context.nativePluginRuntime?.authority;
@@ -527,6 +538,7 @@ export class ZCodeProtocolAgentServer {
           this.context.nativePluginHistoryUpdates?.retain(input) ?? Promise.resolve(undefined),
       },
     };
+    this.resourcePorts={...runnerPorts,manual:p=>this.requestClient(zcodeProtocolMethods.nativePluginManualAutomation,p,manualActionReply,{timeoutMs:15000})};
     this.nativePluginGui = createProtocolNativePluginGui({
       getRuntime: () => this.context.nativePluginRuntime,
       getHub: () => this.context.pluginGuiHub,
@@ -564,6 +576,7 @@ export class ZCodeProtocolAgentServer {
     let nativePluginRuntime: NativePluginRuntimeAuthority | undefined;
     try {
       nativePluginRuntime = new NativePluginRuntimeAuthority({
+        workspacePrepared:w=>this.workspaceActivation?.ready(w),
         env: resolvedDeps.env,
         logger: this.logger,
         storageRoot: resolveHostPluginStorageRoot({
@@ -599,11 +612,13 @@ export class ZCodeProtocolAgentServer {
       else if (event.kind === "session") nativePluginModelGate.abortSession(event);
       else if (event.kind === "dispose") nativePluginModelGate.abortAll();
     });
+    if(nativePluginRuntime)this.workspaceActivation=new WorkspacePluginActivation(nativePluginRuntime,runnerPorts,this.logger);
     this.nativePluginHistoryUpdates = nativePluginHistoryUpdates;
     this.context = {
       ...(nativePluginHistoryUpdates ? { nativePluginHistoryUpdates } : {}),
       ...(nativePluginRuntime ? { nativePluginRuntime } : {}),
       nativePluginModelGate,
+      resolvePluginContextReceipts:this.nativePluginGui.resolveContextReceipts,
       pluginGuiHub: this.pluginGuiHub,
       assertServing: () => this.runtimeResources.assertServing(),
       trackHosted: (hosted) => this.runtimeResources.trackHosted(hosted),
@@ -704,6 +719,8 @@ export class ZCodeProtocolAgentServer {
     };
     // v4 通道：gateway 闭包持有 context 做帧出口与命令副作用，构造完立即挂回。
     this.context.v4Gateway = createConversationV4Gateway(this.context);
+    if(deps.sessionStore?.pluginDecisions)runnerPorts.decisions=deps.sessionStore.pluginDecisions;
+    if(deps.sessionStore?.pluginReceipts && this.context.piHost)runnerPorts.executions=new PluginSessionExecutions(deps.sessionStore.pluginReceipts,sessionExecutionPorts(this.context));
     this.browserControlPort = createProtocolBrowserControlBroker(this.context);
     this.context.browserControlPort = this.browserControlPort;
     const sessionResidentTargetCount =
@@ -915,7 +932,7 @@ export class ZCodeProtocolAgentServer {
       this.context.nativePluginRuntime?.forgetPreparation(workspaceIdentity?.trim() || workspacePath);
       return this.ok(request.id, { acknowledged: true });
     }
-    if (request.method === zcodeProtocolMethods.nativePluginGui) {
+    if (request.method === zcodeProtocolMethods.nativePluginGui || request.method === zcodeProtocolMethods.nativePluginObserveSessionSurface || request.method === zcodeProtocolMethods.nativePluginAuthorizeContextInput || request.method === zcodeProtocolMethods.nativePluginSessionHandoff) {
       if (this.clientDisconnectError) {
         return this.fail(
           request.id,
@@ -926,7 +943,7 @@ export class ZCodeProtocolAgentServer {
           },
         );
       }
-      const outcome = await this.nativePluginGui.request(request.params);
+      const outcome = await this.nativePluginGui.request(request.params, request.method === zcodeProtocolMethods.nativePluginGui ? "gui" : request.method === zcodeProtocolMethods.nativePluginAuthorizeContextInput ? "contextInput" : request.method===zcodeProtocolMethods.nativePluginSessionHandoff?"sessionHandoff":"observation");
       return outcome.status === "ok"
         ? this.ok(request.id, outcome.result)
         : this.fail(request.id, -32000, outcome.message, { code: outcome.code });
@@ -936,6 +953,12 @@ export class ZCodeProtocolAgentServer {
       return outcome.status === "error"
         ? this.fail(request.id, -32000, outcome.message, { code: outcome.code })
         : this.ok(request.id, outcome);
+    }
+    if (request.method === zcodeProtocolMethods.nativePluginPageQueryApi) {
+      const result = this.nativePluginPage.queryApi(request.params);
+      return result.status === "error"
+        ? this.fail(request.id, -32602, result.message, { code: result.code })
+        : this.ok(request.id, result);
     }
     if (request.method === zcodeProtocolMethods.nativePluginPageSettings) {
       // 设置事件帧与页面实例共用注册表；同步复核后直接返回放行的帧捕获或 idle/unavailable。

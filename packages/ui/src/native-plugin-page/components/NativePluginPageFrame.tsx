@@ -104,6 +104,10 @@ export function NativePluginPageFrame({
   }, [allowedPreviewOrigin, allowedSchemes, binding, channelToken, createFrameSource, resolvedAppOrigin]);
 
   const { channel, resolution } = resolved;
+  const onFrameMounted = guiBridge?.onFrameMounted;
+  useEffect(() => {
+    if (channel && frameRef.current) return onFrameMounted?.();
+  }, [channel, onFrameMounted]);
   const loadedChannel = useRef<NativePluginPageChannel | null>(null);
   const fileOpenHost = useNativePluginPageWorkspaceFileOpen(channel);
   const { accept: acceptFileOpen, release: releaseFileOpen, remember: rememberFile } = fileOpenHost;

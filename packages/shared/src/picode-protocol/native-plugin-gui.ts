@@ -1,11 +1,11 @@
 import { z } from "zod";
+import {handoffSession,inspectSessionHandoffs,sessionHandoffs} from "./native-plugin-session-handoff.js";
+import {authorizeContextInputSchema,contextReferenceResultSchema,listContextProvidersSchema,queryContextReferenceSchema} from "./native-plugin-context-reference.js";
 import { zcodeWorkspaceRefSchema } from "../picode-protocol-legacy-types.js";
 import { NATIVE_PLUGIN_CLIENT_KINDS } from "./native-plugin-attachment.js";
 import {
   isRelativePluginFilePath,
-  NATIVE_PLUGIN_GUI_CONTRIBUTION_ID_MAX_CHARS,
   NATIVE_PLUGIN_GUI_HOLD_MS,
-  NATIVE_PLUGIN_GUI_ID_MAX_CHARS,
   NATIVE_PLUGIN_GUI_MAX_CONTRIBUTIONS,
   NATIVE_PLUGIN_GUI_MAX_FILE_PATH_CHARS,
   NATIVE_PLUGIN_GUI_MAX_SELECTED_TEXT_CHARS,
@@ -16,6 +16,7 @@ import {
   zcodeNativePluginGuiScopeKindSchema,
   zcodeNativePluginGuiSlotSchema,
 } from "./native-plugin-gui-slots.js";
+import { guiId as id, guiContributionId as contributionId, zcodeNativePluginGuiWorkspaceSchema, observeSessionSurfaceSchema } from "./native-plugin-gui-target.js";
 
 export {
   NATIVE_PLUGIN_GUI_ACTION_SLOTS,
@@ -49,11 +50,6 @@ export {
  * 统一服务桌面 `desktop-continuous` 实时推送与配对手机 `web-remote-replayable` 水位重放。
  */
 
-const id = z.string().min(1).max(NATIVE_PLUGIN_GUI_ID_MAX_CHARS);
-const contributionId = z
-  .string()
-  .regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u)
-  .max(NATIVE_PLUGIN_GUI_CONTRIBUTION_ID_MAX_CHARS);
 const codeSchema = z
   .string()
   .regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/u)
@@ -91,15 +87,12 @@ export const zcodeNativePluginDirectoryChangedResultSchema = z.strictObject({
   acknowledged: z.literal(true),
 });
 
-export const zcodeNativePluginGuiWorkspaceSchema = z.strictObject({
-  workspacePath: z.string().min(1).max(4096),
-  workspaceIdentity: z.string().trim().min(1).max(4096).optional(),
-  remoteSessionId: id.optional(),
-});
+export { zcodeNativePluginGuiWorkspaceSchema } from "./native-plugin-gui-target.js";
 
 const guiOperations = [
+  listContextProvidersSchema, queryContextReferenceSchema, authorizeContextInputSchema,
   z.strictObject({
-    kind: z.literal("listContributions"),
+    kind: z.enum(["listContributions","listPublicContributions"]),
     workspace: zcodeNativePluginGuiWorkspaceSchema,
     sessionId: id.optional(),
     slot: zcodeNativePluginGuiSlotSchema.optional(),
@@ -114,6 +107,7 @@ const guiOperations = [
     sinceStreamWatermark: watermarkSchema.optional(),
     holdMs: z.number().int().min(0).max(NATIVE_PLUGIN_GUI_HOLD_MS).optional(),
   }),
+  observeSessionSurfaceSchema, inspectSessionHandoffs,handoffSession,
   z.strictObject({
     kind: z.literal("unsubscribeSurface"),
     workspace: zcodeNativePluginGuiWorkspaceSchema,
@@ -123,6 +117,7 @@ const guiOperations = [
   }),
   z.strictObject({
     kind: z.literal("call"),
+    expectedViewId:id.optional(),
     workspace: zcodeNativePluginGuiWorkspaceSchema,
     pluginId: id,
     method: contributionId,
@@ -232,6 +227,9 @@ export const zcodeNativePluginGuiContributionDescriptorSchema = z.strictObject({
   targetSurfaceId: contributionId.optional(),
   confirmActionId: contributionId.optional(),
   initialStateActionId: contributionId.optional(),
+  shortcutCommandId:z.string().regex(/^plugin:[a-f0-9]{64}:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u).optional(),
+  contextReferenceVersion: z.literal(1).optional(),
+  decisionReview:z.literal(true).optional(),
   configuredModel: z.strictObject({
     providerId: z.string().min(1).max(200),
     modelId: z.string().min(1).max(500),
@@ -355,6 +353,7 @@ export const zcodeNativePluginGuiEventSchema = z.discriminatedUnion("type", [
 export type ZCodeNativePluginGuiEvent = z.infer<typeof zcodeNativePluginGuiEventSchema>;
 
 export const zcodeNativePluginGuiResultSchema = z.discriminatedUnion("status", [
+  sessionHandoffs,contextReferenceResultSchema, z.strictObject({status:z.literal("contextInputAuthorized"),authorized:z.boolean()}),
   z.strictObject({
     status: z.literal("contributions"),
     partial: z.literal(true).optional(),
@@ -374,6 +373,7 @@ export const zcodeNativePluginGuiResultSchema = z.discriminatedUnion("status", [
     streams: z.array(zcodeNativePluginGuiStreamSnapshotSchema).max(16),
     pendingInteractions: z.array(zcodeNativePluginGuiPendingInteractionSchema).max(16),
   }),
+  z.strictObject({ status: z.literal("sessionObservation"), active: z.boolean() }),
   z.strictObject({
     status: z.literal("unsubscribed"),
   }),
@@ -409,8 +409,10 @@ export const zcodeNativePluginGuiResultSchema = z.discriminatedUnion("status", [
 export type ZCodeNativePluginGuiResult = z.infer<typeof zcodeNativePluginGuiResultSchema>;
 
 export const ZCODE_NATIVE_PLUGIN_GUI_RESULT_STATUS = {
-  listContributions: "contributions",
+  listPublicContributions:"contributions",listContributions: "contributions",
+  listContextProviders: "contributions", queryContextReference: "contextReference", authorizeContextInput:"contextInputAuthorized",
   subscribeSurface: "surfaceState",
+  observeSessionSurface: "sessionObservation", inspectSessionHandoffs:"sessionHandoffs",handoffSession:"called",
   unsubscribeSurface: "unsubscribed",
   call: "called",
   startJob: "jobState",

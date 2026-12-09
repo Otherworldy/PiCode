@@ -10,6 +10,7 @@ import {
   type NativePluginPageChannel,
   type NativePluginPageFrameSource,
   type NativePluginPageGuiJobUpdatedFrame,
+  type NativePluginPageGuiQueryApiMessage,
   type NativePluginPageGuiWorkspaceInvalidatedFrame,
   type NativePluginPageHostSettingsEvent,
   type NativePluginPageHostSettingsService,
@@ -191,6 +192,16 @@ export function exampleNativePluginPageHostSettingsBridge(
   });
 }
 
+export const exampleNativePluginPageApiQuery: NativePluginPageGuiQueryApiMessage = {
+  protocol: "picode-native-plugin-page",
+  version: 1,
+  channel: exampleNativePluginPageHostSettingsToken,
+  instanceId: exampleNativePluginPageBinding.instanceId,
+  type: "guiQueryApi",
+  requestId: "query-1",
+  query: { kind: "capability", id: "platform.copy-text", versions: [1] },
+};
+
 export const exampleNativePluginPageGuiWorkspaceInvalidatedFrame: NativePluginPageGuiWorkspaceInvalidatedFrame =
   {
     channel: exampleNativePluginPageHostSettingsToken,
@@ -215,3 +226,5 @@ export const exampleNativePluginPageGuiJobUpdatedFrame: NativePluginPageGuiJobUp
   type: "guiJobUpdated",
   version: 1,
 };
+
+export const exampleFileLocator={kind:"file",path:"docs/review.md"} as const;

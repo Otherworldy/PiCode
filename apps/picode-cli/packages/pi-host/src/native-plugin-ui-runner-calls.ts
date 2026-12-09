@@ -26,6 +26,7 @@ export interface NativePluginUiRunnerCallsInput {
 export interface NativePluginUiRunnerCallRequest {
   actionId: string;
   capabilities: readonly string[];
+  selectedSession?:()=>string|undefined;
   hasInput: boolean;
   hostRead: boolean;
   hostWrite: boolean;
@@ -35,6 +36,7 @@ export interface NativePluginUiRunnerCallRequest {
 }
 
 interface PendingCall {
+  selectedSession?:()=>string|undefined;
   id: string;
   actionId: string;
   capabilities: readonly string[];
@@ -88,6 +90,7 @@ export class NativePluginUiRunnerCalls {
     this.sequence += 1;
     const call: PendingCall = {
       actionId: request.actionId,
+      selectedSession:request.selectedSession,
       capabilities: request.capabilities,
       deferred: createNativePluginUiRunnerDeferred<unknown>(),
       hostReadCount: 0,
@@ -171,6 +174,7 @@ export class NativePluginUiRunnerCalls {
     return {
       capabilities: call.capabilities,
       enabled: call.hostWriteEnabled,
+      selectedSession:call.selectedSession,
       limitExceeded: call.hostWriteCount > PLUGIN_UI_RUNNER_LIMITS.maxHostWritesPerCall,
       signal: (call.hostWriteAbort ??= new AbortController()).signal,
     };

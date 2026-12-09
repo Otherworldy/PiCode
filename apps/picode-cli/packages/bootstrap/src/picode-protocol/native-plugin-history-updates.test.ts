@@ -451,6 +451,22 @@ test("drops the held delivery when the session closes during runner startup", as
   assert.equal(runner.released, 1);
 });
 
+test("unmount during an in-flight handshake drops the buffered commit and returns the late runner lease", async () => {
+  const host = createHost();
+  const runner = fakeRunner();
+  const updates = owner(host, activeSet());
+  let mounted = true;
+  const retained = updates.retain({ binding: issue(host), runner: runner.runner, isCurrent: () => mounted });
+  updates.publish(SESSION_ID);
+  mounted = false;
+  assert.equal(await retained, undefined);
+  assert.deepEqual(runner.delivered, []);
+  assert.equal(runner.released, 1);
+  updates.publish(SESSION_ID);
+  assert.deepEqual(runner.delivered, []);
+  updates.dispose();
+});
+
 test("releases both ends when the runner refuses the held delivery", async () => {
   const host = createHost();
   const updates = owner(host, activeSet());

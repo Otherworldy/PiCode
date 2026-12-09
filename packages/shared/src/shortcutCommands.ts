@@ -12,6 +12,7 @@ export type ShortcutChannel = "window" | "menu";
 
 /** 可配置快捷键的命令 ID，与 SHORTCUT_COMMANDS 一一对应。 */
 export type ShortcutCommandId =
+  | `plugin:${string}:${string}`
   | "openCommandCenter"
   | "openSettings"
   | "findInTask"
@@ -94,6 +95,10 @@ export const SHORTCUT_COMMANDS: readonly ShortcutCommandEntry[] = [
     defaultBindings: ["Shift+Enter"],
   },
 ];
+
+export function isPluginShortcutId(id:string):id is `plugin:${string}:${string}` {
+ return /^plugin:[a-f0-9]{64}:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u.test(id);
+}
 
 /** 按命令 ID 取默认绑定；未知命令返回空数组（生效表 resolve 对未知命令整体忽略）。 */
 export function getDefaultShortcutBindings(id: string): readonly string[] {

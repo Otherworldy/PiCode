@@ -32,6 +32,7 @@ interface Route {
   workspace: Workspace;
   page: Page;
   kind: "open" | "openSettingsPage";
+  sessionId?: string;
   settings?: ReturnType<typeof createNativePluginPageSettings>;
 }
 
@@ -61,7 +62,7 @@ export function createNativePluginPageRoutes() {
     ) {
       const owned = new Set<Route>();
       let disposed = false;
-      let opening = false;
+      const openingSessions = new Set<string | undefined>();
       function remove(route: Route) {
         owned.delete(route);
         if (routes.get(route.page.instanceId) === route) routes.delete(route.page.instanceId);
@@ -90,7 +91,8 @@ export function createNativePluginPageRoutes() {
           if (!target.success || disposed) throw new Error(UNAVAILABLE);
           const operation = target.data;
           if (
-            operation.kind === "close" ||
+            operation.kind === "close" || operation.kind === "pageResource" || operation.kind === "decisionReview" ||
+            operation.kind === "queryApi" ||
             operation.kind === "configureSettingsPage" ||
             operation.kind === "recheckCopyText" ||
             operation.kind === "registerUntrustedHtmlPreview"
@@ -103,14 +105,21 @@ export function createNativePluginPageRoutes() {
               throw new Error(UNAVAILABLE);
             }
             if (
-              (operation.kind === "recheckCopyText" ||
+              (operation.kind === "pageResource" || operation.kind === "decisionReview" || operation.kind === "recheckCopyText" ||
+                operation.kind === "queryApi" ||
                 operation.kind === "registerUntrustedHtmlPreview") &&
               route.kind !== "open"
             ) {
               throw new Error(UNAVAILABLE);
             }
             if (operation.kind === "close") remove(route);
-            return facade.requestPage(operation);
+            const result = await facade.requestPage(operation);
+            if(operation.kind==="pageResource" && (disposed || !owned.has(route) || routes.get(route.page.instanceId)!==route))return {status:"pageResource" as const,reply:{kind:"stale" as const}};
+            if(operation.kind==="decisionReview" && (disposed || !owned.has(route) || routes.get(route.page.instanceId)!==route))return {status:"decisionReview" as const,reply:{kind:"unavailable" as const}};
+            if (operation.kind === "queryApi" && (disposed || !owned.has(route) || routes.get(route.page.instanceId) !== route)) {
+              return { status: "apiAvailability" as const, availability: { status: "stale_binding" as const } };
+            }
+            return result;
           }
           if (operation.kind === "list" || operation.kind === "listSettingsPages") {
             const result = await facade.requestPage(operation);
@@ -119,21 +128,22 @@ export function createNativePluginPageRoutes() {
           }
           const pluginId =
             operation.kind === "openSettingsPage" ? operation.installedPluginId : operation.pluginId;
+          const sessionId = operation.kind === "open" ? operation.sessionId : undefined;
           const previous = [...owned].find(
-            ({ workspace, page, kind }) =>
-              kind === operation.kind &&
+            ({ workspace, page, kind, sessionId: routeSession }) =>
+              kind === operation.kind && sessionId === routeSession &&
               sameWorkspace(workspace, operation.workspace) &&
               page.pluginId === pluginId &&
               page.contributionId === operation.contributionId,
           );
           if (
-            opening ||
+            openingSessions.has(sessionId) ||
             pendingOpens >= MAX_PENDING_OPENS ||
             (!previous && routes.size + pendingOpens >= MAX_ROUTES)
           ) {
             throw new Error(UNAVAILABLE);
           }
-          opening = true;
+          openingSessions.add(sessionId);
           pendingOpens += 1;
           try {
             const result = await facade.requestPage(operation);
@@ -157,6 +167,7 @@ export function createNativePluginPageRoutes() {
               if (
                 !owned.has(existing) ||
                 existing.kind !== operation.kind ||
+                existing.sessionId !== sessionId ||
                 !sameWorkspace(existing.workspace, operation.workspace)
               ) {
                 throw new Error(UNAVAILABLE);
@@ -174,6 +185,7 @@ export function createNativePluginPageRoutes() {
               workspace: operation.workspace,
               page,
               kind: operation.kind,
+              ...(sessionId ? { sessionId } : {}),
             };
             if (operation.kind !== "openSettingsPage" && settingsSource && requestPageSettings) {
               route.settings = createNativePluginPageSettings({
@@ -186,7 +198,7 @@ export function createNativePluginPageRoutes() {
             owned.add(route);
             return result;
           } finally {
-            opening = false;
+            openingSessions.delete(sessionId);
             pendingOpens -= 1;
           }
         },

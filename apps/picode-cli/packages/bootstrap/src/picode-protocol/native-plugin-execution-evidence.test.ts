@@ -1,0 +1,20 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { ConversationRow } from "@picode/shared/picode-protocol-v4";
+import { executionInputDigest } from "./native-plugin-session-executions.js";
+import { executionTurnEvidence } from "./native-plugin-execution-evidence.js";
+const ref="s",cmd="cmd",user={kind:"userInput",rowId:2,turnId:"t",origin:"realUser",text:"review",sourceCommandId:cmd,clientId:"native-execution:cmd",entityId:"user-1"};
+const header={kind:"turnHeader",rowId:1,turnId:"t",state:"completedSuccess",sourceCommandId:cmd};
+const answer={kind:"assistantText",rowId:3,turnId:"t",state:"complete",text:"result"};
+const r={commandId:cmd,target:ref,digest:executionInputDigest(ref,"review")};
+const inspect=(rows:unknown[],terminal=false)=>executionTurnEvidence(r,rows as ConversationRow[],terminal);
+test("only a live terminal fact or durable exact receipt settles; output is exclusively from the same unambiguous turn",()=>{
+ assert.equal(inspect([header,user,answer])?.phase,"pending_verification");
+ assert.equal(inspect([header,user,answer,{...answer,turnId:"later",text:"private"}],true)?.output?.text,"result");
+ assert.equal(inspect([header,user,{...user,guided:true,text:"other"},answer],true),null);
+ assert.equal(inspect([header,{...user,text:"edited"},answer],true),null);
+ assert.equal(inspect([header,{...user,clientId:"other"},answer],true),null);
+ assert.equal(inspect([user,answer],true),null);
+ const chars=inspect([header,user,{...answer,text:"🌻".repeat(5000)}],true)?.output;
+ assert.ok(chars?.truncated);assert.equal(Buffer.byteLength(chars.text),16384);assert.ok(!chars.text.includes("�"));
+});

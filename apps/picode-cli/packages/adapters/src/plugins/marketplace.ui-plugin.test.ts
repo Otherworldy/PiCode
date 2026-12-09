@@ -305,7 +305,7 @@ describe("Host marketplace lifecycle for built UI plugin packages", () => {
         source: { source: "url", url: fixture.officialManifestUrl },
         storageRoot,
       }),
-      /reserved for the official marketplace/u,
+      { message: `Cannot add a marketplace named "${OFFICIAL_MARKETPLACE_ID}": that id is reserved for an official marketplace.` },
     );
     // 被拒绝的目录不得落成保留 id 的 known record 或 manifest。
     assert.equal(
@@ -340,6 +340,7 @@ describe("Host marketplace lifecycle for built UI plugin packages", () => {
     assert.equal(records.length, 1);
     const installed = records[0]!;
     assert.equal(installed.version, VERSION_ONE);
+    assert.match(installed.commandOrigin ?? "", /^[a-f0-9]{64}$/u);
     assert.equal(installed.installPath, cacheDir(storageRoot, VERSION_ONE));
     // 市场安装与本地导入共用安装记录写入：每次真实写入都带一个持久安装代次。
     assert.match(installed.installGeneration ?? "", /^[0-9a-f-]{36}$/u);
@@ -386,6 +387,7 @@ describe("Host marketplace lifecycle for built UI plugin packages", () => {
     // 但这是一次新的安装实例：旧批准要重新确认，不能复用上一个代次。
     assert.ok(installedBefore.installGeneration);
     assert.notEqual(installedAfter.installGeneration, installedBefore.installGeneration);
+    assert.equal(installedAfter.commandOrigin, installedBefore.commandOrigin);
     assert.equal(await readFile(join(dataDir, "canvas.json"), "utf8"), USER_DATA);
     const pageHtml = await readFile(join(installedAfter.installPath, "ui", "index.html"), "utf8");
     assert.match(pageHtml, new RegExp(VERSION_TWO.replaceAll(".", "\\."), "u"));

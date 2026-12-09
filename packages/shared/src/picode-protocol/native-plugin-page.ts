@@ -1,6 +1,10 @@
+import {pageResourceIntent,pageResourceResult} from "./native-plugin-resource-action.js";
+import {pageDecisionIntent,pageDecisionResult} from "./native-plugin-decision.js";
 import { z } from "zod";
 import { zcodeNativePluginGuiSlotSchema } from "./native-plugin-gui.js";
 
+import { zcodeNativePluginApiAvailabilitySchema, zcodeNativePluginApiQuerySchema } from "./native-plugin-api-availability.js";
+export * from "./native-plugin-api-availability.js";
 export * from "./native-plugin-page-settings.js";
 
 export const NATIVE_PLUGIN_PAGE_MAX_BYTES = 4 * 1024 * 1024;
@@ -45,6 +49,10 @@ const configureSettingsPage = z.strictObject({
   credentialOptionKeys: z.array(z.string().min(1)).optional(),
 });
 
+const pageResource=z.strictObject({kind:z.literal("pageResource"),workspace,instanceId,intent:pageResourceIntent});
+const decisionReview=z.strictObject({kind:z.literal("decisionReview"),workspace,instanceId,intent:pageDecisionIntent});
+const queryApi = z.strictObject({ kind: z.literal("queryApi"), workspace, instanceId, query: zcodeNativePluginApiQuerySchema });
+
 const pageControlOperations = [
   z.strictObject({ kind: z.literal("list"), workspace }),
   z.strictObject({
@@ -66,6 +74,7 @@ const pageControlOperations = [
   listSettingsPages,
   openSettingsPage,
   configureSettingsPage,
+  queryApi,decisionReview,pageResource,
 ] as const;
 
 export const zcodeNativePluginPageTargetSchema = z.discriminatedUnion("kind", pageControlOperations);
@@ -94,6 +103,13 @@ const connection = z.strictObject({
   connectionGeneration: generation,
 });
 
+/** Separate read-only method so a legacy Host never receives a new page-control operation. */
+export const zcodeNativePluginPageQueryApiParamsSchema = queryApi.extend(connection.shape);
+export type ZCodeNativePluginPageQueryApiParams = z.infer<typeof zcodeNativePluginPageQueryApiParamsSchema>;
+export const zcodeNativePluginPageQueryApiResultSchema = z.strictObject({
+  status: z.literal("apiAvailability"), availability: zcodeNativePluginApiAvailabilitySchema,
+});
+
 /** Private Host-to-CLI frames for isolated page resource delivery and settings persistence. */
 export const zcodeNativePluginPageParamsSchema = z.discriminatedUnion("kind", [
   pageControlOperations[0].extend(connection.shape),
@@ -104,6 +120,7 @@ export const zcodeNativePluginPageParamsSchema = z.discriminatedUnion("kind", [
   listSettingsPages.extend(connection.shape),
   openSettingsPage.extend(connection.shape),
   configureSettingsPage.extend(connection.shape),
+  pageResource.extend(connection.shape),decisionReview.extend(connection.shape),
   zcodeNativePluginPageReadSchema,
   zcodeNativePluginPageReadPreviewSchema,
 ]);
@@ -146,6 +163,8 @@ const pageControlResults = [
   z.strictObject({ status: z.literal("saved") }),
   z.strictObject({ status: z.literal("closed") }),
   z.strictObject({ status: z.literal("copyTextRecheck"), authorized: z.boolean() }),
+  zcodeNativePluginPageQueryApiResultSchema,
+  pageResourceResult,pageDecisionResult,
   z.strictObject({
     status: z.literal("previewRegistered"),
     previewToken: token,
@@ -159,9 +178,11 @@ export const ZCODE_NATIVE_PLUGIN_PAGE_CONTROL_STATUS = {
   listSettingsPages: "listedSettingsPages",
   openSettingsPage: "openedSettingsPage",
   configureSettingsPage: "saved",
+  pageResource:"pageResource",decisionReview:"decisionReview",
   open: "opened",
   close: "closed",
   recheckCopyText: "copyTextRecheck",
+  queryApi: "apiAvailability",
   registerUntrustedHtmlPreview: "previewRegistered",
 } as const satisfies Record<ZCodeNativePluginPageTarget["kind"], string>;
 

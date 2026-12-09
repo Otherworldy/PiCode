@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import {createHash,randomUUID } from "node:crypto";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { execFile } from "node:child_process";
@@ -158,6 +158,8 @@ export interface InstalledPluginRecord {
   scope: "user" | "workspace";
   dependencies?: string[];
   source?: unknown;
+  /** Installation owner proof; never copied from a package manifest. */
+  commandOrigin?:string;
   /**
    * 持久安装代次：安装记录的写入点每次真实写入都换一个新值。
    * 时间戳同毫秒的同内容重装靠它区分，授权绑定据此判新；旧记录没有代次时读取不写盘。
@@ -1518,7 +1520,9 @@ async function cacheMarketplacePlugin(input: {
   }
 
   const now = new Date().toISOString();
+  const commandOrigin=await registeredCommandOrigin(input.storageRoot,input.marketplace);
   const record: InstalledPluginRecord = {
+    ...(commandOrigin?{commandOrigin}:{}),
     id: `${input.entry.name}@${input.marketplace}`,
     name: input.entry.name,
     marketplace: input.marketplace,
@@ -1534,7 +1538,7 @@ async function cacheMarketplacePlugin(input: {
   };
   const existingIndex = input.state.plugins.findIndex((plugin) => plugin.id === record.id);
   if (existingIndex >= 0) {
-    const { cacheTransactionId: _previousCacheTransactionId, ...previousRecord } =
+    const {commandOrigin:_previousOrigin, cacheTransactionId: _previousCacheTransactionId, ...previousRecord } =
       input.state.plugins[existingIndex] ?? record;
     input.state.plugins[existingIndex] = {
       ...previousRecord,
@@ -1547,6 +1551,16 @@ async function cacheMarketplacePlugin(input: {
   return { ...(activation ? { activation } : {}), record };
 }
 
+async function registeredCommandOrigin(storageRoot:string,marketplace:string):Promise<string|undefined>{
+  try{
+    const raw=JSON.parse(await readFile(join(storageRoot,KNOWN_MARKETPLACES_FILE),"utf8"));
+    const known=Object.values(raw.marketplaces??{}).filter(isKnownMarketplaceRecord).filter(r=>r.id===marketplace);
+    if(known.length!==1)return;
+    const source=known[0]!.source;
+    const origin=source.source==="directory"||source.source==="file"?await realpath(source.path):"repo" in source?source.repo:"url" in source?source.url:undefined;
+    if(origin)return createHash("sha256").update(JSON.stringify([source.source,origin,"ref" in source?source.ref:null])).digest("hex");
+  }catch{/* An unprovable origin must never inherit a shortcut. */}
+}
 async function resolvePluginSourceRoot(input: {
   entry: PluginMarketplaceEntry;
   manifest?: PluginMarketplaceManifest;
@@ -3087,7 +3101,7 @@ export async function upsertInstalledPluginRecord(input: {
   };
   const index = state.plugins.findIndex((plugin) => plugin.id === next.id);
   if (index >= 0) {
-    const { cacheTransactionId: _previousCacheTransactionId, ...previousRecord } =
+    const {commandOrigin:_previousOrigin, cacheTransactionId: _previousCacheTransactionId, ...previousRecord } =
       state.plugins[index] ?? next;
     state.plugins[index] = {
       ...previousRecord,

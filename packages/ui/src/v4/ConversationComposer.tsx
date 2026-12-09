@@ -85,6 +85,7 @@ import {
   type ChatMediaAttachmentPreviewTarget,
 } from "@/ChatMediaAttachmentPreviewDialog.js";
 import type { LexicalChatInputHandle } from "@/LexicalChatInput.js";
+import {useScopedPluginMentions,type UpdatePluginContexts} from "@/v4/composer/useScopedPluginMentions.js";
 import { ChatPromptEditor } from "@/prompt-editor/ChatPromptEditor.js";
 import { usePromptEditorDragState } from "@/prompt-editor/usePromptEditorDragState.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
@@ -157,8 +158,7 @@ import {
   PluginActionItems,
   PluginMentionHost,
   PluginSectionHost,
-  subscribePluginMentionSelect,
-  type PluginGuiMentionItem,
+  PluginMentionTarget,
 } from "@/native-plugin-gui/index.js";
 import { ExtensionChrome } from "@/v4/ExtensionChrome.js";
 import { ComposerSessionStats } from "@/v4/ComposerSessionStats.js";
@@ -191,6 +191,8 @@ export interface ConversationComposerSendOptions {
   contextAttachmentCount?: number;
   /** 本次 busy input 的一次性投递覆盖，不改 session 偏好。 */
   requestedDelivery?: "startNow" | "queue" | "guide";
+  pluginContextReceipts?:string[];
+  pluginContextDraft?:import("./composer/pluginContextDraft.js").SubmittedPluginContextDraft;
   sharedContextRefs?: Array<{ kind: "shared_context_import"; context_id: string }>;
   /** 插件 UI 代发：随 sendText 持久化，用户消息卡片显示"来自插件 X"。 */
   source?: import("@picode/shared/picode-protocol-v4").ConversationInputSource;
@@ -314,6 +316,7 @@ interface ConversationComposerProps {
   draftConfig?: Partial<SessionConfigState>;
   /** SessionPane 注入的完整 Draft owner；生产路径不再由编辑器直接覆盖持久记录。 */
   composerDraft: V4ComposerDraft;
+  updatePluginContexts?:UpdatePluginContexts;
   updateComposerContent: (
     content: Pick<V4ComposerDraft, "text" | "editorStateJson" | "mention">,
   ) => void;
@@ -434,6 +437,7 @@ function ConversationComposerImpl({
   composerDraft,
   updateComposerContent,
   replaceComposerDraft,
+  updatePluginContexts,
   submissionReady = true,
   createSubmissionFromComposer,
   contextHeader,
@@ -667,22 +671,7 @@ function ConversationComposerImpl({
     removeContext: removePluginUiContext,
     clearContexts: clearPluginUiContexts,
   } = usePluginUiModelContexts({ sessionId, workspacePath, workspaceIdentity });
-  const [pluginMentionItems, setPluginMentionItems] = useState<PluginGuiMentionItem[]>([]);
-  useEffect(() => {
-    setPluginMentionItems([]);
-    return subscribePluginMentionSelect((item) => {
-      setPluginMentionItems((prev) =>
-        prev.some((entry) => entry.pluginId === item.pluginId && entry.id === item.id)
-          ? prev
-          : [...prev, item],
-      );
-    });
-  }, [sessionId]);
-  const removePluginMentionItem = useCallback((pluginId: string, id: string) => {
-    setPluginMentionItems((prev) =>
-      prev.filter((entry) => !(entry.pluginId === pluginId && entry.id === id)),
-    );
-  }, []);
+  const {items:pluginMentionItems,select:selectPluginMention,remove:removePluginMentionItem,notice:pluginContextNotice,unavailable:markPluginContextUnavailable,pending:loadingPluginPreview}=useScopedPluginMentions(configPickerScopeKey,composerDraft.pluginContexts,updatePluginContexts);
   const hasPluginMentionItems = pluginMentionItems.length > 0;
   // 上下文里的 image 块 → 本 composer 的图片附件，随下一回合发送。
   usePluginUiContextImages(pluginUiContexts, attachmentsApi);
@@ -1096,6 +1085,7 @@ function ConversationComposerImpl({
     !disabled &&
     !pending &&
     hasDraftToSubmit &&
+    !loadingPluginPreview &&
     routingAllowsSend &&
     attachmentsReady &&
     submissionReady;
@@ -1153,7 +1143,7 @@ function ConversationComposerImpl({
           !hasPendingConversationSelections &&
           !hasPendingPluginUiContexts &&
           !submittedShareContext) ||
-        pendingRef.current ||
+        loadingPluginPreview || pendingRef.current ||
         !submissionReady ||
         (createSubmissionFromComposer !== undefined && submission === null) ||
         attachmentsApi.hasUnreadyAttachments
@@ -1234,7 +1224,8 @@ function ConversationComposerImpl({
           pluginUiContexts: currentPluginUiContexts,
         };
         const serializedPromptText = serializeComposerPromptContexts(trimmed, promptContexts);
-        const mentionSuffix = currentPluginMentionItems
+        const pluginContextReceipts=currentPluginMentionItems.flatMap(i=>i.choice?[i.choice.receipt]:[]);
+        const mentionSuffix = currentPluginMentionItems.filter(i=>!i.choice)
           .map((item) =>
             `\n\n[Plugin context (${item.pluginId}): ${item.label}]\n${typeof item.payload === "string" ? item.payload : JSON.stringify(item.payload)}`,
           )
@@ -1248,7 +1239,7 @@ function ConversationComposerImpl({
           });
         }
         const contextAttachmentCount =
-          countComposerPromptContexts(promptContexts) + sharedContextRefs.length;
+          countComposerPromptContexts(promptContexts) + sharedContextRefs.length + pluginContextReceipts.length;
         if (trimmed) {
           promptHistoryBeforeSend = readPromptHistoryEntries(workspacePath);
           promptHistoryAfterAppend = appendPromptHistoryEntry(promptHistoryBeforeSend, trimmed);
@@ -1262,8 +1253,9 @@ function ConversationComposerImpl({
             setPromptHistory(promptHistoryAfterAppend);
           }
         }
-        claimSubmittedDraft();
-        if (requestedDelivery === "startNow") {
+        // 附件认证及重读可能失败；选过结构化引用的原草稿保持完整直至 Host 接纳。
+        if(!pluginContextReceipts.length)claimSubmittedDraft();
+        if (requestedDelivery === "startNow" && !pluginContextReceipts.length) {
           // 原子抢占需要等旧 turn 退出并提交新 TurnStarted ACK；
           // 若编辑器也等整条链路才清空，用户会误以为快捷键未生效。
           // 先清空可见正文；命令拒绝时用冻结 editor state 原样恢复。
@@ -1280,6 +1272,7 @@ function ConversationComposerImpl({
           ...(readyAttachmentRefs.length > 0 ? { attachments: readyAttachmentRefs } : {}),
           ...(contextAttachmentCount > 0 ? { contextAttachmentCount } : {}),
           ...(sharedContextRefs.length ? { sharedContextRefs } : {}),
+          ...(pluginContextReceipts.length?{pluginContextReceipts,pluginContextDraft:{text:submittedDraft.text,revision:composerDraft.textRevision??0}}:{}),
         });
         if (sendResult === "blocked") {
           // 产品 guard 是一次正常拒绝，不应借异常路径表达；回滚发送前暂记的 history，
@@ -1305,7 +1298,7 @@ function ConversationComposerImpl({
         // 暂存内容只有在发送成功后才移交给 task；失败仍保留为可重试草稿。
         await attachmentsApi.adoptSentAttachments(submittedAttachmentIds);
         // Bug 原因：发送等待期间产生的新正文属于下一次 Submission，旧 ACK 不能清除。
-        if (contentRevisionRef.current === cleanupRevision) {
+        if (contentRevisionRef.current === cleanupRevision && (!pluginContextReceipts.length || (draftTargetRef.current.scopeId===draftScopeId && (draftTargetRef.current.workspaceIdentity?.trim()||draftTargetRef.current.workspacePath)===workspaceKey))) {
           inputApiRef.current?.clear();
           updateText("");
         }
@@ -1314,7 +1307,7 @@ function ConversationComposerImpl({
         currentCodeCommentContexts.forEach(removeCodeCommentContext);
         currentWebElementContexts.forEach((context) => removeWebElementContext(context.id));
         currentPluginUiContexts.forEach((context) => removePluginUiContext(context.id));
-        currentPluginMentionItems.forEach((item) =>
+        currentPluginMentionItems.filter(i=>!i.choice).forEach((item) =>
           removePluginMentionItem(item.pluginId, item.id),
         );
         currentPptxElementReferences.forEach((reference) =>
@@ -1329,6 +1322,7 @@ function ConversationComposerImpl({
       } catch (error) {
         rollbackPromptHistory();
         restoreSubmittedDraft();
+        if(error instanceof Error && /guard\.pluginContext/u.test(error.message))markPluginContextUnavailable();
         // 发送失败草稿保留在输入框（不清空），仅记录原因。
         logger.warn(`[v4-composer] 发送失败: ${String(error)}`);
       } finally {
@@ -1348,7 +1342,7 @@ function ConversationComposerImpl({
       removeConversationSelectionReference,
       removePptxElementReference,
       removeWebElementContext,
-      removePluginUiContext,
+      removePluginUiContext,removePluginMentionItem,pluginMentionItems,loadingPluginPreview,markPluginContextUnavailable,composerDraft.textRevision,draftScopeId,workspaceKey,
       pluginUiContexts,
       snapshotDraftOfEditor,
       updateText,
@@ -1534,7 +1528,9 @@ function ConversationComposerImpl({
       webElementContexts.length === 0 &&
       pptxElementReferences.length === 0 &&
       conversationSelectionReferences.length === 0 &&
-      pluginUiContexts.length === 0
+      pluginUiContexts.length === 0 &&
+      // 独立引用不是文件附件；仅选工单时也必须显示预览和移除按钮。
+      pluginMentionItems.length === 0
     ) {
       return null;
     }
@@ -2097,7 +2093,8 @@ function ConversationComposerImpl({
             })}
           </div>
         ) : null}
-        <ChatPromptEditor
+        {pluginContextNotice?<p role="status">{intl.formatMessage({id:pluginContextNotice})}</p>:null}
+        <PluginMentionTarget.Provider value={selectPluginMention}><ChatPromptEditor
           workspacePath={workspacePath}
           workspaceIdentity={workspaceIdentity}
           taskId={sessionId}
@@ -2139,7 +2136,7 @@ function ConversationComposerImpl({
           onSubmit={handleEditorSubmit}
           onWhiteboardMentionSelected={attachmentsApi.handleWhiteboardMentionSelected}
           onPaste={attachmentsApi.handlePaste}
-        />
+        /></PluginMentionTarget.Provider>
         {attachmentsApi.attachmentError ? (
           <p className="flex items-start gap-2 p-3 text-ui-base text-warning">
             <InfoIcon className="mt-0.5 size-4 shrink-0" />

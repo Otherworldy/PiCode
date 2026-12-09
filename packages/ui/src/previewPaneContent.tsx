@@ -220,6 +220,8 @@ export function PreviewPaneContent({
 
     return (
       <CodeContent
+        focusedRange={source.focusedRange}
+        focusRequestId={source.focusRequestId}
         code={source.content}
         language={source.language}
         codePreviewSettings={codePreviewSettings}

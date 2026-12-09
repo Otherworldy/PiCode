@@ -10,14 +10,18 @@ import {
   type NativePluginPageHostSettingsPort,
 } from "../contract.js";
 import { createGuiBridgeJobsHelper } from "./guiBridgeJobs.js";
+import {dispatchPageResources} from "./guiBridgeResources.js";
+import { dispatchPageApiQuery } from "./guiBridgeQuery.js";
 
 export interface NativePluginPageHostAppearance {
   theme: "light" | "dark";
   locale: string;
 }
 
+type GuiPort = NativePluginPageHostSettingsPort & Partial<Pick<EventTarget, "addEventListener" | "removeEventListener">>;
+
 export interface NativePluginPageGuiBridge {
-  adoptPort(port: NativePluginPageHostSettingsPort): void;
+  adoptPort(port: GuiPort): void;
   pushAppearance(appearance: NativePluginPageHostAppearance): void;
   dispose(): void;
 }
@@ -37,10 +41,11 @@ export function createNativePluginPageGuiBridge(input: {
   config: NativePluginPageGuiBridgeConfig;
 }): NativePluginPageGuiBridge {
   const { binding, channel, config } = input;
-  let port: NativePluginPageHostSettingsPort | null = null;
+  let port: GuiPort | null = null;
   let eventSub: IDisposable | null = null;
   let disposed = false;
   let subscribedSurfaceId: string | null = null;
+  let includePageFeatures = false;
   let latestAppearance: NativePluginPageHostAppearance | null = null;
 
   const post = (frame: Record<string, unknown>) => {
@@ -57,6 +62,9 @@ export function createNativePluginPageGuiBridge(input: {
       dispose();
     }
   };
+  const postAppearance = ({ theme, locale }: NativePluginPageHostAppearance) =>
+    post({ type: "hostAppearance", theme, locale });
+
   const jobs = createGuiBridgeJobsHelper({
     binding,
     config,
@@ -83,6 +91,7 @@ export function createNativePluginPageGuiBridge(input: {
         stateRevision: res.stateRevision,
         state: res.state,
         streams: res.streams,
+        ...(includePageFeatures ? { pageFeatures: { jobs: true, ...(config.resources?{resources:true}:{}), ...(config.queryApi ? { apiQuery: true } : {}) } } : {}),
       });
     } catch {
       // 忽略瞬时订阅失败
@@ -112,6 +121,7 @@ export function createNativePluginPageGuiBridge(input: {
       }
       const sinceStateRevision = typeof data.sinceStateRevision === "number" ? data.sinceStateRevision : undefined;
       const sinceStreamWatermark = typeof data.sinceStreamWatermark === "string" ? data.sinceStreamWatermark : undefined;
+      if (data.includePageFeatures === true) includePageFeatures = true;
       void subscribeSurface(config.surfaceId, sinceStateRevision, sinceStreamWatermark);
       return;
     }
@@ -215,7 +225,7 @@ export function createNativePluginPageGuiBridge(input: {
         );
       return;
     }
-    jobs.handleMessage(data);
+    if (!dispatchPageResources(data,config.resources,post) && !dispatchPageApiQuery(data, config.queryApi, post)) jobs.handleMessage(data);
   };
 
   function dispose() {
@@ -227,6 +237,8 @@ export function createNativePluginPageGuiBridge(input: {
     if (p) {
       try {
         p.onmessage = null;
+        p.removeEventListener?.("close", dispose);
+        p.removeEventListener?.("messageerror", dispose);
         p.close();
       } catch {
         // ignore close errors
@@ -260,14 +272,11 @@ export function createNativePluginPageGuiBridge(input: {
       }
       port = next;
       next.onmessage = handleMessage;
+      // 页面主动释放端口时仍可能保持挂载；在这里同步释放宿主订阅，不等 iframe 卸载。
+      next.addEventListener?.("close", dispose);
+      next.addEventListener?.("messageerror", dispose);
       next.start?.();
-      if (latestAppearance) {
-        post({
-          type: "hostAppearance",
-          theme: latestAppearance.theme,
-          locale: latestAppearance.locale,
-        });
-      }
+      if (latestAppearance) postAppearance(latestAppearance);
       if (config.untrustedHtmlPreview) {
         post({
           type: "guiPreviewConfig",
@@ -379,13 +388,7 @@ export function createNativePluginPageGuiBridge(input: {
         return;
       }
       latestAppearance = { ...appearance };
-      if (port) {
-        post({
-          type: "hostAppearance",
-          theme: appearance.theme,
-          locale: appearance.locale,
-        });
-      }
+      postAppearance(appearance);
     },
     dispose,
   };

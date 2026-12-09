@@ -57,6 +57,7 @@ export class HostQueue {
     admitted: "queue" | "guide";
     modelSelection?: QueueItem["modelSelection"];
     attachments?: AttachmentRef[];
+    pluginReferences?: QueueItem["pluginReferences"];
   }): QueueItem {
     this.seq += 1;
     const queueItemId = input.sourceCommandId;
@@ -68,6 +69,7 @@ export class HostQueue {
       text: input.text,
       ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
       attachments: input.attachments ?? [],
+      ...(input.pluginReferences?{pluginReferences:input.pluginReferences}:{}),
       delivery: {
         requested: input.admitted,
         admitted: input.admitted,

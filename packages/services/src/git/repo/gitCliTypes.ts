@@ -103,6 +103,7 @@ export interface GitCliRepo {
     branchName: string,
   ): Promise<{ ok: true } | { ok: false; message: string }>;
   getDiff(params: GitDiffQuery): Promise<GitDiffResult>;
+  readPluginHead(workspacePath:string):Promise<import("@picode/shared").PluginGitHead>;
   readPluginPatch(params: {
     workspacePath: string;
     path: string;

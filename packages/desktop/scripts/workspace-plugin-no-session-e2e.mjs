@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron } from "playwright-core";
+import { probeSurfaces, stagePageProbes, verifyPageProbes } from "./native-plugin-page-compat.mjs";
 
 // Build the desktop app and bundled agent first. An installed executable can be passed as argv[2].
 const desktop = resolve(fileURLToPath(new URL("../", import.meta.url)));
@@ -40,6 +41,7 @@ try {
   );
   const writeJson = (path, value) => writeFile(path, JSON.stringify(value));
   await Promise.all([
+    stagePageProbes(installPath),
     writeJson(join(settings, "setting.json"), {
       lastWorkspaceSession: [workspaceA, workspaceB].map((workspacePath) => ({
         kind: "local",
@@ -107,6 +109,7 @@ try {
       contributions: {
         schemaVersion: 1,
         entries: [
+          ...probeSurfaces,
           contribution(
             "panel",
             "workspace.sidePane.tab",
@@ -147,6 +150,8 @@ try {
     USERPROFILE: home,
     ZCODE_DATA_BASE_DIR: home,
     ZCODE_DESKTOP_HOME_DIR: home,
+    ZCODE_STORAGE_DIR: join(home,".PiCode","cli"),
+    PI_CODING_AGENT_DIR: join(home,".pi","agent"),
     ZCODE_DESKTOP_USER_DATA_DIR: join(root, "electron"),
     ZCODE_DESKTOP_APPLICATION_NAME: "PiCode Workspace Plugin E2E",
     ZCODE_DISABLE_FIXED_REMOTE_DEBUGGING_PORT: "1",
@@ -226,6 +231,8 @@ try {
   await menuItem.click();
   await projectPicker.filter({ hasText: "project-bravo" }).waitFor();
   await panel.waitFor();
+  await verifyPageProbes(page,addTab);
+  console.log("PASS compiled page SDK and unchanged handwritten page on one Desktop Host");
   const modelTrigger = page.getByTestId("chat-model-select-trigger");
   const selectedModel = await modelTrigger.getAttribute("data-model-current-value");
   await modelTrigger.click();

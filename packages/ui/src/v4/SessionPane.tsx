@@ -34,6 +34,7 @@ import type {
 } from "@picode/shared";
 import {
   deriveSessionRunPhase,
+  pluginContextInputText,
   type AttachmentRef,
   type CommandAck,
   type CommandEnvelope,
@@ -201,6 +202,7 @@ import {
   isSessionPluginCatalogReady,
 } from "@/v4/pluginReferenceIconProjection.js";
 import { shouldResyncForStaleAuthority } from "@/v4/staleAuthorityRecovery.js";
+import { authorizeComposerContextInput } from "@/v4/composer/authorizeContextInput.js";
 import { createCommandEnvelope } from "@/v4/commandFactory.js";
 import { createConfigCommandBarrier } from "@/v4/configCommandBarrier.js";
 import { recordV4CommandAck } from "@/v4/commandAckObservability.js";
@@ -486,7 +488,7 @@ export function SessionPane({
     fileChanges,
     fileRewindPreview,
   } = useV4Conversation();
-  const { conversationShareService, modelSelectionService, zcodeSessionService, zcodeTaskService } =
+  const { conversationShareService, modelSelectionService, zcodeSessionService, zcodeTaskService, nativePluginGuiService } =
     useServices();
   const { intl, locale } = useZCodeIntl();
   const slashCommands = useSlashCommands(workspacePath, workspaceIdentity);
@@ -1166,6 +1168,7 @@ export function SessionPane({
     prepareRewindModelSelection,
     replaceComposerDraft,
     updateComposerContent,
+    updatePluginContexts,settlePluginContexts,
   } = useDraftConfigControl({
     workspacePath,
     workspaceIdentity,
@@ -1296,6 +1299,8 @@ export function SessionPane({
         ...(baseRevision !== undefined ? { baseRevision } : {}),
         ...(baseLogEpoch ? { baseLogEpoch } : {}),
       });
+      const handoff = authorizeComposerContextInput(envelope,{workspacePath,...(workspaceIdentity?{workspaceIdentity}:{}),...(remoteSessionId?{remoteSessionId}:{})},nativePluginGuiService);
+      if(handoff) await handoff;
       onEnvelopeCreated?.(envelope);
       // 必须早于第一次上行：transport error/renderer refresh 后仍有可查询线索。
       const groupedDraftTask =
@@ -1387,6 +1392,8 @@ export function SessionPane({
     },
     [
       captureAcceptedModelSelection,
+      nativePluginGuiService,
+      remoteSessionId,
       lease,
       provider,
       sendCommand,
@@ -2311,6 +2318,9 @@ export function SessionPane({
 
   const dispatchSendTextAfterConfig = useCallback(
     async (text: string, options: ConversationComposerSendOptions | undefined) => {
+      const receipts=options?.pluginContextReceipts;
+      // 本地 slash/模式动作不经过输入接纳，不能消费已选上下文或改掉用户确认的正文。
+      if(receipts?.length && /^\s*\//u.test(text))throw new Error("guard.pluginContextUnavailable");
       let onAcceptedSelection: (() => void) | undefined;
       const dispatchSubmissionCommand = async (...args: Parameters<typeof dispatchCommand>) => {
         if (
@@ -2333,7 +2343,14 @@ export function SessionPane({
             logger.warn("[gen-ui] Widget context unavailable");
           }
         }
+        const target=args[0]==="sendText"?args[1]:args[0]==="createSession"?args[1]?.firstInput:undefined;
+        const attach=!!receipts?.length && !!target && typeof target==="object" && "text" in target && typeof target.text==="string";
+        if(attach){
+          const withRefs={...target,text:pluginContextInputText(target.text as string,receipts)};
+          args[1]=args[0]==="sendText"?withRefs:{...args[1],firstInput:withRefs};
+        }
         const ack = await dispatchCommand(...args);
+        if(attach && (ack.status==="accepted"||ack.status==="duplicate"))settlePluginContexts(receipts!,options?.pluginContextDraft);
         // 在原 accepted 边界写回推荐选择，早于新 Session 的草稿转移；失败不改用户意图。
         if (ack.status === "accepted" && submissionConfigFromCommand(args[0], args[1]))
           onAcceptedSelection?.();
@@ -2656,6 +2673,7 @@ export function SessionPane({
       createSubmissionFromComposer,
       sessionId,
       settleCurrentQueueInputs,
+      settlePluginContexts,
       workspaceIdentity,
       workspaceKey,
       workspacePath,
@@ -4337,6 +4355,7 @@ export function SessionPane({
       replaceComposerDraft={replaceComposerDraft}
       submissionReady={composerSubmissionReady}
       updateComposerContent={updateComposerContent}
+      updatePluginContexts={updatePluginContexts}
       createSubmissionFromComposer={createSubmissionFromComposer}
       contextHeader={isDraft ? draftComposerHeader : undefined}
       centered={isDraft}

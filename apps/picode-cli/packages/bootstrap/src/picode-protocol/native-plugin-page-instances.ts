@@ -6,6 +6,10 @@ import {
 } from "@picode/contracts";
 import { workspaceKey, type NativePluginBinding } from "@picode/pi-host";
 import { attachmentIdFor, isUnsupportedNativePluginScope } from "./native-plugin-attachment.js";
+import type { ZCodeNativePluginPageQueryApiParams, ZCodeNativePluginApiAvailability } from "@picode/shared";
+import {PageResourceRequests,resourceEvidence} from "./native-plugin-page-resources.js";
+import {PageDecisionOffers, decisionUnavailable} from "./native-plugin-page-decisions.js";
+import { inspectPageApi } from "./native-plugin-page-api.js";
 import { NativePluginPageAssetResolver } from "./native-plugin-page-assets.js";
 import {
   listPluginSettingsPages,
@@ -79,6 +83,10 @@ const SETTINGS_SLOTS = new Set(["settings.tab", "settings.section"]);
  * 隔离页面（`renderer: "page"`）实例注册表：服务全部 panel 与 section 挂载点的隔离 origin 页面交付。
  */
 export class NativePluginPageInstances {
+  private readonly resources=new PageResourceRequests();
+  private readonly resourcePorts:NativePluginPageInstancesOptions["resourcePorts"];
+  private readonly decisions=new PageDecisionOffers();
+  private readonly getDecisions:NativePluginPageInstancesOptions["getDecisionStore"];
   private disposed = false;
   private disposePromise?: Promise<void>;
   private readonly instances = new Map<string, PageInstance>();
@@ -87,10 +95,14 @@ export class NativePluginPageInstances {
   private readonly runtime: NativePluginRuntimeAuthority;
   private readonly capabilitySupported: (id: string) => boolean;
   private readonly settingsPageSupported: boolean;
+  private readonly inspectRunnerAction: NativePluginPageInstancesOptions["inspectRunnerAction"];
   private readonly unsubscribe: () => void;
 
   constructor(options: NativePluginPageInstancesOptions) {
     this.runtime = options.runtime;
+    this.resourcePorts=options.resourcePorts;
+    this.getDecisions=options.getDecisionStore;
+    this.inspectRunnerAction = options.inspectRunnerAction;
     this.capabilitySupported = options.capabilitySupported ?? ((id) => getPluginUiCapability(id)?.supported === true);
     this.settingsPageSupported = options.settingsPageSupported ?? true;
     this.limits = {
@@ -195,9 +207,17 @@ export class NativePluginPageInstances {
     );
     if (!candidate) return failure("plugin_page_instance_unsupported");
 
+    // 会话页面可以共用安装文件，但不同会话或不同代的 owner 不能共用实例。
+    const sessionId = candidate.scopeKind === "session" ? input.sessionId : undefined;
+    const lease = sessionId ? this.runtime.authority.readLease({ kind: "session", workspaceKey: owner.workspaceKey, sessionId }) : undefined;
+    // 路由协商不占页面名额；协商后的复核和发布必须同步，否则并发打开会漏掉同一实例。
+    const domainRoutes=candidate.inspectDomainRoutes?await this.resourcePorts?.()?.inspectDomainRoutes?.(owner.workspace).catch(()=>undefined):undefined;
+    if(this.disposed||this.runtime.authority.readAttachment(owner.attachmentId)!==owner.attachment||
+      this.runtime.clientAttachments.readConnectionGeneration(owner.attachmentId)!==owner.connectionGeneration ||
+      (sessionId&&this.runtime.authority.readLease({kind:"session",workspaceKey:owner.workspaceKey,sessionId})?.leaseId!==lease?.leaseId))return failure("plugin_page_instance_stale");
     const existing = this.findExisting(owner, input);
     if (existing) {
-      if (this.isLive(existing) && existing.binding.viewId === candidate.viewId) {
+      if (this.isLive(existing) && existing.binding.viewId === candidate.viewId && existing.session?.leaseId === lease?.leaseId) {
         return { status: "ok" as const, instance: existing };
       }
       this.teardown(existing);
@@ -228,6 +248,8 @@ export class NativePluginPageInstances {
       attachmentId: owner.attachmentId,
       binding,
       closed: false,
+      ...(input.sessionId ? { dispatchSessionId: input.sessionId } : {}),
+      ...(sessionId ? { session: { id: sessionId, ...(lease ? { leaseId: lease.leaseId } : {}) } } : {}),
       connectionGeneration: owner.connectionGeneration,
       contributionId: candidate.contributionId,
       entry: candidate.entry,
@@ -244,8 +266,42 @@ export class NativePluginPageInstances {
       workspaceKey: owner.workspaceKey,
       workspace: owner.workspace,
     };
+    instance.domainRoutes=domainRoutes;
     this.instances.set(instance.instanceId, instance);
     return { status: "ok" as const, instance };
+  }
+
+  async resource(input:Extract<import("@picode/shared").ZCodeNativePluginPageParams,{kind:"pageResource"}>,trusted:boolean){
+    const owner=this.readOwner(input),p=this.instances.get(input.instanceId),ports=this.resourcePorts?.();
+    const reply=!ports||isUnsupportedNativePluginScope(input.workspace)||owner.status!=="ok"||!isAttachedInstance(p,owner.owner,this.instances)||p.settingsPage?{kind:"unavailable" as const}:
+      await this.resources.request(this.runtime,p,ports,input.intent,()=>this.isLive(p),this.capabilitySupported,trusted);
+    return {status:"pageResource" as const,reply};
+  }
+  async decisionReview(input:Extract<import("@picode/shared").ZCodeNativePluginPageParams,{kind:"decisionReview"}>){
+    if(isUnsupportedNativePluginScope(input.workspace))return decisionUnavailable;
+    const owner=this.readOwner(input),instance=this.instances.get(input.instanceId);
+    if(owner.status!=="ok"||!isAttachedInstance(instance,owner.owner,this.instances)||instance.settingsPage)return decisionUnavailable;
+    return this.decisions.request(this.getDecisions?.(),this.runtime,instance,input.intent,()=>this.isLive(instance),this.capabilitySupported).catch(()=>decisionUnavailable);
+  }
+
+  queryApi(input: ZCodeNativePluginPageQueryApiParams): { status: "apiAvailability"; availability: ZCodeNativePluginApiAvailability } {
+    if (isUnsupportedNativePluginScope(input.workspace)) return { status: "apiAvailability", availability: { status: "unsupported_route" } };
+    const owner = this.readOwner(input);
+    const instance = this.instances.get(input.instanceId);
+    if (owner.status !== "ok" || !isAttachedInstance(instance, owner.owner, this.instances) || !this.isLive(instance) || instance.settingsPage) {
+      return { status: "apiAvailability", availability: { status: "stale_binding" } };
+    }
+    const id=input.query.id;
+    if(input.query.kind==="capability"&&["navigation.open","workspace.automations.runNow"].includes(id)){
+      const c=this.runtime.readBoundUiContribution(instance.binding);
+      if(!c?.capabilities.includes(id))return {status:"apiAvailability",availability:{status:"unknown"}};
+      if(!input.query.versions.includes(1))return {status:"apiAvailability",availability:{status:"unsupported_version"}};
+      const ports=this.resourcePorts?.(),e=resourceEvidence(this.runtime,instance,ports,this.capabilitySupported);
+      const source=ports&&e&&(id==="navigation.open"?(["file","diff","session","message"] as const).some(s=>e.allowed(s)):e.allowed("automation"));
+      if(!source)return {status:"apiAvailability",availability:{status:"unsupported_route",version:1}};
+      if(!(id==="navigation.open"?(["file","diff","session","message"] as const).some(s=>e!.allowed(s)&&e!.granted(s)):e!.granted("automation")))return {status:"apiAvailability",availability:{status:"not_granted",version:1}};
+    }
+    return { status: "apiAvailability", availability: inspectPageApi(this.runtime, instance, input.query, this.capabilitySupported, this.inspectRunnerAction) };
   }
 
   close(raw: unknown): NativePluginPageCloseOutcome {
@@ -394,6 +450,14 @@ export class NativePluginPageInstances {
       void this.dispose();
       return;
     }
+    if (event.kind === "session") {
+      const current = this.runtime.authority.readLease({ kind: "session", workspaceKey: event.workspaceKey, sessionId: event.sessionId });
+      for (const instance of this.instances.values()) {
+        if (instance.workspaceKey === event.workspaceKey && instance.session?.id === event.sessionId &&
+            instance.session.leaseId && instance.session.leaseId !== current?.leaseId) this.teardown(instance);
+      }
+      return;
+    }
     if (event.kind !== "attachment" && event.kind !== "grantsRevoked") return;
     for (const instance of this.instances.values()) {
       if (event.kind === "attachment" && instance.attachmentId === event.attachmentId) {
@@ -451,7 +515,7 @@ export class NativePluginPageInstances {
   private findExisting(owner: PageOwner, input: NativePluginPageOpenInput): PageInstance | undefined {
     for (const instance of this.instances.values()) {
       if (instance.attachmentId === owner.attachmentId && instance.workspaceKey === owner.workspaceKey &&
-          instance.pluginId === input.pluginId && instance.contributionId === input.contributionId) {
+          instance.pluginId === input.pluginId && instance.contributionId === input.contributionId && instance.dispatchSessionId === input.sessionId) {
         return instance;
       }
     }
@@ -460,6 +524,10 @@ export class NativePluginPageInstances {
 
   private isLive(instance: PageInstance): boolean {
     if (instance.closed) return false;
+    // 页面显示权常绑在工作区，不能用它替已经换代的会话租约背书。
+    if (instance.session?.leaseId && this.runtime.authority.readLease({
+      kind: "session", sessionId: instance.session.id, workspaceKey: instance.workspaceKey,
+    })?.leaseId !== instance.session.leaseId) return false;
     try {
       this.runtime.authority.verifyBinding(instance.binding);
       return true;
@@ -471,6 +539,7 @@ export class NativePluginPageInstances {
   private teardown(instance: PageInstance): void {
     if (instance.closed) return;
     instance.closed = true;
+    this.decisions.drop(instance);
     clearInstanceHtmlPreviews(instance);
     this.instances.delete(instance.instanceId);
     closePageSettingsLease(this.runtime, instance);

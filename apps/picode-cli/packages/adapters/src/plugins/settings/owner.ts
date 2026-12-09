@@ -530,7 +530,7 @@ export function createPluginSettingsOwner<Binding>(
     readPrivateStorage(binding, call) {
       return authority.deliver(binding, {
         scope: scopeRefOf(call.target),
-        produce: () => readPrivateStorage({ ...call, storageRoot: options.storageRoot }),
+        produce: () => readPrivateStorage({ ...call, storageRoot: options.storageRoot },()=>authority.authorize(binding,scopeRefOf(call.target))),
       });
     },
 

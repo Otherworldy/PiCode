@@ -16,6 +16,7 @@ export async function sendHostedInput(
     clientId?: string;
     delivery?: "startNow" | "queue" | "guide";
     attachments?: TurnAttachment[];
+    pluginReferences?: import("@picode/shared").PluginContextReference[];
     modelSelection?: ModelSelection;
     requireIdle?: boolean;
     consumer?: QueueConsumerClaim;
@@ -30,6 +31,7 @@ export async function sendHostedInput(
   }
   const result = await hosted.bridge.admitSend({
     text: input.text,
+    pluginReferences:input.pluginReferences,
     commandId: input.inputId,
     clientId: input.clientId ?? "v4",
     delivery: input.delivery ?? sendDelivery({ guide: false, phaseRunning, idle: hosted.isIdle }),

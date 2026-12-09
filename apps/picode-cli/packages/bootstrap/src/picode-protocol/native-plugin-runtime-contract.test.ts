@@ -8,7 +8,7 @@ const contribution: PluginUiContribution = {
   kind: "ui",
   version: 1,
   required: true,
-  slot: "app.page",
+  slot: "app.dialog",
   scope: "app",
   actions: [],
   capabilities: [],

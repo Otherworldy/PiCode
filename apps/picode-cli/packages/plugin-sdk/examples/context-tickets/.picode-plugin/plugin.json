@@ -1,0 +1,61 @@
+{
+  "name": "context-tickets",
+  "version": "1.0.0",
+  "contributions": {
+    "schemaVersion": 1,
+    "entries": [
+      {
+        "kind": "ui",
+        "version": 1,
+        "id": "workspace-tickets",
+        "slot": "session.composer.contextProvider",
+        "scope": "workspace",
+        "renderer": "native",
+        "contextReferenceVersion": 1,
+        "actions": [
+          {
+            "id": "searchReferences",
+            "title": "searchReferences",
+            "access": "read"
+          },
+          {
+            "id": "previewReference",
+            "title": "previewReference",
+            "access": "read"
+          }
+        ],
+        "view": {
+          "type": "text",
+          "text": "Tickets"
+        },
+        "runner": "tickets.mjs"
+      },
+      {
+        "kind": "ui",
+        "version": 1,
+        "id": "session-tickets",
+        "slot": "session.composer.contextProvider",
+        "scope": "session",
+        "renderer": "native",
+        "contextReferenceVersion": 1,
+        "actions": [
+          {
+            "id": "searchReferences",
+            "title": "searchReferences",
+            "access": "read"
+          },
+          {
+            "id": "previewReference",
+            "title": "previewReference",
+            "access": "read"
+          }
+        ],
+        "view": {
+          "type": "text",
+          "text": "Tickets"
+        },
+        "runner": "tickets.mjs"
+      }
+    ]
+  }
+}

@@ -82,6 +82,7 @@ function boundProjection(
   projection: NativePluginWorkspaceGitProjection,
 ): NativePluginWorkspaceGitProjection | undefined {
   switch (projection.view) {
+    case "head": return projection; // 严格的组合与完整 OID 由共享帧在交付前验证。
     case "status": {
       const { summary } = boundPluginGitStatusSummary(projection.summary);
       return summary ? { view: "status", summary: summary as PluginGitStatusSummary } : undefined;

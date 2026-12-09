@@ -4,13 +4,11 @@
  * 只描述帧本身，不含通道身份判定；select-file 的线上形状与控制面在 `contract.fileSelection.ts`。
  */
 
-import type { PluginHostPreferencesEvent } from "@picode/shared";
+import type { PluginHostPreferencesEvent, ZCodeNativePluginApiQuery, ZCodeNativePluginApiAvailability } from "@picode/shared";
 
-/** 页面帧协议标识；与 MCP Apps 的 JSON-RPC 帧互不兼容。 */
-export const NATIVE_PLUGIN_PAGE_PROTOCOL = "picode-native-plugin-page" as const;
+import { NATIVE_PLUGIN_PAGE_PROTOCOL, NATIVE_PLUGIN_PAGE_PROTOCOL_VERSION } from "@picode/plugin-sdk/page";
 
-/** 宿主当前识别的帧协议版本。更高版本整体拒绝，不逐字段猜测。 */
-export const NATIVE_PLUGIN_PAGE_PROTOCOL_VERSION = 1;
+export { NATIVE_PLUGIN_PAGE_PROTOCOL, NATIVE_PLUGIN_PAGE_PROTOCOL_VERSION };
 
 /**
  * 不透明 sandbox 帧在 `MessageEvent.origin` 里报告的值。
@@ -79,8 +77,12 @@ export interface NativePluginPageGuiBridgeConfig {
   surfaceId: string;
   sessionId?: string;
   frozenContext?: ZCodeNativePluginGuiFrozenContext;
+  /** 仅可信组件在 iframe 真正挂载后调用，返回卸载清理；不接收 iframe 消息触发。 */
+  onFrameMounted?: () => void | (() => void);
   onOpenSurface?: (surfaceId: string, params?: Record<string, unknown>) => void;
   untrustedHtmlPreview?: NativePluginPageUntrustedHtmlPreviewHost | null;
+  resources?:import("./domain/guiBridgeResources.js").PageResourceAction;
+  queryApi?: (query: ZCodeNativePluginApiQuery) => Promise<ZCodeNativePluginApiAvailability>;
 }
 
 export interface NativePluginPageReadyMessage extends NativePluginPageFrameEnvelope {
@@ -92,9 +94,22 @@ export interface NativePluginPageReadyMessage extends NativePluginPageFrameEnvel
 
 export interface NativePluginPageGuiSubscribeMessage extends NativePluginPageFrameEnvelope {
   type: "guiSubscribe";
+  includePageFeatures?: true;
   surfaceId?: string;
   sinceStateRevision?: number;
   sinceStreamWatermark?: string;
+}
+
+export interface NativePluginPageGuiQueryApiMessage extends NativePluginPageFrameEnvelope {
+  type: "guiQueryApi";
+  requestId: string;
+  query: ZCodeNativePluginApiQuery;
+}
+
+export interface NativePluginPageGuiQueryApiResultFrame extends NativePluginPageFrameEnvelope {
+  type: "guiQueryApiResult";
+  requestId: string;
+  result: ZCodeNativePluginApiAvailability;
 }
 
 export interface NativePluginPageGuiCallMessage extends NativePluginPageFrameEnvelope {
@@ -116,6 +131,7 @@ export interface NativePluginPageGuiStateFrame extends NativePluginPageFrameEnve
   stateRevision: number;
   state: unknown;
   streams?: unknown[];
+  pageFeatures?: { jobs: boolean; apiQuery?: true };
 }
 
 export interface NativePluginPageGuiCallResultFrame extends NativePluginPageFrameEnvelope {

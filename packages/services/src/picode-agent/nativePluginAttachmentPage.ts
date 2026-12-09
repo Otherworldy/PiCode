@@ -2,6 +2,7 @@ import {
   isRemoteWorkspaceIdentity,
   ZCODE_NATIVE_PLUGIN_PAGE_CONTROL_STATUS,
   zcodeNativePluginPageParamsSchema,
+  zcodeNativePluginPageQueryApiResultSchema,
   zcodeNativePluginPageReadPreviewSchema,
   zcodeNativePluginPageReadSchema,
   zcodeNativePluginPageResultSchema,
@@ -43,13 +44,29 @@ export function createNativePluginPageOperations(deps: {
       const target = zcodeNativePluginPageTargetSchema.safeParse(rawTarget);
       if (!target.success || deps.isDisposed()) throw new Error(PAGE_UNAVAILABLE);
       const { workspace, kind } = target.data;
+      if (target.data.kind === "queryApi") {
+        if (workspace.remoteSessionId || isRemoteWorkspaceIdentity(workspace.workspaceIdentity ?? "")) {
+          return { status: "apiAvailability", availability: { status: "unsupported_route" } };
+        }
+        const frame = { ...target.data, connectionAttachmentId: deps.connectionAttachmentId, connectionGeneration: deps.connectionGeneration };
+        const result = await deps.withPageOwner(workspace, async client => {
+          try {
+            return await client.request(zcodeProtocolMethods.nativePluginPageQueryApi, frame, zcodeNativePluginPageQueryApiResultSchema, deps.pageTimeout);
+          } catch (error) {
+            // 旧 CLI 不认识只读方法；超时不是版本证据。两者都不能改试真正的业务调用。
+            const missing = typeof error === "object" && error !== null && "code" in error && error.code === -32601;
+            return { status: "apiAvailability", availability: { status: missing ? "unsupported_host" : "unknown" } } as const;
+          }
+        });
+        return result ?? { status: "apiAvailability", availability: { status: "stale_binding" } };
+      }
       const frame = zcodeNativePluginPageParamsSchema.safeParse({
         ...target.data,
         connectionAttachmentId: deps.connectionAttachmentId,
         connectionGeneration: deps.connectionGeneration,
       });
       if (!frame.success) throw new Error(PAGE_UNAVAILABLE);
-      if (kind !== "close" && kind !== "recheckCopyText" && kind !== "configureSettingsPage") {
+      if (kind!=="pageResource" && kind !== "decisionReview" && kind !== "close" && kind !== "recheckCopyText" && kind !== "configureSettingsPage") {
         const outcome = await deps.attachWorkspace({
           ...workspace,
           workspaceKey: workspaceKeyOf(workspace),

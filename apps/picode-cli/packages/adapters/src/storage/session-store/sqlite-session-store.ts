@@ -172,6 +172,8 @@ function assertForkBundleChildLocal(bundle: ForkCommitBundle): void {
 }
 
 const deferredStartup = Symbol("deferredSqliteStartup");
+import {createPluginDecisionStore} from "./repositories/plugin-decisions.js";
+import {createPluginReceiptStore} from "./repositories/plugin-receipts.js";
 
 export class SqliteSessionStore
   implements
@@ -181,6 +183,8 @@ export class SqliteSessionStore
       UsageStorePort
 {
   private readonly db: DatabaseSync;
+  readonly pluginDecisions:ReturnType<typeof createPluginDecisionStore>;
+  readonly pluginReceipts: ReturnType<typeof createPluginReceiptStore>;
   private readonly dbPath: string;
   private readonly forkCommitFaultAt?: ForkCommitFaultStage;
 
@@ -195,6 +199,8 @@ export class SqliteSessionStore
       // 多个本地或远程 Agent 会共享同一个 session DB；timeout 必须在执行首条
       // PRAGMA 前生效，否则并发启动会在 migration prelude 直接抛 database is locked。
       this.db = new DatabaseSync(this.dbPath, { timeout: startupLockTimeoutMs });
+      this.pluginDecisions=createPluginDecisionStore(this.db);
+      this.pluginReceipts = createPluginReceiptStore(this.db);
     } catch (error) {
       throw new SqliteSessionMigrationError(
         `Failed to open SQLite session database at ${this.dbPath}`,

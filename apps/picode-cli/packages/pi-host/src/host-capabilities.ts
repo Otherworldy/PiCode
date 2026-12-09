@@ -12,6 +12,8 @@ import {
   type LiveSubagentOwner,
 } from "./live-subagents.js";
 import { mapThought } from "./model-delegate.js";
+import { PackageBranchState } from "./package-branch-state.js";
+import { PackageToolVisibility } from "./package-tool-visibility.js";
 import { childPackagePiToolFactory, scanPackagePiTools } from "./package-pi-tools.js";
 import { listPiAgentExtensions } from "./pi-agent-tools.js";
 import { planZcodePluginSession } from "./pi-plugins.js";
@@ -557,6 +559,9 @@ export async function runZcodeSubagent(input: {
     : undefined;
   using packageScope = { [Symbol.dispose]: () => packagePlan?.dispose() };
   const packageFactories = [];
+  const packageChoices=new PackageToolVisibility();
+  const branches=new PackageBranchState(()=>sessionManager);
+  using choiceScope = { [Symbol.dispose]: () => { packageChoices.reset();branches.reset(); } };
   for (const { entry, tools } of await scanPackagePiTools(
     input.cwd,
     input.agentDir,
@@ -568,7 +573,7 @@ export async function runZcodeSubagent(input: {
       claimed.add(name);
       available.push(name);
     }
-    packageFactories.push(childPackagePiToolFactory(packageFactories.length, entry, selected));
+    packageFactories.push(childPackagePiToolFactory(packageFactories.length, entry, selected,packageChoices,branches));
   }
   const runNativePluginTool = input.runNativePluginTool;
   const nativeStatusTools: import("@picode/contracts").NativePluginToolBinding[] = [];
@@ -634,6 +639,7 @@ export async function runZcodeSubagent(input: {
         parentSessionId: input.parentSessionId,
         onDiagnostic: input.onRequestDiagnostic,
       }),
+      ...(packageFactories.length ? [{name:"picode-child-branch-state",hidden:true,factory:(pi:ExtensionAPI)=>{pi.on("session_tree",()=>branches.changed());}}] : []),
       ...packageFactories,
       ...(runNativePluginTool && nativeStatusTools.length > 0
         ? [
@@ -692,6 +698,7 @@ export async function runZcodeSubagent(input: {
     sessionManager,
     settingsManager: childSettings,
   });
+  packageChoices.ready(name=>session.getToolDefinition(name));
   // 扩展的 session_start 与 resources_discover 只在 bindExtensions 里发；子会话要跑
   // 扩展的请求期 hook 就得显式绑一次。扩展报错不挡子会话，由扩展自己承担。
   await session.bindExtensions({ mode: "print" }).catch(() => undefined);

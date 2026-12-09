@@ -16,6 +16,7 @@ import {
 import {
   assertPluginPrivateStorageValues,
   readPluginPrivateStorageDocument,
+  readVersionedPrivateStorage,
   resolvePluginPrivateStorageLocation,
   updatePluginPrivateStorageDocument,
   type PluginPrivateStorageLocation,
@@ -36,18 +37,13 @@ export function resolvePrivateStorageLocation(input: {
 }
 
 export async function readPrivateStorage(
-  input: PluginSettingsReadCall & { storageRoot: string },
+  input: PluginSettingsReadCall & { storageRoot: string;version?:2 },
+  authorize:()=>unknown=()=>{},
 ): Promise<PluginPrivateStorageView> {
+  const location=resolvePrivateStorageLocation(input);
   return {
-    pluginId: input.target.pluginId,
-    scope: input.scope,
-    values: await readPluginPrivateStorageDocument(
-      resolvePrivateStorageLocation({
-        scope: input.scope,
-        storageRoot: input.storageRoot,
-        target: input.target,
-      }),
-    ),
+    pluginId:input.target.pluginId,scope:input.scope,
+    ...(input.version===2?await readVersionedPrivateStorage(location,authorize):{values:await readPluginPrivateStorageDocument(location)}),
   };
 }
 
@@ -74,20 +70,21 @@ export async function writePrivateStorage(
   onCommit?: PluginSettingsOwnerOptions<unknown>["onPrivateStorageCommit"],
 ): Promise<PluginPrivateStorageReceipt> {
   const target = { pluginId: input.target.pluginId, workspaceKey: workspaceKeyOf(input.target) };
-  await updatePluginPrivateStorageDocument(
+  const receipt=await updatePluginPrivateStorageDocument(
     resolvePluginPrivateStorageLocation({
       ...target,
       scope: input.scope,
       storageRoot: input.storageRoot,
     }),
-    { set: input.values, ...(input.clear ? { clear: input.clear } : {}) },
+    { version:input.version,expectedRevision:input.expectedRevision,set: input.values, ...(input.clear ? { clear: input.clear } : {}) },
     authorizeCommit,
     input.scope === "workspace" && onCommit ? () => onCommit(target) : undefined,
   );
   return {
-    appliedKeys: Object.keys(input.values),
+    ...(input.version===2&&receipt.status==="ok"&&receipt.revision?{revision:receipt.revision}:{}),
+    appliedKeys: receipt.status==="ok"?Object.keys(input.values):[],
     pluginId: input.target.pluginId,
     scope: input.scope,
-    status: "ok",
+    status: receipt.status,
   };
 }

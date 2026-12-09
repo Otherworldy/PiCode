@@ -32,6 +32,8 @@ import type {
 } from "./server-types.js";
 
 /** publisher 还是空的时，按 jsonl 重画。生成中不重画，避免冲掉还没落盘的这一轮。 */
+import { persistPluginTurnEnd } from "./native-plugin-execution-evidence.js";
+
 export async function restoreHostedProjection(hosted: HostedSession): Promise<void> {
   if (!hosted.isIdle || hosted.projector.getSnapshot().rows.window.length > 0) return;
   const content = await readFile(hosted.sessionFile, "utf8").catch(() => "");
@@ -127,6 +129,11 @@ async function bindHostedSessionRecord(
   const unsubscribeDeltas = hosted.onDeltas((deltas) => {
     context.v4Gateway?.ingestPiDeltas(sessionId, deltas);
   });
+  const receipts=context.deps.sessionStore?.pluginReceipts;
+  const unsubscribeExecution=receipts?hosted.onLiveTurnEnd?.(turnId=>{
+    if(context.sessions.get(sessionId)!==record)return;
+    void persistPluginTurnEnd(receipts,sessionId,hosted.projector.getSnapshot().rows.window,turnId).catch(()=>context.logger?.warn("Native execution settlement unavailable",{sessionId}));
+  }):undefined;
   const historyUpdates = context.nativePluginHistoryUpdates;
   const unsubscribeHistory = historyUpdates
     ? hosted.onHistoryCommit(() => {
@@ -135,6 +142,7 @@ async function bindHostedSessionRecord(
       })
     : undefined;
   record.unsubscribe = () => {
+    unsubscribeExecution?.();
     unsubscribeHistory?.();
     unsubscribeDeltas();
   };

@@ -115,15 +115,14 @@ export function useConversationTimelineFind({
     });
     return { query: normalizedQuery, matches, matchCount: matches.length, loadedRowCount };
   }, [codeCommentCardsEnabled, conversationFindQuery, renderUnits]);
-  const searchResultFindIndex = useMemo(
-    () =>
-      findStable && searchResultHighlightRequest
-        ? buildConversationFindIndex(renderUnits, searchResultHighlightRequest.query, {
-            projectAssistantCodeComments: codeCommentCardsEnabled,
-          })
-        : buildConversationFindIndex([], ""),
-    [codeCommentCardsEnabled, findStable, renderUnits, searchResultHighlightRequest],
-  );
+  const searchResultFindIndex=useMemo(()=>{
+    const index=findStable&&searchResultHighlightRequest?buildConversationFindIndex(renderUnits,searchResultHighlightRequest.query,{projectAssistantCodeComments:codeCommentCardsEnabled}):buildConversationFindIndex([],"");
+    if(!searchResultHighlightRequest?.messageId)return index;
+    // 消息定位必须匹配被证明的同一实体，不能按文本跳去另一个同名消息。
+    const row=rows.find(r=>(r.entityId??("row-"+r.rowId))===searchResultHighlightRequest.messageId);
+    const matches=index.matches.filter(m=>row&&m.rowId===row.rowId);
+    return {...index,matches,matchCount:matches.length};
+  },[codeCommentCardsEnabled,findStable,renderUnits,rows,searchResultHighlightRequest]);
   const [resolvedFindActiveIndex, setResolvedFindActiveIndex] = useState(-1);
   const findActiveKeyRef = useRef<ConversationFindMatchKey | null>(null);
   const lastFindQueryRef = useRef("");

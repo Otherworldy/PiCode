@@ -1,4 +1,4 @@
-import type { Logger, PluginGuiModelCompleteResult } from "@picode/contracts";
+import {isPluginObjectSchema,matchesPluginObject,PLUGIN_OBJECT_LIMITS,type PluginObjectSchema,type PluginGuiModelCompleteRequest,type Logger,type PluginGuiModelCompleteResult } from "@picode/contracts";
 import { completePiPrompt } from "./session-factory.js";
 
 export const PLUGIN_MODEL_COMPLETE_LIMITS = {
@@ -16,6 +16,7 @@ export type NativePluginModelCompleteErrorCode =
   | "concurrency_limit"
   | "rate_limited"
   | "aborted"
+  | "invalid_schema" | "invalid_output" | "unsupported_model"
   | "model_error";
 
 export class NativePluginModelCompleteError extends Error {
@@ -43,6 +44,7 @@ interface ParsedCompleteRequest {
   modelId: string;
   prompt: string;
   system?: string;
+  schema?:PluginObjectSchema;
 }
 
 interface InflightEntry {
@@ -61,7 +63,10 @@ function parseCompleteRequest(raw: unknown, maxPromptBytes: number): ParsedCompl
   if (!isRecord(raw)) {
     throw new NativePluginModelCompleteError("invalid_request", "Completion request must be an object");
   }
+  const structured=raw.op==="completeObject"&&raw.version===2;
+  if(structured&&!isPluginObjectSchema(raw.schema))throw new NativePluginModelCompleteError("invalid_schema","Unsupported object schema");
   for (const key of Object.keys(raw)) {
+    if(structured&&["op","version","schema"].includes(key))continue;
     if (key !== "providerId" && key !== "modelId" && key !== "prompt" && key !== "system") {
       throw new NativePluginModelCompleteError("invalid_request", `Unknown completion field "${key}"`);
     }
@@ -91,7 +96,7 @@ function parseCompleteRequest(raw: unknown, maxPromptBytes: number): ParsedCompl
     );
   }
   return {
-    providerId,
+    ...(structured?{schema:raw.schema as PluginObjectSchema}:{}),providerId,
     modelId,
     prompt,
     ...(system ? { system } : {}),
@@ -108,6 +113,16 @@ function parseCompleteRequest(raw: unknown, maxPromptBytes: number): ParsedCompl
  * - 撤权、断连或取消立即中止底层流并拒绝迟到交付；
  * - 仅记录不含 prompt/响应正文的 `info` 审计日志。
  */
+interface CompletionCall {
+    pluginId: string;
+    workspaceKey: string;
+    request: unknown;
+    authorize: () => void | Promise<void>;
+    signal?: AbortSignal;
+    attachmentId?: string;
+    sessionId?: string;
+}
+type CompletionResult=PluginGuiModelCompleteResult|{object:Record<string,unknown>;providerId:string;modelId:string};
 export class NativePluginModelCompletionGate {
   private readonly completePrompt: typeof completePiPrompt;
   private readonly logger?: Logger;
@@ -130,15 +145,9 @@ export class NativePluginModelCompletionGate {
       options.maxRequestsPerWindow ?? PLUGIN_MODEL_COMPLETE_LIMITS.maxRequestsPerWindow;
   }
 
-  async execute(input: {
-    pluginId: string;
-    workspaceKey: string;
-    request: unknown;
-    authorize: () => void | Promise<void>;
-    signal?: AbortSignal;
-    attachmentId?: string;
-    sessionId?: string;
-  }): Promise<PluginGuiModelCompleteResult> {
+  execute(input:CompletionCall & {request:PluginGuiModelCompleteRequest & {op?:never}}):Promise<PluginGuiModelCompleteResult>;
+  execute(input:CompletionCall):Promise<CompletionResult>;
+  async execute(input:CompletionCall):Promise<CompletionResult>{
     const startedAt = this.now();
     const parsed = parseCompleteRequest(input.request, this.maxPromptBytes);
     try {
@@ -206,7 +215,7 @@ export class NativePluginModelCompletionGate {
 
     try {
       const text = await this.completePrompt({
-        missingModel: "throw",
+        ...(parsed.schema?{schema:parsed.schema}:{}),missingModel: "throw",
         modelId: parsed.modelId,
         prompt: parsed.prompt,
         providerId: parsed.providerId,
@@ -228,9 +237,18 @@ export class NativePluginModelCompletionGate {
       if (typeof text !== "string") {
         throw new NativePluginModelCompleteError("model_error", "Model returned no text");
       }
+      if(controller.signal.aborted)throw new NativePluginModelCompleteError("aborted","Model completion was aborted");
+      if(parsed.schema){
+        let value:unknown;
+        if(Buffer.byteLength(text,"utf8")<=PLUGIN_OBJECT_LIMITS.outputBytes)try{value=JSON.parse(text);}catch{/* 完整对象以外的结果不能交付，也不能尝试修复。 */}
+        if(!isRecord(value)||!matchesPluginObject(parsed.schema,value))throw new NativePluginModelCompleteError("invalid_output","Model output does not match the requested schema");
+        this.audit(input,parsed,startedAt,"ok");
+        return {object:value,modelId:parsed.modelId,providerId:parsed.providerId};
+      }
       this.audit(input, parsed, startedAt, "ok");
       return { modelId: parsed.modelId, providerId: parsed.providerId, text };
     } catch (error) {
+      if(parsed.schema&&error instanceof Error&&"code" in error&&error.code==="unsupported_model")error=new NativePluginModelCompleteError("unsupported_model","Model does not support structured output");
       const outcome =
         error instanceof NativePluginModelCompleteError
           ? error.code
@@ -246,7 +264,7 @@ export class NativePluginModelCompletionGate {
       }
       throw new NativePluginModelCompleteError(
         "model_error",
-        error instanceof Error ? error.message : String(error),
+        parsed.schema?"Structured model request failed":error instanceof Error ? error.message : String(error),
         { cause: error },
       );
     } finally {

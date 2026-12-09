@@ -5,6 +5,7 @@ import { timestampSchema } from "./core.js";
 import { attachmentRefSchema } from "./attachment-ref.js";
 import { modelSelectionSchema } from "../model-selection.js";
 import { submissionModeSchema } from "./submission.js";
+import {pluginContextSnapshotsSchema} from "../picode-protocol/native-plugin-context-reference.js";
 import { sharedContextRefSchema } from "./shared-context-ref.js";
 
 /**
@@ -85,6 +86,7 @@ export const conversationInputIntentSchema = z
     modelSelection: modelSelectionSchema.optional(),
     mode: submissionModeSchema.optional(),
     planEnabled: z.boolean().optional(),
+    pluginReferences: pluginContextSnapshotsSchema.optional(),
     sharedContextRefs: z.array(sharedContextRefSchema).max(1).optional(),
     delivery: conversationInputDeliverySchema,
     order: conversationInputOrderSchema,

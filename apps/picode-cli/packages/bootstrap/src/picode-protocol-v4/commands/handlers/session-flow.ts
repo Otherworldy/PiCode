@@ -1,3 +1,4 @@
+import {admittedPluginContexts} from "../../plugin-context-admission.js";
 import type { QueueConsumerClaim } from "@picode/pi-host";
 import { sessionSelection, sessionPlanEnabled } from "../../../picode-protocol/session-config.js";
 import { sendHostedInput } from "../../../picode-protocol/hosted-input.js";
@@ -44,8 +45,8 @@ export class V4InputAdmissionRejectedError extends Error {
 }
 
 /** V4 用户输入统一准入：正文或附件至少存在一个。 */
-export function hasPromptInput(text: string, attachments: readonly unknown[] | undefined): boolean {
-  return text.trim().length > 0 || Boolean(attachments && attachments.length > 0);
+export function hasPromptInput(text: string, attachments: readonly unknown[] | undefined,envelope?:CommandEnvelope): boolean {
+  return text.trim().length > 0 || Boolean(attachments?.length) || Boolean(envelope && admittedPluginContexts(envelope)?.length);
 }
 
 /** held（inputRouting.mode=choice）下 sendText 缺 disposition → 拒绝。 */
@@ -85,6 +86,7 @@ export async function enqueueDeferredInputForBusyWork(
       delivery: "queue",
       attachments: options.attachments,
       modelSelection: options.intent?.modelSelection,
+      pluginReferences:options.intent?.pluginReferences,
     });
     return result.kind === "queued";
   }
@@ -255,7 +257,7 @@ async function sendTextWithAdmission(
   const payload = envelope.payload as CommandPayloadMap["sendText"];
   const record = requireRecord(host, envelope.sessionId);
   // 旧校验只看正文，UI 已允许的 attachment-only query 会在 CLI 被误判为空。
-  if (!hasPromptInput(payload.text, payload.attachments)) {
+  if (!hasPromptInput(payload.text, payload.attachments,envelope)) {
     throw new V4InputAdmissionRejectedError("proto.invalidPayload", "input must not be empty");
   }
   const attachments = await mapAttachmentRefsToTurnAttachments(record.app, payload.attachments);

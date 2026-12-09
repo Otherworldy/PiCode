@@ -5,6 +5,8 @@ import {
   loadPackagePiExtensionFactory,
 } from "./package-pi-extensions.js";
 import { ensurePiSdk, piCoding } from "./pi-sdk.js";
+import type { PackageBranchState } from "./package-branch-state.js";
+import type { PackageToolVisibility } from "./package-tool-visibility.js";
 import { isChildToolName } from "./pi-tool-names.js";
 
 export async function scanPackagePiTools(
@@ -80,6 +82,8 @@ export function childPackagePiToolFactory(
   index: number,
   entry: NativePluginPiExtensionEntry,
   tools: ReadonlySet<string>,
+  choices: PackageToolVisibility,
+  branches: PackageBranchState,
 ) {
   return {
     name: `picode-child-package-tools-${index}`,
@@ -88,22 +92,19 @@ export function childPackagePiToolFactory(
       if (entry.isCurrent?.() === false) return;
       const factory = await loadPackagePiExtensionFactory(entry.entryPath);
       if (entry.isCurrent?.() === false) return;
+      const current = entry.isCurrent ?? (() => true);
+      const visibility = choices.bind(entry.pluginId, current);
       const gui = {
         ...entry.gui,
+        toolVisibility: visibility.handle,
+        branchState: branches.bind(entry.pluginId, current, entry.gui.sessionId),
         requestInteraction: async () => ({ status: "cancelled" as const }),
       };
       await invokePackagePiExtension(pi, { ...entry, factory, gui }, undefined, (api) => {
         api.registerTool = (tool) => {
           if (!tools.has(tool.name)) return;
-          pi.registerTool({
-            ...tool,
-            execute: async (...args) => {
-              // 工具表可能跨父会话重载，实际执行前必须复核原装配代次。
-              if (entry.isCurrent?.() === false)
-                throw new Error(`Plugin tool is no longer available: ${tool.name}`);
-              return tool.execute(...args);
-            },
-          });
+          // 角色先筛注册；装配换代的执行复核由同一个包绑定包装器负责。
+          pi.registerTool(visibility.wrap(tool));
         };
       });
     },

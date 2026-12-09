@@ -5,6 +5,7 @@ import {
   getDefaultShortcutBindings,
   type ShortcutCommandId,
 } from "@picode/shared";
+import {usePluginPaletteCommands} from "@/native-plugin-gui/index.js";
 import { Button } from "@/components/ui/button.js";
 import { toast } from "@/components/ui/toast.js";
 import { useConfirmDialogStore } from "@/store/confirmDialogStore.js";
@@ -45,19 +46,21 @@ export function ShortcutSettingsSection({ isDesktop = false }: { isDesktop?: boo
   const keySearch = useShortcutKeySearch();
   const savingRef = useRef(false);
 
+  const plugins=usePluginPaletteCommands(true);
+  const commands=useMemo(()=>[...SHORTCUT_COMMANDS,...plugins.entries],[plugins.entries]);
   const overrides = settings?.shortcutBindings;
   const effective = useMemo(() => resolveEffectiveShortcutBindings(overrides), [overrides]);
   const commandLabel = useCallback(
     (commandId: ShortcutCommandId) =>
-      intl.formatMessage({ id: `settings.shortcuts.command.${commandId}` }),
-    [intl],
+      plugins.labels.get(commandId)??intl.formatMessage({ id: `settings.shortcuts.command.${commandId}` }),
+    [intl,plugins.labels],
   );
 
   const visibleCommands = useMemo(() => {
     const keyword = query.trim().toLowerCase();
     // 取局部变量：some 回调闭包里 TS 无法保持 keySearch.binding 的非空收窄
     const keyBinding = keySearch.binding;
-    return SHORTCUT_COMMANDS.filter((entry) => {
+    return commands.filter((entry) => {
       const matchesText =
         !keyword ||
         entry.id.toLowerCase().includes(keyword) ||
@@ -69,7 +72,7 @@ export function ShortcutSettingsSection({ isDesktop = false }: { isDesktop?: boo
         (effective[entry.id] ?? []).some((binding) => isSamePhysicalBinding(binding, keyBinding));
       return matchesText && matchesKey;
     });
-  }, [commandLabel, effective, keySearch.binding, query]);
+  }, [commandLabel, commands,effective, keySearch.binding, query]);
 
   const persistBindings = useCallback(
     async (next: Record<string, string[]>) => {
@@ -114,12 +117,12 @@ export function ShortcutSettingsSection({ isDesktop = false }: { isDesktop?: boo
   const stealBinding = useCallback(
     (commandId: ShortcutCommandId, binding: string) => {
       const next = buildShortcutOverridesAfterSteal(overrides, commandId, binding, {
-        mode: recording?.mode,
+        commands,mode: recording?.mode,
         bindingIndex: recording?.bindingIndex,
       });
       void persistBindings(next);
     },
-    [overrides, persistBindings, recording],
+    [commands,overrides, persistBindings, recording],
   );
 
   /** 操作列垃圾桶「清除」= 清空该命令全部绑定 = 未分配：覆盖写显式空数组，不回退默认
@@ -144,7 +147,7 @@ export function ShortcutSettingsSection({ isDesktop = false }: { isDesktop?: boo
       const defaultBinding = getDefaultShortcutBindings(commandId)[0];
       if (defaultBinding) {
         const conflict = checkShortcutBindingConflict(commandId, defaultBinding, overrides, {
-          menuChannelReserved: !isDesktop,
+          commands,menuChannelReserved: !isDesktop,
         });
         if (conflict?.kind === "occupied" && conflict.ownerCommandId) {
           toast(
@@ -160,7 +163,7 @@ export function ShortcutSettingsSection({ isDesktop = false }: { isDesktop?: boo
       delete next[commandId];
       void persistBindings(next);
     },
-    [overrides, persistBindings, isDesktop, intl, commandLabel],
+    [commands,overrides, persistBindings, isDesktop, intl, commandLabel],
   );
 
   // 「全部恢复默认」是破坏性操作（清空全部自定义键位覆盖），复用全局确认弹窗（Promise 式）防一键误触
@@ -197,6 +200,7 @@ export function ShortcutSettingsSection({ isDesktop = false }: { isDesktop?: boo
   }, [keyboardExclusive, platform]);
 
   useShortcutRecording({
+    commands,commandLabel,
     recording,
     setRecording,
     effective,

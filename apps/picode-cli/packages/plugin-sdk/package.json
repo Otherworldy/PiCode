@@ -5,6 +5,9 @@
   "description": "PiCode 原生插件作者 SDK：清单贡献类型、原生 UI 契约目录与纯校验器。",
   "files": [
     "dist",
+    "examples/observation",
+    "examples/context-tickets",
+    "examples/review-run",
     "README.md"
   ],
   "type": "module",
@@ -14,6 +17,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./page": {
+      "types": "./dist/page/index.d.ts",
+      "import": "./dist/page/index.js"
     }
   },
   "scripts": {

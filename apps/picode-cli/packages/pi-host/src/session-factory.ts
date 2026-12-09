@@ -23,6 +23,9 @@ import {
   type LoadedPackagePiExtension,
 } from "./package-pi-extensions.js";
 import { zcodePluginLoaderExtras } from "./pi-plugins.js";
+import {projectPluginReferences} from "./plugin-context-projection.js";
+import { PackageBranchState } from "./package-branch-state.js";
+import { PackageToolVisibility } from "./package-tool-visibility.js";
 import { createSessionResourceLoader } from "./session-resource-loader.js";
 import {
   expandUnloadedPromptTemplate,
@@ -277,6 +280,7 @@ export async function createProductionPiProviderAuth(extensionCwd?: string) {
 export async function completePiPrompt(input: {
   providerId: string;
   modelId: string;
+  schema?:import("@picode/contracts").PluginObjectSchema;
   missingModel?: "null" | "throw";
   prompt: string;
   system?: string;
@@ -292,11 +296,14 @@ export async function completePiPrompt(input: {
   if (!model) {
     // 模型不在运行时里（未配置、远端未下发）与"答了空内容"是两种事实，
     // 混成 null 会让上层把不可用模型当成已尝试并静默换成别的模型。
+    if(input.schema)throw Object.assign(Error("Model unavailable for structured completion"),{code:"unsupported_model"});
     if (input.missingModel === "throw") {
       throw new Error(`model not available in runtime: ${providerId}/${modelId}`);
     }
     return null;
   }
+  const schema=input.schema;
+  if(schema&&model.api!=="anthropic-messages"&&model.api!=="openai-completions")throw Object.assign(Error("Unsupported structured model"),{code:"unsupported_model"});
   const thought = lowestPiThought(model);
   let message: AssistantMessage | undefined;
   for await (const event of runtime.streamSimple(
@@ -307,15 +314,25 @@ export async function completePiPrompt(input: {
     },
     {
       ...(thought === "off" ? {} : { reasoning: thought }),
+      ...(schema?{maxTokens:4096,maxRetries:0,onPayload:(raw:unknown)=>{
+        if(!raw||typeof raw!=="object")throw Error("Invalid provider payload");
+        const payload=raw as Record<string,unknown>;
+        return model.api==="anthropic-messages"?
+          {...payload,output_config:{...(payload.output_config as object),format:{type:"json_schema",schema}}}:
+          {...payload,response_format:{type:"json_schema",json_schema:{name:"plugin_result",strict:true,schema}}};
+      }}:{}),
       ...(input.signal ? { signal: input.signal } : {}),
     },
   )) {
     if (event.type === "done") message = event.message;
     else if (event.type === "error") {
+      if(schema&&/(?:unsupported|not supported|not available).*(?:json_schema|response_format|output_config|structured)|(?:json_schema|response_format|output_config|structured).*(?:unsupported|not supported|not available)/iu.test(event.error.errorMessage??""))
+        throw Object.assign(Error("Unsupported structured model"),{code:"unsupported_model"});
       throw new Error(event.error.errorMessage?.trim() || "模型请求失败。");
     }
   }
   if (!message) throw new Error("模型响应缺少文本内容。");
+  if(schema&&(message.stopReason!=="stop"||message.content.some(p=>p.type!=="text"&&p.type!=="thinking")))return "";
   return piAssistantText(message);
 }
 
@@ -624,6 +641,9 @@ export function createSdkSessionFactory(
     let mcpRuntime: ReturnType<typeof registerableMcpServers> = [];
     let nativeTools: NativePluginToolBinding[] = [];
     let activePackageExtensions: LoadedPackagePiExtension[] = [];
+    const manager = openOrCreateSession(input);
+    const branches = new PackageBranchState(()=>manager);
+    const packageChoices = new PackageToolVisibility();
     // 共享 ModelRuntime 可以保留别的工作区的注册。配置型选择只认本会话加载的注册。
     const packageVirtualModels = new Map<string, () => boolean>();
     const modelKey = (providerId: string, modelId: string) => JSON.stringify([providerId, modelId]);
@@ -662,15 +682,20 @@ export function createSdkSessionFactory(
             name: "picode-package-pi-extensions",
             hidden: true,
             factory: async (pi: ExtensionAPI) => {
+              pi.on("session_tree", () => branches.changed());
+              pi.on("session_start", event => { if (event.reason === "reload") branches.changed(); });
               for (const ext of activePackageExtensions) {
                 try {
-                  await invokePackagePiExtension(pi, ext, (providerId, modelId, registered) => {
+                  const current = ext.isCurrent ?? (() => true);
+                  const tools = packageChoices.bind(ext.pluginId,current);
+                  const gui = Object.assign(Object.create(ext.gui),{toolVisibility:tools.handle,branchState:branches.bind(ext.pluginId,current,ext.gui.sessionId)});
+                  await invokePackagePiExtension(pi, {...ext,gui}, (providerId, modelId, registered) => {
                     const key = modelKey(providerId, modelId);
                     if (!registered) packageVirtualModels.delete(key);
                     else if (ext.isModelRegistrationCurrent) {
                       packageVirtualModels.set(key, ext.isModelRegistrationCurrent);
                     }
-                  });
+                  },tools.configure);
                 } catch (error) {
                   // 单个同包扩展加载失败不阻塞其余插件与内置扩展，但记录警告以免静默丢失工具或钩子。
                   console.warn("pi-host failed to invoke package piExtension", {
@@ -798,6 +823,8 @@ export function createSdkSessionFactory(
         const prevDispose = disposePackageExtensions;
         disposePackageExtensions = undefined;
         activePackageExtensions = [];
+        packageChoices.reset();
+        branches.reset();
         packageVirtualModels.clear();
         prevDispose?.();
         if (!isolated && input.loadExtensions && !input.omitHostExtensions && !ssh) {
@@ -933,7 +960,6 @@ export function createSdkSessionFactory(
           },
         })
       : [];
-    const manager = openOrCreateSession(input);
     const created = await piCoding().createAgentSession({
       cwd: input.cwd,
       agentDir,
@@ -949,6 +975,7 @@ export function createSdkSessionFactory(
     });
     live = created.session;
     const session = created.session;
+    packageChoices.ready(name=>session.getToolDefinition(name));
     const initialModel = session.model;
     const restoreBranchModel = () => {
       if (isolated) return;
@@ -1018,7 +1045,8 @@ export function createSdkSessionFactory(
       const filtered = messages.filter(
         (message) => message.role !== "custom" || message.customType !== "goal-state",
       );
-      return previousTransformContext ? await previousTransformContext(filtered, signal) : filtered;
+      const withReferences=projectPluginReferences(filtered);
+      return previousTransformContext ? await previousTransformContext(withReferences, signal) : withReferences;
     };
     subagentResults = createSubagentResultDelivery(session);
     // 编辑历史消息会先 abort 再 prompt。abort 的 agent_settled 和插件仍可能在
@@ -1183,6 +1211,7 @@ export function createSdkSessionFactory(
         try {
           try {
             await session.reload();
+            packageChoices.ready(name=>session.getToolDefinition(name));
             // SDK 会把扩展初始化异常记入 errors 后正常返回；否则界面会把缺失能力误报为成功。
             const errors = session.resourceLoader.getExtensions().errors;
             if (errors.length > 0) {
@@ -1471,6 +1500,8 @@ export function createSdkSessionFactory(
         disposePackageExtensions?.();
         disposePackageExtensions = undefined;
         activePackageExtensions = [];
+        packageChoices.reset();
+        branches.reset();
         taps.closeAll();
         subagentResults?.dispose();
         compactionModel.dispose();

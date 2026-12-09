@@ -1,4 +1,5 @@
 export * from "./contract.js";
+export {PageResourceNavigationProvider,type PageResourceNavigator} from "./components/ResourceNavigationContext.js";
 export { createNativePluginPageRelease } from "./components/nativePluginPageRelease.js";
 export {
   NativePluginEmbeddedPage,
