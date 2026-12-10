@@ -11,6 +11,7 @@ import {
 import { ComposerThoughtLevelScale } from "@/v4/composer/ComposerThoughtLevelScale.js";
 
 type Props = ComponentProps<typeof ModelConfigSelect> & {
+  fullModelLabel: string;
   thoughtOption: ZCodeConfigOption | null;
   preferredLevel?: string;
   intl: IntlInstance;
@@ -23,6 +24,7 @@ type Props = ComponentProps<typeof ModelConfigSelect> & {
 };
 
 export function ComposerModelPicker({
+  fullModelLabel,
   thoughtOption,
   preferredLevel,
   intl,
@@ -49,9 +51,9 @@ export function ComposerModelPicker({
   const fullLabel = hasLevels
     ? intl.formatMessage(
         { id: "chat.toolbar.model.withEffort" },
-        { model: menu.triggerLabel, level: levelLabel },
+        { model: fullModelLabel, level: levelLabel },
       )
-    : menu.triggerLabel;
+    : fullModelLabel;
 
   useLayoutEffect(() => {
     if (effortOpen && !showEffort) onEffortOpenChange(false);
@@ -65,18 +67,7 @@ export function ComposerModelPicker({
         tooltipTitle={fullLabel}
         suppressTriggerTooltip={showEffort || menu.open}
         triggerPrimitive={canAdjust && !menu.open ? PopoverTrigger : undefined}
-        triggerBadge={
-          hasLevels && (
-            <span
-              aria-hidden="true"
-              data-composer-collapse-priority="3"
-              className="inline-flex min-w-0 max-w-24 items-center gap-1 text-foreground-subtle data-[composer-compact=true]:hidden group-data-[composer-model-icon=true]/toolbar:hidden"
-            >
-              <span>·</span>
-              <span className="truncate">{levelLabel}</span>
-            </span>
-          )
-        }
+        selectionSummary={menu.normalizedValue ? fullLabel : undefined}
       />
       {showEffort && (
         <PopoverContent
@@ -84,7 +75,8 @@ export function ComposerModelPicker({
           align="center"
           collisionPadding={8}
           aria-label={fullLabel}
-          className="composer-effort-panel w-64 max-w-(--radix-popover-content-available-width) gap-1.5 border-popover-border px-3 pt-2 pb-1.5"
+          // 固定宽度曾让渠道/模型名折行；按内容扩宽，放不下时只省略模型行的文字。
+          className="w-max min-w-[min(16rem,var(--radix-popover-content-available-width))] max-w-[min(28rem,var(--radix-popover-content-available-width))] gap-0 border-popover-border p-0"
           onOpenAutoFocus={(event) => {
             if (!sliderRef.current) return;
             event.preventDefault();
@@ -113,7 +105,7 @@ export function ComposerModelPicker({
           <ComposerThoughtLevelScale
             key={gestureKey}
             sliderRef={sliderRef}
-            modelLabel={menu.triggerLabelValue ?? menu.triggerLabel}
+            modelLabel={fullModelLabel}
             onOpenModels={() => menu.onOpenChange(true)}
             shortcutLabel={effortShortcutLabel}
             preferredLevel={preferredLevel}

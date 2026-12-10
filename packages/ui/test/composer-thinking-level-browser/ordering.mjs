@@ -5,18 +5,18 @@ export async function verifyChannelThoughtOrder({
   trigger,
   panel,
   slider,
-  choices,
-  tick,
+  readout,
+  clickStop,
   patch,
   calls,
 }) {
   await patch({ levels: ["max", "low", "xhigh", "high"], thought: "high" });
   await trigger.click();
-  await choices.click();
-  const list = panel.getByRole("group").getByRole("button");
-  assert.deepEqual(await list.allTextContents(), ["low", "high", "xhigh", "max"]);
+  await slider.waitFor();
+  assert.doesNotMatch(await panel.innerText(), /(?:\d+|—)\s*\/\s*\d+/u, "no visible ordinal");
   assert.equal(await slider.getAttribute("aria-valuenow"), "2");
-  assert.equal(await tick("high").getAttribute("aria-pressed"), "true");
+  assert.equal(await slider.getAttribute("aria-valuemax"), "4");
+  assert.equal(await readout.innerText(), "high");
   assert.deepEqual(await calls(), []);
   await slider.press("ArrowRight");
   assert.equal(await slider.getAttribute("aria-valuetext"), "xhigh");
@@ -25,38 +25,40 @@ export async function verifyChannelThoughtOrder({
   await slider.press("Escape");
   await panel.waitFor({ state: "hidden" });
   await page.getByRole("textbox", { name: "Draft" }).press("Control+t");
-  assert.deepEqual(await calls(), ["xhigh", "max", "low"]);
+  const cycled = ["xhigh", "max", "low"];
+  assert.deepEqual(await calls(), cycled);
 
   await patch({
     levels: ["最高", "Turbo", "EXTRA_HIGH", "xhigh", "Quick", "极高", "off", "深思模式"],
     thought: "",
   });
   await trigger.click();
-  await choices.click();
-  assert.deepEqual(
-    await list.evaluateAll((buttons) => buttons.map((button) => button.dataset.testid)),
-    ["off", "Turbo", "EXTRA_HIGH", "xhigh", "Quick", "极高", "最高", "深思模式"].map(
-      (value) => "chat-thought-level-select-item-" + value,
-    ),
-  );
-  const names = ["off", "Turbo", "EXTRA_HIGH", "xhigh", "Quick", "xhigh", "max", "深思模式"];
-  assert.deepEqual(await list.allTextContents(), names);
+  assert.equal(await readout.innerText(), "选择思考档位");
   await page.evaluate(() => window.sliderFixture.setLocale("en-US"));
-  const englishChoices = panel.getByRole("button", { name: /show all effort levels/ });
-  await englishChoices.waitFor();
-  assert.deepEqual(await list.allTextContents(), names);
-  assert.deepEqual(await calls(), ["xhigh", "max", "low"]);
-  await tick("EXTRA_HIGH").click();
+  await panel.getByRole("slider", { name: "Reasoning effort", exact: true }).waitFor();
+  assert.equal(await readout.innerText(), "Select reasoning level");
+  assert.deepEqual(await calls(), cycled);
+  const raw = ["off", "Turbo", "EXTRA_HIGH", "xhigh", "Quick", "极高", "最高", "深思模式"];
+  const names = ["off", "Turbo", "EXTRA_HIGH", "xhigh", "Quick", "xhigh", "max", "深思模式"];
+  for (const name of names) {
+    await slider.press("ArrowRight");
+    assert.equal(await slider.getAttribute("aria-valuetext"), name);
+    assert.equal(await readout.innerText(), name);
+  }
+  assert.deepEqual(await calls(), [...cycled, ...raw]);
+  await clickStop(raw.indexOf("EXTRA_HIGH"));
   await panel.waitFor({ state: "hidden" });
   assert.match(await trigger.getAttribute("aria-label"), /model-a · EXTRA_HIGH/u);
   await trigger.click();
-  await englishChoices.click();
-  await tick("最高").click();
-  await panel.waitFor({ state: "hidden" });
-  assert.deepEqual(await calls(), ["xhigh", "max", "low", "EXTRA_HIGH", "最高"]);
-  assert.match(await trigger.getAttribute("aria-label"), /model-a · max/u);
   await page.evaluate(() => window.sliderFixture.setLocale("zh-CN"));
+  await panel.getByRole("slider", { name: "推理强度", exact: true }).waitFor();
+  assert.equal(await readout.innerText(), "EXTRA_HIGH");
+  assert.deepEqual(await calls(), [...cycled, ...raw, "EXTRA_HIGH"]);
+  await clickStop(raw.indexOf("最高"));
+  await panel.waitFor({ state: "hidden" });
+  assert.deepEqual(await calls(), [...cycled, ...raw, "EXTRA_HIGH", "最高"]);
+  assert.match(await trigger.getAttribute("aria-label"), /model-a · max/u);
   console.log(
-    "PASS: English effort names in both locales, sorted slots and original submitted values",
+    "PASS: slider-only selection, English effort names, stable order and original values",
   );
 }

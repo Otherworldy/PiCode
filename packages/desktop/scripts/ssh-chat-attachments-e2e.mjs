@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
+import { selectComposerEffort } from "./composer-picker-test-utils.mjs";
 import { launchDesktop } from "./ssh-chat-fixture/desktop.mjs";
 import { openSshContainer } from "./ssh-chat-fixture/container.mjs";
 
@@ -76,15 +77,7 @@ try {
   const send = async (marker) => {
     await editor.fill(marker);
     if (!(await page.getByTestId("v4-model-config").getAttribute("data-thought"))) {
-      await page.getByTestId("chat-model-select-trigger").click();
-      const panel = page
-        .getByRole("dialog")
-        .filter({ has: page.locator('[data-slot="effort-model"]') });
-      await panel.waitFor();
-      if (await panel.getByRole("slider").count()) {
-        await panel.getByRole("button", { expanded: false }).click();
-      }
-      await panel.getByTestId("chat-thought-level-select-item-off").click();
+      await selectComposerEffort(page, "off");
     }
     await page.getByTestId("v4-composer-send").click();
     await page

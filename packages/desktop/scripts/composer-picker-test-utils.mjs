@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+
 export async function openComposerModelMenu(page) {
   const trigger = page.getByTestId("chat-model-select-trigger");
   const hasEffortPanel = (await trigger.getAttribute("aria-haspopup")) === "dialog";
@@ -9,10 +11,27 @@ export async function openComposerModelMenu(page) {
 
 export async function selectComposerEffort(page, value) {
   await page.getByTestId("chat-model-select-trigger").click();
-  const panel = page.getByRole("dialog").filter({ has: page.locator('[data-slot="effort-model"]') });
+  const panel = page
+    .getByRole("dialog")
+    .filter({ has: page.locator('[data-slot="effort-model"]') });
   await panel.waitFor();
-  if (await panel.getByRole("slider").count()) {
-    await panel.getByRole("button", { expanded: false }).click();
+  const slider = panel.getByRole("slider");
+  if (await slider.count()) {
+    await slider.click({ trial: true });
+    const position = await slider.evaluate((el, target) => {
+      const stop = [...el.querySelectorAll('[data-slot="effort-stop"]')].find(
+        (node) => node.dataset.value === target,
+      );
+      if (!stop) throw new Error("Missing composer effort stop: " + target);
+      const box = el.getBoundingClientRect();
+      const tick = stop.getBoundingClientRect();
+      return { x: tick.left + tick.width / 2 - box.left, y: box.height / 2 };
+    }, value);
+    await slider.click({ position });
+  } else {
+    const apply = panel.locator('[data-slot="effort-apply-single"]');
+    assert.equal(await apply.getAttribute("value"), value);
+    await apply.click();
   }
-  await panel.getByTestId("chat-thought-level-select-item-" + value).click();
+  await panel.waitFor({ state: "hidden" });
 }

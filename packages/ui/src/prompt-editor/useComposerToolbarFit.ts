@@ -8,7 +8,6 @@ function fitComposerToolbar(root: HTMLElement) {
   const controls = root.querySelectorAll<HTMLElement>("[data-composer-collapse-priority]");
   // 每次从完整布局测量，避免各按钮独立 observer 互相抢空间，也覆盖语言与异步入口变化。
   delete root.dataset.composerModelIcon;
-  delete root.dataset.composerProviderCompact;
   for (const control of controls) delete control.dataset.composerCompact;
   const trailing = root.querySelector<HTMLElement>("[data-composer-trailing-actions]");
   const gap = Number.parseFloat(getComputedStyle(root).columnGap) || 12;
@@ -23,18 +22,14 @@ function fitComposerToolbar(root: HTMLElement) {
             root.getBoundingClientRect().width
         : 0,
     );
-  // 依次收起 Computer、mode、Plan 和合并模型按钮内的档位文字，优先保留模型名。
-  for (const priority of ["0", "1", "2", "3"]) {
+  // 依次收起 Computer、mode、Plan，最后才将模型名收成图标。
+  for (const priority of ["0", "1", "2"]) {
     if (overflow() <= 0) return;
     for (const control of controls) {
       if (control.dataset.composerCollapsePriority === priority) {
         control.dataset.composerCompact = "true";
       }
     }
-  }
-  if (overflow() <= 0) return;
-  if (root.querySelector(".composer-provider-prefix")) {
-    root.dataset.composerProviderCompact = "true";
   }
   if (overflow() <= 0) return;
   root.dataset.composerModelIcon = "true";
@@ -62,10 +57,8 @@ export function useComposerToolbarFit() {
       root.parentElement.append(probe);
       try {
         fitComposerToolbar(probe);
-        for (const key of ["composerModelIcon", "composerProviderCompact"]) {
-          if (probe.dataset[key]) root.dataset[key] = probe.dataset[key];
-          else delete root.dataset[key];
-        }
+        if (probe.dataset.composerModelIcon) root.dataset.composerModelIcon = "true";
+        else delete root.dataset.composerModelIcon;
         const live = root.querySelectorAll<HTMLElement>("[data-composer-collapse-priority]");
         const measured = probe.querySelectorAll<HTMLElement>("[data-composer-collapse-priority]");
         live.forEach((control, index) => {
