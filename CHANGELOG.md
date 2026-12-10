@@ -1,5 +1,50 @@
 # Changelog
 
+## [5.0.0](https://github.com/Otherworldy/PiCode/compare/v4.0.0...v5.0.0) (2026-12-10)
+
+### 重大变更
+
+#### 插件系统相对 4.x 的变化
+
+* 5.0 引入原生插件平台（`@picode/plugin-sdk`），插件不再只是「清单 + 技能/命令/MCP」：可声明界面（四类容器、30+ 挂载点）、会话模式、工具、分层配置、受限工作区文件写与长时作业，并能以隔离页面运行自己的 UI。
+* 原生宿主能力改为按插件逐项授权：授权在 Host 级全局生效（跨工作区共享），绑定安装内容摘要，插件内容一变即视为过期、需重新确认；撤销在会话内立即生效，未授权与已撤销会返回明确错误码。
+* 插件界面统一到 `native-plugin-gui`：旧的 `native-plugin-panel` / `native-plugin-sections`、后台进程专用桥与宿主进程特判已移除；隔离页面通过 `guiBridge` 握手并实时同步主题与语言。
+* 内置模式与能力迁出为主仓之外的官方原生插件：Plan、Goal、UI 设计、项目记忆、后台进程、Ask Me 需在「设置 → 插件 → 市场」安装 `Otherworldy/PiCode-Plugins` 中的对应插件；主仓内置的 Plan / Goal / UI 设计 / 项目记忆实现与会话待办 UI 已删除。
+* 安装渠道扩展：预置 PiCode 官方原生插件市场，市场来源可独立启停，并支持从本机 ZIP 或插件目录离线安装；安装前会先确认插件申请的宿主权限。
+* 兼容边界：4.x 的 `.zcode-plugin` 清单、技能 / 命令 / 钩子 / MCP 与 `ui.surfaces` 交互页面插件继续可用，`.picode-plugin` 为首选清单目录；`.pi/picode.json` 项目配置继续读取，插件设置值自动迁移；4.x 已装插件按空授权处理，原生能力需在设置页重新授权；历史 Plan / Goal / 记忆会话只读打开。
+* 5.0 的完整变更跨越 5.0.0-beta.1 至 beta.4，分项记录见下方各预发布版本条目。
+
+### 新功能
+
+* **plugins** 开放原生插件 API 并接通双端执行与恢复 ([8dd9489](https://github.com/Otherworldy/PiCode/commit/8dd9489a6e5835dde672d1adbb6b8a3cc1dffb8b))
+
+* **plugins** 支持工具调用内问答、图片回答与历史回放 ([a48b729](https://github.com/Otherworldy/PiCode/commit/a48b7290fb2ecc3cc485c92af72bf34ce60651bf))
+
+* **ui** 合并模型与思考档位选择器 ([d183632](https://github.com/Otherworldy/PiCode/commit/d183632d9ef0529b44d3d3748e10e7d0ea998cd7))
+
+* **ui** 简化思考档位滑轨并单行展示模型全名 ([42d70f2](https://github.com/Otherworldy/PiCode/commit/42d70f2c067517deff84966b531f4ac8daadae6a))
+
+* **ui** 支持会话图片读取缩略图与预览开关 ([42f3b49](https://github.com/Otherworldy/PiCode/commit/42f3b49327152f36f71f67571463583e853d7ee8))
+
+
+### 问题修复
+
+* **ssh** 按读取端交付聊天附件并支持取消与重试 ([4799391](https://github.com/Otherworldy/PiCode/commit/479939192641c0aaf9cc46c8e51db6c6587e0ad1))
+
+* **ui** 关闭请求详情时保留简洁思考耗时 ([724b555](https://github.com/Otherworldy/PiCode/commit/724b555b7666311627ee13261a85cc2e24b5acf4))
+
+* **ui** 关闭请求详情时隐藏思考信息 ([2f45e1b](https://github.com/Otherworldy/PiCode/commit/2f45e1b474929cf51f017d8014046bf78fc57e30))
+
+
+### 文档
+
+* **plugins** 补充公共 API 作者指南与双端验收记录 ([604eddc](https://github.com/Otherworldy/PiCode/commit/604eddcca8e183067527e2f3ba1001e6e98a4cf2))
+
+
+### 其他变更
+
+* 修复内置浏览器网页全屏影响桌面窗口的问题 ([0b3174e](https://github.com/Otherworldy/PiCode/commit/0b3174e5c357956d443226a22bdd0b64fc8524c9))
+
 ## [5.0.0-beta.4](https://github.com/Otherworldy/PiCode/compare/v5.0.0-beta.3...v5.0.0-beta.4) (2026-12-08)
 
 ### 新功能
