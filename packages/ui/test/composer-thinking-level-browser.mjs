@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import { verifyEffortAppearance } from "./composer-thinking-level-browser/appearance.mjs";
+import {
+  sharedModel,
+  verifyComposerModelLabels,
+  verifyOverflowOnTouch,
+} from "./composer-thinking-level-browser/model-labels.mjs";
 import { verifyChannelThoughtOrder } from "./composer-thinking-level-browser/ordering.mjs";
 import { launchNativePluginPanelFixture } from "./native-plugin-panel-browser/harness.mjs";
 
@@ -24,11 +30,22 @@ const { page } = fixture;
 const trigger = page.getByTestId("chat-model-select-trigger");
 const panel = page.getByRole("dialog");
 const slider = panel.getByRole("slider");
-const choices = panel.getByRole("button", { name: /查看全部档位/ });
+const readout = panel.locator('[data-slot="effort-value"]');
+const ordinal = panel.getByText(/^(?:\d+|—)\s*\/\s*\d+$/u);
 const restore = panel.getByRole("button", { name: "恢复首选思考档位" });
 const thumb = panel.locator('[data-slot="effort-thumb"]');
 const modelName = panel.locator('[data-slot="effort-model"]');
-const tick = (value) => page.getByTestId("chat-thought-level-select-item-" + value);
+const stops = slider.locator('[data-slot="effort-stop"]');
+const stopCenter = async (index) => {
+  const box = await stops.nth(index).boundingBox();
+  assert.ok(box);
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+};
+const clickStop = async (index) => {
+  await slider.click({ trial: true });
+  const { x, y } = await stopCenter(index);
+  await page.mouse.click(x, y);
+};
 const patch = (data) => page.evaluate((data) => window.sliderFixture.patch(data), data);
 const calls = () => page.evaluate(() => window.sliderFixture.calls.map((call) => call.value));
 const errors = [];
@@ -37,8 +54,18 @@ page.on("pageerror", (error) => errors.push(error.message));
 try {
   await page.setViewportSize({ width: 1000, height: 700 });
   await trigger.waitFor();
+  await verifyComposerModelLabels({ page, trigger, panel, modelName, patch, calls });
   const levels = ["low", "medium", "high", "xhigh"];
-  await verifyChannelThoughtOrder({ page, trigger, panel, slider, choices, tick, patch, calls });
+  await verifyChannelThoughtOrder({
+    page,
+    trigger,
+    panel,
+    slider,
+    readout,
+    clickStop,
+    patch,
+    calls,
+  });
   await patch({ levels, thought: "high" });
   await page.evaluate(() => {
     window.sliderFixture.calls.length = 0;
@@ -48,61 +75,35 @@ try {
   assert.equal(await trigger.count(), 1);
   await trigger.click();
   await slider.waitFor();
-  assert.match(await trigger.innerText(), /model-a[\s\S]*·[\s\S]*high/u);
-  assert.match(await trigger.getAttribute("aria-label"), /model-a · high/u);
+  assert.equal(await trigger.innerText(), "model-a");
+  assert.equal(await trigger.getAttribute("aria-label"), "Fixture/model-a · high");
   assert.equal(await slider.getAttribute("aria-valuetext"), "high");
-  assert.equal(await modelName.textContent(), "model-a");
-  assert.equal(await choices.innerText(), "high");
-  assert.equal(await tick("low").isVisible(), false);
+  assert.equal(await modelName.innerText(), "Fixture/model-a");
+  assert.equal(await readout.innerText(), "high");
+  assert.equal(await ordinal.count(), 0);
   const rail = panel.locator('[data-slot="effort-track"]');
-  const paints = new Map();
   const railPaint = () =>
     rail.evaluate((el) => {
       const fill = el.querySelector('[data-slot="effort-fill"]');
+      const paint = fill && getComputedStyle(fill);
       return {
         track: getComputedStyle(el).backgroundColor,
-        fill: fill ? getComputedStyle(fill).backgroundImage : null,
+        fill: paint?.backgroundImage ?? null,
+        fillColor: paint?.backgroundColor ?? null,
       };
     });
-  await panel.evaluate((el) =>
-    Promise.all(el.getAnimations().map((animation) => animation.finished)),
-  );
-  for (const theme of ["theme-zai-light", "theme-zai-dark"]) {
-    await page.evaluate((name) => {
-      document.documentElement.className = name;
-    }, theme);
-    const modelBox = await modelName.boundingBox(),
-      titleBox = await choices.boundingBox();
-    const box = await panel.boundingBox(),
-      trackBox = await rail.boundingBox(),
-      knob = await thumb.boundingBox();
-    assert.ok(Math.abs(titleBox.x + titleBox.width / 2 - box.x - box.width / 2) < 2);
-    assert.ok(titleBox.y < modelBox.y && modelBox.y < trackBox.y);
-    assert.ok(box.width <= 270 && box.height < 125 && trackBox.height >= 18);
-    assert.ok(
-      knob.height > trackBox.height && Math.abs(knob.height - knob.width) < 1,
-      JSON.stringify({ theme, knob, trackBox }),
-    );
-    for (const thought of levels) {
-      await patch({ thought });
-      const paint = await railPaint();
-      assert.match(paint.fill, /linear-gradient/);
-      paints.set(thought, paint);
-      if (process.env.PICODE_EFFORT_ARTIFACT_DIR) {
-        await panel.screenshot({
-          path: `${process.env.PICODE_EFFORT_ARTIFACT_DIR}/${theme}-${thought}.png`,
-          animations: "disabled",
-        });
-      }
-    }
-    assert.equal(new Set([...paints.values()].map((paint) => paint.fill)).size, levels.length);
-    for (const paint of paints.values()) assert.equal(paint.track, "rgb(255, 255, 255)", theme);
-    assert.equal(await rail.locator('[data-slot="effort-stop"]').count(), levels.length);
-  }
-  await page.emulateMedia({ forcedColors: "active" });
-  assert.equal((await railPaint()).fill, "none");
-  assert.equal(await slider.getAttribute("aria-valuetext"), "xhigh");
-  await page.emulateMedia({ forcedColors: "none" });
+  const paints = await verifyEffortAppearance({
+    page,
+    panel,
+    slider,
+    readout,
+    modelName,
+    thumb,
+    rail,
+    levels,
+    patch,
+    railPaint,
+  });
   await patch({ thought: "high" });
   await modelName.click();
   const menu = page.getByRole("menu");
@@ -111,10 +112,19 @@ try {
   await page.keyboard.press("Escape");
   await menu.waitFor({ state: "hidden" });
   await trigger.click();
-  await choices.click();
-  assert.deepEqual(await panel.getByRole("group").getByRole("button").allTextContents(), levels);
-  assert.equal(await tick("high").getAttribute("aria-pressed"), "true");
-  await choices.click();
+  await readout.click();
+  assert.equal(await panel.getByRole("slider").count(), 1);
+  assert.equal(
+    await panel
+      .locator("button[aria-expanded], select, [role=listbox], [role=option], [role=group]")
+      .count(),
+    0,
+  );
+  assert.equal(
+    await panel.getByRole("button").count(),
+    2,
+    "only restore and switch model are actions",
+  );
   assert.deepEqual(await calls(), []);
   await restore.click();
   assert.deepEqual(await calls(), ["medium"]);
@@ -141,36 +151,33 @@ try {
   await page.keyboard.press("Escape");
   await patch({ levels: [] });
   await trigger.click();
-  await menu.waitFor();
+  await menu.getByText("Fixture/model-a", { exact: true }).waitFor();
   assert.equal(await slider.count(), 0);
   await page.keyboard.press("Escape");
   await patch({ levels: ["high"], thought: "high" });
-  assert.match(await trigger.getAttribute("aria-label"), /model-a · high/u);
+  assert.equal(await trigger.innerText(), "model-a");
   await trigger.click();
-  await menu.waitFor();
+  await menu.getByText("Fixture/model-a · high", { exact: true }).waitFor();
   assert.equal(await slider.count(), 0);
   await page.keyboard.press("Escape");
   await patch({ thought: "retired" });
   await trigger.click();
   assert.equal(await slider.count(), 0);
   assert.deepEqual(await calls(), []);
-  await tick("high").click();
+  await panel.getByRole("button", { name: "使用 high", exact: true }).click();
   assert.deepEqual(await calls(), ["high"]);
   await patch({ levels: ["Deliberate", "Quick"], thought: "" });
   await trigger.click();
   await slider.waitFor();
   assert.equal(await thumb.count(), 0);
+  assert.equal(await ordinal.count(), 0);
+  assert.equal(await slider.getAttribute("aria-valuenow"), "0");
   const emptyPaint = await railPaint();
   assert.equal(emptyPaint.fill, null);
   assert.equal(emptyPaint.track, "rgb(255, 255, 255)");
-  await choices.click();
-  assert.deepEqual(await panel.getByRole("group").getByRole("button").allTextContents(), [
-    "Deliberate",
-    "Quick",
-  ]);
+  assert.equal(await readout.innerText(), "选择思考档位");
   assert.equal(await slider.getAttribute("aria-valuetext"), "选择思考档位");
-  assert.equal(await panel.locator('[aria-pressed="true"]').count(), 0);
-  await tick("Deliberate").click();
+  await clickStop(0);
   assert.deepEqual(await calls(), ["high", "Deliberate"]);
   await trigger.click();
   assert.deepEqual(await railPaint(), paints.get("low"));
@@ -194,14 +201,7 @@ try {
     await trigger.click();
     await slider.waitFor();
   };
-  const point = async (value) => {
-    const stop = await rail
-      .locator('[data-slot="effort-stop"]')
-      .nth(levels.indexOf(value))
-      .boundingBox();
-    assert.ok(stop);
-    return { x: stop.x + stop.width / 2, y: stop.y + stop.height / 2 };
-  };
+  const point = (value) => stopCenter(levels.indexOf(value));
   const drag = async (from = "low", to = "xhigh") => {
     const start = await point(from),
       end = await point(to);
@@ -232,7 +232,8 @@ try {
   await page.mouse.move(end.x, end.y);
   assert.deepEqual(await railPaint(), paints.get("xhigh"));
   assert.equal(await slider.getAttribute("aria-valuetext"), "xhigh");
-  assert.equal(await choices.innerText(), "xhigh");
+  assert.equal(await readout.innerText(), "xhigh");
+  assert.equal(await ordinal.count(), 0);
   const endTrack = await rail.boundingBox(),
     endThumb = await thumb.boundingBox();
   assert.ok(Math.abs(endThumb.x + endThumb.width - endTrack.x - endTrack.width) <= 1);
@@ -243,8 +244,7 @@ try {
   assert.deepEqual(await page.evaluate(() => window.sliderFixture.modelRequests), []);
   await trigger.click();
   assert.deepEqual(await railPaint(), paints.get("xhigh"));
-  await choices.click();
-  await tick("xhigh").click();
+  await clickStop(3);
   assert.deepEqual(await calls(), ["xhigh"]);
   await reset();
   await drag();
@@ -262,6 +262,7 @@ try {
   await page.mouse.up();
   assert.deepEqual(await calls(), []);
   assert.deepEqual(await railPaint(), paints.get("low"));
+  assert.equal(await readout.innerText(), "low");
   console.log(
     "PASS: color follows preview, stays stable within a stop, reverts on cancel, release once",
   );
@@ -304,7 +305,7 @@ try {
   );
   assert.deepEqual(await page.evaluate(() => window.sliderFixture.modelRequests), ["model-b"]);
   await trigger.click();
-  assert.equal(await modelName.innerText(), "model-b");
+  assert.equal(await modelName.innerText(), "Fixture/model-b");
   assert.equal(await rail.locator('[data-slot="effort-stop"]').count(), 2);
   assert.deepEqual(await calls(), []);
   console.log("PASS: explicit model switch, new stops and no stale effort writes during recovery");
@@ -355,7 +356,7 @@ try {
   await page.evaluate(() => {
     document.documentElement.className = "theme-zai-dark";
   });
-  await patch({ thought: "low" });
+  await patch({ model: sharedModel, thought: "low" });
   assert.equal(
     await page.evaluate(() => matchMedia("(hover: none) and (pointer: coarse)").matches),
     true,
@@ -373,6 +374,8 @@ try {
     await touch("touchEnd");
   }
   await tap(trigger);
+  await slider.waitFor();
+  await verifyOverflowOnTouch({ page, modelName, tap, trigger });
   await slider.waitFor();
   const bounds = await panel.boundingBox();
   assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 375);

@@ -5259,7 +5259,7 @@ const enUS: Record<string, string> = {
   "chat.toolbar.thoughtLevel.tooltip": "Thought level",
   "chat.toolbar.model.withEffort": "{model} · {level}",
   "chat.toolbar.model.changeCurrent": "Change model: {model}",
-  "chat.toolbar.thoughtLevel.choices": "{level}, show all effort levels",
+  "chat.toolbar.thoughtLevel.applySingle": "Use {level}",
   "chat.toolbar.thoughtLevel.restorePreferred": "Restore preferred reasoning effort",
   "chat.toolbar.thoughtLevel.placeholder": "Select reasoning level",
   "chat.toolbar.thoughtLevel.description":

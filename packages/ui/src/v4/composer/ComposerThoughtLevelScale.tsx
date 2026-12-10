@@ -1,14 +1,6 @@
-import {
-  useId,
-  useRef,
-  useState,
-  type CSSProperties,
-  type PointerEvent,
-  type RefObject,
-} from "react";
-import { CheckIcon, ChevronRightIcon, RotateCcwIcon, ZapIcon } from "lucide-react";
-import { testId, TID_CHAT_THOUGHT_LEVEL_SELECT_ITEM } from "@picode/shared";
-import { cn } from "@/components/lib/utils.js";
+import { useRef, useState, type CSSProperties, type PointerEvent, type RefObject } from "react";
+import { BoxIcon, ChevronRightIcon, RotateCcwIcon, ZapIcon } from "lucide-react";
+import { Button } from "@/components/ui/button.js";
 import type { IntlInstance } from "@/i18n/IntlProvider.js";
 
 export function ComposerThoughtLevelScale({
@@ -35,9 +27,8 @@ export function ComposerThoughtLevelScale({
   const pointer = useRef<number | null>(null);
   const travel = useRef<HTMLSpanElement>(null);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  const listId = useId();
   const last = levels.length - 1;
+  const onlyLevel = levels.length === 1 ? levels[0] : undefined;
   // 原先用原始指针比例绘制，拖柄会停在两档之间；所有视觉反馈统一从最近的档位派生。
   const shown = previewIndex ?? selected;
   const label = intl.formatMessage({ id: "chat.toolbar.thoughtLevel.label" });
@@ -59,61 +50,50 @@ export function ComposerThoughtLevelScale({
   };
   return (
     <>
-      <div className="grid grid-cols-[1.5rem_minmax(0,1fr)_1.5rem] items-start">
-        <ZapIcon
-          className="mt-1.5 size-3.5 justify-self-center fill-current text-trajectory-reasoning"
-          aria-hidden="true"
-        />
-        <div className="flex min-w-0 flex-col items-center text-center">
-          {last > 0 ? (
+      <div className="px-4 pt-2">
+        <div className="flex min-h-6 items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-ui-sm text-foreground-subtle">
+            <ZapIcon
+              data-slot="effort-lightning"
+              aria-hidden="true"
+              className="size-3.5 shrink-0 fill-current text-trajectory-reasoning"
+            />
+            {label}
+          </span>
+          {last > 0 && (
             <button
               type="button"
-              aria-label={intl.formatMessage(
-                { id: "chat.toolbar.thoughtLevel.choices" },
-                { level: valueText },
-              )}
-              title={shortcutLabel ? `${label} (${shortcutLabel})` : label}
-              aria-expanded={expanded}
-              aria-controls={expanded ? listId : undefined}
-              onClick={() => setExpanded(!expanded)}
-              className="inline-flex max-w-full items-center justify-center gap-0.5 rounded-md px-1 text-ui-lg font-medium text-trajectory-reasoning hover:bg-hover focus-visible:bg-selected"
+              aria-label={restoreLabel}
+              title={restoreLabel}
+              disabled={preferred < 0 || preferred === selected}
+              className="-mr-1 grid size-7 place-items-center rounded-md text-foreground-subtle hover:bg-hover focus-visible:bg-selected disabled:opacity-40 disabled:hover:bg-transparent"
+              onClick={() => choose(preferred, true)}
             >
-              <span className="min-w-0 wrap-anywhere">{valueText}</span>
-              <ChevronRightIcon
-                aria-hidden="true"
-                className={cn("size-3 shrink-0 text-foreground-subtlest", expanded && "rotate-90")}
-              />
+              <RotateCcwIcon aria-hidden="true" className="size-3.5" />
             </button>
-          ) : (
-            <span className="text-ui-base font-medium text-trajectory-reasoning">{valueText}</span>
           )}
-          <button
-            type="button"
-            data-slot="effort-model"
-            aria-label={intl.formatMessage(
-              { id: "chat.toolbar.model.changeCurrent" },
-              { model: modelLabel },
-            )}
-            aria-haspopup="menu"
-            onClick={onOpenModels}
-            title={modelLabel}
-            className="inline-flex max-w-full items-center gap-0.5 rounded-md px-1 text-ui-sm text-foreground-subtle hover:bg-hover hover:text-foreground focus-visible:bg-selected"
-          >
-            <span className="min-w-0 truncate">{modelLabel}</span>
-            <ChevronRightIcon aria-hidden="true" className="size-3 shrink-0" />
-          </button>
         </div>
-        {last > 0 && (
-          <button
+        {onlyLevel && selected < 0 ? (
+          <Button
             type="button"
-            aria-label={restoreLabel}
-            title={restoreLabel}
-            disabled={preferred < 0 || preferred === selected}
-            className="grid size-6 place-items-center rounded-md text-foreground-subtle hover:bg-hover focus-visible:bg-selected disabled:opacity-40 disabled:hover:bg-transparent"
-            onClick={() => choose(preferred, true)}
+            variant="outline"
+            data-slot="effort-apply-single"
+            value={onlyLevel.value}
+            className="mb-2 h-auto min-h-7 max-w-full wrap-anywhere whitespace-normal focus-visible:bg-selected"
+            onClick={() => choose(0, true)}
           >
-            <RotateCcwIcon aria-hidden="true" className="size-3.5" />
-          </button>
+            {intl.formatMessage(
+              { id: "chat.toolbar.thoughtLevel.applySingle" },
+              { level: onlyLevel.label },
+            )}
+          </Button>
+        ) : (
+          <p
+            data-slot="effort-value"
+            className="wrap-anywhere font-mono text-ui-lg font-medium text-foreground"
+          >
+            {valueText}
+          </p>
         )}
       </div>
       {last > 0 && (
@@ -123,11 +103,12 @@ export function ComposerThoughtLevelScale({
           dir="ltr"
           tabIndex={0}
           aria-label={label}
+          title={shortcutLabel ? `${label} (${shortcutLabel})` : label}
           aria-valuemin={shown < 0 ? 0 : 1}
           aria-valuemax={levels.length}
           aria-valuenow={shown + 1}
           aria-valuetext={valueText}
-          className="composer-effort-slider relative flex h-10 cursor-pointer touch-none items-center rounded-full select-none"
+          className="composer-effort-slider relative mx-4 flex h-11 cursor-pointer touch-none items-center rounded-lg select-none"
           style={{ "--effort-position": `${(100 * Math.max(shown, 0)) / last}%` } as CSSProperties}
           onPointerDown={(event) => {
             if (!event.isPrimary || event.button !== 0 || pointer.current !== null) return;
@@ -193,6 +174,7 @@ export function ComposerThoughtLevelScale({
                 <span
                   key={value}
                   data-slot="effort-stop"
+                  data-value={value}
                   data-reached={index <= shown || undefined}
                   className="composer-effort-stop shrink-0 rounded-full"
                 />
@@ -213,33 +195,22 @@ export function ComposerThoughtLevelScale({
           </span>
         </div>
       )}
-      {(expanded || last === 0) && (
-        <div
-          id={listId}
-          role="group"
-          aria-label={label}
-          className="grid max-h-48 gap-0.5 overflow-y-auto border-t border-border py-1"
-        >
-          {levels.map(({ value, label: name }, index) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={index === selected}
-              data-testid={testId(TID_CHAT_THOUGHT_LEVEL_SELECT_ITEM, value)}
-              className="flex min-h-7 items-center justify-between gap-2 rounded-md px-2 text-left text-ui-base hover:bg-menu-hover focus-visible:bg-menu-hover"
-              onClick={() => choose(index, true)}
-            >
-              <span className="min-w-0 wrap-anywhere">{name}</span>
-              {index === selected && (
-                <CheckIcon
-                  aria-hidden="true"
-                  className="size-3.5 shrink-0 text-trajectory-reasoning"
-                />
-              )}
-            </button>
-          ))}
-        </div>
-      )}
+      <button
+        type="button"
+        data-slot="effort-model"
+        aria-label={intl.formatMessage(
+          { id: "chat.toolbar.model.changeCurrent" },
+          { model: modelLabel },
+        )}
+        aria-haspopup="menu"
+        onClick={onOpenModels}
+        title={modelLabel}
+        className="flex min-h-9 w-full min-w-0 shrink-0 items-center gap-2 border-t border-border px-4 text-left text-ui-sm text-foreground-subtle hover:bg-menu-hover hover:text-foreground focus-visible:bg-selected"
+      >
+        <BoxIcon aria-hidden="true" className="size-3.5 shrink-0" />
+        <span className="min-w-0 flex-1 truncate py-1 font-mono">{modelLabel}</span>
+        <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0" />
+      </button>
     </>
   );
 }

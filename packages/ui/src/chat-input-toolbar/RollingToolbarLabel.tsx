@@ -40,26 +40,13 @@ function usePrefersReducedMotion() {
 export function RollingToolbarLabel({
   label,
   className,
-  prefix,
-  prefixClassName,
-  value,
+  title = label,
 }: {
   label: string;
   className?: string;
-  prefix?: string;
-  prefixClassName?: string;
-  value?: string;
+  title?: string;
 }) {
   const reducedMotion = usePrefersReducedMotion();
-  const content =
-    prefix !== undefined && value !== undefined ? (
-      <>
-        <span className={prefixClassName}>{prefix}</span>
-        <span>{value}</span>
-      </>
-    ) : (
-      label
-    );
 
   return (
     <span
@@ -67,11 +54,11 @@ export function RollingToolbarLabel({
         "relative inline-flex h-[1.3em] min-w-0 items-center overflow-hidden leading-[1.25]",
         className,
       )}
-      title={label}
+      title={title}
     >
-      {/* 减少动画也保留同一层文字行：模型触发器的截断样式不能落到供应商／模型片段上。 */}
+      {/* 减少动画时也保留相同的文字行和截断布局。 */}
       {reducedMotion ? (
-        <span className="inline-flex min-w-0 whitespace-nowrap leading-[1.25]">{content}</span>
+        <span className="inline-flex min-w-0 whitespace-nowrap leading-[1.25]">{label}</span>
       ) : (
         <AnimatePresence initial={false} mode="popLayout">
           <motion.span
@@ -82,7 +69,7 @@ export function RollingToolbarLabel({
             exit={{ y: "-0.75em", opacity: 0 }}
             transition={LABEL_ROLL_TRANSITION}
           >
-            {content}
+            {label}
           </motion.span>
         </AnimatePresence>
       )}

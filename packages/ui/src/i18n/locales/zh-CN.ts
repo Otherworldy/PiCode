@@ -4935,7 +4935,7 @@ const zhCN: Record<string, string> = {
   "chat.toolbar.thoughtLevel.tooltip": "思考级别",
   "chat.toolbar.model.withEffort": "{model} · {level}",
   "chat.toolbar.model.changeCurrent": "更换模型：{model}",
-  "chat.toolbar.thoughtLevel.choices": "{level}，查看全部档位",
+  "chat.toolbar.thoughtLevel.applySingle": "使用 {level}",
   "chat.toolbar.thoughtLevel.restorePreferred": "恢复首选思考档位",
   "chat.toolbar.thoughtLevel.placeholder": "选择思考档位",
   "chat.toolbar.thoughtLevel.description":

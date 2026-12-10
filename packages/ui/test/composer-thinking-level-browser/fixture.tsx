@@ -29,6 +29,7 @@ export const useOptionalCodingPlanUpgradeDialog = () => null;
 const initial = {
   workspace: "workspace-a",
   session: "session-a",
+  providerId: "fixture",
   model: "model-a",
   thought: "high",
   levels: ["low", "medium", "high", "xhigh"],
@@ -57,30 +58,35 @@ function Fixture() {
         flushSync(() => setState((old) => ({ ...old, ...next }))),
     },
   });
-  const providerId = "fixture";
   const view = {
     revision: 1,
     preferredSelection: state.preferred,
     providers: [
-      {
-        providerId,
-        providerName: "Fixture",
+      { providerId: "fixture", providerName: "Fixture" },
+      { providerId: "magpie", providerName: "magpie" },
+      { providerId: "account:zai-individual-coding-plan", providerName: "Z.ai Coding Plan" },
+    ].map((provider) => ({
+      ...provider,
+      config: {
+        api: { type: "anthropic-messages" },
+        access: { type: "api-key", apiKey: "fixture" },
+      },
+      models: [
+        "model-a",
+        "model-b",
+        "lab/shared-model-with-a-long-name-for-mobile",
+        "codex-aeon/gpt-6.2-astra",
+      ].map((modelId) => ({
+        modelId,
         config: {
-          api: { type: "anthropic-messages" },
-          access: { type: "api-key", apiKey: "fixture" },
-        },
-        models: ["model-a", "model-b"].map((modelId) => ({
-          modelId,
-          config: {
-            optionSpecs: {
-              reasoningLevel: {
-                values: modelId === "model-b" ? ["Quick", "Deliberate"] : state.levels,
-              },
+          optionSpecs: {
+            reasoningLevel: {
+              values: modelId === "model-b" ? ["Quick", "Deliberate"] : state.levels,
             },
           },
-        })),
-      },
-    ],
+        },
+      })),
+    })),
   } as ModelSelectionView;
   return (
     <main className="fixed inset-x-4 bottom-4 flex flex-col items-start gap-2">
@@ -97,7 +103,7 @@ function Fixture() {
           modelSelectionState={{ status: "ready", view }}
           draftConfig={{
             modelSelection: {
-              providerId,
+              providerId: state.providerId,
               modelId: state.model,
               options: { reasoningLevel: state.thought },
             },

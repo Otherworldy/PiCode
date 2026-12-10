@@ -963,7 +963,6 @@ function V4ComposerModelControlsImpl({
   const normalizedModelValue = selectedModelLabel ? rawModelValue : (triggerDisplay.value ?? "");
 
   const modelTriggerDisplay = useMemo(() => {
-    if (selectedModelLabel) return { fullLabel: selectedModelLabel, modelLabel: selectedModelLabel, providerPrefix: undefined };
     // 非可选值（未选 / synthetic / 不可用）：占位文案或默认「选择模型」。
     const fallbackLabel =
       triggerDisplay.placeholder ?? intl.formatMessage({ id: "chat.toolbar.model.label" });
@@ -975,6 +974,7 @@ function V4ComposerModelControlsImpl({
       modelGroups: displayModelGroups,
       normalizedValue: normalizedModelValue,
       fallbackLabel,
+      selectedModelLabel,
       providerId: effectiveConfig?.provider,
       providerName,
     });
@@ -1072,10 +1072,8 @@ function V4ComposerModelControlsImpl({
           modelGroups={visibleModelGroups}
           additionalMenuItems={modelMenuItems}
           normalizedValue={normalizedModelValue}
-          triggerLabel={modelTriggerDisplay.fullLabel}
-          triggerLabelPrefix={modelTriggerDisplay.providerPrefix}
-          triggerLabelValue={modelTriggerDisplay.modelLabel}
-          triggerLabelPrefixClassName="composer-provider-prefix inline group-data-[composer-provider-compact=true]/toolbar:hidden"
+          triggerLabel={modelTriggerDisplay.modelLabel}
+          fullModelLabel={modelTriggerDisplay.fullLabel}
           showManageModelsAction={showManageModelsAction}
           manageModelsLabel={manageModelsLabel}
           onManageModels={handleOpenModelProviderSettings}

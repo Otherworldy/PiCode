@@ -137,9 +137,8 @@ interface ModelConfigSelectProps {
   modelGroups: readonly ModelSelectGroup[];
   normalizedValue: string;
   triggerLabel: string;
-  triggerLabelPrefix?: string;
-  triggerLabelValue?: string;
-  triggerLabelPrefixClassName?: string;
+  /** 菜单顶部的当前选择全称，供使用短名的聊天按钮展示详情。 */
+  selectionSummary?: string;
   showManageModelsAction: boolean;
   lockReasonMessage: string;
   isItemLocked: (candidateValue: string) => boolean;
@@ -185,17 +184,13 @@ interface ModelConfigSelectProps {
    * 缺省即无。
    */
   leadingItems?: readonly ModelSelectGroupItem[];
-  /** 触发器里标签之后的小徽标（如「会话模型」「不可用」）；缺省即无。 */
-  triggerBadge?: ReactNode;
 }
 
 export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
   modelGroups,
   normalizedValue,
   triggerLabel,
-  triggerLabelPrefix,
-  triggerLabelValue,
-  triggerLabelPrefixClassName,
+  selectionSummary,
   showManageModelsAction,
   lockReasonMessage,
   isItemLocked,
@@ -232,7 +227,6 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
   contentSide = "top",
   contentAlign = "start",
   leadingItems,
-  triggerBadge,
 }: ModelConfigSelectProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
@@ -509,15 +503,9 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
           className={cn("pointer-events-none size-4 shrink-0 text-current", triggerIconClassName)}
           aria-hidden="true"
         />
-        <span className={triggerLabelClassName} title={currentTriggerTitle}>
-          <RollingToolbarLabel
-            label={currentTriggerLabel}
-            prefix={pending ? undefined : triggerLabelPrefix}
-            prefixClassName={triggerLabelPrefixClassName}
-            value={pending ? undefined : triggerLabelValue}
-          />
+        <span className={triggerLabelClassName}>
+          <RollingToolbarLabel label={currentTriggerLabel} title={suppressTriggerTooltip || selectionSummary ? "" : currentTriggerTitle} />
         </span>
-        {triggerBadge}
         {pending ? (
           <LoaderIcon className="pointer-events-none size-3.5 animate-spin text-foreground" />
         ) : null}
@@ -577,6 +565,11 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
             input?.focus();
           }}
         >
+          {selectionSummary && (
+            <DropdownMenuLabel className="max-w-sm wrap-anywhere whitespace-normal">
+              {selectionSummary}
+            </DropdownMenuLabel>
+          )}
           {leadingItems !== undefined && leadingItems.length > 0 ? (
             <>
               {renderModelItems(leadingItems)}

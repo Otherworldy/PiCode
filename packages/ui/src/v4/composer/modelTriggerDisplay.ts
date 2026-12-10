@@ -5,10 +5,19 @@ import {
 import type { IntlInstance } from "@/i18n/IntlProvider.js";
 import type { ModelSelectGroup } from "@/ModelConfigSelect.js";
 
-interface V4ModelTriggerDisplay {
-  fullLabel: string;
-  modelLabel: string;
-  providerPrefix?: string;
+interface ModelTriggerContext {
+  modelGroups: readonly ModelSelectGroup[];
+  normalizedValue: string;
+  fallbackLabel: string;
+  providerId: string | undefined;
+  providerName?: string;
+}
+
+function findModelLabel({ modelGroups, normalizedValue }: ModelTriggerContext): string | undefined {
+  for (const group of modelGroups) {
+    const item = group.items.find((item) => item.value === normalizedValue);
+    if (item) return item.name;
+  }
 }
 
 export function formatModelChangeLabel(
@@ -53,77 +62,23 @@ export function formatProviderModelLabel(
   return normalizedProviderName ? `${normalizedProviderName}/${modelName}` : modelName;
 }
 
-export function resolveV4ModelTriggerLabel({
-  modelGroups,
-  normalizedValue,
-  fallbackLabel,
-  providerId,
-  providerName,
-}: {
-  modelGroups: readonly ModelSelectGroup[];
-  normalizedValue: string;
-  fallbackLabel: string;
-  providerId: string | undefined;
-  providerName?: string;
-}): string {
-  const selectedGroup = modelGroups.find((group) =>
-    group.items.some((item) => item.value === normalizedValue),
-  );
-  const selectedItem = selectedGroup?.items.find((item) => item.value === normalizedValue);
-  if (!selectedGroup || !selectedItem) {
-    return fallbackLabel;
-  }
-
-  // 仅当前菜单中存在的连接按 ID 兜底；历史记录的通用格式化保留原有语义。
+export function resolveV4ModelTriggerLabel(context: ModelTriggerContext): string {
+  const model = findModelLabel(context);
+  if (!model) return context.fallbackLabel;
   return formatProviderModelLabel(
-    providerId,
-    providerName?.trim() || providerId,
-    selectedItem.name,
+    context.providerId,
+    context.providerName?.trim() || context.providerId,
+    model,
   );
 }
 
-export function resolveV4ModelTriggerDisplay({
-  modelGroups,
-  normalizedValue,
-  fallbackLabel,
-  providerId,
-  providerName,
-}: {
-  modelGroups: readonly ModelSelectGroup[];
-  normalizedValue: string;
-  fallbackLabel: string;
-  providerId: string | undefined;
-  providerName?: string;
-}): V4ModelTriggerDisplay {
-  // 把 provider/model 预先拼成单一字符串后，响应式布局只能整段隐藏或依赖
-  // 平台 JS 分支裁剪；这里保留结构化前缀，让 composer 容器断点统一决定可见密度。
-  const fullLabel = resolveV4ModelTriggerLabel({
-    modelGroups,
-    normalizedValue,
-    fallbackLabel,
-    providerId,
-    providerName,
-  });
-  const selectedGroup = modelGroups.find((group) =>
-    group.items.some((item) => item.value === normalizedValue),
-  );
-  const selectedItem = selectedGroup?.items.find((item) => item.value === normalizedValue);
-  if (!selectedGroup || !selectedItem) {
-    return { fullLabel, modelLabel: fallbackLabel };
-  }
+export function resolveV4ModelTriggerDisplay(
+  context: ModelTriggerContext & { selectedModelLabel?: string },
+): { modelLabel: string; fullLabel: string } {
+  // 模型名本身可含斜杠；直接用目录或插件的显示名，不从完整名称反拆。
+  const modelLabel = context.selectedModelLabel || findModelLabel(context);
+  if (!modelLabel) return { modelLabel: context.fallbackLabel, fullLabel: context.fallbackLabel };
 
-  const modelLabel = selectedItem.name;
-  const normalizedProviderName = providerName?.trim() || providerId;
-  if (
-    !normalizedProviderName ||
-    (providerId && resolveModelProviderFamilyIdByProviderId(providerId))
-  ) {
-    return { fullLabel, modelLabel };
-  }
-
-  return {
-    fullLabel,
-    providerPrefix: `${normalizedProviderName}/`,
-    modelLabel,
-  };
+  const provider = context.providerName?.trim() || context.providerId;
+  return { modelLabel, fullLabel: provider ? `${provider}/${modelLabel}` : modelLabel };
 }
