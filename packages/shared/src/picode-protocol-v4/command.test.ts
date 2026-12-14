@@ -101,3 +101,13 @@ test("sendText 在接纳前拒绝代发输入中的选区交付尾块", () => {
     );
   }
 });
+
+test("Fast 与思考档位独立，拒绝非布尔开关", () => {
+  const config = { provider: "p", model: "m", thought: "high" };
+  for (const fastMode of [true, false]) {
+    const result = parseCommandEnvelope(envelope("switchModelConfig", { ...config, fastMode }));
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.envelope.payload, { ...config, fastMode });
+  }
+  assert.equal(parseCommandEnvelope(envelope("switchModelConfig", { ...config, fastMode: "true" })).ok, false);
+});

@@ -7,6 +7,7 @@ export const modelSelectionSchema = z
     modelId: z.string().trim().min(1),
     options: z
       .object({
+        fastMode: z.boolean().optional(),
         reasoningLevel: z.string().trim().min(1).optional(),
         pluginConfiguration: z.string().min(1).max(4096).optional(),
       })

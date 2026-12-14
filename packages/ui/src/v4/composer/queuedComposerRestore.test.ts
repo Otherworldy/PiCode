@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { seedImportedSessionDraft } from "./newTaskDraft.js";
 import { parseDeliveredConversationSelections } from "@picode/shared";
 import {
   queueItemSchema,
@@ -9,7 +10,7 @@ import {
   parseComposerPromptContexts,
   serializeComposerPromptContexts,
 } from "./composerPromptContexts.js";
-import { persistV4ComposerDraft, readV4ComposerDraft } from "./composerDraftStore.js";
+import { persistV4ComposerDraft, readV4ComposerDraft, V4_DRAFT_SCOPE_ROOT } from "./composerDraftStore.js";
 import {
   applyComposerRestoreRequestToComposer,
   resolveQueuedComposerRestore,
@@ -85,7 +86,7 @@ function fixture(ref = "artifact://ready") {
     attachments: [{ ref, fileName: "photo.png", mime: "image/png", bytes: 12 }],
     mode: "yolo",
     planEnabled: false,
-    modelSelection: { providerId: "test", modelId: "model" },
+    modelSelection: { providerId: "test", modelId: "model", options: { reasoningLevel: "high", fastMode: true } },
     delivery: { requested: "queue", admitted: "queue" },
     order: { admissionSeq: 1, queuePosition: 0 },
     steer: { state: "notRequested" },
@@ -374,6 +375,11 @@ test("existing per-scope draft storage persists restored content and keeps confi
     assert.equal(consumed?.text, "");
     assert.equal(consumed?.mode, request.config?.mode);
     assert.deepEqual(consumed?.modelSelection, request.config?.modelSelection);
+    assert.equal(consumed?.modelSelection?.options?.fastMode, true);
+    persistV4ComposerDraft("/workspace", undefined, V4_DRAFT_SCOPE_ROOT, { ...consumed, text: "" });
+    seedImportedSessionDraft({ workspacePath: "/workspace", sessionId: "import", reused: false });
+    const imported = readV4ComposerDraft("/workspace", undefined, "import");
+    assert.deepEqual(imported?.modelSelection?.options, { reasoningLevel: "high" });
   } finally {
     if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
     else Reflect.deleteProperty(globalThis, "window");

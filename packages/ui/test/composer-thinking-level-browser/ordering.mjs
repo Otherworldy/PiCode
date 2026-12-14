@@ -47,14 +47,15 @@ export async function verifyChannelThoughtOrder({
   }
   assert.deepEqual(await calls(), [...cycled, ...raw]);
   await clickStop(raw.indexOf("EXTRA_HIGH"));
-  await panel.waitFor({ state: "hidden" });
+  assert.equal(await readout.innerText(), "EXTRA_HIGH");
   assert.match(await trigger.getAttribute("aria-label"), /model-a · EXTRA_HIGH/u);
-  await trigger.click();
   await page.evaluate(() => window.sliderFixture.setLocale("zh-CN"));
   await panel.getByRole("slider", { name: "推理强度", exact: true }).waitFor();
   assert.equal(await readout.innerText(), "EXTRA_HIGH");
   assert.deepEqual(await calls(), [...cycled, ...raw, "EXTRA_HIGH"]);
   await clickStop(raw.indexOf("最高"));
+  assert.equal(await readout.innerText(), "max");
+  await trigger.click();
   await panel.waitFor({ state: "hidden" });
   assert.deepEqual(await calls(), [...cycled, ...raw, "EXTRA_HIGH", "最高"]);
   assert.match(await trigger.getAttribute("aria-label"), /model-a · max/u);

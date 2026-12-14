@@ -348,6 +348,9 @@ export interface PiSessionPort {
   matchUserEntry?(text: string): string | undefined;
   readonly pluginModelConfiguration?: string;
   setModel?(provider: string, modelId: string, thought?: string, pluginConfiguration?: string): Promise<boolean | void>;
+  setFastMode?(enabled: boolean): void;
+  isFastModeRejected?(provider: string, model: string): boolean;
+  onFastModeRejected?(listener: () => void): () => void;
   setThinkingLevel?(level: PiThinkingLevel): void;
   setSteeringMode?(mode: "all" | "one-at-a-time"): void;
   setFollowUpMode?(mode: "all" | "one-at-a-time"): void;

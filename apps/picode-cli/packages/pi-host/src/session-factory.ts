@@ -7,6 +7,7 @@ import type {
   ExtensionAPI,
   ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
+import { createFastMode, supportsFastMode } from "./fast-mode.js";
 import { refreshPiModelAvailability } from "./pi-model-availability.js";
 import {
   attachPiModelCatalogObserver,
@@ -354,6 +355,7 @@ export async function listPiCatalog(options?: {
     modelId: string;
     name?: string;
     thoughtLevels: string[];
+    supportsFastMode?: boolean;
     contextWindow?: number;
   }>;
   defaultProvider?: string;
@@ -372,6 +374,7 @@ export async function listPiCatalog(options?: {
         modelId: model.id,
         name: model.name,
         thoughtLevels: thoughtLevelsOf(model),
+        ...(supportsFastMode(model.api) ? { supportsFastMode: true } : {}),
         ...(contextWindow ? { contextWindow } : {}),
       };
     }),
@@ -976,11 +979,14 @@ export function createSdkSessionFactory(
           },
         })
       : [];
+    const fastMode = createFastMode(modelRuntime, () =>
+      input.omitHostExtensions ? undefined : live?.agent,
+    );
     const created = await piCoding().createAgentSession({
       cwd: input.cwd,
       agentDir,
       ...(isolated && delegate ? { model: delegate.model, thinkingLevel: "off" as const } : {}),
-      modelRuntime,
+      modelRuntime: fastMode.runtime,
       customTools: [...sshTools, ...capabilityTools] as never,
       // 不传 tools 白名单，也不关 builtin。插件工具保持启用，同名工具由插件替换。
       // 插件自带的 subagent 与 PiCode 代理定义冲突，主会话禁用它。
@@ -1189,6 +1195,7 @@ export function createSdkSessionFactory(
         loadedNames: new Set(session.promptTemplates.map((template) => template.name)),
       });
     return {
+      ...fastMode.ports,
       mcpTaps: taps,
       sessionId: input.sessionId,
       sessionFile: session.sessionFile ?? input.sessionFile,

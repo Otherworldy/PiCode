@@ -4,6 +4,29 @@
 import type { ModelSelection } from "@picode/shared";
 import type { ModelSelectionView } from "@picode/services";
 
+/** 清空档位时只删除该字段，避免同时清掉 Fast 和插件配置。 */
+export function updateDraftModelOptions(
+  selection: ModelSelection,
+  patch: { reasoningLevel: string } | { fastMode: boolean },
+): ModelSelection {
+  const options = { ...selection.options, ...patch };
+  if (options.reasoningLevel === "") delete options.reasoningLevel;
+  return Object.keys(options).length
+    ? { ...selection, options }
+    : { providerId: selection.providerId, modelId: selection.modelId };
+}
+
+/** Fast 只属于本会话，不参与目录解析或跨会话初始化。 */
+export function withoutFastMode(selection?: ModelSelection | null): ModelSelection | undefined {
+  if (selection?.options?.fastMode === undefined) return selection ?? undefined;
+  const { fastMode: _, ...options } = selection.options;
+  return {
+    providerId: selection.providerId,
+    modelId: selection.modelId,
+    ...(Object.keys(options).length ? { options } : {}),
+  };
+}
+
 export function modelSelectionIdentity(selection: ModelSelection): string {
   return `${selection.providerId}/${selection.modelId}`;
 }
@@ -45,12 +68,11 @@ export function deriveDraftModelFallback(input: {
   if (!view || view.effectiveSelection != null) return null;
   if (!input.draftInitialized || input.awaitingFirstImport) return null;
   if (!input.isNewTask && !input.hasSessionConfig) return null;
+  const preferred = withoutFastMode(view.preferredSelection);
   return resolveRepairedDraftModelSelection({
     view,
     current: input.current,
-    candidates: input.isNewTask
-      ? [view.preferredSelection]
-      : [input.sessionConfigSelection, view.preferredSelection],
+    candidates: input.isNewTask ? [preferred] : [input.sessionConfigSelection, preferred],
   });
 }
 
@@ -78,11 +100,42 @@ export function resolveRepairedDraftModelSelection(input: {
     const keepLevel =
       reasoningLevel !== undefined &&
       model.config.optionSpecs.reasoningLevel.values.includes(reasoningLevel);
+    const fastMode = candidate.options?.fastMode;
+    const options = {
+      ...(keepLevel ? { reasoningLevel } : {}),
+      ...(fastMode !== undefined ? { fastMode } : {}),
+    };
     return {
       providerId: candidate.providerId,
       modelId: candidate.modelId,
-      ...(keepLevel ? { options: { reasoningLevel } } : {}),
+      ...(Object.keys(options).length ? { options } : {}),
     };
   }
   return null;
+}
+
+// 档位或 Fast 进入查询键会让目录短暂回到 loading，工具栏随即关闭正在操作的弹窗。
+export function composerCatalogSelection(selection?: ModelSelection): ModelSelection | null {
+  if (!selection) return null;
+  const { providerId, modelId, options } = selection;
+  const pluginConfiguration = options?.pluginConfiguration;
+  return {
+    providerId,
+    modelId,
+    ...(pluginConfiguration ? { options: { pluginConfiguration } } : {}),
+  };
+}
+
+export function withDraftReasoning(
+  view: ModelSelectionView,
+  draft?: ModelSelection,
+): ModelSelection | undefined {
+  const resolved = view.effectiveSelection;
+  const reasoningLevel = draft?.options?.reasoningLevel;
+  // Host 可重写账号，档位必须按实际解析出的模型校验，失效档位不写回草稿。
+  if (!resolved || !reasoningLevel || resolved.modelId !== draft?.modelId)
+    return resolved ?? undefined;
+  const values = findModel(view, resolved)?.config.optionSpecs.reasoningLevel.values;
+  if (!values?.includes(reasoningLevel)) return resolved;
+  return { ...resolved, options: { ...resolved.options, reasoningLevel } };
 }

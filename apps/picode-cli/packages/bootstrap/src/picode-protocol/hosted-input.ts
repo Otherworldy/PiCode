@@ -45,6 +45,7 @@ export async function sendHostedInput(
             providerId: input.modelSelection.providerId,
             modelId: input.modelSelection.modelId,
             thought: input.modelSelection.options?.reasoningLevel,
+            fastMode: input.modelSelection.options?.fastMode,
             pluginConfiguration: input.modelSelection.options?.pluginConfiguration,
           },
         }

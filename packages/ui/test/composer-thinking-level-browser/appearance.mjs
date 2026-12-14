@@ -32,12 +32,10 @@ export async function verifyEffortAppearance({
         knob.height < hit.height &&
         Math.abs(knob.height - knob.width) < 1,
     );
+    assert.equal(await panel.locator('[data-slot="effort-lightning"]').count(), 0);
     assert.ok(
-      await panel.locator('[data-slot="effort-lightning"][aria-hidden="true"]').isVisible(),
-    );
-    assert.ok(
-      Math.abs(title.x - track.x) <= 6 && title.y < track.y,
-      "left-aligned readout above rail",
+      Math.abs(title.x + title.width / 2 - box.x - box.width / 2) <= 1 && title.y < track.y,
+      "centered readout above rail",
     );
     assert.ok(
       model.y >= hit.y + hit.height - 1 && model.width >= box.width - 4,
@@ -49,6 +47,8 @@ export async function verifyEffortAppearance({
       "none",
       "unfilled track has no texture",
     );
+    assert.doesNotMatch(await panel.innerText(), /推理强度|Reasoning effort/);
+    const colors = new Set();
     for (const [index, thought] of levels.entries()) {
       await patch({ thought });
       assert.equal(await readout.innerText(), thought);
@@ -57,6 +57,9 @@ export async function verifyEffortAppearance({
       assert.match(paint.fill, /linear-gradient\(/, "level-colored gradient");
       assert.match(paint.fill, /radial-gradient\(/, "star texture on the fill");
       assert.equal(paint.track, "rgb(255, 255, 255)");
+      const color = await readout.evaluate((el) => getComputedStyle(el).color);
+      assert.ok(!colors.has(color), "each title has its own level color");
+      colors.add(color);
       paints.set(thought, paint);
       if (process.env.PICODE_EFFORT_ARTIFACT_DIR) {
         await panel.screenshot({

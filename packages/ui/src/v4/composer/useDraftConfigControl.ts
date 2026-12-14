@@ -27,7 +27,7 @@ import { prepareWorkspaceWithZCodeSessionService } from "@/hooks/useWorkspacePre
 import { useZCodeSessionService } from "@/hooks/usePiCodeSessionService.js";
 import { useSettings } from "@/hooks/useSettingService.js";
 import { parseModelPickerValue } from "@/lib/picodeSessionProjection.js";
-import { deriveDraftModelFallback } from "@/v4/composer/draftModelRepair.js";
+import { deriveDraftModelFallback, updateDraftModelOptions, composerCatalogSelection, withDraftReasoning } from "@/v4/composer/draftModelRepair.js";
 import { decodePluginModeSwitch } from "@/v4/composer/pluginSessionMode.js";
 import { initializeNewTaskDraft } from "@/v4/composer/newTaskDraft.js";
 import {
@@ -104,6 +104,7 @@ interface DraftConfigControl {
   prepareRewindModelSelection: () => (selection: ModelSelection | null) => void;
   handleDraftSelectModel: (modelProvider: string, model: string, pluginConfiguration?: string) => void;
   handleDraftSelectThought: (thought: string) => void;
+  handleDraftSelectFastMode: (enabled: boolean) => void;
   handleDraftSwitchMode: (mode: string) => void;
 }
 
@@ -157,7 +158,7 @@ export function useDraftConfigControl(params: {
     true,
     "remote-waiting",
     {
-      selection: draft.modelSelection ?? null,
+      selection: composerCatalogSelection(draft.modelSelection),
     },
   );
   const modelSelectionView =
@@ -181,6 +182,7 @@ export function useDraftConfigControl(params: {
   // 时只派生一个回退值供展示与提交，**不回写草稿**：草稿继续持有用户记住的原意，目录恢复
   // （或切换到 Pi 目录）后它自动重新生效。规则见 docs/specs/composer-model-selection-restore.md。
   const draftSelection = draft.modelSelection;
+  const fastMode = draftSelection?.options?.fastMode;
   const pluginConfiguration = draftSelection?.options?.pluginConfiguration;
   const configuredSelection = pluginConfiguration && configuredModels?.some(
     (model) => model.providerId === draftSelection.providerId && model.modelId === draftSelection.modelId,
@@ -222,16 +224,28 @@ export function useDraftConfigControl(params: {
   stateRef.current = currentState;
   // 原因：按 revision 清草稿会把短暂不可用永久写成空选择。这里只派生当前结果，
   // 正文/模式自动保存继续保存 draft 中的原意图；读取未就绪时保留展示，提交由 View 门禁阻断。
-  const hostSelection = modelSelectionView?.effectiveSelection;
+  const hostSelection = useMemo(
+    () => modelSelectionView ? withDraftReasoning(modelSelectionView, draftSelection) : undefined,
+    [modelSelectionView, draftSelection],
+  );
   const effectiveSelection = useMemo(() => {
     if (configuredSelection) return configuredSelection;
     // Host 的物理目录解析可能重建 options。保留同一模型的 Composer 配置。
-    if (hostSelection && pluginConfiguration && hostSelection.providerId === draftSelection.providerId &&
-      hostSelection.modelId === draftSelection.modelId) {
-      return { ...hostSelection, options: { ...hostSelection.options, pluginConfiguration } };
+    if (hostSelection && draftSelection && hostSelection.modelId === draftSelection.modelId) {
+      const plugin = hostSelection.providerId === draftSelection.providerId ? pluginConfiguration : undefined;
+      if (plugin || fastMode !== undefined) {
+        return {
+          ...hostSelection,
+          options: {
+            ...hostSelection.options,
+            ...(plugin ? { pluginConfiguration: plugin } : {}),
+            ...(fastMode !== undefined ? { fastMode } : {}),
+          },
+        };
+      }
     }
     return modelSelectionView ? (hostSelection ?? derivedFallback ?? undefined) : draftSelection;
-  }, [configuredSelection, derivedFallback, draftSelection, hostSelection, modelSelectionView, pluginConfiguration]);
+  }, [configuredSelection, derivedFallback, draftSelection, fastMode, hostSelection, modelSelectionView, pluginConfiguration]);
   const draftConfig = useMemo<ComposerDraftConfig>(
     () => ({
       mode: draft.mode,
@@ -242,6 +256,13 @@ export function useDraftConfigControl(params: {
       thought: effectiveSelection?.options?.reasoningLevel ?? "",
     }),
     [draft.mode, draft.activePluginMode, effectiveSelection],
+  );
+  // 拒绝只属于当前会话的这个渠道和模型，仅供展示，不能写回草稿或预热配置。
+  const fastModeRejected = sessionConfig?.fastModeRejected === true &&
+    sessionConfig.provider === draftConfig.provider && sessionConfig.model === draftConfig.model;
+  const displayedConfig = useMemo(
+    () => fastModeRejected ? { ...draftConfig, fastModeRejected } : draftConfig,
+    [draftConfig, fastModeRejected],
   );
   const draftConfigRef = useRef(draftConfig);
   draftConfigRef.current = draftConfig;
@@ -308,6 +329,7 @@ export function useDraftConfigControl(params: {
         effective?.providerId !== expectedSelection.providerId ||
         effective.modelId !== expectedSelection.modelId ||
         effective.options?.reasoningLevel !== expectedSelection.options?.reasoningLevel ||
+        effective.options?.fastMode !== expectedSelection.options?.fastMode ||
         effective.options?.pluginConfiguration !== expectedSelection.options?.pluginConfiguration
       )
         return () => {};
@@ -519,22 +541,27 @@ export function useDraftConfigControl(params: {
         const providerId = current.modelSelection?.providerId ?? current.provider?.trim();
         const modelId = current.modelSelection?.modelId ?? current.model?.trim();
         if (!providerId || !modelId) return { ...current, thought };
-        const reasoningLevel = thought.trim();
         return {
           ...current,
-          modelSelection: {
-            providerId,
-            modelId,
-            ...(reasoningLevel
-              ? {
-                  options: {
-                    ...current.modelSelection?.options,
-                    reasoningLevel,
-                  },
-                }
-              : {}),
-          },
+          modelSelection: updateDraftModelOptions(
+            current.modelSelection ?? { providerId, modelId },
+            { reasoningLevel: thought.trim() },
+          ),
           thought,
+        };
+      });
+    },
+    [updateDraftConfig],
+  );
+
+  const handleDraftSelectFastMode = useCallback(
+    (enabled: boolean) => {
+      updateDraftConfig((current) => {
+        const selection = current.modelSelection;
+        if (!selection) return current;
+        return {
+          ...current,
+          modelSelection: updateDraftModelOptions(selection, { fastMode: enabled }),
         };
       });
     },
@@ -567,7 +594,7 @@ export function useDraftConfigControl(params: {
 
   return {
     modelSelectionRead,
-    draftConfig,
+    draftConfig: displayedConfig,
     draftConfigRef,
     resolveInitialDraftConfig,
     composerDraft: draft,
@@ -580,6 +607,7 @@ export function useDraftConfigControl(params: {
     prepareRewindModelSelection,
     handleDraftSelectModel,
     handleDraftSelectThought,
+    handleDraftSelectFastMode,
     handleDraftSwitchMode,
   };
 }

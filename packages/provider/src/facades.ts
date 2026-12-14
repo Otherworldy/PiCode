@@ -182,7 +182,7 @@ export interface ProviderSettingsCreationResult {
 
 export interface ModelSelectionModelView {
   readonly modelId: ModelId;
-  readonly config: RegistryModelConfigObject;
+  readonly config: RegistryModelConfigObject & { readonly supportsFastMode?: boolean };
 }
 
 export interface ModelSelectionProviderView extends Pick<

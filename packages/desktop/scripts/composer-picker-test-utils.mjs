@@ -33,5 +33,6 @@ export async function selectComposerEffort(page, value) {
     assert.equal(await apply.getAttribute("value"), value);
     await apply.click();
   }
+  await page.keyboard.press("Escape");
   await panel.waitFor({ state: "hidden" });
 }
