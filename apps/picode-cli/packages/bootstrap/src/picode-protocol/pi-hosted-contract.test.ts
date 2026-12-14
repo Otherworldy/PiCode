@@ -2024,3 +2024,30 @@ test("Pi snapshot history hydration preserves existing rows and feedback", async
     await f.close();
   }
 });
+
+test("Fast-only changes reach the active Pi session without reselecting the model", async () => {
+  const f = await fixture();
+  try {
+    const host = { getRecord: () => f.record };
+    const change = (fastMode: boolean) =>
+      modelConfigHandlers.switchModelConfig(host, {
+        commandId: `fast-${fastMode}`,
+        clientId: "test",
+        sessionId: f.hosted.sessionId,
+        type: "switchModelConfig",
+        payload: { provider: "test", model: "initial", thought: "", fastMode },
+        issuedAt: 1,
+      });
+    await change(true);
+    assert.equal(f.hosted.getCurrentModelSelection()?.options?.fastMode, true);
+    await change(false);
+    assert.ok(!f.hosted.getCurrentModelSelection()?.options?.fastMode);
+    await applyRequestedSessionConfig(host, f.record, {
+      modelSelection: { providerId: "test", modelId: "initial", options: { fastMode: true } },
+    });
+    assert.equal(f.hosted.projector.getSnapshot().config.modelSelection?.options?.fastMode, true);
+    assert.deepEqual(f.modelSwitches, []);
+  } finally {
+    await f.close();
+  }
+});

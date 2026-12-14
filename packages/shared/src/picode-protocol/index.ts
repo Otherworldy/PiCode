@@ -1914,6 +1914,7 @@ export const zcodePiCatalogModelSchema = z
     modelId: z.string().min(1),
     name: z.string().min(1).optional(),
     thoughtLevels: z.array(z.string().min(1)).optional(),
+    supportsFastMode: z.boolean().optional(),
     // 圆环总量在会话模型写入前读这个字段，与 Pi Model.contextWindow 同一值。
     contextWindow: z.number().int().positive().optional(),
   })

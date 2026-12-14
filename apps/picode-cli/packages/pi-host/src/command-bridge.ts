@@ -65,6 +65,7 @@ export function piHostBlocksResidency(input: {
 function queuedSelection(selection: SubmissionModel | undefined) {
   if (!selection?.providerId || !selection.modelId) return undefined;
   const options = {
+    ...(selection.fastMode !== undefined ? { fastMode: selection.fastMode } : {}),
     ...(selection.thought ? { reasoningLevel: selection.thought } : {}),
     ...(selection.pluginConfiguration !== undefined
       ? { pluginConfiguration: selection.pluginConfiguration }
@@ -81,6 +82,7 @@ export interface SubmissionModel {
   providerId: string;
   modelId: string;
   thought?: string;
+  fastMode?: boolean;
   pluginConfiguration?: string;
 }
 
@@ -89,6 +91,7 @@ function submissionModel(selection: ModelSelection): SubmissionModel {
     providerId: selection.providerId,
     modelId: selection.modelId,
     thought: selection.options?.reasoningLevel,
+    fastMode: selection.options?.fastMode,
     pluginConfiguration: selection.options?.pluginConfiguration,
   };
 }
@@ -155,11 +158,20 @@ export class CommandBridge {
     const current = this.currentModel?.();
     const configuration = current?.options?.pluginConfiguration;
     const selected = input.modelSelection;
-    if (current && configuration !== undefined && (!selected || (
-      selected.providerId === current.providerId && selected.modelId === current.modelId &&
-      selected.pluginConfiguration === undefined
-    ))) {
-      input = { ...input, modelSelection: { ...(selected ?? submissionModel(current)), pluginConfiguration: configuration } };
+    if (current) {
+      const sameModel = !selected || (
+        selected.providerId === current.providerId && selected.modelId === current.modelId
+      );
+      // 入队时固定会话开关，旧客户端未传值也不能在出队时意外启用付费模式。
+      input = {
+        ...input,
+        modelSelection: {
+          ...(selected ?? submissionModel(current)),
+          fastMode: selected?.fastMode ?? current.options?.fastMode ?? false,
+          ...(sameModel && configuration !== undefined && selected?.pluginConfiguration === undefined
+            ? { pluginConfiguration: configuration } : {}),
+        },
+      };
     }
     if (input.consumer && !this.queue.ownsConsumer(input.consumer)) throw this.consumerBusy();
     const extensionText = registeredExtensionCommandText(

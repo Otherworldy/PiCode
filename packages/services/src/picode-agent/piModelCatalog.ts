@@ -7,6 +7,7 @@ export interface PiCatalogModel {
   modelId: string;
   name?: string;
   thoughtLevels?: readonly string[];
+  supportsFastMode?: boolean;
   contextWindow?: number;
 }
 
@@ -43,6 +44,7 @@ export function toPiModelSelectionView(catalog: PiModelCatalogSnapshot): ModelSe
     models: models.map((model) => ({
       modelId: model.modelId,
       config: {
+        ...(model.supportsFastMode ? { supportsFastMode: true } : {}),
         optionSpecs: {
           reasoningLevel: { values: thoughtsOf(model) },
         },
@@ -105,7 +107,7 @@ function withSelection(
     selection: {
       providerId: string;
       modelId: string;
-      options?: { reasoningLevel?: string };
+      options?: { reasoningLevel?: string; fastMode?: boolean };
     } | null;
   },
 ): ModelSelectionView {
@@ -122,14 +124,16 @@ function withSelection(
   }
   const values = model.config.optionSpecs.reasoningLevel.values;
   const reasoningLevel = selection.options?.reasoningLevel;
-  const options =
-    reasoningLevel && values.includes(reasoningLevel) ? { reasoningLevel } : undefined;
+  const options = {
+    ...(reasoningLevel && values.includes(reasoningLevel) ? { reasoningLevel } : {}),
+    ...(selection.options?.fastMode && model.config.supportsFastMode ? { fastMode: true } : {}),
+  };
   return {
     ...view,
     effectiveSelection: {
       providerId: selection.providerId,
       modelId: selection.modelId,
-      ...(options ? { options } : {}),
+      ...(Object.keys(options).length ? { options } : {}),
     },
   };
 }

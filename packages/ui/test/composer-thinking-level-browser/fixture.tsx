@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import type { ModelSelectionView } from "@picode/services";
+import { useModelSelectionServiceView } from "@/hooks/useModelSelectionView.js";
+import { composerCatalogSelection } from "@/v4/composer/draftModelRepair.js";
+import type { IModelSelectionService, ModelSelectionView } from "@picode/services";
 import { TabStoreProvider } from "@/store/TabStoreProvider.js";
 import { useZCodeIntl, ZCodeIntlProvider } from "@/i18n/IntlProvider.js";
 import { TooltipProvider } from "@/components/ui/tooltip.js";
@@ -39,10 +41,19 @@ const initial = {
     options: { reasoningLevel: "medium", pluginConfiguration: undefined as string | undefined },
   },
   disabled: false,
+  supportsFastMode: false,
+  fastMode: false,
+  fastModeRejected: false,
 };
 const calls: { value: string; model: string; session: string; workspace: string }[] = [];
 
+const fastRequests: boolean[] = [];
 const modelRequests: string[] = [];
+
+const catalog = {
+  getView: async () => ({ revision: 1, providers: [] }),
+  onDidChange: () => ({ dispose() {} }),
+} as unknown as IModelSelectionService;
 
 function Fixture() {
   const { setLocale } = useZCodeIntl();
@@ -53,10 +64,19 @@ function Fixture() {
       setLocale,
       calls,
       modelRequests,
+      fastRequests,
       finishRecovery: () => finishRecovery?.(),
       patch: (next: Partial<typeof state>) =>
         flushSync(() => setState((old) => ({ ...old, ...next }))),
     },
+  });
+  const selection = {
+    providerId: state.providerId,
+    modelId: state.model,
+    options: { reasoningLevel: state.thought, fastMode: state.fastMode },
+  };
+  const { state: read } = useModelSelectionServiceView(catalog, true, "remote-waiting", {
+    selection: composerCatalogSelection(selection),
   });
   const view = {
     revision: 1,
@@ -79,6 +99,8 @@ function Fixture() {
       ].map((modelId) => ({
         modelId,
         config: {
+          supportsFastMode:
+            provider.providerId === "fixture" && modelId === "model-a" && state.supportsFastMode,
           optionSpecs: {
             reasoningLevel: {
               values: modelId === "model-b" ? ["Quick", "Deliberate"] : state.levels,
@@ -100,13 +122,10 @@ function Fixture() {
           usage={null}
           disabled={state.disabled}
           modelSelectionView={view}
-          modelSelectionState={{ status: "ready", view }}
+          modelSelectionState={read.status === "ready" ? { status: "ready", view } : read}
           draftConfig={{
-            modelSelection: {
-              providerId: state.providerId,
-              modelId: state.model,
-              options: { reasoningLevel: state.thought },
-            },
+            fastModeRejected: state.fastModeRejected,
+            modelSelection: selection,
           }}
           activeConfigPicker={picker}
           onConfigPickerOpenChange={(kind, open) =>
@@ -126,6 +145,10 @@ function Fixture() {
           onSelectModel={(_, model) => {
             modelRequests.push(model);
             setState((old) => ({ ...old, model, thought: "" }));
+          }}
+          onSelectFastMode={(fastMode) => {
+            fastRequests.push(fastMode);
+            setState((old) => ({ ...old, fastMode }));
           }}
           onSelectThought={(value, { model }) => {
             calls.push({ value, model, session: state.session, workspace: state.workspace });

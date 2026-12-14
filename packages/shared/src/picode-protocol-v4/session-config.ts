@@ -14,6 +14,7 @@ export const sessionConfigStateSchema = z.object({
   provider: z.string(),
   model: z.string(),
   thought: z.string(),
+  fastModeRejected: z.boolean().optional(),
   // 思考档位是当前模型的能力，不是 workspace/UI 偏好。
   // default 仅用于兼容旧快照；新 agent 必须从 runtime 投影实际集合。
   thoughtLevels: z.array(z.string()).default([]),

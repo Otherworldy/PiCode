@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
-import { copyFile, lstat, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
-import type { NativePluginToolBinding } from "@picode/contracts";
+import type { ModelSelection, NativePluginToolBinding } from "@picode/contracts";
 import { isRemoteWorkspaceIdentity } from "@picode/shared";
 import { nativePluginRevoked, runHostNativePluginTool } from "./native-plugin-tool-host.js";
 import type {
@@ -143,11 +143,8 @@ export interface HostedSession {
    * 当前模型选型（Pi session 事实 + 投影 thought）。
    * 投影 config 只是派生展示，不能当作“当前模型”的判据。
    */
-  getCurrentModelSelection():
-    | ({ providerId: string; modelId: string } & {
-        options?: { reasoningLevel?: string; pluginConfiguration?: string };
-      })
-    | undefined;
+  getCurrentModelSelection(): ModelSelection | undefined;
+  setFastMode(enabled: boolean): Promise<void>;
   setThinkingLevel(level: string): void;
   setSessionName(name: string): void;
   /** 把手改标题写进投影并通知侧栏。只改 session 文件的话，当前列表仍显示旧标题。 */
@@ -801,6 +798,7 @@ export class HostSessionRegistry {
     await attachments?.removeSession();
     await Promise.all(
       [...files].map(async (file) => {
+        await rm(`${file}.fast-mode`, { force: true });
         // 会话文件可能还被刚关掉的句柄占着。Windows 上立刻删会失败，会话就留在列表里。
         for (let attempt = 0; attempt < 4; attempt += 1) {
           try {
@@ -1104,7 +1102,12 @@ export class HostSessionRegistry {
       },
     });
     const createPiSessionMs = elapsedMs(createStarted);
+    const sessionFile = pi.sessionFile ?? input.sessionFile;
+    const fastModeFile = input.omitHostExtensions ? undefined : `${sessionFile}.fast-mode`;
+    const fastMode = fastModeFile && await readFile(fastModeFile, "utf8").catch(() => undefined);
     const hosted = this.wrap(pi, {
+      fastModeFile,
+      fastMode: fastMode === input.sessionId,
       nativeTools,
       isReadOnlyAskTool,
       subagentOwner,
@@ -1112,7 +1115,7 @@ export class HostSessionRegistry {
       identity: input.identity,
       workspacePath: input.workspacePath,
       cwd: input.cwd ?? input.workspacePath,
-      sessionFile: pi.sessionFile ?? input.sessionFile,
+      sessionFile,
       parentSessionId: input.parentSessionId,
       viaRegistry: input.viaRegistry ?? Boolean(input.parentSessionId),
       workId: input.parentSessionId ? input.sessionId : undefined,
@@ -1399,6 +1402,8 @@ export class HostSessionRegistry {
   private wrap(
     pi: PiSessionPort,
     meta: {
+      fastModeFile?: string;
+      fastMode: boolean;
       nativeTools: { lifetime: AbortController };
       isReadOnlyAskTool?: (toolName: string) => boolean;
       subagentOwner: LiveSubagentOwner;
@@ -1449,27 +1454,51 @@ export class HostSessionRegistry {
     };
     // 入队、删除、改写都走 replaceQueue。不推出去，界面看不到，也取消不了。
     projector.bindQueuePublish(emit);
-    const getCurrentModelSelection: HostedSession["getCurrentModelSelection"] = () => {
+    let fastMode: boolean | undefined = meta.fastMode || undefined;
+    if (fastMode) pi.setFastMode?.(true);
+    const getCurrentModelSelection = (
+      thought = pi.thinkingLevel ?? projector.getSnapshot().config.thought,
+    ): ModelSelection | undefined => {
       const current = pi.currentModel;
       if (!current) return undefined;
-      const thought = pi.thinkingLevel ?? projector.getSnapshot().config.thought;
       const configuration = pi.pluginModelConfiguration;
+      if (!thought && configuration === undefined && fastMode === undefined) return { ...current };
       return {
         ...current,
-        ...(thought || configuration !== undefined
-          ? { options: { ...(thought ? { reasoningLevel: thought } : {}), ...(configuration !== undefined ? { pluginConfiguration: configuration } : {}) } }
-          : {}),
+        options: {
+          ...(fastMode !== undefined ? { fastMode } : {}),
+          ...(thought ? { reasoningLevel: thought } : {}),
+          ...(configuration !== undefined ? { pluginConfiguration: configuration } : {}),
+        },
       };
     };
-    const configuredSelectionPatch = (thought: string) => {
-      const selection = getCurrentModelSelection();
-      const pluginConfiguration = selection?.options?.pluginConfiguration;
-      if (selection && pluginConfiguration !== undefined) {
-        return { modelSelection: { ...selection, options: { pluginConfiguration, ...(thought ? { reasoningLevel: thought } : {}) } } };
+    const configuredSelectionPatch = (thought?: string) => {
+      const modelSelection = getCurrentModelSelection(thought);
+      const fastModeRejected = modelSelection && pi.isFastModeRejected?.(
+        modelSelection.providerId, modelSelection.modelId,
+      );
+      return { modelSelection, fastModeRejected };
+    };
+    const unsubscribeFastMode = pi.onFastModeRejected?.(() => {
+      const patch = configuredSelectionPatch();
+      if (patch.fastModeRejected && !projector.getSnapshot().config.fastModeRejected) {
+        emit(projector.setConfig(patch));
       }
-      return projector.getSnapshot().config.modelSelection?.options?.pluginConfiguration !== undefined
-        ? { modelSelection: undefined }
-        : {};
+    });
+    // Fast 属于整场会话。独立于可回退、可分叉的 Pi 消息树，旁文件只对原会话生效。
+    let fastModeWrite = Promise.resolve();
+    const applyFastMode = (enabled: boolean) => {
+      const file = meta.fastModeFile;
+      const pending = fastModeWrite.then(async () => {
+        if (!file || Boolean(fastMode) === enabled) return false;
+        if (enabled) await writeFile(file, meta.sessionId, "utf8");
+        else await rm(file, { force: true });
+        pi.setFastMode?.(enabled);
+        fastMode = enabled;
+        return true;
+      });
+      fastModeWrite = pending.then(() => undefined, () => undefined);
+      return pending;
     };
     const applyModel = async (selection: SubmissionModel): Promise<boolean> => {
       const provider = selection.providerId.trim();
@@ -1485,15 +1514,23 @@ export class HostSessionRegistry {
         : projector.getSnapshot().config.provider === provider &&
           projector.getSnapshot().config.model === modelId;
       if (sameModel && selection.pluginConfiguration === undefined) {
-        if (thought && thought !== projector.getSnapshot().config.thought) {
-          pi.setThinkingLevel?.(mapThought(thought));
-          emit(projector.setConfig({ thought, ...configuredSelectionPatch(thought) }));
+        const changed = selection.fastMode !== undefined && await applyFastMode(selection.fastMode);
+        const thoughtChanged = thought && thought !== projector.getSnapshot().config.thought;
+        if (thoughtChanged) pi.setThinkingLevel?.(mapThought(thought));
+        if (changed || thoughtChanged) {
+          emit(projector.setConfig({
+            ...(thoughtChanged ? { thought } : {}),
+            ...configuredSelectionPatch(thought || undefined),
+          }));
         }
         return true;
       }
-      if (!pi.setModel) return false;
-      const applied = await pi.setModel(provider, modelId, thought, selection.pluginConfiguration);
-      if (applied === false) {
+      const applied = await pi.setModel?.(provider, modelId, thought, selection.pluginConfiguration);
+      if (!pi.setModel || applied === false) {
+        // admission 可能继续使用旧模型，不能把用户明确关闭的加速带入这次请求。
+        if (selection.fastMode === false && await applyFastMode(false)) {
+          emit(projector.setConfig(configuredSelectionPatch()));
+        }
         // 目标模型不在 Pi ModelRuntime：过去这里静默沿用旧模型，界面却显示已切换。
         // 失败交给调用方上行（switchModelConfig）或 warn 降级（admission）。
         console.warn("pi-host model switch rejected: model not in runtime", {
@@ -1502,6 +1539,8 @@ export class HostSessionRegistry {
         });
         return false;
       }
+      // 同一次提交合并发布，避免旧模型名和新选型短暂同时出现在快照里。
+      if (selection.fastMode !== undefined) await applyFastMode(selection.fastMode);
       const effectiveThought = selection.pluginConfiguration !== undefined ? (pi.thinkingLevel ?? thought) : thought;
       emit(
         projector.setConfig({
@@ -2196,6 +2235,9 @@ export class HostSessionRegistry {
         }
       },
       getCurrentModelSelection,
+      setFastMode: async (enabled) => {
+        if (await applyFastMode(enabled)) emit(projector.setConfig(configuredSelectionPatch()));
+      },
       setThinkingLevel: (level) => {
         pi.setThinkingLevel?.(mapThought(level));
         // 协议层不再伪造 Core 选模事件，真实 setter 必须把档位变化发布给所有订阅者。
@@ -2346,13 +2388,14 @@ export class HostSessionRegistry {
           if (pi.contextEvents) emit(projector.reload(pi.contextEvents()));
           else emit(projector.truncateFrom(targetId));
           // Row replay 只重建历史。会话配置直接读取导航完成后的 SDK 事实。
-          const model = getCurrentModelSelection();
+          const patch = configuredSelectionPatch();
+          const model = patch.modelSelection;
           emit(projector.setConfig({
             provider: model?.providerId ?? "",
             model: model?.modelId ?? "",
             thought: model?.options?.reasoningLevel ?? "",
             thoughtLevels: pi.thoughtLevels?.() ?? [],
-            modelSelection: model,
+            ...patch,
           }));
           // 先收起「正在总结」，再补正文。反过来会把刚补上的摘要一起裁掉。
           if (summarize) emit(projector.noteBranchSummary(false));
@@ -2446,6 +2489,7 @@ export class HostSessionRegistry {
         unsubscribeLiveSubagents();
         liveTurnEnds.clear();
         historyCommitListeners.clear();
+        unsubscribeFastMode?.();
         unsubscribePersisted();
         unsubscribe();
         // 常驻回收只关 runtime，不删 jsonl。注册表必须同步摘掉：留着已关掉的实例，下次 create 会直接复用它，不再读文件。
@@ -2454,7 +2498,7 @@ export class HostSessionRegistry {
         this.toolChecks.delete(meta.sessionId);
         this.children.delete(meta.sessionId);
         for (const ids of this.children.values()) ids.delete(meta.sessionId);
-        disposing = Promise.all([pi.dispose(),sshChatAttachments?.dispose()]).then(() => undefined);
+        disposing = Promise.all([fastModeWrite, pi.dispose(),sshChatAttachments?.dispose()]).then(() => undefined);
         return disposing;
       },
       hydrateHistory: (content) => {

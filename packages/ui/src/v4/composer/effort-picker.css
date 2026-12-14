@@ -1,3 +1,11 @@
+.composer-effort-value {
+  color: color-mix(in oklch, var(--color-sky-600), var(--color-violet-500) var(--effort-position, 0%));
+}
+
+.composer-effort-value:not([style]) {
+  color: var(--color-foreground-subtle);
+}
+
 .composer-effort-slider {
   --effort-knob-size: 1.5rem;
   --effort-tone: color-mix(

@@ -184,6 +184,8 @@ interface ModelConfigSelectProps {
    * 缺省即无。
    */
   leadingItems?: readonly ModelSelectGroupItem[];
+  /** 触发器里标签之后的小徽标（如聊天入口的当前思考档位）；缺省即无。 */
+  triggerBadge?: ReactNode;
 }
 
 export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
@@ -227,6 +229,7 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
   contentSide = "top",
   contentAlign = "start",
   leadingItems,
+  triggerBadge,
 }: ModelConfigSelectProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
@@ -504,8 +507,12 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
           aria-hidden="true"
         />
         <span className={triggerLabelClassName}>
-          <RollingToolbarLabel label={currentTriggerLabel} title={suppressTriggerTooltip || selectionSummary ? "" : currentTriggerTitle} />
+          <RollingToolbarLabel
+            label={currentTriggerLabel}
+            title={suppressTriggerTooltip || selectionSummary ? "" : currentTriggerTitle}
+          />
         </span>
+        {triggerBadge}
         {pending ? (
           <LoaderIcon className="pointer-events-none size-3.5 animate-spin text-foreground" />
         ) : null}

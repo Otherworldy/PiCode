@@ -256,6 +256,7 @@ export const commandPayloadSchemas = {
     noticeId: z.string().min(1),
   }),
   switchModelConfig: z.object({
+    fastMode: z.boolean().optional(),
     provider: z.string(),
     model: z.string(),
     thought: z.string(),

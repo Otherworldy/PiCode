@@ -1,4 +1,5 @@
 import type { ModelSelectionView } from "@picode/services";
+import { withoutFastMode } from "./draftModelRepair.js";
 import { readComposerRecent, resolveDraftInitialModelSelection } from "@/lib/composerRecent.js";
 import {
   persistV4ComposerDraft,
@@ -20,10 +21,9 @@ export function initializeNewTaskDraft(
     initializeFromNewTask: undefined,
     mode: recent?.mode === "plan" ? "build" : (recent?.mode ?? "build"),
     activePluginMode: null,
-    modelSelection:
-      recent?.modelSelection ??
-      resolveDraftInitialModelSelection(view, null).selection ??
-      undefined,
+    modelSelection: withoutFastMode(
+      recent?.modelSelection ?? resolveDraftInitialModelSelection(view, null).selection,
+    ),
   };
 }
 
@@ -48,7 +48,7 @@ export function seedImportedSessionDraft(result: {
           text: "",
           mode: root.mode,
           ...(root.activePluginMode ? { activePluginMode: root.activePluginMode } : {}),
-          modelSelection: root.modelSelection,
+          modelSelection: withoutFastMode(root.modelSelection),
         }
       : { text: "", initializeFromNewTask: true },
   );

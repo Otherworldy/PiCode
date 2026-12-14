@@ -354,6 +354,7 @@ export interface V4ComposerToolbarProps {
   ) => void;
   /** 选中思考深度；modelContext 固定本次用户操作的目标模型。 */
   onSelectThought: (thought: string, modelContext: { provider: string; model: string }) => void;
+  onSelectFastMode?: (enabled: boolean) => void;
   onSwitchMode: (mode: string) => void;
   /** 宿主裁决或草稿预选的活跃插件会话模式。 */
   activePluginMode?: import("@/v4/composer/pluginSessionMode.js").ActivePluginModeRef | null;
@@ -385,6 +386,7 @@ function V4ComposerModelControlsImpl({
   onConfigPickerOpenChange,
   onSelectModel,
   onSelectThought,
+  onSelectFastMode,
   onSendCompressionCommand,
   onRecoverCustomModelSelection,
 }: V4ComposerToolbarProps) {
@@ -918,6 +920,12 @@ function V4ComposerModelControlsImpl({
   // 有可选组时正常显示；无组但有「管理模型」入口时也显示，避免用户零模型入口。
   const modelMenuEnabled = !disabled && !recoveryPending && modelSelectionState.status === "ready";
   const selectedModel = effectiveConfig?.modelSelection ?? null;
+  const selectedProvider = modelSelectionView?.providers.find(
+    (candidate) => candidate.providerId === selectedModel?.providerId,
+  );
+  const supportsFastMode = selectedProvider?.models.find(
+    (candidate) => candidate.modelId === selectedModel?.modelId,
+  )?.config.supportsFastMode;
   const preferred = modelSelectionView?.preferredSelection;
   const preferredThought =
     selectedModel &&
@@ -966,22 +974,18 @@ function V4ComposerModelControlsImpl({
     // 非可选值（未选 / synthetic / 不可用）：占位文案或默认「选择模型」。
     const fallbackLabel =
       triggerDisplay.placeholder ?? intl.formatMessage({ id: "chat.toolbar.model.label" });
-    const providerName =
-      modelSelectionView?.providers.find(
-        (candidate) => candidate.providerId === effectiveConfig?.provider,
-      )?.providerName ?? undefined;
     return resolveV4ModelTriggerDisplay({
       modelGroups: displayModelGroups,
       normalizedValue: normalizedModelValue,
       fallbackLabel,
       selectedModelLabel,
       providerId: effectiveConfig?.provider,
-      providerName,
+      providerName: selectedProvider?.providerName ?? undefined,
     });
   }, [
     effectiveConfig?.provider,
     intl,
-    modelSelectionView,
+    selectedProvider?.providerName,
     displayModelGroups,
     normalizedModelValue,
     selectedModelLabel,
@@ -1097,6 +1101,15 @@ function V4ComposerModelControlsImpl({
           providerSubmenuClassName={providerSubmenuClassName}
           thoughtOption={thoughtOption}
           preferredLevel={preferredThought}
+          fastMode={
+            supportsFastMode
+              ? {
+                  enabled: selectedModel?.options?.fastMode === true && !draftConfig?.fastModeRejected,
+                  rejected: draftConfig?.fastModeRejected === true,
+                  onChange: onSelectFastMode,
+                }
+              : undefined
+          }
           gestureKey={JSON.stringify([
             workspaceIdentity?.trim() || workspacePath,
             sessionId,

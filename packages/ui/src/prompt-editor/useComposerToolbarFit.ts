@@ -22,8 +22,8 @@ function fitComposerToolbar(root: HTMLElement) {
             root.getBoundingClientRect().width
         : 0,
     );
-  // 依次收起 Computer、mode、Plan，最后才将模型名收成图标。
-  for (const priority of ["0", "1", "2"]) {
+  // 依次收起 Computer、mode、Plan 和入口上的档位文字，优先保留模型名。
+  for (const priority of ["0", "1", "2", "3"]) {
     if (overflow() <= 0) return;
     for (const control of controls) {
       if (control.dataset.composerCollapsePriority === priority) {

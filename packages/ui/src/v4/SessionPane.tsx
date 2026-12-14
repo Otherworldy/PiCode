@@ -91,6 +91,7 @@ import { collaborationModeMismatch } from "@/v4/composer/collaborationModeSync.j
 import { resolveAppFollowupMode } from "@/v4/composer/followupModeSettings.js";
 import {
   createComposerSubmissionConfig,
+  createRunningModelSwitch,
   type ComposerSubmissionConfig,
 } from "@/v4/composer/composerSubmissionConfig.js";
 import { useDraftSessionPrewarm } from "@/v4/composer/useDraftSessionPrewarm.js";
@@ -1164,6 +1165,7 @@ export function SessionPane({
     resolveInitialDraftConfig,
     handleDraftSelectModel,
     handleDraftSelectThought,
+    handleDraftSelectFastMode,
     handleDraftSwitchMode,
     promoteComposerDraft,
     captureAcceptedModelSelection,
@@ -3275,26 +3277,24 @@ export function SessionPane({
     const snapshot = snapshotRef.current;
     if (!targetSessionId || !snapshot || snapshot.sessionId !== targetSessionId) return;
     if (snapshot.control.phase !== "running") return;
-    const config = draftConfigRef.current;
-    if (!config.provider || !config.model) return;
-    // 插件配置随下一次 Submission 冻结。当前 switchModelConfig 仅传模型身份与档位。
-    if (config.modelSelection?.options?.pluginConfiguration !== undefined) return;
-    const provider = config.provider;
-    const modelId = config.model;
-    const thought = config.thought ?? "";
-    const sameModel = snapshot.config.provider === provider && snapshot.config.model === modelId;
-    if (sameModel && (!thought || thought === (snapshot.config.thought ?? ""))) return;
+    const payload = createRunningModelSwitch(draftConfigRef.current);
+    if (!payload) return;
     await configCommandBarrier.enqueue(async () => {
-      const ack = await dispatchConfigCas(
-        "switchModelConfig",
-        { provider, model: modelId, thought },
-        { targetSessionId },
-      );
-      if (ack && ack.status !== "accepted" && ack.status !== "noop") {
-        toast(intl.formatMessage({ id: "chat.model.switchFailed" }, { model: modelId }));
+      // 运行中切换也可能因连接未就绪而抛错，缺失回执同样不能视作成功。
+      const ack = await dispatchConfigCas("switchModelConfig", payload, { targetSessionId })
+        .catch(() => null);
+      if (!ack || (ack.status !== "accepted" && ack.status !== "noop")) {
+        const current = snapshotRef.current;
+        const draft = draftConfigRef.current;
+        if (current?.sessionId !== targetSessionId) return;
+        if (draft.provider === payload.provider && draft.model === payload.model &&
+            draft.modelSelection?.options?.fastMode === payload.fastMode) {
+          handleDraftSelectFastMode(current.config.modelSelection?.options?.fastMode === true);
+        }
+        toast(intl.formatMessage({ id: "chat.model.switchFailed" }, { model: payload.model }));
       }
     });
-  }, [configCommandBarrier, dispatchConfigCas, draftConfigRef, intl, sessionId]);
+  }, [configCommandBarrier, dispatchConfigCas, draftConfigRef, handleDraftSelectFastMode, intl, sessionId]);
 
   const handleSelectModel = useCallback(
     (modelProvider: string, model: string, sourceModel: ModelSelectionSource | null, pluginConfiguration?: string) => {
@@ -3317,6 +3317,14 @@ export function SessionPane({
       void applyRunningModelSelection();
     },
     [applyRunningModelSelection, handleDraftSelectThought],
+  );
+
+  const handleSelectFastMode = useCallback(
+    (enabled: boolean) => {
+      handleDraftSelectFastMode(enabled);
+      void applyRunningModelSelection();
+    },
+    [applyRunningModelSelection, handleDraftSelectFastMode],
   );
 
   const handleRecoverCustomModelSelection = useCallback(
@@ -4398,6 +4406,7 @@ export function SessionPane({
       onStop={handleStopFromButton}
       onSelectModel={handleSelectModel}
       onSelectThought={handleSelectThought}
+      onSelectFastMode={handleSelectFastMode}
       onSwitchMode={handleSwitchMode}
       onOpenRunningBackgroundWorks={
         sessionId && runningBackgroundWorkCount > 0 ? handleOpenRunningBackgroundWorks : undefined

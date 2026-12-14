@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { initializeNewTaskDraft } from "./newTaskDraft.js";
 import type { ModelSelectionView } from "@picode/services";
 import {
+  composerCatalogSelection,
+  withDraftReasoning,
   deriveDraftModelFallback,
+  updateDraftModelOptions,
   isModelInView,
   resolveRepairedDraftModelSelection,
 } from "./draftModelRepair.js";
-import { createComposerSubmissionConfig } from "./composerSubmissionConfig.js";
+import { createComposerSubmissionConfig, createRunningModelSwitch } from "./composerSubmissionConfig.js";
 
 function viewWith(
   models: Array<{ providerId: string; modelId: string; thoughtLevels?: string[] }>,
@@ -284,4 +288,82 @@ test("a derived fallback without a supported level still blocks submission", () 
     },
   );
   assert.notEqual(createComposerSubmissionConfig({ modelSelection: withLevel! }, view), null);
+});
+
+test("submissions freeze Fast independently of reasoning for registry and Pi models", () => {
+  for (const view of [viewWith([{ providerId: "lens", modelId: "glm-5.3" }]), null]) {
+    for (const fastMode of [true, false]) {
+      const options = { reasoningLevel: "medium", fastMode };
+      const submission = createComposerSubmissionConfig({
+        modelSelection: { providerId: "lens", modelId: "glm-5.3", options },
+      }, view);
+      options.fastMode = !fastMode;
+      assert.deepEqual(submission?.modelSelection.options, { reasoningLevel: "medium", fastMode });
+    }
+  }
+});
+
+test("only the session fallback can restore Fast, never the Host preference", () => {
+  const selection = {
+    providerId: "lens",
+    modelId: "glm-5.3",
+    options: { reasoningLevel: "medium", fastMode: true },
+  };
+  const view = { ...viewWith([selection]), preferredSelection: selection };
+  assert.deepEqual(derive(view, undefined, { sessionConfigSelection: selection }), selection);
+  assert.equal(derive(view, undefined, { isNewTask: true })?.options?.fastMode, undefined);
+  assert.equal(initializeNewTaskDraft({ text: "", updatedAt: 0 }, "/new", undefined, view)
+    .modelSelection?.options?.fastMode, undefined);
+});
+
+test("live switches capture both Fast changes even before the first ACK", () => {
+  const model = { providerId: "lens", modelId: "glm-5.3" };
+  const config = { provider: "lens", model: "glm-5.3", thought: "high" };
+  for (const fastMode of [true, false]) {
+    assert.deepEqual(
+      createRunningModelSwitch({ ...config, modelSelection: { ...model, options: { fastMode } } }),
+      { ...config, fastMode },
+    );
+  }
+  assert.deepEqual(createRunningModelSwitch(config), { ...config, fastMode: false });
+});
+
+test("changing or clearing a level preserves Fast and plugin configuration", () => {
+  const selection = {
+    providerId: "lens",
+    modelId: "glm-5.3",
+    options: { reasoningLevel: "medium", pluginConfiguration: "profile" },
+  };
+  const enabled = updateDraftModelOptions(selection, { fastMode: true });
+  assert.deepEqual(enabled.options, { ...selection.options, fastMode: true });
+  const high = updateDraftModelOptions(enabled, { reasoningLevel: "high" });
+  assert.deepEqual(high.options, { ...enabled.options, reasoningLevel: "high" });
+  const cleared = updateDraftModelOptions(high, { reasoningLevel: "" });
+  assert.deepEqual(cleared.options, { pluginConfiguration: "profile", fastMode: true });
+  assert.deepEqual(updateDraftModelOptions(high, { fastMode: false }).options, {
+    ...high.options,
+    fastMode: false,
+  });
+});
+
+test("a fresh model selection freezes Fast off and zero levels need no reasoning option", () => {
+  const model = { providerId: "p", modelId: "m" };
+  const selection = { ...model, options: { reasoningLevel: "high" } };
+  const submitted = createComposerSubmissionConfig({ modelSelection: selection }, viewWith([model]));
+  assert.equal(submitted?.modelSelection.options?.fastMode, false);
+  const noLevels = viewWith([{ ...model, thoughtLevels: [] }]);
+  const fast = { ...model, options: { fastMode: true } };
+  assert.deepEqual(createComposerSubmissionConfig({ modelSelection: fast }, noLevels)?.modelSelection, fast);
+});
+
+test("continuous effort changes keep the same catalog query and use the resolved account levels", () => {
+  const draft = { providerId: "alias", modelId: "m", options: { reasoningLevel: "high" } };
+  const resolved = { providerId: "account", modelId: "m" };
+  const view = viewWith([resolved], undefined, resolved);
+  const changed = updateDraftModelOptions(draft, { reasoningLevel: "low" });
+  assert.deepEqual(composerCatalogSelection(changed), composerCatalogSelection(draft));
+  assert.deepEqual(withDraftReasoning(view, changed), { ...resolved, options: { reasoningLevel: "low" } });
+  const limited = viewWith([{ ...resolved, thoughtLevels: ["low"] }], undefined, resolved);
+  assert.deepEqual(withDraftReasoning(limited, draft), resolved);
+  assert.equal(draft.options.reasoningLevel, "high");
 });

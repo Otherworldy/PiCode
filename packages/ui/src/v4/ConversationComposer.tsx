@@ -378,6 +378,7 @@ interface ConversationComposerProps {
   ) => void;
   /** 选中思考深度；同时带上用户操作时看到的模型，避免异步回流后把 thought 归到另一模型。 */
   onSelectThought: (thought: string, modelContext: { provider: string; model: string }) => void;
+  onSelectFastMode: (enabled: boolean) => void;
   onSwitchMode: (mode: string) => void;
   /** 打开当前 session 的 Status panel，并直达 Running 明细。 */
   onOpenRunningBackgroundWorks?: () => void;
@@ -462,6 +463,7 @@ function ConversationComposerImpl({
   onDraftStateChange,
   onStop,
   onSelectModel,
+  onSelectFastMode,
   onSelectThought,
   onSwitchMode,
   onOpenRunningBackgroundWorks,
@@ -1893,6 +1895,7 @@ function ConversationComposerImpl({
             activeConfigPicker={activeConfigPicker}
             onConfigPickerOpenChange={handleConfigPickerOpenChange}
             onSelectModel={onSelectModel}
+            onSelectFastMode={onSelectFastMode}
             onSelectThought={onSelectThought}
             onSwitchMode={onSwitchMode}
             onRecoverCustomModelSelection={onRecoverCustomModelSelection}
@@ -1953,6 +1956,7 @@ function ConversationComposerImpl({
       onSelectModel,
       modelSelectionState,
       modelSelectionView,
+      onSelectFastMode,
       onSelectThought,
       onRecoverCustomModelSelection,
       onSendCompressionCommand,

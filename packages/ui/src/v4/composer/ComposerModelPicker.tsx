@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type ComponentProps } from "react";
+import { ZapIcon } from "lucide-react";
 import type { ZCodeConfigOption } from "@picode/shared";
 import { ModelConfigSelect } from "@/ModelConfigSelect.js";
 import { getComposerThoughtLevelName } from "@/chat-input-toolbar/thoughtLevelOptions.js";
@@ -8,12 +9,17 @@ import {
   isCoarseTouchDevice,
   shouldRestoreChatInputFocusAfterPickerClose,
 } from "@/lib/pickerFocus.js";
-import { ComposerThoughtLevelScale } from "@/v4/composer/ComposerThoughtLevelScale.js";
+import {
+  ComposerThoughtLevelScale,
+  effortStyle,
+  type ComposerFastMode,
+} from "@/v4/composer/ComposerThoughtLevelScale.js";
 
 type Props = ComponentProps<typeof ModelConfigSelect> & {
   fullModelLabel: string;
   thoughtOption: ZCodeConfigOption | null;
   preferredLevel?: string;
+  fastMode?: ComposerFastMode;
   intl: IntlInstance;
   gestureKey: string;
   effortShortcutLabel: string;
@@ -27,6 +33,7 @@ export function ComposerModelPicker({
   fullModelLabel,
   thoughtOption,
   preferredLevel,
+  fastMode,
   intl,
   gestureKey,
   effortShortcutLabel,
@@ -44,16 +51,22 @@ export function ComposerModelPicker({
     })) ?? [];
   const selected = levels.findIndex((entry) => entry.value === thoughtOption?.currentValue);
   const hasLevels = !!menu.normalizedValue && levels.length > 0;
-  const canAdjust = hasLevels && (levels.length > 1 || selected < 0);
-  const showEffort = canAdjust && !menu.disabled && effortOpen;
-  const levelLabel =
-    levels[selected]?.label ?? intl.formatMessage({ id: "chat.toolbar.thoughtLevel.placeholder" });
-  const fullLabel = hasLevels
+  // Fast 独立于档位，即使没有滑轨也需要保留进入面板的入口。
+  const hasFastMode = !!menu.normalizedValue && !!fastMode;
+  const canAdjust = hasFastMode || (hasLevels && (levels.length > 1 || selected < 0));
+  const showEffort = (hasLevels || hasFastMode) && !menu.disabled && effortOpen;
+  const selectedLevel = selected >= 0 ? levels[selected]?.label : undefined;
+  // 未选档位时不把占位当档位拼进提示或读屏名称。
+  const modelLabel = selectedLevel
     ? intl.formatMessage(
         { id: "chat.toolbar.model.withEffort" },
-        { model: fullModelLabel, level: levelLabel },
+        { model: fullModelLabel, level: selectedLevel },
       )
     : fullModelLabel;
+  const fastEnabled = hasFastMode && fastMode.enabled;
+  const fullLabel = fastEnabled
+    ? intl.formatMessage({ id: "chat.toolbar.model.withFastMode" }, { model: modelLabel })
+    : modelLabel;
 
   useLayoutEffect(() => {
     if (effortOpen && !showEffort) onEffortOpenChange(false);
@@ -66,8 +79,32 @@ export function ComposerModelPicker({
         {...menu}
         tooltipTitle={fullLabel}
         suppressTriggerTooltip={showEffort || menu.open}
-        triggerPrimitive={canAdjust && !menu.open ? PopoverTrigger : undefined}
+        triggerPrimitive={(canAdjust || showEffort) && !menu.open ? PopoverTrigger : undefined}
         selectionSummary={menu.normalizedValue ? fullLabel : undefined}
+        triggerIconClassName={fastEnabled ? "hidden" : menu.triggerIconClassName}
+        triggerBadge={
+          <>
+            {fastEnabled && (
+              <ZapIcon
+                data-slot="model-trigger-fast"
+                aria-hidden="true"
+                className="size-3.5 shrink-0 fill-current text-yellow-500"
+              />
+            )}
+            {selectedLevel && (
+              <span
+                aria-hidden="true"
+                data-slot="model-trigger-level"
+                data-composer-collapse-priority="3"
+                style={effortStyle(selected, levels.length - 1)}
+                className="composer-effort-value inline-flex min-w-0 max-w-24 shrink items-center gap-1 data-[composer-compact=true]:hidden group-data-[composer-model-icon=true]/toolbar:hidden"
+              >
+                <span>·</span>
+                <span className="truncate">{selectedLevel}</span>
+              </span>
+            )}
+          </>
+        }
       />
       {showEffort && (
         <PopoverContent
@@ -89,7 +126,7 @@ export function ComposerModelPicker({
             event.preventDefault();
             if (!returnFocus.current) return;
             returnFocus.current = false;
-            // 切换到模型菜单不抢焦点；只有桌面选档或 Escape 才恢复输入焦点。
+            // 切换到模型菜单不抢焦点；只有桌面按 Escape 才恢复输入焦点。
             if (
               menu.focusSelectorOnClose &&
               shouldRestoreChatInputFocusAfterPickerClose({
@@ -109,16 +146,11 @@ export function ComposerModelPicker({
             onOpenModels={() => menu.onOpenChange(true)}
             shortcutLabel={effortShortcutLabel}
             preferredLevel={preferredLevel}
+            fastMode={fastMode}
             levels={levels}
             selected={selected}
             intl={intl}
-            onChoose={(value, close) => {
-              onChooseEffort(value);
-              if (close) {
-                returnFocus.current = true;
-                onEffortOpenChange(false);
-              }
-            }}
+            onChoose={onChooseEffort}
           />
         </PopoverContent>
       )}

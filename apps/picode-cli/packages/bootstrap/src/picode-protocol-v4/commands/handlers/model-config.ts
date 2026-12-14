@@ -121,10 +121,16 @@ async function switchModelConfig(
     const requestedThought = payload.thought.trim();
     const thoughtChanged =
       Boolean(requestedThought) && requestedThought !== previousSelection?.options?.reasoningLevel;
+    // 只切 Fast 时不重新选择模型或重写档位，避免空档位被误当成调档请求。
     // 同值切换收口：命中 runtime 当前值 → noop ACK（config.unchanged），
     // 不得以 accepted 静默吞掉——种子对齐后「UI 显示值 = runtime 真值」成立，
     // 客户端据此区分「已生效」与「本来就是这个值」。
     if (!modelIdentityChanged && !thoughtChanged) {
+      if (record.hosted && payload.fastMode !== undefined &&
+          payload.fastMode !== Boolean(previousSelection?.options?.fastMode)) {
+        await record.hosted.setFastMode(payload.fastMode);
+        return undefined;
+      }
       throw new V4CommandNoopError(CONFIG_UNCHANGED);
     }
     // setModel 前由当前 Environment Registry 确认目标 Provider 可用。
@@ -161,6 +167,9 @@ async function switchModelConfig(
       const result = await setSessionThought(record, requestedThought);
       actualThought = result.thoughtLevel;
       nextModelSelection = createModelSelection(payload.provider, payload.model, actualThought);
+    }
+    if (record.hosted && payload.fastMode !== undefined) {
+      await record.hosted.setFastMode(payload.fastMode);
     }
     await emitSessionModelSelected(record, {
       modelSelection: nextModelSelection,
@@ -303,6 +312,9 @@ export async function applyRequestedSessionConfig(
           traceContext: record.traceContext,
         });
       }
+    }
+    if (record.hosted && requestedSelection?.options?.fastMode !== undefined) {
+      await record.hosted.setFastMode(requestedSelection.options.fastMode);
     }
   });
 

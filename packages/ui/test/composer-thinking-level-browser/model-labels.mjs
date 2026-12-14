@@ -20,6 +20,38 @@ async function assertSingleLineFooter(modelName, fullName, clipped) {
   if (clipped) assert.equal(layout.overflow, "ellipsis");
 }
 
+async function assertCollapsedLevel(trigger, model, level) {
+  const text = await trigger.innerText();
+  assert.equal(
+    text.replace(/\s+/gu, " "),
+    model + " · " + level,
+    "collapsed button shows model and level",
+  );
+  const badge = trigger.locator('[data-slot="model-trigger-level"]');
+  assert.equal(await badge.count(), 1, "level badge rendered for " + model);
+  const layout = await badge.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const rects = Array.from(range.getClientRects(), (rect) => ({ top: rect.top, h: rect.height }));
+    const centers = rects.map((rect) => rect.top + rect.h / 2);
+    return {
+      spread: Math.max(...centers) - Math.min(...centers),
+      height: element.getBoundingClientRect().height,
+      hidden: getComputedStyle(element).display === "none",
+    };
+  });
+  assert.ok(
+    layout.spread < 4 && layout.height <= 26,
+    "level badge stays on one line " + model + " " + JSON.stringify(layout),
+  );
+  assert.equal(layout.hidden, false, "level badge visible in wide layout");
+}
+
+async function assertNoCollapsedLevel(trigger, model) {
+  assert.equal(await trigger.locator('[data-slot="model-trigger-level"]').count(), 0);
+  assert.equal((await trigger.innerText()).replace(/\s+/gu, " "), model);
+}
+
 export async function verifyOverflowOnTouch({ page, modelName, tap, trigger }) {
   const fullName = "Fixture/" + sharedModel;
   await assertSingleLineFooter(modelName, fullName, true);
@@ -33,10 +65,12 @@ export async function verifyOverflowOnTouch({ page, modelName, tap, trigger }) {
 
 export async function verifyComposerModelLabels({ page, trigger, panel, modelName, patch, calls }) {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  assert.equal(await trigger.innerText(), "model-a", "collapsed button shows only the model");
+  await assertCollapsedLevel(trigger, "model-a", "high");
+  assert.equal(await trigger.getAttribute("aria-label"), "Fixture/model-a · high");
   await page.setViewportSize({ width: 375, height: 667 });
   const exampleModel = "codex-aeon/gpt-6.2-astra";
   await patch({ providerId: "magpie", model: exampleModel });
+  await assertCollapsedLevel(trigger, exampleModel, "high");
   await trigger.click();
   await assertSingleLineFooter(modelName, "magpie/" + exampleModel, false);
   const bounds = await panel.boundingBox();
@@ -57,7 +91,7 @@ export async function verifyComposerModelLabels({ page, trigger, panel, modelNam
   ]) {
     await patch({ providerId });
     const fullName = providerName + "/" + sharedModel;
-    assert.equal(await trigger.innerText(), sharedModel);
+    await assertCollapsedLevel(trigger, sharedModel, "high");
     assert.equal(await trigger.getAttribute("aria-label"), fullName + " · high");
     await trigger.hover();
     const tooltip = page.getByRole("tooltip");
@@ -72,6 +106,25 @@ export async function verifyComposerModelLabels({ page, trigger, panel, modelNam
     await panel.waitFor({ state: "hidden" });
     await page.mouse.move(0, 0);
   }
+  if (process.env.PICODE_EFFORT_ARTIFACT_DIR) {
+    for (const theme of ["theme-zai-light", "theme-zai-dark"]) {
+      await page.evaluate((name) => {
+        document.documentElement.className = name;
+      }, theme);
+      await trigger.screenshot({
+        path: `${process.env.PICODE_EFFORT_ARTIFACT_DIR}/trigger-${theme}.png`,
+        animations: "disabled",
+      });
+    }
+    await page.evaluate(() => {
+      document.documentElement.className = "theme-zai-light";
+    });
+  }
+  await patch({ thought: "" });
+  await assertNoCollapsedLevel(trigger, sharedModel);
+  assert.equal(await trigger.getAttribute("aria-label"), "Z.ai Coding Plan/" + sharedModel);
+  await patch({ thought: "retired" });
+  await assertNoCollapsedLevel(trigger, sharedModel);
   await patch({ model: "retired" });
   assert.equal(await trigger.innerText(), "选择模型");
   assert.equal(await trigger.getAttribute("aria-label"), "选择模型");
@@ -79,5 +132,5 @@ export async function verifyComposerModelLabels({ page, trigger, panel, modelNam
   assert.deepEqual(await page.evaluate(() => window.sliderFixture.modelRequests), []);
   await patch({ providerId: "fixture", model: "model-a" });
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  console.log("PASS: model-only trigger, full identity on hover and in the panel across providers");
+  console.log("PASS: model trigger keeps its level, full identity on hover and in the panel");
 }

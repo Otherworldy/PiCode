@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import { verifyFastMode } from "./composer-thinking-level-browser/fast-mode.mjs";
 import { verifyEffortAppearance } from "./composer-thinking-level-browser/appearance.mjs";
 import {
   sharedModel,
@@ -48,12 +49,17 @@ const clickStop = async (index) => {
 };
 const patch = (data) => page.evaluate((data) => window.sliderFixture.patch(data), data);
 const calls = () => page.evaluate(() => window.sliderFixture.calls.map((call) => call.value));
+const clearCalls = () =>
+  page.evaluate(() => {
+    window.sliderFixture.calls.length = 0;
+  });
 const errors = [];
 page.on("pageerror", (error) => errors.push(error.message));
 
 try {
   await page.setViewportSize({ width: 1000, height: 700 });
   await trigger.waitFor();
+  await verifyFastMode({ page, trigger, panel, slider, patch, calls });
   await verifyComposerModelLabels({ page, trigger, panel, modelName, patch, calls });
   const levels = ["low", "medium", "high", "xhigh"];
   await verifyChannelThoughtOrder({
@@ -67,15 +73,13 @@ try {
     calls,
   });
   await patch({ levels, thought: "high" });
-  await page.evaluate(() => {
-    window.sliderFixture.calls.length = 0;
-  });
+  await clearCalls();
 
   assert.equal(await page.getByTestId("chat-thought-level-select-trigger").count(), 0);
   assert.equal(await trigger.count(), 1);
   await trigger.click();
   await slider.waitFor();
-  assert.equal(await trigger.innerText(), "model-a");
+  assert.equal((await trigger.innerText()).replace(/\s+/gu, " "), "model-a · high");
   assert.equal(await trigger.getAttribute("aria-label"), "Fixture/model-a · high");
   assert.equal(await slider.getAttribute("aria-valuetext"), "high");
   assert.equal(await modelName.innerText(), "Fixture/model-a");
@@ -127,6 +131,9 @@ try {
   );
   assert.deepEqual(await calls(), []);
   await restore.click();
+  assert.equal(await readout.innerText(), "medium");
+  await page.mouse.click(2, 2);
+  await panel.waitFor({ state: "hidden" });
   assert.deepEqual(await calls(), ["medium"]);
   for (const preferred of [
     { providerId: "other", modelId: "model-a", options: { reasoningLevel: "high" } },
@@ -145,17 +152,15 @@ try {
     await page.keyboard.press("Escape");
   }
   assert.deepEqual(await calls(), ["medium"]);
-  await page.evaluate(() => {
-    window.sliderFixture.calls.length = 0;
-  });
-  await page.keyboard.press("Escape");
+  await clearCalls();
   await patch({ levels: [] });
+  assert.equal(await trigger.locator('[data-slot="model-trigger-level"]').count(), 0);
   await trigger.click();
   await menu.getByText("Fixture/model-a", { exact: true }).waitFor();
   assert.equal(await slider.count(), 0);
   await page.keyboard.press("Escape");
   await patch({ levels: ["high"], thought: "high" });
-  assert.equal(await trigger.innerText(), "model-a");
+  assert.equal((await trigger.innerText()).replace(/\s+/gu, " "), "model-a · high");
   await trigger.click();
   await menu.getByText("Fixture/model-a · high", { exact: true }).waitFor();
   assert.equal(await slider.count(), 0);
@@ -165,6 +170,9 @@ try {
   assert.equal(await slider.count(), 0);
   assert.deepEqual(await calls(), []);
   await panel.getByRole("button", { name: "使用 high", exact: true }).click();
+  assert.equal(await readout.innerText(), "high");
+  await trigger.click();
+  await panel.waitFor({ state: "hidden" });
   assert.deepEqual(await calls(), ["high"]);
   await patch({ levels: ["Deliberate", "Quick"], thought: "" });
   await trigger.click();
@@ -179,7 +187,6 @@ try {
   assert.equal(await slider.getAttribute("aria-valuetext"), "选择思考档位");
   await clickStop(0);
   assert.deepEqual(await calls(), ["high", "Deliberate"]);
-  await trigger.click();
   assert.deepEqual(await railPaint(), paints.get("low"));
   await patch({ thought: "Quick" });
   assert.deepEqual(await railPaint(), paints.get("xhigh"));
@@ -195,9 +202,7 @@ try {
       session: "session-a",
       disabled: false,
     });
-    await page.evaluate(() => {
-      window.sliderFixture.calls.length = 0;
-    });
+    await clearCalls();
     await trigger.click();
     await slider.waitFor();
   };
@@ -242,7 +247,6 @@ try {
   await page.mouse.up();
   assert.deepEqual(await calls(), ["xhigh"]);
   assert.deepEqual(await page.evaluate(() => window.sliderFixture.modelRequests), []);
-  await trigger.click();
   assert.deepEqual(await railPaint(), paints.get("xhigh"));
   await clickStop(3);
   assert.deepEqual(await calls(), ["xhigh"]);
@@ -381,16 +385,16 @@ try {
   assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 375);
   await touch("touchStart", await point("medium"));
   await touch("touchEnd");
-  await panel.waitFor({ state: "hidden" });
+  assert.equal(await readout.innerText(), "medium");
   assert.equal(await editor.evaluate((el) => el === document.activeElement), false);
-  await tap(trigger);
-  await slider.waitFor();
   await touch("touchStart", await point("medium"));
   await touch("touchMove", await point("xhigh"));
   assert.deepEqual(await railPaint(), paints.get("xhigh"));
   assert.equal(await slider.getAttribute("aria-valuetext"), "xhigh");
   assert.equal((await calls()).at(-1), "medium");
   await touch("touchEnd");
+  assert.equal(await readout.innerText(), "xhigh");
+  await tap(trigger);
   await panel.waitFor({ state: "hidden" });
   assert.deepEqual(await calls(), ["medium", "xhigh"]);
   assert.equal(await editor.evaluate((el) => el === document.activeElement), false);
