@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.0.1](https://github.com/Otherworldy/PiCode/compare/v5.0.0...v5.0.1) (2026-12-15)
+
+### 新功能
+
+* **chat** 接入会话 Fast 模式并修复连续调档时弹窗关闭 ([5e8904a](https://github.com/Otherworldy/PiCode/commit/5e8904aa397fe09db7236f3b51fabe28e50757cb))
+
+* **plugins** 开放聊天模型弹窗的原生插件挂载点 ([24da13a](https://github.com/Otherworldy/PiCode/commit/24da13ae2305f61fa33e33d716b96c39594628de))
+
+* **subagents** 支持逐个开关内置子代理并过滤模型可用角色 ([4ebb704](https://github.com/Otherworldy/PiCode/commit/4ebb704baf2c194cb4343c8b776de6682cc0fae7))
+
 ## [5.0.0](https://github.com/Otherworldy/PiCode/compare/v4.0.0...v5.0.0) (2026-12-10)
 
 ### 重大变更
