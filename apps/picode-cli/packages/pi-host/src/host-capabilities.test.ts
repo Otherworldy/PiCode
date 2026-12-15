@@ -60,6 +60,31 @@ test("extension tool names pass through exactly and wildcard uses available tool
   assert.deepEqual(piToolNamesForAgent(["*"], available), available);
 });
 
+test("stale names cannot dispatch disabled roles or use a failed catalog read", async () => {
+  const scout = { name: "scout", description: "search", systemPrompt: "look" };
+  let available = [scout];
+  let failed = false;
+  const [tool] = await createCapabilityTools({
+    cwd: "D:/work",
+    ports: {
+      listSubagents: async () => {
+        if (failed) throw new Error("unavailable");
+        return available;
+      },
+    },
+    runSubagent: async () => assert.fail("disabled subagent launched"),
+  });
+  const invoke = async (background: boolean) =>
+    (await tool.execute("1", { agent: "scout", task: "look", run_in_background: background }, undefined))
+      .content[0]?.text;
+  available = [{ ...scout, name: "custom" }];
+  assert.match(await invoke(false), /Available: custom$/);
+  available = [];
+  assert.doesNotMatch(await invoke(true), /worker|delegate/);
+  failed = true;
+  assert.match(await invoke(false), /unavailable/i);
+});
+
 test("capability tools call PiCode subagents", async () => {
   const calls: string[] = [];
   const options: Array<{ signal?: AbortSignal; background?: boolean }> = [];

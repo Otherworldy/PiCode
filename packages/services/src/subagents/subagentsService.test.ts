@@ -12,12 +12,53 @@ async function builtInAgent(service: ReturnType<typeof createSubagentsService>, 
   return agent;
 }
 
+test("built-in toggles persist independently and preserve tool overrides", async (t) => {
+  const homeDir = await mkdtemp(join(tmpdir(), "subagents-service-"));
+  t.after(() => rm(homeDir, { recursive: true, force: true }));
+  const options = { homeDir, isDesktopRuntime: true };
+  const service = createSubagentsService(options);
+  const scout = await builtInAgent(service, "scout");
+  assert.equal(scout.enabled, true);
+  await Promise.all([
+    service.setEnabled({ agentId: scout.id, enabled: false }),
+    service.setBuiltInToolOverride({ agentName: "scout", tools: ["read"] }),
+    service.setEnabled({ agentId: scout.id, enabled: false }),
+  ]);
+
+  const reopened = createSubagentsService(options);
+  const disabled = await builtInAgent(reopened, "scout");
+  assert.equal(disabled.enabled, false);
+  assert.equal(disabled.readOnly, true);
+  assert.equal((await builtInAgent(reopened, "worker")).enabled, true);
+  const runtime = await reopened.list({ workspacePath: homeDir, mode: "allRuntimeScopes" });
+  assert.equal(runtime.agents.find((agent) => agent.id === scout.id)?.enabled, false);
+  await reopened.setEnabled({ agentId: scout.id, enabled: true });
+  const restored = await builtInAgent(reopened, "scout");
+  assert.equal(restored.enabled, true);
+  assert.deepEqual(restored.tools, ["read"]);
+});
+
+test("a toggle refuses to overwrite unreadable state", async (t) => {
+  const homeDir = await mkdtemp(join(tmpdir(), "subagents-service-"));
+  t.after(() => rm(homeDir, { recursive: true, force: true }));
+  const service = createSubagentsService({ homeDir, isDesktopRuntime: true });
+  const scout = await builtInAgent(service, "scout");
+  const directory = join(homeDir, ".PiCode", "v2");
+  await mkdir(directory, { recursive: true });
+  const file = join(directory, "agents-state.json");
+  for (const broken of ['{"disabledAgentIds":[', '{"disabledAgentIds":"invalid"}']) {
+    await writeFile(file, broken);
+    await assert.rejects(service.setEnabled({ agentId: scout.id, enabled: true }));
+    assert.equal(await readFile(file, "utf8"), broken);
+  }
+});
+
 test("built-in tool override is stored, applied and cleared", async () => {
   const homeDir = await mkdtemp(join(tmpdir(), "subagents-service-"));
   const service = createSubagentsService({ homeDir, isDesktopRuntime: true });
 
   const before = await builtInAgent(service, "researcher");
-  assert.ok(before.tools?.includes("one_search"));
+  assert.ok(!before.tools?.includes("one_search"));
   assert.equal(before.toolsOverride, undefined);
 
   await service.setBuiltInToolOverride({
@@ -39,7 +80,7 @@ test("built-in tool override is stored, applied and cleared", async () => {
   await service.setBuiltInToolOverride({ agentName: "researcher", tools: null });
   const cleared = await builtInAgent(service, "researcher");
   assert.equal(cleared.toolsOverride, undefined);
-  assert.ok(cleared.tools?.includes("web_fetch"));
+  assert.deepEqual(cleared.tools, before.tools);
 });
 
 test("inherit and excludeTools shape the effective built-in tools", async () => {

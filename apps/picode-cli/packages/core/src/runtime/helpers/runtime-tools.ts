@@ -59,6 +59,7 @@ function registerRuntimeBuiltInTools(runtime: AgentRuntimeInternal, deps: AgentR
     embeddedSearchEnabled: resolveRuntimeEmbeddedSearchEnabled(runtime),
     agentProfiles: runtime.config.subagents?.profiles,
     builtInToolOverrides: runtime.config.subagents?.builtInToolOverrides,
+    disabledBuiltInNames: runtime.config.subagents?.disabledBuiltInNames,
     allowedTools: resolveBuiltInToolAllowlist(runtime.config),
     disallowedTools: runtime.config.toolDisallowlist,
   });

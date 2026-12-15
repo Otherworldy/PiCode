@@ -3,6 +3,11 @@ import { chmod, lstat, readFile, readdir, realpath, rename, rm, writeFile } from
 import { basename, dirname, join } from "node:path";
 import { migrateSubagentMarkdownProvider } from "../subagent-markdown-selection.js";
 import { importSubagentStateSelections } from "../subagent-state-migration.js";
+import {
+  parseBuiltInSubagentModelSelectionOverrides,
+  parseBuiltInSubagentToolOverrides,
+  parsePluginSubagentModelSelectionOverrides,
+} from "../subagents-types.js";
 import { withFileLock } from "./privateFilePersistence.js";
 
 interface SubagentMarkdownMigrationResult {
@@ -10,13 +15,47 @@ interface SubagentMarkdownMigrationResult {
   failures: Array<{ path: string; error: unknown }>;
 }
 
+function parseStateRecord(raw: string) {
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new SyntaxError("Invalid subagent state");
+  }
+  const state = parsed as Record<string, unknown>;
+  if (state.disabledAgentIds !== undefined && !Array.isArray(state.disabledAgentIds)) {
+    throw new SyntaxError("Invalid disabledAgentIds in subagent state");
+  }
+  return state as Record<string, unknown> & { disabledAgentIds?: unknown[] };
+}
+
+/** 仅首次使用时允许空状态。损坏文件不能被开关写回覆盖，也不能让停用角色恢复。 */
+export async function readSubagentStateFile(path: string) {
+  await migrateSubagentStateFile(path);
+  const raw = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return "{}";
+    throw error;
+  });
+  const state = parseStateRecord(raw);
+  return {
+    ...state,
+    builtInModelSelectionOverrides: parseBuiltInSubagentModelSelectionOverrides(
+      state.builtInModelSelectionOverrides,
+    ),
+    builtInToolOverrides: parseBuiltInSubagentToolOverrides(state.builtInToolOverrides),
+    pluginAgentModelSelectionOverrides: parsePluginSubagentModelSelectionOverrides(
+      state.pluginAgentModelSelectionOverrides,
+    ),
+    disabledAgentIds: (state.disabledAgentIds ?? []).filter(
+      (id): id is string => typeof id === "string" && id.trim().length > 0,
+    ),
+  };
+}
+
 /** 共享原子导入边界：JSON 的旧字段只在这里解释，完成落盘后 reader 只读当前字段。 */
 export async function migrateSubagentStateFile(path: string): Promise<void> {
   try {
     await migrateFile(path, (original) => {
-      const parsed: unknown = JSON.parse(original);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return original;
-      const next = importSubagentStateSelections(parsed as Record<string, unknown>);
+      const parsed = parseStateRecord(original);
+      const next = importSubagentStateSelections(parsed);
       return JSON.stringify(next) === JSON.stringify(parsed)
         ? original
         : JSON.stringify(next, null, 2);

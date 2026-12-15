@@ -141,6 +141,7 @@ export interface AgentRuntimeConfig {
     profiles?: readonly AgentProfile[];
     builtInModelSelectionOverrides?: BuiltInSubagentModelSelectionOverrides;
     builtInToolOverrides?: BuiltInSubagentToolOverrides;
+    disabledBuiltInNames?: readonly string[];
   };
   toolAllowlist?: readonly string[];
   toolDisallowlist?: readonly string[];

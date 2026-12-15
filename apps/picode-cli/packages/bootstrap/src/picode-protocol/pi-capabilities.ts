@@ -662,6 +662,7 @@ export function createPiCapabilityPorts(
         workingDirectory: cwd,
       });
       return normalizeAgentProfiles(loaded.profiles, {
+        disabledBuiltInNames: loaded.disabledBuiltInNames,
         builtInModelSelectionOverrides: loaded.builtInModelSelectionOverrides,
         builtInToolOverrides: loaded.builtInToolOverrides,
       }).map(toZcodeSubagentProfile);

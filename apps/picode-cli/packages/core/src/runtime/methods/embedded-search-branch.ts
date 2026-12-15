@@ -29,6 +29,7 @@ export function refreshBranchAwareBuiltInTools(runtime: AgentRuntimeInternal): v
     embeddedSearchEnabled,
     agentProfiles: runtime.config.subagents?.profiles,
     builtInToolOverrides: runtime.config.subagents?.builtInToolOverrides,
+    disabledBuiltInNames: runtime.config.subagents?.disabledBuiltInNames,
     allowedTools: resolveBuiltInToolAllowlist(runtime.config),
     disallowedTools: runtime.config.toolDisallowlist,
     silentDuplicateWarnings: true,

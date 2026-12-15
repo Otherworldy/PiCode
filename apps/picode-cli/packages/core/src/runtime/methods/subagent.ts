@@ -71,6 +71,7 @@ export function createDefaultSubagentPort(
     profiles: this.config.subagents?.profiles,
     builtInModelSelectionOverrides: this.config.subagents?.builtInModelSelectionOverrides,
     builtInToolOverrides: this.config.subagents?.builtInToolOverrides,
+    disabledBuiltInNames: this.config.subagents?.disabledBuiltInNames,
     runtimeTaskRegistry: this.runtimeTaskRegistry,
     emitParentEvent: async (event, traceContext) => {
       if (isStaleBranchRuntimeTaskEvent(this, event)) return;

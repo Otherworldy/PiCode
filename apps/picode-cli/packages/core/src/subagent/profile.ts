@@ -83,12 +83,14 @@ export function normalizeAgentProfiles(
   options: {
     builtInModelSelectionOverrides?: BuiltInSubagentModelSelectionOverrides;
     builtInToolOverrides?: BuiltInSubagentToolOverrides;
+    disabledBuiltInNames?: readonly string[];
   } = {},
 ): AgentProfile[] {
   const overrides = options.builtInModelSelectionOverrides ?? {};
   const toolOverrides = options.builtInToolOverrides ?? {};
   const active = new Map<string, AgentProfile>();
   for (const agent of BUILT_IN_SUBAGENTS) {
+    if (options.disabledBuiltInNames?.includes(agent.name)) continue;
     const modelSelection = overrides[agent.name];
     const toolOverride = toolOverrides[agent.name];
     const base =
@@ -112,6 +114,9 @@ export function normalizeAgentProfiles(
     });
   }
   for (const profile of profiles) {
+    if (profile.source === "built-in" && options.disabledBuiltInNames?.includes(profile.name)) {
+      continue;
+    }
     active.set(profile.name, profile);
   }
   return Array.from(active.values());
@@ -122,11 +127,10 @@ export function formatAgentProfilesForPrompt(
   options: {
     embeddedSearchEnabled?: boolean;
     builtInToolOverrides?: BuiltInSubagentToolOverrides;
+    disabledBuiltInNames?: readonly string[];
   } = {},
 ): string | null {
-  const active = normalizeAgentProfiles(profiles, {
-    builtInToolOverrides: options.builtInToolOverrides,
-  });
+  const active = normalizeAgentProfiles(profiles, options);
   if (active.length === 0) return null;
 
   return [

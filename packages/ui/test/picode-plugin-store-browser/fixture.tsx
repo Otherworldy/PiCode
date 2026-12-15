@@ -502,11 +502,16 @@ const nativePluginPageService = {
   },
 };
 const subagentToolWrites: unknown[] = [];
+let scoutEnabled = true;
 const subagentToolFixture = {
   subagentsService: {
     async list() {
       const scout = BUILT_IN_SUBAGENTS.find((agent) => agent.name === "scout")!;
-      return { agents: [{ ...scout, id: scout.name, scope: "built-in", source: "built-in", enabled: true, readOnly: true }], pluginAgents: [], capability: { userScopeAvailable: true } };
+      return { agents: [{ ...scout, id: "built-in:built-in:scout", scope: "built-in", source: "built-in", enabled: scoutEnabled, readOnly: true }], pluginAgents: [], capability: { userScopeAvailable: true } };
+    },
+    async setEnabled({ agentId, enabled }: { agentId: string; enabled: boolean }) {
+      if (agentId !== "built-in:built-in:scout") throw new Error("wrong subagent id");
+      scoutEnabled = enabled;
     },
     async setBuiltInModelOverride() {},
     async setBuiltInToolOverride(input: unknown) { subagentToolWrites.push(input); },

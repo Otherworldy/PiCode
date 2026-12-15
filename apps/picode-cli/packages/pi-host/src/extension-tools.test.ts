@@ -104,11 +104,14 @@ test("extension tools are sent upstream with PiCode tools", async () => {
       refreshOnCreate: false,
       allowModelNetwork: false,
     });
+    const scout = { name: "scout", description: "inspect", systemPrompt: "inspect" };
+    const custom = { name: "custom", description: "summarize", systemPrompt: "summarize" };
+    let agents = [scout, custom];
     const session = await createSdkSessionFactory({
       agentDir,
       modelRuntime,
       capabilities: {
-        listSubagents: async () => [],
+        listSubagents: async () => agents,
       },
     })({
       sessionId: "ext-tools",
@@ -120,9 +123,26 @@ test("extension tools are sent upstream with PiCode tools", async () => {
     await session.setModel?.("mock", "mock-model", "off");
     assert.equal(session.thinkingLevel, "off");
     assert.deepEqual(session.thoughtLevels?.(), ["off"]);
-    await session.prompt("Reply with ok.");
-    await session.waitTurn?.();
-    session.dispose();
+    try {
+      for (const current of [[scout, custom], [custom], [], [scout]]) {
+        agents = current;
+        await session.prompt("Reply with ok.");
+        await session.waitTurn?.();
+        const { tools } = JSON.parse(bodies.at(-1) ?? "{}");
+        const tool = tools?.find(
+          (item: { function: { name: string } }) => item.function.name === "picode_subagent",
+        );
+        assert.equal(Boolean(tool), current.length > 0);
+        for (const role of [scout, custom]) {
+          assert.equal(
+            Boolean(tool?.function.description.includes(`- ${role.name}:`)),
+            current.includes(role),
+          );
+        }
+      }
+    } finally {
+      session.dispose();
+    }
     const payload = JSON.parse(bodies[0] ?? "{}") as {
       tools?: Array<{ function?: { name?: string } }>;
     };

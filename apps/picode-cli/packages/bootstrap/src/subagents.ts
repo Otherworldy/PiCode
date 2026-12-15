@@ -1,7 +1,7 @@
 import { ensureAppDataDir } from "@picode/shared/node";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { migrateUserSubagentMarkdown, migrateSubagentStateFile } from "@picode/shared/node";
+import { migrateUserSubagentMarkdown, readSubagentStateFile } from "@picode/shared/node";
 import {
   parseAgentProfileFromMarkdown,
   type AgentProfile,
@@ -12,9 +12,6 @@ import {
   BUILT_IN_SUBAGENT_NAMES,
   createAgentStateId,
   createPluginAgentStateId,
-  parseBuiltInSubagentModelSelectionOverrides,
-  parseBuiltInSubagentToolOverrides,
-  parsePluginSubagentModelSelectionOverrides,
   type BuiltInSubagentModelSelectionOverrides,
   type BuiltInSubagentToolOverrides,
   type PluginSubagentModelSelectionOverrides,
@@ -27,6 +24,7 @@ interface LoadZCodeAgentProfilesInput {
 }
 
 interface LoadZCodeAgentProfilesResult {
+  disabledBuiltInNames: readonly string[];
   builtInModelSelectionOverrides: BuiltInSubagentModelSelectionOverrides;
   builtInToolOverrides: BuiltInSubagentToolOverrides;
   pluginAgentModelSelectionOverrides: PluginSubagentModelSelectionOverrides;
@@ -54,7 +52,6 @@ export async function loadZCodeAgentProfiles(
   input: LoadZCodeAgentProfilesInput,
 ): Promise<LoadZCodeAgentProfilesResult> {
   const migration = await migrateUserSubagentMarkdown(join(input.storageRoot, "agents"));
-  await migrateSubagentStateFile(join(input.storageRoot, "v2", "agents-state.json"));
   const roots = [
     { path: join(input.storageRoot, "agents"), source: "user" as const },
     { path: join(ensureAppDataDir(input.workingDirectory), "agents"), source: "project" as const },
@@ -72,7 +69,15 @@ export async function loadZCodeAgentProfiles(
       error: String(failure.error),
     });
   }
-  const agentState = readAgentState(input.storageRoot);
+  const agentState = await readSubagentStateFile(
+    join(input.storageRoot, "v2", "agents-state.json"),
+  ).catch(() => {
+    input.logger?.warn("Subagent state unavailable, disabling built-in roles", {
+      module: "bootstrap.subagents",
+    });
+    return undefined;
+  });
+  const disabledAgentIds = new Set(agentState?.disabledAgentIds);
   const profiles: AgentProfile[] = [];
 
   for (const root of roots) {
@@ -94,7 +99,7 @@ export async function loadZCodeAgentProfiles(
       }
       if (result.profile) {
         const profile = sanitizeProjectAgentProfile(result.profile);
-        if (isDisabledUserProfile(profile, agentState.disabledAgentIds)) {
+        if (isDisabledUserProfile(profile, disabledAgentIds)) {
           continue;
         }
         profiles.push(profile);
@@ -109,9 +114,14 @@ export async function loadZCodeAgentProfiles(
   });
 
   return {
-    builtInModelSelectionOverrides: agentState.builtInModelSelectionOverrides,
-    builtInToolOverrides: agentState.builtInToolOverrides,
-    pluginAgentModelSelectionOverrides: agentState.pluginAgentModelSelectionOverrides,
+    disabledBuiltInNames: agentState
+      ? BUILT_IN_SUBAGENT_NAMES.filter((name) =>
+          disabledAgentIds.has(createAgentStateId({ name, scope: "built-in", source: "built-in" })),
+        )
+      : BUILT_IN_SUBAGENT_NAMES,
+    builtInModelSelectionOverrides: agentState?.builtInModelSelectionOverrides ?? {},
+    builtInToolOverrides: agentState?.builtInToolOverrides ?? {},
+    pluginAgentModelSelectionOverrides: agentState?.pluginAgentModelSelectionOverrides ?? {},
     diagnostics,
     profiles,
   };
@@ -186,6 +196,7 @@ export function loadPluginAgentProfiles(
   });
 
   return {
+    disabledBuiltInNames: [],
     builtInModelSelectionOverrides: {},
     builtInToolOverrides: {},
     pluginAgentModelSelectionOverrides: {},
@@ -253,52 +264,6 @@ function countBareProfileNames(
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
   return counts;
-}
-
-function readAgentState(storageRoot: string): {
-  builtInModelSelectionOverrides: BuiltInSubagentModelSelectionOverrides;
-  builtInToolOverrides: BuiltInSubagentToolOverrides;
-  pluginAgentModelSelectionOverrides: PluginSubagentModelSelectionOverrides;
-  disabledAgentIds: Set<string>;
-} {
-  try {
-    const raw = readFileSync(join(storageRoot, "v2", "agents-state.json"), "utf8");
-    const parsed = JSON.parse(raw) as {
-      builtInModelSelectionOverrides?: unknown;
-      builtInToolOverrides?: unknown;
-      pluginAgentModelSelectionOverrides?: unknown;
-      disabledAgentIds?: unknown;
-    };
-    return {
-      pluginAgentModelSelectionOverrides: parsePluginSubagentModelSelectionOverrides(
-        parsed.pluginAgentModelSelectionOverrides,
-      ),
-      builtInModelSelectionOverrides: normalizeBuiltInSelectionOverrides(
-        parsed.builtInModelSelectionOverrides,
-      ),
-      builtInToolOverrides: parseBuiltInSubagentToolOverrides(parsed.builtInToolOverrides),
-      disabledAgentIds: new Set(
-        Array.isArray(parsed.disabledAgentIds)
-          ? parsed.disabledAgentIds.filter(
-              (id): id is string => typeof id === "string" && id.trim().length > 0,
-            )
-          : [],
-      ),
-    };
-  } catch {
-    return {
-      builtInModelSelectionOverrides: {},
-      builtInToolOverrides: {},
-      pluginAgentModelSelectionOverrides: {},
-      disabledAgentIds: new Set(),
-    };
-  }
-}
-
-function normalizeBuiltInSelectionOverrides(
-  structured: unknown,
-): BuiltInSubagentModelSelectionOverrides {
-  return parseBuiltInSubagentModelSelectionOverrides(structured);
 }
 
 function isDisabledUserProfile(
