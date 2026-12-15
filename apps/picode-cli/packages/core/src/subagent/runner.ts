@@ -124,6 +124,7 @@ export interface ExploreSubagentPortOptions {
   profiles?: readonly AgentProfile[];
   builtInModelSelectionOverrides?: import("@picode/shared").BuiltInSubagentModelSelectionOverrides;
   builtInToolOverrides?: import("@picode/shared").BuiltInSubagentToolOverrides;
+  disabledBuiltInNames?: readonly string[];
   runtimeTaskRegistry?: RuntimeTaskRegistry;
   createAgentId?: () => string;
   getAllowedTools?: (profile: AgentProfile) => readonly string[];
@@ -136,10 +137,7 @@ export function createExploreSubagentPort(options: ExploreSubagentPortOptions): 
   const registry = options.runtimeTaskRegistry ?? new InMemoryRuntimeTaskRegistry();
   const abortControllers = new Map<string, AbortController>();
   const borrowedForegroundAgentIds = new Set<string>();
-  const profiles = normalizeAgentProfiles(options.profiles ?? [], {
-    builtInModelSelectionOverrides: options.builtInModelSelectionOverrides,
-    builtInToolOverrides: options.builtInToolOverrides,
-  });
+  const profiles = normalizeAgentProfiles(options.profiles ?? [], options);
   const autoBackgroundMs = normalizeAutoBackgroundMs(options.autoBackgroundMs);
 
   const port: SubagentPort & { start: NonNullable<SubagentPort["start"]> } = {

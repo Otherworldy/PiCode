@@ -7,6 +7,14 @@ try {
   page.setDefaultTimeout(5_000);
   await page.goto(`${fixture.pageUrl}?locale=en-US&subagent-tools=1`);
   const row = page.getByTestId("subagent-row-scout");
+  const toggle = row.getByRole("switch", { name: "Toggle scout" });
+  await row.getByRole("switch", { checked: true }).waitFor();
+  await toggle.click();
+  await row.getByRole("switch", { checked: false }).waitFor();
+  assert.equal(await row.getByRole("button", { name: /delete/i }).count(), 0);
+  await toggle.press("Space");
+  await row.getByRole("switch", { checked: true }).waitFor();
+  console.log("PASS built-in switch toggles without opening the editor");
   await row.press("Enter");
   const native = page.getByRole("checkbox", { name: /native_probe.*PiCode plugin/ });
   await native.waitFor();

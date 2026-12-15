@@ -147,12 +147,8 @@ function isEditableUserAgent(agent: AgentSummary): boolean {
   );
 }
 
-// runtime 只对 user scope 应用 disabledAgentIds（CLI 侧 isDisabledUserProfile 对
-// source !== "user" 直接返回 false，workspace profile 的 source 是 "project"），服务端
-// attachEnabledState 也据此对非 user scope 恒返回 enabled: true。因此 workspace agent 不能
-// 展示启用开关——点了会静默回弹，还会往 user 级 agents-state.json 写入永不生效的记录。
 function supportsEnabledToggle(agent: AgentSummary): boolean {
-  return isEditableUserAgent(agent) && agent.scope === "user";
+  return isBuiltInAgent(agent) || (agent.scope === "user" && isEditableUserAgent(agent));
 }
 
 function isBuiltInAgent(agent: Pick<AgentSummary, "scope" | "source">): boolean {
@@ -1771,14 +1767,20 @@ export function SubagentsSection({ onManageModels }: SubagentsSectionProps) {
           agentId: agent.id,
           enabled,
         });
-        await Promise.all([refresh(), refreshMentionStore()]);
+        // 用户级设置没有目标路径，按已连接的本地工作区刷新输入框，避免同路径远端误用本地状态。
+        await Promise.all([
+          refresh(),
+          ...workspaceTabs.map(({ workspacePath }) =>
+            refreshLoadedSubagentsStoreForWorkspace({ workspacePath, subagentsService }),
+          ),
+        ]);
       } catch (toggleError) {
         toast(toggleError instanceof Error ? toggleError.message : String(toggleError));
       } finally {
         setOperatingAgentId(null);
       }
     },
-    [refresh, refreshMentionStore, subagentsService],
+    [refresh, subagentsService, workspaceTabs],
   );
 
   const handleModelOverrideChange = useCallback(

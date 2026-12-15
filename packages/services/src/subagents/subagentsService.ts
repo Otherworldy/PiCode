@@ -12,9 +12,6 @@ import {
   BUILT_IN_SUBAGENT_NAMES,
   createAgentStateId,
   createPluginAgentStateId,
-  parseBuiltInSubagentModelSelectionOverrides,
-  parseBuiltInSubagentToolOverrides,
-  parsePluginSubagentModelSelectionOverrides,
   DEFAULT_ENABLED_OFFICIAL_PLUGIN_IDS,
   ZCODE_OFFICIAL_PLUGIN_MARKETPLACE_ID,
   type AgentCreateParams,
@@ -31,7 +28,6 @@ import {
   type BuiltInSubagentToolOverrideParams,
   type BuiltInSubagentToolOverrides,
   type PluginSubagentModelOverrideParams,
-  type PluginSubagentModelSelectionOverrides,
   type SubAgentConfig,
   type SubagentsListMode,
   type ZCodeProvider,
@@ -51,21 +47,14 @@ import { atomicWriteText } from "#src/fs/atomicFileUtils.js";
 import {
   migrateUserSubagentMarkdown,
   migrateSubagentStateFile,
+  readSubagentStateFile,
   scanOfficialPluginCacheRoots,
 } from "@picode/shared/node";
 import { createServiceLogger } from "#src/logger/serviceLogger.js";
 
 const subagentLogger = createServiceLogger("subagents");
 
-interface AgentsStateFile {
-  builtInModelSelectionOverrides: BuiltInSubagentModelSelectionOverrides;
-  builtInToolOverrides: BuiltInSubagentToolOverrides;
-  pluginAgentModelSelectionOverrides: PluginSubagentModelSelectionOverrides;
-  disabledAgentIds: string[];
-  // 仅供旧版本回滚保留；新版存在选择字段后，禁止再从这两个字段恢复覆盖。
-  builtInModelOverrides?: unknown;
-  builtInThoughtLevelOverrides?: unknown;
-}
+type AgentsStateFile = Awaited<ReturnType<typeof readSubagentStateFile>>;
 
 interface InstalledPluginsStateFile {
   plugins?: unknown;
@@ -145,15 +134,6 @@ function resolveBuiltInTools(
   };
 }
 
-function emptyAgentsState(): AgentsStateFile {
-  return {
-    builtInModelSelectionOverrides: {},
-    builtInToolOverrides: {},
-    pluginAgentModelSelectionOverrides: {},
-    disabledAgentIds: [],
-  };
-}
-
 async function exists(path: string): Promise<boolean> {
   try {
     await access(path);
@@ -164,34 +144,7 @@ async function exists(path: string): Promise<boolean> {
 }
 
 async function readAgentStateFile(options?: SubagentsServiceOptions): Promise<AgentsStateFile> {
-  await migrateSubagentStateFile(await resolveSubagentStateFile(options));
-  try {
-    const raw = await readFile(await resolveSubagentStateFile(options), "utf-8");
-    const parsed = JSON.parse(raw) as {
-      builtInModelSelectionOverrides?: unknown;
-      builtInToolOverrides?: unknown;
-      pluginAgentModelSelectionOverrides?: unknown;
-      builtInModelOverrides?: unknown;
-      builtInThoughtLevelOverrides?: unknown;
-      disabledAgentIds?: unknown;
-    };
-    const selections = normalizeBuiltInSelectionOverrides(parsed.builtInModelSelectionOverrides);
-    return {
-      ...parsed,
-      builtInModelSelectionOverrides: selections,
-      builtInToolOverrides: parseBuiltInSubagentToolOverrides(parsed.builtInToolOverrides),
-      pluginAgentModelSelectionOverrides: parsePluginSubagentModelSelectionOverrides(
-        parsed.pluginAgentModelSelectionOverrides,
-      ),
-      disabledAgentIds: Array.isArray(parsed.disabledAgentIds)
-        ? parsed.disabledAgentIds.filter(
-            (id): id is string => typeof id === "string" && id.trim().length > 0,
-          )
-        : [],
-    };
-  } catch {
-    return emptyAgentsState();
-  }
+  return readSubagentStateFile(await resolveSubagentStateFile(options));
 }
 
 async function writeAgentStateFile(
@@ -294,7 +247,8 @@ function attachEnabledState(agents: AgentSummary[], state: AgentsStateFile): Age
   const disabledSet = new Set(state.disabledAgentIds);
   return agents.map((agent) => ({
     ...agent,
-    enabled: agent.scope === "user" ? !disabledSet.has(agent.id) : true,
+    enabled:
+      agent.scope === "user" || agent.scope === "built-in" ? !disabledSet.has(agent.id) : true,
   }));
 }
 
@@ -554,12 +508,6 @@ function applyPluginAgentOverrides(agent: AgentSummary, state: AgentsStateFile):
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function normalizeBuiltInSelectionOverrides(
-  structured: unknown,
-): BuiltInSubagentModelSelectionOverrides {
-  return parseBuiltInSubagentModelSelectionOverrides(structured);
 }
 
 export function createSubagentsService(options?: SubagentsServiceOptions): ISubagentsService & {

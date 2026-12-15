@@ -41,6 +41,7 @@ export function resolveAppRuntimeConfig(input: {
   builtInMcpServers?: Record<string, McpServerConfig>;
   builtInSubagentModelSelectionOverrides?: BuiltInSubagentModelSelectionOverrides;
   builtInSubagentToolOverrides?: BuiltInSubagentToolOverrides;
+  disabledBuiltInSubagentNames?: readonly string[];
   pluginHooks?: Partial<Record<HookEventName, HookMatcherConfig[]>>;
   pluginMcpServers?: Record<string, McpServerConfig>;
   pluginRuntimeFeatures?: AgentRuntimeConfig["runtimeFeatures"];
@@ -178,6 +179,8 @@ export function resolveAppRuntimeConfig(input: {
         ...(input.builtInSubagentToolOverrides ?? {}),
         ...(options.runtimeConfig?.subagents?.builtInToolOverrides ?? {}),
       }),
+      disabledBuiltInNames:
+        options.runtimeConfig?.subagents?.disabledBuiltInNames ?? input.disabledBuiltInSubagentNames,
       profiles: [...(options.runtimeConfig?.subagents?.profiles ?? []), ...subagentProfiles],
     },
     memory: {

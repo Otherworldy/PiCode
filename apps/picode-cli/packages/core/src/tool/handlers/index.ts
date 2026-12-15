@@ -89,6 +89,7 @@ interface RegisterBuiltInToolsOptions {
   embeddedSearchEnabled?: boolean;
   agentProfiles?: readonly AgentProfile[];
   builtInToolOverrides?: import("@picode/shared").BuiltInSubagentToolOverrides;
+  disabledBuiltInNames?: readonly string[];
   allowedTools?: readonly string[];
   disallowedTools?: readonly string[];
   silentDuplicateWarnings?: boolean;
@@ -170,6 +171,7 @@ function resolveBuiltInToolEntryForBranch(
       embeddedSearchEnabled: options.embeddedSearchEnabled,
       profiles: options.agentProfiles,
       builtInToolOverrides: options.builtInToolOverrides,
+      disabledBuiltInNames: options.disabledBuiltInNames,
     });
   }
   if (entry.metadata.name === "Task") {
@@ -177,6 +179,7 @@ function resolveBuiltInToolEntryForBranch(
       embeddedSearchEnabled: options.embeddedSearchEnabled,
       profiles: options.agentProfiles,
       builtInToolOverrides: options.builtInToolOverrides,
+      disabledBuiltInNames: options.disabledBuiltInNames,
     });
   }
   if (entry.metadata.name === "EnterPlanMode") {

@@ -21,6 +21,7 @@ export interface ISubagentsService {
     mode?: SubagentsListMode;
   }): Promise<AgentsListResult>;
 
+  /** 按稳定 ID 启停用户级或内置角色，保留模型和工具覆盖。 */
   setEnabled(params: { agentId: string; enabled: boolean }): Promise<void>;
 
   setBuiltInModelOverride(params: BuiltInSubagentModelOverrideParams): Promise<void>;

@@ -684,6 +684,15 @@ export function createSdkSessionFactory(
         extensionFactories: [
           createPermissionExtension(input.checkPermission),
           {
+            name: "picode-subagent-catalog",
+            hidden: true,
+            factory: (pi: ExtensionAPI) => {
+              pi.on("before_agent_start", async () => {
+                for (const tool of capabilityTools) await tool.refreshCatalog();
+              });
+            },
+          },
+          {
             name: "picode-package-pi-extensions",
             hidden: true,
             factory: async (pi: ExtensionAPI) => {
@@ -963,7 +972,7 @@ export function createSdkSessionFactory(
       },
     });
     const capabilityTools = options.capabilities
-      ? await createCapabilityTools({
+      ? createCapabilityTools({
           cwd: input.cwd,
           ports: options.capabilities,
           check: input.checkPermission,

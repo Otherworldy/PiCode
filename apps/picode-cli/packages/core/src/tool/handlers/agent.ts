@@ -81,24 +81,24 @@ const AGENT_TOOL_OUTPUT_SCHEMA = {
   ],
 };
 
-function buildAgentProviderDescription(
-  options: {
-    embeddedSearchEnabled?: boolean;
-    profiles?: readonly AgentProfile[];
-    builtInToolOverrides?: import("@picode/shared").BuiltInSubagentToolOverrides;
-  } = {},
-): string {
-  const agentList = formatAgentProfilesForPrompt(options.profiles ?? [], {
-    embeddedSearchEnabled: options.embeddedSearchEnabled,
-    builtInToolOverrides: options.builtInToolOverrides,
-  });
+interface AgentToolOptions {
+  embeddedSearchEnabled?: boolean;
+  profiles?: readonly AgentProfile[];
+  builtInToolOverrides?: import("@picode/shared").BuiltInSubagentToolOverrides;
+  disabledBuiltInNames?: readonly string[];
+}
+
+function buildAgentProviderDescription(options: AgentToolOptions = {}): string {
+  const agentList = formatAgentProfilesForPrompt(options.profiles ?? [], options);
 
   return [
     "Launch a new agent to handle complex, multi-step tasks. Each agent type has specific capabilities and tools available to it.",
     "",
     agentList,
     "",
-    "When using the Agent tool, specify a subagent_type parameter to select which agent type to use. If omitted, the delegate agent is used.",
+    options.disabledBuiltInNames?.includes(AgentType.Delegate)
+      ? "Specify subagent_type to select an available agent type."
+      : "When using the Agent tool, specify a subagent_type parameter to select which agent type to use. If omitted, the delegate agent is used.",
     "",
     "## When to use",
     "",
@@ -302,28 +302,16 @@ function createTaskToolEntryFromAgent(entry: ToolEntry): ToolEntry {
   };
 }
 
-export function createAgentToolEntry(
-  _options: {
-    embeddedSearchEnabled?: boolean;
-    profiles?: readonly AgentProfile[];
-    builtInToolOverrides?: import("@picode/shared").BuiltInSubagentToolOverrides;
-  } = {},
-): ToolEntry {
+export function createAgentToolEntry(options: AgentToolOptions = {}): ToolEntry {
   return {
     ...agentToolEntry,
     metadata: {
       ...agentToolEntry.metadata,
-      description: buildAgentProviderDescription(_options),
+      description: buildAgentProviderDescription(options),
     },
   };
 }
 
-export function createTaskToolEntry(
-  options: {
-    embeddedSearchEnabled?: boolean;
-    profiles?: readonly AgentProfile[];
-    builtInToolOverrides?: import("@picode/shared").BuiltInSubagentToolOverrides;
-  } = {},
-): ToolEntry {
+export function createTaskToolEntry(options: AgentToolOptions = {}): ToolEntry {
   return createTaskToolEntryFromAgent(createAgentToolEntry(options));
 }

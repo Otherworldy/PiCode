@@ -116,6 +116,7 @@ export {
 export {
   migrateUserSubagentMarkdown,
   migrateSubagentStateFile,
+  readSubagentStateFile,
 } from "./node/subagentMarkdownMigration.js";
 export {
   atomicWritePrivateTextFile,

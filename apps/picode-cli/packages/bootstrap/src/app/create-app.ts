@@ -229,6 +229,7 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
         builtInSubagentModelSelectionOverrides:
           zcodeSubagentProfileOutcome.builtInModelSelectionOverrides,
         builtInSubagentToolOverrides: zcodeSubagentProfileOutcome.builtInToolOverrides,
+        disabledBuiltInSubagentNames: zcodeSubagentProfileOutcome.disabledBuiltInNames,
         subagentOutputRootDir: join(cliStorageRoot, "agents"),
         subagentProfiles,
         workingDirectory,

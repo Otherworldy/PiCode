@@ -866,7 +866,7 @@ export async function runZcodeSubagent(input: {
   }
 }
 
-export async function createCapabilityTools(input: {
+export function createCapabilityTools(input: {
   cwd: string;
   ports: PiCapabilityPorts;
   check?: ToolPermissionCheck;
@@ -882,11 +882,8 @@ export async function createCapabilityTools(input: {
     },
   ) => Promise<string>;
 }) {
-  const agents = await input.ports.listSubagents(input.cwd).catch(() => []);
-  const catalog =
-    agents.length > 0
-      ? agents.map((agent) => `- ${agent.name}: ${agent.description}`).join("\n")
-      : "- scout\n- researcher\n- evidence-auditor\n- worker\n- reviewer\n- oracle\n- delegate";
+  const list = () => input.ports.listSubagents(input.cwd).catch(() => undefined);
+  let catalog = "";
   const subagent = tool<{
     agent?: string;
     task?: string;
@@ -896,7 +893,7 @@ export async function createCapabilityTools(input: {
   }>({
     name: "picode_subagent",
     label: "Subagent",
-    description: `Run a PiCode subagent and return its final answer. With run_in_background it returns immediately instead and the result arrives later as a message; do not poll for it.\n${catalog}`,
+    description: `Run a PiCode subagent and return its final answer. With run_in_background it returns immediately instead and the result arrives later as a message; do not poll for it.`,
     promptSnippet: "Delegate a task to a PiCode subagent",
     promptGuidelines: [
       "Use picode_subagent for work that should run in a separate agent. Pick a name from the tool description.",
@@ -931,12 +928,12 @@ export async function createCapabilityTools(input: {
       const agent = String(params.agent ?? "").trim();
       const task = String(params.task ?? "").trim();
       await gateTool(input.check, "picode_subagent", params);
-      const profiles = await input.ports.listSubagents(input.cwd).catch(() => agents);
+      // 派发前重新校验，不能用旧提示里的角色绕过刚保存的禁用状态。
+      const profiles = await list();
+      if (!profiles) return textResult("Subagent catalog unavailable.");
       const profile = profiles.find((item) => item.name === agent);
       if (!profile) {
-        const names =
-          profiles.map((item) => item.name).join(", ") ||
-          "scout, researcher, evidence-auditor, worker, reviewer, oracle, delegate";
+        const names = profiles.map((item) => item.name).join(", ") || "none";
         return textResult(`Unknown subagent "${agent}". Available: ${names}`);
       }
       if (!task) return textResult("Subagent task is empty");
@@ -969,5 +966,19 @@ export async function createCapabilityTools(input: {
     },
   });
 
-  return [subagent];
+  return [
+    {
+      ...subagent,
+      async refreshCatalog() {
+        const agents = await list();
+        catalog = (agents ?? []).map((agent) => `- ${agent.name}: ${agent.description}`).join("\n");
+      },
+      // Pi 的 prepareLoadout 是同步的，使用本轮开始时读到的目录，空目录保留注册以便重新开启。
+      prepareLoadout() {
+        return catalog
+          ? { descriptions: { [subagent.name]: `${subagent.description}\n${catalog}` } }
+          : { hiddenDeclarations: [subagent.name] };
+      },
+    },
+  ];
 }
