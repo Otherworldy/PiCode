@@ -80,6 +80,7 @@ nodes:
       - file: packages/ui/src/v4/composer/useComposerModelMenuItems.tsx
         symbol: useComposerModelMenuItems
     invariants:
+      - "session.composer.modelPopup and session.composer.modelMenu have separate rows and share configured model selection."
       - "Composer model menu plugin actions are scoped to the Composer target and use the native plugin GUI action path."
   - id: surface.automation-edit
     kind: ui-surface

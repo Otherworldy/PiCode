@@ -45,6 +45,7 @@ export const NATIVE_PLUGIN_GUI_ACTION_SLOTS = [
   "session.composer.toolbar",
   "session.composer.actionMenu",
   "session.composer.modelMenu",
+  "session.composer.modelPopup",
   "session.composer.footer",
 ] as const;
 

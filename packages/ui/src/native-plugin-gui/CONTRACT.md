@@ -9,4 +9,6 @@
 2. `<PluginPaneHost />`（`components/`）：承载 `panel` 挂载点（主视图、弹窗、左右底栏标签、设置页标签），支持 `native` 与隔离 `page`，并在 `< 768px` 窄屏将侧/底栏标签自动映射为全屏可关闭 Sheet。
 3. `<PluginSectionHost />`（`components/`）：承载 `section` 挂载点（胶囊、页头、消息流内联、交互、自定义工具卡、输入区上下栏、Git/设置区块），支持 `native` 与隔离 `page`，零贡献时返回 `null`。
 4. `<PluginActionItems />` 与 `<PluginMentionHost />`（`components/`）：承载 `action` 与 `mention` 挂载点，仅接受 `native` 元数据，在真实手势时刻冻结上下文（`frozenContext`），零贡献时返回 `null`。
-   `session.composer.modelMenu` 展示工作区级和会话级动作，使用当前 Composer 的工作区身份和显式会话 ID。草稿使用显式 `null`，避免继承目录的活跃会话。详见 [模型菜单挂载点](../../../../docs/specs/picode-native-plugin-composer-model-menu.md)。
+   `session.composer.modelMenu`（完整菜单）与 `session.composer.modelPopup`（紧凑弹窗模型行下方）分别展示工作区级和会话级动作，使用当前 Composer 的工作区身份和显式会话 ID。草稿使用显式 `null`，避免继承目录的活跃会话。弹窗按钮的选中标记由 Composer 传入，插件 GUI 只负责展示和手势派发。详见 [模型菜单挂载点](../../../../docs/specs/picode-native-plugin-composer-model-menu.md)。
+
+目录读取通过 `includeModelPopup: true` 表明支持新槽位。旧版本兼容仅限只读目录协商，不重放动作。

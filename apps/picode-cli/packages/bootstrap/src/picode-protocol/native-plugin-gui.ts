@@ -268,6 +268,9 @@ export function createProtocolNativePluginGui(options: NativePluginGuiProtocolOp
               }
               if (!isPluginUiContribution(entry) || entry.capabilities.includes(PLUGIN_TOOL_INTERACTION_RESPOND)) continue;
               if (op.kind!=="listContextProviders" && (entry.contextReferenceVersion || (op.slot && entry.slot !== op.slot) || (entry.slot==="session.composer.contextProvider" && entry.scope==="session" && !op.sessionId))) continue;
+              // 旧客户端严格校验槽位枚举，返回未协商的槽位会导致整份目录被丢弃。
+              if (entry.slot === "session.composer.modelPopup" && (op.kind === "listContextProviders" ||
+                (!op.includeModelPopup && op.slot !== entry.slot))) continue;
               const slotDesc = getPluginUiSlot(entry.slot);
               if (!slotDesc) continue;
               const resolution = resolvePluginUiContribution({

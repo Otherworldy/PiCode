@@ -288,7 +288,7 @@ export default function registerExtension(pi: unknown) {
 
 用户切到没有计划的分支时，`branchState.onChange` 触发重读；`read("plan",[1])` 返回 `empty` 就发布空面板，不恢复审批。异步写带上读取的 `branch`，收到 `stale_branch` 时放弃并重读。`incompatible` 保留旧值，不盲写新版本；旧插件自定义条目可继续通过原 Pi 接口读取，需要迁移时只在当前分支显式写**自己的**新键，不改历史、不继承父会话的授权。
 
-## 统一挂载点矩阵（4 类容器 × 30 个挂载点）
+## 统一挂载点矩阵（4 类容器 × 31 个挂载点）
 
 客户端使用 4 个通用容器承载全部标准挂载点；`< 768px` 窄屏与配对手机视口自动将侧栏与底栏面板映射为全屏可关闭抽屉 Sheet。
 
@@ -296,10 +296,12 @@ export default function registerExtension(pi: unknown) {
 | --- | --- | --- |
 | 面板容器（`PluginPaneHost`） | `native` / `page` | `app.mainView`、`workspace.sidePane.tab`、`workspace.bottomPane.tab`、`app.dialog`、`settings.tab` |
 | 区块与卡片容器（`PluginSectionHost`） | `native` / `page` | `session.capsule.section`、`session.header`、`session.tool.renderer`（固定保留 `<ToolLayout>` 折叠摘要外壳，自定义视图只挂展开区）、`session.inline`、`session.interaction`、`session.composer.above`、`workspace.git.actions`、`workspace.files.actions`、`settings.section` |
-| 轻量触发项与徽章（`PluginActionItems`） | 仅 `native` | `app.sidebar.nav`、`app.commandPalette`、`workspace.header.actions`、`workspace.menu`、`session.menu`、`session.row.badge`、`workspace.files.menu`、`session.capsule.badge`、`session.tool.actions`、`session.message.actions`、`session.selection.actions`、`session.composer.toolbar`、`session.composer.actionMenu`、`session.composer.modelMenu`、`session.composer.footer` |
+| 轻量触发项与徽章（`PluginActionItems`） | 仅 `native` | `app.sidebar.nav`、`app.commandPalette`、`workspace.header.actions`、`workspace.menu`、`session.menu`、`session.row.badge`、`workspace.files.menu`、`session.capsule.badge`、`session.tool.actions`、`session.message.actions`、`session.selection.actions`、`session.composer.toolbar`、`session.composer.actionMenu`、`session.composer.modelMenu`、`session.composer.modelPopup`、`session.composer.footer` |
 | 输入上下文源（`PluginMentionHost`） | 仅 `native` | `session.composer.contextProvider` |
 
 ### Composer 模型菜单动作
+
+使用 `session.composer.modelPopup` 在聊天输入框的紧凑弹窗中添加选项，每条 native 动作占模型名称下方的一行。没有思考档位或 Fast 时也可打开。两个位置共用作用域、`frozenContext.modelMenu` 和下方的选模与确认规则。选中的配置型模型显示对勾。旧宿主可能不识别新槽位。
 
 `session.composer.modelMenu` 的每条 `native` 贡献对应模型菜单中的一条动作。宿主用 `title`、`titleI18n` 和 `icon` 渲染文字和图标。为必填的 `view` 提供一个简单的原生节点即可。
 

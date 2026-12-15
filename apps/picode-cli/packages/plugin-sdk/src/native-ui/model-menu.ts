@@ -9,7 +9,7 @@ export interface PluginUiModelMenuContext {
   models: { providerId: string; modelId: string; label: string; thoughtLevels?: string[] }[];
 }
 
-/** Return this data from a successful `session.composer.modelMenu` action to select a catalog model. */
+/** Return this data from a successful `session.composer.modelMenu` or `session.composer.modelPopup` action to select a catalog model. */
 export interface PluginUiModelMenuSelection {
   kind: "selectModel";
   providerId: string;

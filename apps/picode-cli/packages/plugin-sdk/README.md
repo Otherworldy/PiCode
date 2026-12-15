@@ -45,13 +45,24 @@ export const manifest = definePluginManifest({
 - 支持 13 种受批节点：`text`、`status`、`badge`、`icon`、`stepGlyph`、`collapsible`、`row`、`column`、`list`、`table`、`log`、`form`、`button`；所有节点支持 `when` 条件显隐。
 - 文本字段与 `$bind.fallback` 均支持 `{ $i18n, params? }` 多语言表达式及参数插值；`text` 支持 `clamp`、`size`、`weight`、`tone: "subtlest"`、`strikethrough` 与 `elapsedSince` 相对耗时；新增 `stepGlyph`（`pending | in_progress | inProgress | completed` 步骤状态圆点）与 `collapsible`（`variant: "section" | "composerDrawer"` 可折叠容器）；`row` 支持 `density`（`default | compact | header | item | toolbar`）、`justify`、`align`、`grow` 与点击动作（`action` / `openSurface` / `params`）；`list` 支持 `direction: "row"` + `wrap`；`button` 支持 `size: "xs" | "sm"`、`icon`、`active`（动态选中态绑定）；`log` 支持 `presentation: "card" | "panel"` 与 `running`。
 
-## 挂载点与容器规则（4 类容器 × 30 个槽位）
+## 挂载点与容器规则（4 类容器 × 31 个槽位）
 
 - **面板容器**（`app.mainView`、`workspace.sidePane.tab`、`workspace.bottomPane.tab`、`app.dialog`、`settings.tab`）与**区块/卡片容器**（`session.capsule.section`、`session.header`、`session.tool.renderer`、`session.inline`、`session.interaction`、`session.composer.above`、`workspace.git.actions`、`workspace.files.actions`、`settings.section`）：同时支持动态 `native` 视图（含 `$bind` 数据绑定与流式 `log` 原语）与包内隔离 `page`（`renderer: "page"`）。
-- **轻量触发项 / 徽章**（`app.sidebar.nav`、`app.commandPalette`、`workspace.header.actions`、`workspace.menu`、`session.menu`、`session.row.badge`、`workspace.files.menu`、`session.capsule.badge`、`session.tool.actions`、`session.message.actions`、`session.selection.actions`、`session.composer.toolbar`、`session.composer.actionMenu`、`session.composer.modelMenu`、`session.composer.footer`）与 **@ 上下文源**（`session.composer.contextProvider`）：仅允许 `native` 渲染器。
+- **轻量触发项 / 徽章**（`app.sidebar.nav`、`app.commandPalette`、`workspace.header.actions`、`workspace.menu`、`session.menu`、`session.row.badge`、`workspace.files.menu`、`session.capsule.badge`、`session.tool.actions`、`session.message.actions`、`session.selection.actions`、`session.composer.toolbar`、`session.composer.actionMenu`、`session.composer.modelMenu`、`session.composer.modelPopup`、`session.composer.footer`）与 **@ 上下文源**（`session.composer.contextProvider`）：仅允许 `native` 渲染器。
 - 已移除 `backgroundProcessSnapshot`、`local-ipc-v1`、`process.stop`、`process.output`。
 
 ### Composer 模型菜单动作
+
+使用 `session.composer.modelPopup` 在聊天输入框的紧凑弹窗中添加选项，每条 native 动作占模型名称下方的一行。没有思考档位或 Fast 时也可打开。两个位置共用作用域、`frozenContext.modelMenu` 和下方的选模与确认规则。选中的配置型模型显示对勾。旧宿主可能不识别新槽位。
+
+例如将 Orchestrator 的 `open-orchestrator-config` 移至紧凑弹窗，只需在插件清单的这一条贡献中修改 `slot`。
+
+```diff
+- "slot": "session.composer.modelMenu",
++ "slot": "session.composer.modelPopup",
+```
+
+保留 `targetSurfaceId: "orchestrator-config"`、`confirmActionId: "confirm-orchestrator"`、`configuredModel` 和原有对话框。确认表单后选中虚拟模型，切回普通模型后对勾消失。仅打开或取消表单不会切换模型。
 
 `session.composer.modelMenu` 使用 `native` 声明轻量动作。宿主根据 `title`、`titleI18n` 和 `icon` 渲染菜单项，声明中仍须提供 `view`。`workspace` 动作在草稿和已有会话中均可用，派发时不传会话 ID。`session` 动作仅在 Composer 已有会话时显示，并派发给该会话。
 

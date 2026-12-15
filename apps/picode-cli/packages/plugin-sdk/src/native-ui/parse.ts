@@ -182,8 +182,9 @@ export function parsePluginUiContribution(input: PluginUiParseInput): PluginUiPa
     ...(displayNameI18n ? { displayNameI18n } : {}),
   };
   if (raw.confirmActionId !== undefined || target !== undefined) {
-    if (slot.id !== "session.composer.modelMenu" || !targetSurfaceId || !confirmActionId || !configuredModel) {
-      fail(state, "A configured model requires a model menu targetSurfaceId, confirmActionId, and configuredModel pair");
+    const modelSlot = slot.id === "session.composer.modelMenu" || slot.id === "session.composer.modelPopup";
+    if (!modelSlot || !targetSurfaceId || !confirmActionId || !configuredModel) {
+      fail(state, "A configured model requires a model menu or popup targetSurfaceId, confirmActionId, and configuredModel pair");
     }
   }
   const initialStateActionId = typeof raw.initialStateActionId === "string" && isContributionId(raw.initialStateActionId)

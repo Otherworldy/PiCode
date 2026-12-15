@@ -16,6 +16,7 @@ import {
 } from "@/native-plugin-gui/index.js";
 
 const MODEL_MENU_SLOT = "session.composer.modelMenu";
+const MODEL_POPUP_SLOT = "session.composer.modelPopup";
 const NO_CONTRIBUTIONS: readonly PluginGuiContribution[] = [];
 
 interface ComposerModelMenuInput {
@@ -27,14 +28,19 @@ interface ComposerModelMenuInput {
   selectedModel?: ModelSelection | null;
   enabled: boolean;
   isItemLocked: (value: string) => boolean;
+  onPopupAction: () => void;
   onSelectModel: (value: string, pluginConfiguration?: string) => void;
 }
 
 function useComposerModelMenuDirectory(workspaceKey: string, sessionId: string | null) {
-  const { contributions, dir } = usePluginGuiSlot(MODEL_MENU_SLOT, { sessionId });
-  return dir?.workspaceKey === workspaceKey
-    ? { contributions, dir }
-    : { contributions: NO_CONTRIBUTIONS, dir: undefined };
+  const { contributions: menu, dir } = usePluginGuiSlot(MODEL_MENU_SLOT, { sessionId });
+  const { contributions: popup } = usePluginGuiSlot(MODEL_POPUP_SLOT, { sessionId });
+  // 两个入口共用配置型模型和回执校验，只有展示位置不同。
+  const contributions = useMemo(
+    () => dir?.workspaceKey === workspaceKey ? [...menu, ...popup] : NO_CONTRIBUTIONS,
+    [dir?.workspaceKey, workspaceKey, menu, popup],
+  );
+  return { contributions, dir: dir?.workspaceKey === workspaceKey ? dir : undefined };
 }
 
 export function useConfiguredComposerModels(workspaceKey: string, sessionId: string | null) {
@@ -149,6 +155,7 @@ export function useComposerModelMenuItems(input: ComposerModelMenuInput) {
       const { providerId, modelId, configuration } = result.data;
       const latest = current.current;
       const origin = latest.contributions.find((candidate) =>
+        candidate.slot === entry.slot &&
         candidate.pluginId === entry.pluginId &&
         candidate.contributionId === entry.contributionId &&
         candidate.viewId === entry.viewId,
@@ -188,22 +195,32 @@ export function useComposerModelMenuItems(input: ComposerModelMenuInput) {
     }
   };
 
+  const actionProps = {
+    getFrozenContext: () => getModelMenuContext(input),
+    isEntryDisabled: (entry) => Boolean(entry.configuredModel &&
+      (input.modelCatalogReady === false || dir?.refreshRevision === null)),
+    onActionDispatch,
+    respectActionScope: true,
+    sessionId,
+  } satisfies Omit<PluginActionItemsProps, "mode" | "slot">;
+
   return {
     selectModel,
     selectedModelLabel,
     displayModelGroups,
     visibleModelGroups,
-    items:
-      directoryCall && contributions.length > 0 ? (
-        <PluginActionItems
-          getFrozenContext={() => getModelMenuContext(input)}
-          isEntryDisabled={(entry) => Boolean(entry.configuredModel && (input.modelCatalogReady === false || dir?.refreshRevision === null))}
-          mode="dropdownItems"
-          onActionDispatch={onActionDispatch}
-          respectActionScope
-          sessionId={sessionId}
-          slot={MODEL_MENU_SLOT}
-        />
-      ) : null,
+    items: directoryCall && contributions.some((entry) => entry.slot === MODEL_MENU_SLOT) ? (
+      <PluginActionItems {...actionProps} mode="dropdownItems" slot={MODEL_MENU_SLOT} />
+    ) : null,
+    popupItems: directoryCall && contributions.some((entry) => entry.slot === MODEL_POPUP_SLOT) ? (
+      <PluginActionItems
+        {...actionProps}
+        mode="popupItems"
+        slot={MODEL_POPUP_SLOT}
+        onAfterTrigger={input.onPopupAction}
+        isEntryCurrent={({ configuredModel }) => configuredModel &&
+          encodeCustomModelValue(configuredModel.providerId, configuredModel.modelId) === selectedValue}
+      />
+    ) : null,
   };
 }

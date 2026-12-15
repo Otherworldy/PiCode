@@ -165,6 +165,17 @@ describe("native plugin gui contribution parsing", () => {
     );
   });
 
+  it("limits popup actions to the Composer target and validates configured model launchers", () => {
+    const slot = "session.composer.modelPopup";
+    for (const scope of ["session", "workspace"]) {
+      const entry = nativeEntry({ slot, scope, capabilities: [], subscriptions: [],
+        actions: [{ id: "refresh", title: "Refresh", access: "read" }] });
+      assert.deepEqual(parse(entry).issues, []);
+      assert.match(issueMessages({ ...entry, confirmActionId: "save" })[0] ?? "", /configuredModel/);
+    }
+    assert.match(issueMessages(nativeEntry({ slot, scope: "app" }))[0] ?? "", /scope.*not allowed/u);
+  });
+
   it("preserves a configured model display name separately from the menu title", () => {
     const entry = nativeEntry({
       scope: "workspace",
@@ -204,6 +215,7 @@ describe("native plugin gui contribution parsing", () => {
       ["session.composer.toolbar", "session"],
       ["session.composer.actionMenu", "session"],
       ["session.composer.modelMenu", "workspace"],
+      ["session.composer.modelPopup", "workspace"],
       ["session.composer.footer", "session"],
       ["session.composer.contextProvider", "session"],
     ] as const) {

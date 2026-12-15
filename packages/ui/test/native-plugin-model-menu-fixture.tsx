@@ -1,10 +1,12 @@
+import { TooltipProvider } from "@/components/ui/tooltip.js";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { IServiceAccessor } from "@picode/services";
 import type { ZCodeNativePluginGuiTarget } from "@picode/shared";
-import { ModelConfigSelect } from "@/ModelConfigSelect.js";
+import { ComposerModelPicker } from "@/v4/composer/ComposerModelPicker.js";
+import { createComposerSubmissionConfig } from "@/v4/composer/composerSubmissionConfig.js";
 import { ServiceProvider } from "@/hooks/useServices.js";
-import { ZCodeIntlProvider } from "@/i18n/IntlProvider.js";
+import { useZCodeIntl, ZCodeIntlProvider } from "@/i18n/IntlProvider.js";
 import { encodeCustomModelValue } from "@/lib/picodeCustomModelValue.js";
 import {
   PluginGuiDirectoryProvider,
@@ -12,7 +14,10 @@ import {
   type PluginGuiContribution,
   type PluginGuiOpenSurfaceRequest,
 } from "@/native-plugin-gui/index.js";
-import { useComposerModelMenuItems } from "@/v4/composer/useComposerModelMenuItems.js";
+import {
+  useComposerModelMenuItems,
+  useConfiguredComposerModels,
+} from "@/v4/composer/useComposerModelMenuItems.js";
 
 const workspacePath = "/model-menu-fixture";
 const pluginId = "model-tools@fixture";
@@ -46,6 +51,19 @@ const entries = [
     container: "panel",
   },
 ] satisfies PluginGuiContribution[];
+const popup = "session.composer.modelPopup";
+const popupEntries = [
+  { ...action("popup-session", "Session tools", "session"), slot: popup },
+  { ...action("popup-workspace", "Workspace tools", "workspace"), slot: popup },
+  {
+    ...action("setup", "Configure workflow", "workspace"),
+    slot: popup,
+    targetSurfaceId: "model-tools",
+    confirmActionId: "save",
+    configuredModel: { providerId: "virtual", modelId: "workflow", displayName: "Workflow" },
+  },
+] satisfies PluginGuiContribution[];
+const withPopup = location.search === "?popup";
 const calls: ZCodeNativePluginGuiTarget[] = [];
 const opens: PluginGuiOpenSurfaceRequest[] = [];
 let finishSelection: (() => void) | undefined;
@@ -56,20 +74,37 @@ Object.assign(window, {
     calls,
     opens,
     finishSelection: () => finishSelection?.(),
+    confirm: () =>
+      opens.at(-1)?.confirmation?.onResult({
+        outcome: "ok",
+        commandId: "configure",
+        status: "called",
+        data: {
+          kind: "selectModel",
+          providerId: "virtual",
+          modelId: "workflow",
+          configuration: '{"version":1}',
+        },
+      }),
     finishRefresh: () => finishRefresh?.(),
   },
 });
 const services = {
   nativePluginGuiService: {
     async request(operation: ZCodeNativePluginGuiTarget) {
-      if (operation.kind === "listContributions") {
+      if (operation.kind === "listContributions" || operation.kind === "listPublicContributions") {
+        if (!withPopup && operation.includeModelPopup) throw new Error("unsupported request field");
         if (holdRefresh) {
           holdRefresh = false;
           await new Promise<void>((resolve) => {
             finishRefresh = resolve;
           });
         }
-        return { status: "contributions", contributions: entries };
+        return {
+          status: "contributions",
+          contributions:
+            withPopup && operation.includeModelPopup ? [...entries, ...popupEntries] : entries,
+        };
       }
       if (operation.kind === "call") {
         calls.push(operation);
@@ -110,18 +145,53 @@ const isItemLocked = () => false;
 function Picker({ sessionId, workspaceKey }: { sessionId: string | null; workspaceKey: string }) {
   const directory = useOptionalPluginGuiDirectory();
   const [value, setValue] = useState(modelGroups[0]!.items[0]!.value);
-  const { items, selectModel } = useComposerModelMenuItems({
+  const { intl } = useZCodeIntl();
+  const [open, setOpen] = useState<"model" | "popup" | null>(null);
+  const [configuration, setConfiguration] = useState<string>();
+  const configured = useConfiguredComposerModels(workspaceKey, sessionId);
+  const submission =
+    configuration &&
+    createComposerSubmissionConfig(
+      {
+        modelSelection: {
+          providerId: "virtual",
+          modelId: "workflow",
+          options: { pluginConfiguration: configuration },
+        },
+      },
+      null,
+      configured,
+    );
+  const { items, popupItems, selectModel, selectedModelLabel } = useComposerModelMenuItems({
     workspaceKey,
     sessionId,
     modelGroups,
     isItemLocked,
     selectedValue: value,
     enabled: true,
-    onSelectModel: setValue,
+    onSelectModel: (next, config) => {
+      setValue(next);
+      setConfiguration(config);
+    },
+    onPopupAction: () => setOpen(null),
   });
   return (
     <>
-      <ModelConfigSelect
+      <output data-testid="submitted-config">
+        {submission?.modelSelection.options?.pluginConfiguration}
+      </output>
+      <ComposerModelPicker
+        popupItems={popupItems}
+        fullModelLabel={selectedModelLabel ?? "Choose model"}
+        thoughtOption={null}
+        intl={intl}
+        gestureKey={value}
+        effortShortcutLabel=""
+        effortOpen={open === "popup"}
+        onEffortOpenChange={(next) => setOpen(next ? "popup" : null)}
+        onChooseEffort={() => {}}
+        open={open === "model"}
+        onOpenChange={(next) => setOpen(next ? "model" : null)}
         additionalMenuItems={items}
         isItemLocked={isItemLocked}
         lockReasonMessage=""
@@ -130,7 +200,7 @@ function Picker({ sessionId, workspaceKey }: { sessionId: string | null; workspa
         onValueChange={selectModel}
         showManageModelsAction={false}
         showProviderLevel={false}
-        triggerLabel="Choose model"
+        triggerLabel={selectedModelLabel ?? "Choose model"}
       />
       <button
         onClick={() => {
@@ -171,6 +241,8 @@ function Fixture() {
 
 createRoot(document.getElementById("root")!).render(
   <ZCodeIntlProvider initialLocale="en-US">
-    <Fixture />
+    <TooltipProvider>
+      <Fixture />
+    </TooltipProvider>
   </ZCodeIntlProvider>,
 );

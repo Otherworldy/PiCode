@@ -143,14 +143,16 @@ Install the [branch-plan example directory](../apps/picode-cli/packages/bootstra
 
 On `branchState.onChange`, re-read `read("plan",[1])`. An empty branch requires an empty panel, not an approval. Pass the returned `branch` to asynchronous writes; on `stale_branch` discard and read again. Do not replace an incompatible schema. Existing Pi custom entries remain readable through their original API: migrate explicitly on the selected branch into your own key; never rewrite history or inherit approval from a parent session.
 
-## Unified Mount Matrix (4 Containers × 30 Slots)
+## Unified Mount Matrix (4 Containers × 31 Slots)
 
 - **Panel containers (`PluginPaneHost`, `native` & `page`)**: `app.mainView`, `workspace.sidePane.tab`, `workspace.bottomPane.tab`, `app.dialog`, `settings.tab` (`< 768px` viewports adapt side/bottom tabs into full-screen dismissible Sheets).
 - **Section & card containers (`PluginSectionHost`, `native` & `page`)**: `session.capsule.section`, `session.header`, `session.tool.renderer` (keeps PiCode `<ToolLayout>` single-line summary & timing shell; plugin content mounts in the expanded body), `session.inline`, `session.interaction`, `session.composer.above`, `workspace.git.actions`, `workspace.files.actions`, `settings.section`.
-- **Action & badge items (`PluginActionItems`, `native` only)**: `app.sidebar.nav`, `app.commandPalette`, `workspace.header.actions`, `workspace.menu`, `session.menu`, `session.row.badge`, `workspace.files.menu`, `session.capsule.badge`, `session.tool.actions`, `session.message.actions`, `session.selection.actions`, `session.composer.toolbar`, `session.composer.actionMenu`, `session.composer.modelMenu`, `session.composer.footer`.
+- **Action & badge items (`PluginActionItems`, `native` only)**: `app.sidebar.nav`, `app.commandPalette`, `workspace.header.actions`, `workspace.menu`, `session.menu`, `session.row.badge`, `workspace.files.menu`, `session.capsule.badge`, `session.tool.actions`, `session.message.actions`, `session.selection.actions`, `session.composer.toolbar`, `session.composer.actionMenu`, `session.composer.modelMenu`, `session.composer.modelPopup`, `session.composer.footer`.
 - **Mention source (`PluginMentionHost`, `native` only)**: `session.composer.contextProvider`.
 
 ### Composer model menu actions
+
+Use `session.composer.modelPopup` for a row directly below the model name in the compact Composer popup. Each native action adds one row. The full menu remains separate. Both slots share workspace/session scoping, `frozenContext.modelMenu`, and the selection and confirmation rules below. Popup actions remain accessible without effort levels or Fast mode. A check mark indicates the selected configured model. Older hosts may not recognize this slot.
 
 Each `native` contribution to `session.composer.modelMenu` adds one action to the Composer model menu. The host renders its text and icon from `title`, `titleI18n`, and `icon`. A simple native node satisfies the manifest's required `view` field.
 

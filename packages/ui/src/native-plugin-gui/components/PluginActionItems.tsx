@@ -4,6 +4,7 @@ import {formatShortcutBindingLabel} from "@/shortcuts/label.js";
 import {isPluginShortcutId} from "@picode/shared";
 import {useSessionHandoff} from "./useSessionHandoff.js";
 import { useSessionSurfaceObservations } from "./useSessionSurfaceObservations.js";
+import { PluginPopupActions } from "./PluginPopupActions.js";
 import { cn } from "@/components/lib/utils.js";
 import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
@@ -28,6 +29,7 @@ export interface PluginActionItemsProps {
   slot: PluginGuiMountSlot;
   mode:
     | "buttons"
+    | "popupItems"
     | "dropdownItems"
     | "contextItems"
     | "badges"
@@ -47,6 +49,7 @@ export interface PluginActionItemsProps {
   /** 仅用于展示静态或动态状态，在用户真正点击/选择时连同当前目标一起冻结提交。 */
   getFrozenContext?: (entry: PluginGuiContribution) => PluginGuiFrozenContext;
   frozenContext?: PluginGuiFrozenContext;
+  isEntryCurrent?: (entry: PluginGuiContribution) => boolean | undefined;
   isEntryDisabled?: (entry: PluginGuiContribution) => boolean;
   onAfterTrigger?: () => void;
   onActionDispatch?: (
@@ -173,6 +176,7 @@ export function PluginActionItems({
   className,
   frozenContext,
   getFrozenContext,
+  isEntryCurrent,
   isEntryDisabled,
   mode,
   onActionDispatch,
@@ -265,6 +269,17 @@ export function PluginActionItems({
           />
         ))}
       </div>
+    );
+  }
+
+  if (mode === "popupItems") {
+    return (
+      <PluginPopupActions
+        entries={entries}
+        isEntryCurrent={isEntryCurrent}
+        isEntryDisabled={isEntryDisabled}
+        trigger={trigger}
+      />
     );
   }
 
