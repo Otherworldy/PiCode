@@ -66,11 +66,13 @@ describe("nativePlugin/gui protocol schemas", () => {
         values: { choice: "A" },
       }),
     ).toBe(true);
-    // 工作区 Todos 移除后目录从 31 项变为 30 项；历史观察复用现有侧栏，不恢复旧槽位。
-    expect(NATIVE_PLUGIN_GUI_SLOTS).toHaveLength(30);
+    expect(NATIVE_PLUGIN_GUI_SLOTS).toHaveLength(31);
     expect(NATIVE_PLUGIN_GUI_SLOTS).not.toContain("session.panel");
     expect(NATIVE_PLUGIN_GUI_SLOTS).not.toContain("workspace.todos.actions");
     expect(NATIVE_PLUGIN_GUI_SLOTS).toContain("session.composer.modelMenu");
+    expect(accepts(zcodeNativePluginGuiTargetSchema, {
+      kind: "listContributions", workspace, slot: "session.composer.modelPopup",
+    })).toBe(true);
     expect(ZCODE_NATIVE_PLUGIN_GUI_RESULT_STATUS.call).toBe("called");
   });
 

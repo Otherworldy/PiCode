@@ -940,6 +940,7 @@ function V4ComposerModelControlsImpl({
     : "";
   const {
     items: modelMenuItems,
+    popupItems,
     selectModel,
     visibleModelGroups,
     displayModelGroups,
@@ -954,6 +955,7 @@ function V4ComposerModelControlsImpl({
     enabled: modelMenuEnabled,
     isItemLocked: isModelOptionLocked,
     onSelectModel: handleModelValueChange,
+    onPopupAction: () => handleThoughtPickerOpenChange(false),
   });
   // 触发器显示兜底——`<synthetic>`（Claude SDK 恢复合成模型）或当前模型
   // 不在可选组（失效/下线/退登）→ 回落占位/默认「选择模型」，不直显协议内部占位符或失效
@@ -993,18 +995,22 @@ function V4ComposerModelControlsImpl({
   ]);
   const modelMenuVisible =
     visibleModelGroups.length > 0 || showManageModelsAction || Boolean(modelMenuItems);
-  const modelPickerAvailable = modelMenuEnabled && modelMenuVisible;
+  const modelPickerVisible = modelMenuVisible || Boolean(popupItems);
+  const modelMenuAvailable = modelMenuEnabled && modelMenuVisible;
   useLayoutEffect(() => {
     // 目录失效时清除受控开关，避免选择器恢复后沿用旧的打开状态。
-    if (!modelPickerAvailable && (activeConfigPicker === "model" || activeConfigPicker === "thought")) {
+    if (
+      (activeConfigPicker === "model" && !modelMenuAvailable) ||
+      (activeConfigPicker === "thought" && (!modelPickerVisible || !modelMenuEnabled))
+    ) {
       onConfigPickerOpenChange(activeConfigPicker, false);
     }
-  }, [activeConfigPicker, onConfigPickerOpenChange, modelPickerAvailable]);
+  }, [activeConfigPicker, onConfigPickerOpenChange, modelMenuAvailable, modelPickerVisible, modelMenuEnabled]);
   const providerSubmenuClassName = undefined;
   useToolbarShortcutBindings({
     hasAnyOption: Boolean(modelOption) || Boolean(thoughtOption),
     toolbarDisabled: disabled || recoveryPending,
-    modelMenuDisabled: !modelPickerAvailable,
+    modelMenuDisabled: !modelMenuAvailable,
     modelOption,
     thoughtOption: thoughtOption ?? undefined,
     onOpenModelMenu: handleOpenModelMenuShortcut,
@@ -1071,10 +1077,12 @@ function V4ComposerModelControlsImpl({
                 : "chat.toolbar.model.targetMissing",
           })}
         </span>
-      ) : modelMenuVisible ? (
+      ) : modelPickerVisible ? (
         <ComposerModelPicker
           modelGroups={visibleModelGroups}
           additionalMenuItems={modelMenuItems}
+          popupItems={popupItems}
+          modelMenuAvailable={modelMenuAvailable}
           normalizedValue={normalizedModelValue}
           triggerLabel={modelTriggerDisplay.modelLabel}
           fullModelLabel={modelTriggerDisplay.fullLabel}
@@ -1089,7 +1097,7 @@ function V4ComposerModelControlsImpl({
           disabled={!modelMenuEnabled}
           shortcutLabel={modelShortcutLabel}
           triggerRef={modelTriggerRef}
-          open={modelPickerAvailable && activeConfigPicker === "model"}
+          open={modelMenuAvailable && activeConfigPicker === "model"}
           onOpenChange={handleModelPickerOpenChange}
           openRequestKey={modelMenuOpenRequestKey}
           labelVisibilityClassName="hidden @sm/composer:inline-flex"

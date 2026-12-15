@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ComponentProps } from "react";
+import { useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { ZapIcon } from "lucide-react";
 import type { ZCodeConfigOption } from "@picode/shared";
 import { ModelConfigSelect } from "@/ModelConfigSelect.js";
@@ -16,6 +16,8 @@ import {
 } from "@/v4/composer/ComposerThoughtLevelScale.js";
 
 type Props = ComponentProps<typeof ModelConfigSelect> & {
+  popupItems?: ReactNode;
+  modelMenuAvailable?: boolean;
   fullModelLabel: string;
   thoughtOption: ZCodeConfigOption | null;
   preferredLevel?: string;
@@ -30,6 +32,8 @@ type Props = ComponentProps<typeof ModelConfigSelect> & {
 };
 
 export function ComposerModelPicker({
+  popupItems,
+  modelMenuAvailable = true,
   fullModelLabel,
   thoughtOption,
   preferredLevel,
@@ -53,8 +57,10 @@ export function ComposerModelPicker({
   const hasLevels = !!menu.normalizedValue && levels.length > 0;
   // Fast 独立于档位，即使没有滑轨也需要保留进入面板的入口。
   const hasFastMode = !!menu.normalizedValue && !!fastMode;
-  const canAdjust = hasFastMode || (hasLevels && (levels.length > 1 || selected < 0));
-  const showEffort = (hasLevels || hasFastMode) && !menu.disabled && effortOpen;
+  const canAdjust =
+    Boolean(popupItems) || hasFastMode || (hasLevels && (levels.length > 1 || selected < 0));
+  const showEffort =
+    (hasLevels || hasFastMode || Boolean(popupItems)) && !menu.disabled && effortOpen;
   const selectedLevel = selected >= 0 ? levels[selected]?.label : undefined;
   // 未选档位时不把占位当档位拼进提示或读屏名称。
   const modelLabel = selectedLevel
@@ -113,7 +119,7 @@ export function ComposerModelPicker({
           collisionPadding={8}
           aria-label={fullLabel}
           // 固定宽度曾让渠道/模型名折行；按内容扩宽，放不下时只省略模型行的文字。
-          className="w-max min-w-[min(16rem,var(--radix-popover-content-available-width))] max-w-[min(28rem,var(--radix-popover-content-available-width))] gap-0 border-popover-border p-0"
+          className="w-max min-w-[min(16rem,var(--radix-popover-content-available-width))] max-w-[min(28rem,var(--radix-popover-content-available-width))] max-h-[var(--radix-popover-content-available-height)] gap-0 overflow-y-auto border-popover-border p-0"
           onOpenAutoFocus={(event) => {
             if (!sliderRef.current) return;
             event.preventDefault();
@@ -143,7 +149,7 @@ export function ComposerModelPicker({
             key={gestureKey}
             sliderRef={sliderRef}
             modelLabel={fullModelLabel}
-            onOpenModels={() => menu.onOpenChange(true)}
+            onOpenModels={modelMenuAvailable ? () => menu.onOpenChange(true) : undefined}
             shortcutLabel={effortShortcutLabel}
             preferredLevel={preferredLevel}
             fastMode={fastMode}
@@ -152,6 +158,7 @@ export function ComposerModelPicker({
             intl={intl}
             onChoose={onChooseEffort}
           />
+          {popupItems}
         </PopoverContent>
       )}
     </Popover>

@@ -48,6 +48,14 @@ describe("typed GUI declarations and manifest JSON", () => {
     assert.deepEqual(validatePluginManifest(definePluginGui({ surfaces })), expected);
   });
 
+  it("supports configured popup entries in typed declarations and JSON", () => {
+    const surfaces = [dialog, { ...menu, slot: "session.composer.modelPopup" } as const];
+    const expected = parseJson(surfaces);
+    assert.deepEqual(expected.issues, []);
+    assert.equal(expected.contributions.length, 2);
+    assert.deepEqual(validatePluginManifest(definePluginGui({ surfaces })), expected);
+  });
+
   const cases: [string, DefinePluginGuiSurfaceInput[]][] = [
     ["initialStateActionId", [{ ...dialog, initialStateActionId: "missing" }]],
     ["initialStateActionId", [{ ...dialog, initialStateActionId: "" }]],

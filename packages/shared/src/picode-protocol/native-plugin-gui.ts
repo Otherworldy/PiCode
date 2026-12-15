@@ -93,6 +93,7 @@ const guiOperations = [
   listContextProvidersSchema, queryContextReferenceSchema, authorizeContextInputSchema,
   z.strictObject({
     kind: z.enum(["listContributions","listPublicContributions"]),
+    includeModelPopup: z.literal(true).optional(),
     workspace: zcodeNativePluginGuiWorkspaceSchema,
     sessionId: id.optional(),
     slot: zcodeNativePluginGuiSlotSchema.optional(),

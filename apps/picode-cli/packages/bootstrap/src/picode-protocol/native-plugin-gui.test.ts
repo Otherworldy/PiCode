@@ -97,6 +97,18 @@ test("nativePlugin/gui routes self-contained state, streams, calls, interactions
             view: { type: "text", text: "Refresh model notes" },
           },
           {
+            id: "model-popup-action",
+            kind: "ui",
+            version: 1,
+            slot: "session.composer.modelPopup",
+            scope: "workspace",
+            renderer: "native",
+            title: "Refresh model notes",
+            runner: "runner.mjs",
+            actions: [{ id: "popupNotes", title: "Refresh", access: "read" }],
+            view: { type: "text", text: "Refresh model notes" },
+          },
+          {
             id: "git-runner",
             kind: "ui",
             version: 1,
@@ -133,7 +145,7 @@ test("nativePlugin/gui routes self-contained state, streams, calls, interactions
         const frame = JSON.parse(line);
         if (frame.type === "shutdown") return;
         if (frame.type === "call") {
-          if (frame.action === "refreshModelNotes") {
+          if (frame.action === "refreshModelNotes" || frame.action === "popupNotes") {
             send({ type: "result", id: frame.id, output: frame.input.frozenContext });
             continue;
           }
@@ -226,6 +238,27 @@ test("nativePlugin/gui routes self-contained state, streams, calls, interactions
       outcome: "ok",
       commandId: "refresh-model-notes-1",
       data: { workspacePath, ...frozenContext },
+    });
+
+    for (const includeModelPopup of [undefined, true]) {
+      const directory = await callGui({
+        kind: "listPublicContributions", ...(includeModelPopup ? { includeModelPopup } : {}),
+      });
+      assert.equal(directory.status, "ok");
+      if (directory.result.status !== "contributions") throw new Error("expected public directory");
+      assert.equal(directory.result.contributions.some((entry) => entry.slot === "session.composer.modelPopup"),
+        Boolean(includeModelPopup));
+    }
+    const popupContext = {
+      slot: "session.composer.modelPopup", surfaceId: "model-popup-action",
+      modelMenu: { selected: null, models: [] },
+    };
+    const popup = await callGui({
+      kind: "call", commandId: "popup-1", pluginId, method: "popupNotes", frozenContext: popupContext,
+    });
+    assert.equal(popup.status, "ok");
+    assert.deepEqual(popup.result, {
+      status: "called", outcome: "ok", commandId: "popup-1", data: { workspacePath, ...popupContext },
     });
 
     const brokenId = "broken-gui@fixture-market";

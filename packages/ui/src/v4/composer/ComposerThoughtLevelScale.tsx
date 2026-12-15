@@ -37,7 +37,7 @@ export function ComposerThoughtLevelScale({
   levels: readonly { value: string; label: string }[];
   selected: number;
   modelLabel: string;
-  onOpenModels: () => void;
+  onOpenModels?: () => void;
   shortcutLabel: string;
   preferredLevel?: string;
   fastMode?: ComposerFastMode;
@@ -156,7 +156,7 @@ export function ComposerThoughtLevelScale({
           aria-valuemax={levels.length}
           aria-valuenow={shown + 1}
           aria-valuetext={valueText}
-          className="composer-effort-slider relative mx-4 flex h-11 cursor-pointer touch-none items-center rounded-lg select-none"
+          className="composer-effort-slider relative mx-4 flex h-11 shrink-0 cursor-pointer touch-none items-center rounded-lg select-none"
           style={effortStyle(shown, last)}
           onPointerDown={(event) => {
             if (!event.isPrimary || event.button !== 0 || pointer.current !== null) return;
@@ -251,6 +251,7 @@ export function ComposerThoughtLevelScale({
           { model: modelLabel },
         )}
         aria-haspopup="menu"
+        disabled={!onOpenModels}
         onClick={onOpenModels}
         title={modelLabel}
         className="flex min-h-9 w-full min-w-0 shrink-0 items-center gap-2 border-t border-border px-4 text-left text-ui-sm text-foreground-subtle hover:bg-menu-hover hover:text-foreground focus-visible:bg-selected"
